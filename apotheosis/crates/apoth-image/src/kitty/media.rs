@@ -9,9 +9,15 @@
 
 use super::Medium;
 use crate::Limits;
+// What only the unix loader below uses is gated with it, so the wasm build (apoth-web, which
+// has no filesystem to read) carries no dead code under `-D warnings`.
+#[cfg(unix)]
 use std::fs::File;
+#[cfg(unix)]
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Component, Path, PathBuf};
+#[cfg(unix)]
+use std::path::{Component, Path};
+use std::path::PathBuf;
 
 /// Outcome of the policy class `graphics-file` for this request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,12 +58,14 @@ pub enum MediaResult {
 }
 
 // Linux open(2) flags. O_CLOEXEC is always set by std. aarch64/arm differ from x86.
-#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+#[cfg(all(unix, any(target_arch = "aarch64", target_arch = "arm")))]
 const O_NOFOLLOW: i32 = 0o100000;
-#[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
+#[cfg(all(unix, not(any(target_arch = "aarch64", target_arch = "arm"))))]
 const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(unix)]
 const O_NONBLOCK: i32 = 0o4000;
 
+#[cfg(unix)]
 fn refused_prefix(p: &Path, allow_dev_shm: bool) -> bool {
     if allow_dev_shm && p.starts_with("/dev/shm") {
         return false;
