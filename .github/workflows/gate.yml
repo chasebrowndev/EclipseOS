@@ -278,6 +278,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          # The remote-shell page's terminal (ADR 0133) is apoth-web built for the browser.
+          targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -289,7 +291,14 @@ jobs:
 
       - run: cargo build --workspace --all-targets
 
+      # The wasm module the package ships (ADR 0133), in its own profile.
+      - run: cargo build --profile web --locked --target wasm32-unknown-unknown -p apoth-web
+
+      # APOTH_WEB_REQUIRE makes the native-vs-wasm terminal differential test (it needs node and
+      # the wasm target) fail rather than skip when either is missing.
       - run: cargo test --workspace
+        env:
+          APOTH_WEB_REQUIRE: "1"
 
       - run: ci/lang-rule.sh ../target/debug
 

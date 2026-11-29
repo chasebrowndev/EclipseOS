@@ -91,7 +91,10 @@ fn rig(name: &str, lease: &str) -> Option<Rig> {
     env(&mut s, &dir);
     s.env("APOTH_TEST_GATEWAY_EXE", gateway_bin())
         .env("APOTH_TEST_SHARED", "1")
-        .env("APOTH_TEST_INDICATOR", format!("file:{}", dir.join("ind.log").display()))
+        .env(
+            "APOTH_TEST_INDICATOR",
+            format!("file:{}", dir.join("ind.log").display()),
+        )
         .env("APOTH_TEST_LEASE", lease)
         .env_remove("APOTH_TEST_ATTACH_EXE")
         .args(["--server", "--session", "remote"])
@@ -102,7 +105,10 @@ fn rig(name: &str, lease: &str) -> Option<Rig> {
     let sock = dir.join("apotheosis/server-remote.sock");
     let t0 = Instant::now();
     while std::os::unix::net::UnixStream::connect(&sock).is_err() {
-        assert!(t0.elapsed() < Duration::from_secs(20), "server never listened");
+        assert!(
+            t0.elapsed() < Duration::from_secs(20),
+            "server never listened"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 
@@ -126,7 +132,10 @@ fn rig(name: &str, lease: &str) -> Option<Rig> {
         .expect("spawn gateway");
     let t0 = Instant::now();
     while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(t0.elapsed() < Duration::from_secs(10), "gateway never listened");
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "gateway never listened"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
     Some(Rig {
@@ -173,7 +182,13 @@ fn http(port: u16, method: &str, path: &str, cookie: Option<&str>, body: &str) -
 }
 
 fn login(port: u16, pw: &str) -> Reply {
-    http(port, "POST", "/api/login", None, &format!("{{\"password\":\"{pw}\"}}"))
+    http(
+        port,
+        "POST",
+        "/api/login",
+        None,
+        &format!("{{\"password\":\"{pw}\"}}"),
+    )
 }
 
 fn cookie_of(r: &Reply) -> String {
@@ -195,7 +210,8 @@ impl Ws {
     /// The handshake's status line, and the socket if it was upgraded.
     fn open(port: u16, cookie: Option<&str>, origin: &str) -> Result<Ws, u16> {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        s.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        s.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
         let mut req = format!(
             "GET /ws?session=remote HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n\
              Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
@@ -228,7 +244,10 @@ impl Ws {
         if code != 101 {
             return Err(code);
         }
-        assert!(head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "accept key: {head}");
+        assert!(
+            head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
+            "accept key: {head}"
+        );
         Ok(Ws {
             s,
             dec: RecordDecoder::new(),
@@ -278,9 +297,13 @@ impl Ws {
             len = u64::from_be_bytes(b) as usize;
         }
         let mut p = vec![0u8; len];
-        self.s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        self.s
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         self.s.read_exact(&mut p).unwrap();
-        self.s.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        self.s
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
         match op {
             0x2 => {
                 self.dec.feed(&p);
@@ -299,7 +322,10 @@ impl Ws {
     fn wait(&mut self, what: &str, f: impl Fn(&[ServerMsg]) -> bool) {
         let t0 = Instant::now();
         while !f(&self.msgs) {
-            assert!(t0.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
+            assert!(
+                t0.elapsed() < Duration::from_secs(10),
+                "timed out waiting for {what}"
+            );
             assert!(self.pump(), "the stream closed while waiting for {what}");
         }
     }
@@ -335,8 +361,15 @@ fn password_then_lease_then_a_working_shell_then_lock() {
     assert_eq!(http(port, "GET", "/", None, "").status, 200);
     let st = http(port, "GET", "/api/status", None, "");
     assert!(st.body.contains("\"unlocked\":false"), "{}", st.body);
-    assert!(st.body.contains("\"remote\""), "the shared session is listed: {}", st.body);
-    assert_eq!(Ws::open(port, None, &format!("http://127.0.0.1:{port}")).err(), Some(401));
+    assert!(
+        st.body.contains("\"remote\""),
+        "the shared session is listed: {}",
+        st.body
+    );
+    assert_eq!(
+        Ws::open(port, None, &format!("http://127.0.0.1:{port}")).err(),
+        Some(401)
+    );
 
     // A wrong password is refused and gets no cookie.
     let bad = login(port, "not the password");
@@ -350,16 +383,29 @@ fn password_then_lease_then_a_working_shell_then_lock() {
         assert!(ok.head.contains(f), "{f}: {}", ok.head);
     }
     let cookie = cookie_of(&ok);
-    assert!(indicator(&rig).iter().any(|l| l.starts_with("unlocked")), "{:?}", indicator(&rig));
+    assert!(
+        indicator(&rig).iter().any(|l| l.starts_with("unlocked")),
+        "{:?}",
+        indicator(&rig)
+    );
 
     // A websocket from another origin is refused, even with the cookie.
-    assert_eq!(Ws::open(port, Some(&cookie), "https://evil.test").err(), Some(403));
+    assert_eq!(
+        Ws::open(port, Some(&cookie), "https://evil.test").err(),
+        Some(403)
+    );
 
     // The real thing: attach, type into the shell, see it come back.
-    let mut ws = Ws::open(port, Some(&cookie), &format!("http://127.0.0.1:{port}")).expect("upgrade");
-    ws.wait("welcome", |m| m.iter().any(|x| matches!(x, ServerMsg::Welcome { .. })));
+    let mut ws =
+        Ws::open(port, Some(&cookie), &format!("http://127.0.0.1:{port}")).expect("upgrade");
+    ws.wait("welcome", |m| {
+        m.iter().any(|x| matches!(x, ServerMsg::Welcome { .. }))
+    });
     ws.send(&ViewMsg::Attach);
-    ws.wait("panes", |m| m.iter().any(|x| matches!(x, ServerMsg::Panes(p) if !p.is_empty())));
+    ws.wait("panes", |m| {
+        m.iter()
+            .any(|x| matches!(x, ServerMsg::Panes(p) if !p.is_empty()))
+    });
     let pane = ws
         .msgs
         .iter()
@@ -368,14 +414,19 @@ fn password_then_lease_then_a_working_shell_then_lock() {
             _ => None,
         })
         .unwrap();
-    ws.wait("snapshot", |m| m.iter().any(|x| matches!(x, ServerMsg::SnapEnd { .. })));
+    ws.wait("snapshot", |m| {
+        m.iter().any(|x| matches!(x, ServerMsg::SnapEnd { .. }))
+    });
     ws.send(&ViewMsg::Input {
         pane,
         bytes: b"echo PHONE-$((6*7))\n".to_vec(),
     });
     let t0 = Instant::now();
     while !ws.screen_has("PHONE-42") {
-        assert!(t0.elapsed() < Duration::from_secs(10), "the shell never answered");
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "the shell never answered"
+        );
         assert!(ws.pump());
     }
     assert!(
@@ -397,7 +448,10 @@ fn password_then_lease_then_a_working_shell_then_lock() {
     });
     let t0 = Instant::now();
     while !ws.screen_has("STILL-HERE") {
-        assert!(t0.elapsed() < Duration::from_secs(10), "the lease was cut by a page message");
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "the lease was cut by a page message"
+        );
         assert!(ws.pump());
     }
 
@@ -406,7 +460,10 @@ fn password_then_lease_then_a_working_shell_then_lock() {
     assert_eq!(lock.status, 200);
     let t0 = Instant::now();
     while ws.pump() {
-        assert!(t0.elapsed() < Duration::from_secs(10), "the websocket outlived the lock");
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "the websocket outlived the lock"
+        );
     }
     assert_eq!(
         Ws::open(port, Some(&cookie), &format!("http://127.0.0.1:{port}")).err(),
@@ -444,12 +501,24 @@ fn the_lease_runs_out_and_reauth_extends_it() {
     let cookie = cookie_of(&ok);
 
     // Too early: the server refuses and the cookie stays good.
-    let early = http(port, "POST", "/api/extend", Some(&cookie), &format!("{{\"password\":\"{PASSWORD}\"}}"));
+    let early = http(
+        port,
+        "POST",
+        "/api/extend",
+        Some(&cookie),
+        &format!("{{\"password\":\"{PASSWORD}\"}}"),
+    );
     assert_eq!(early.status, 409, "{}", early.body);
 
     // Inside the window, with the password, it extends.
     std::thread::sleep(Duration::from_millis(1200));
-    let ext = http(port, "POST", "/api/extend", Some(&cookie), &format!("{{\"password\":\"{PASSWORD}\"}}"));
+    let ext = http(
+        port,
+        "POST",
+        "/api/extend",
+        Some(&cookie),
+        &format!("{{\"password\":\"{PASSWORD}\"}}"),
+    );
     assert_eq!(ext.status, 200, "{}", ext.body);
     // Extending without the password does not.
     let nopw = http(port, "POST", "/api/extend", Some(&cookie), "{}");
@@ -470,7 +539,11 @@ fn a_login_that_is_not_allowed_gets_nothing() {
     let Some(rig) = rig("allow", "30000,20000,100") else {
         return;
     };
-    std::fs::write(rig.dir.join("state/eclipse/remote-shell/allow"), "someone-else\n").unwrap();
+    std::fs::write(
+        rig.dir.join("state/eclipse/remote-shell/allow"),
+        "someone-else\n",
+    )
+    .unwrap();
     let r = http(rig.port, "GET", "/api/status", None, "");
     assert_eq!(r.status, 403, "{}", r.body);
     assert_eq!(login(rig.port, PASSWORD).status, 403);

@@ -51,7 +51,7 @@ build() {
   # The wasm32-unknown-unknown target comes from rustup in CI (release-repo.yml); a system
   # rust needs the `rust-wasm` package for it.
   (cd "$srcdir/$_src/apotheosis" && cargo build --release --locked -p apoth-gateway \
-    && cargo build --release --locked --target wasm32-unknown-unknown -p apoth-web)
+    && cargo build --profile web --locked --target wasm32-unknown-unknown -p apoth-web)
 }
 
 check() {
@@ -360,7 +360,7 @@ package_eclipseos-remote-shell() {
   _want ec-remote-gateway.service
   install -Dm0644 "$srcdir/$_src/packaging/addons/remote-shell.kdl" \
     "$pkgdir/usr/share/eclipse/addons/remote-shell.kdl"
-  install -Dm0644 "$srcdir/target/wasm32-unknown-unknown/release/apoth_web.wasm" \
+  install -Dm0644 "$srcdir/target/wasm32-unknown-unknown/web/apoth_web.wasm" \
     "$pkgdir/usr/share/eclipse/remote-shell/apoth_web.wasm"
 }
 

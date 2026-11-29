@@ -11,7 +11,21 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Test-only exports (`apw_pane_open`, replies, events, image placements) for the
+# native-versus-wasm differential test (tests/differential.rs). Never in the shipped wasm.
+probe = []
+
 [dependencies]
+apoth-term = { workspace = true }
+apoth-grid = { workspace = true }
+apoth-proto = { workspace = true }
+# Key, mouse and paste encoders only; no keyboard backend (kbvm).
+apoth-input = { path = "../apoth-input", default-features = false }
+
+[dev-dependencies]
+apoth-testkit = { workspace = true }
+serde_json = { version = "1", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

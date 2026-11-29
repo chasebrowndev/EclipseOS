@@ -73,6 +73,15 @@ codegen-units = 1
 panic = "abort"
 debug = "line-tables-only"
 
+# The remote-shell page's terminal (ADR 0133): `cargo build --profile web --target
+# wasm32-unknown-unknown -p apoth-web`. Small and stripped; without `strip` and `debug = false`
+# the release profile's line tables make it several times larger.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+debug = false
+strip = true
+
 [profile.dev]
 opt-level = 1
 
