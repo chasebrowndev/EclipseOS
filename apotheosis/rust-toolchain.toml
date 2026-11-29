@@ -1,3 +1,5 @@
 [toolchain]
 channel = "1.97.0"
 components = ["rustfmt", "clippy"]
+# The remote-shell page's terminal (ADR 0133) is apoth-web built for the browser.
+targets = ["wasm32-unknown-unknown"]
