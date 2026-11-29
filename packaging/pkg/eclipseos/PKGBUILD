@@ -12,7 +12,7 @@
 pkgbase=eclipseos
 pkgname=(eclipseos-abyss eclipseos-hyperion eclipseos-toasts eclipseos-wallpaper
          eclipseos-launcher eclipseos-desktop eclipseos-agents eclipseos-setup eclipseos-fog eclipseos-anim-pack
-         eclipseos-steam-glass eclipseos-firefox-glass eclipseos-greeter eclipseos-portal eclipseos-apotheosis eclipseos-meta)
+         eclipseos-steam-glass eclipseos-firefox-glass eclipseos-remote-shell eclipseos-greeter eclipseos-portal eclipseos-apotheosis eclipseos-meta)
 pkgver=0.2.2
 pkgrel=1
 pkgdesc="EclipseOS — agent-first Wayland desktop"
@@ -47,6 +47,11 @@ build() {
   # on here and nowhere else.
   (cd "$srcdir/$_src/apotheosis" && cargo build --release --bins --locked \
     -p apotheosis -p apoth -p apoth-media --features apoth-media/av1-asm)
+  # The remote-shell add-on (ADR 0133): the gateway binary and the wasm terminal for its page.
+  # The wasm32-unknown-unknown target comes from rustup in CI (release-repo.yml); a system
+  # rust needs the `rust-wasm` package for it.
+  (cd "$srcdir/$_src/apotheosis" && cargo build --release --locked -p apoth-gateway \
+    && cargo build --release --locked --target wasm32-unknown-unknown -p apoth-web)
 }
 
 check() {
@@ -341,6 +346,24 @@ package_eclipseos-steam-glass() {
     "$srcdir/$_src"/packaging/addons/steam-glass/steam-glass.{css,js}
 }
 
+package_eclipseos-remote-shell() {
+  pkgdesc="EclipseOS add-on: a phone terminal over Tailscale, attached to persistent Apotheosis sessions"
+  # Not in eclipseos-meta; installing it is what turns it on. Tailscale is the user's own
+  # account and package (optdepends, never depends): `apoth remote setup` detects it and
+  # otherwise points at Tailscale's install guide. It must sit next to `apotheosis`: the
+  # session server finds the gateway by that path (ADR 0133).
+  depends=(eclipseos-abyss eclipseos-apotheosis)
+  optdepends=('tailscale: the tailnet the phone reaches the page over')
+
+  _bin ec-remote-gateway
+  _unit ec-remote-gateway.service
+  _want ec-remote-gateway.service
+  install -Dm0644 "$srcdir/$_src/packaging/addons/remote-shell.kdl" \
+    "$pkgdir/usr/share/eclipse/addons/remote-shell.kdl"
+  install -Dm0644 "$srcdir/target/wasm32-unknown-unknown/release/apoth_web.wasm" \
+    "$pkgdir/usr/share/eclipse/remote-shell/apoth_web.wasm"
+}
+
 package_eclipseos-firefox-glass() {
   pkgdesc="EclipseOS add-on: Glass for Firefox, a DE-matching Firefox theme"
   # ADR 0079: the AMO-signed XPI and a policy that force-installs it from disk;
@@ -429,7 +452,8 @@ package_eclipseos-meta() {
   # them; Super+E/R reach the launcher through built-in binds.
   optdepends=('eclipseos-hyperion: the taskbar add-on (workspaces, window chips, widgets, tray)'
               'eclipseos-agents: the agent stack add-on (ADR 0069)'
-              'eclipseos-firefox-glass: Glass for Firefox theme add-on (ADR 0079)')
+              'eclipseos-firefox-glass: Glass for Firefox theme add-on (ADR 0079)'
+              'eclipseos-remote-shell: a phone terminal over Tailscale (ADR 0133)')
   # /etc/eclipse is image-owned (D-01 §4.1): deliberately NOT in backup(), so
   # pacman overwrites rather than leaving .pacnew, and the later atomic scheme
   # is a no-op migration.

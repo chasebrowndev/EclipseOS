@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Add-on manifest (ADR 0066): /usr/share/eclipse/addons/remote-shell.kdl, owned
+// by the eclipseos-remote-shell package. Turns on abyss's remote-shell hook: the
+// Apotheosis session server reports the lease to the compositor, which draws the
+// trusted "remote shell" indicator itself (ADR 0134). The server refuses to grant
+// a lease while the hook is off, so without this manifest there is no remote shell.
+id "remote-shell"
+name "Remote shell"
+hooks "remote-shell"
