@@ -1,5 +1,27 @@
 <!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <html lang="en"><head><meta charset="utf-8"><title>Eclipse</title>
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/app.css"></head>
-<body><div id="app">Loading…</div><script src="/app.js"></script></body></html>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" content="#0b0906" media="(prefers-color-scheme:dark)">
+<meta name="theme-color" content="#faf9f6" media="(prefers-color-scheme:light)">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg"><link rel="apple-touch-icon" href="/icon.svg">
+<link rel="stylesheet" href="/app.css"></head>
+<body><main id="app">
+<header id="bar"><i id="dot"></i><span id="sn"></span><span id="tl" role="timer" aria-label="Time left"></span>
+<button id="bk" aria-label="Keyboard" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="3"/><path d="M7 10h.01M10 10h.01M14 10h.01M17 10h.01M8 14h8"/></svg></button>
+<button id="bm" aria-label="Menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path stroke-width="3" d="M5 12h.01M12 12h.01M19 12h.01"/></svg></button></header>
+<div id="stage"><canvas id="cv" role="img" aria-label="Terminal screen"></canvas><button id="live" hidden>Back to live</button><div id="tt" role="status"></div>
+<form id="rx" class="card" hidden><p id="rm"></p><input id="rp" type="password" placeholder="Master password" aria-label="Master password"><div class="row"><button class="pri">Extend</button><button type="button" id="rd">Later</button></div><p id="re" class="err" role="alert"></p></form></div>
+<nav id="xk" aria-label="Extra keys"></nav>
+<section id="menu" class="card" role="dialog" aria-label="Menu" hidden>
+<div class="row"><span>Session</span><b id="ms"></b></div>
+<div class="row"><span>Time left</span><b id="mt"></b></div>
+<div class="row"><span>Font size</span><button id="fm" aria-label="Smaller">&minus;</button><b id="fv"></b><button id="fp" aria-label="Larger">+</button></div>
+<div class="row"><button id="ext">Extend&hellip;</button><button id="lk" class="bad">Lock now</button></div></section>
+<form id="lock"><div class="card"><img src="/icon.svg" alt="" width="56" height="56"><h1 id="lt">Unlock</h1><p id="lm"></p>
+<input id="pw" type="password" autocomplete="current-password" placeholder="Master password" aria-label="Master password" enterkeyhint="go">
+<button id="lb" class="pri">Unlock</button><p id="le" class="err" role="alert"></p></div></form>
+<textarea id="ta" aria-label="Terminal input" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false"></textarea>
+</main><script src="/app.js"></script></body></html>

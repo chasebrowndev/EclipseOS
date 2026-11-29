@@ -59,6 +59,9 @@ Framework 13 (HW-01..HW-07) is fixed. What they leave behind:
   need without a third-party account. The graphical installer (`ec-setup`)
   deliberately has no remote-access step: whoever installs is at the machine
   (owner decision, 2026-10-18).
+  The remote-shell add-on (ADR 0133) is the one place Tailscale is used, and only if the owner
+  installs it: an `optdepends`, never a dependency of `eclipseos-meta` or of the add-on, detected
+  at run time, with a pointer to Tailscale's own setup guide when it is missing (2026-11-29).
 
 ---
 
