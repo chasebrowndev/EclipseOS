@@ -2094,6 +2094,17 @@ pub const TABLE: &[Key] = &[
        the compositor draws while a client captures the screen. Alpha is \
        ignored: the indicator is always opaque.",
     ),
+    k(
+        "ui.remote-shell-indicator-color",
+        Ty::Color,
+        Color(crate::bar::REMOTE_SHELL_INDICATOR_COLOR),
+        Abyss,
+        Live,
+        "Accent colour of the remote-shell indicator the compositor draws \
+       while the remote-shell add-on has a lease running or a phone attached \
+       (rim while a shell could be opened, filled while one is attached). \
+       Alpha is ignored: the indicator is always opaque.",
+    ),
     // settings: the settings app's own preferences
     k(
         "settings.search.frecency",
@@ -3266,6 +3277,7 @@ pub fn get(c: &Config, path: &str) -> Option<Value> {
         "ui.toasts-over-fullscreen" => V::Bool(c.ui.toasts_over_fullscreen),
         "ui.restore-offer-in-quiet" => V::Bool(c.ui.restore_offer_in_quiet),
         "ui.capture-indicator-color" => V::Color(c.ui.capture_indicator_color),
+        "ui.remote-shell-indicator-color" => V::Color(c.ui.remote_shell_indicator_color),
         "settings.search.frecency" => V::Bool(c.settings.search_frecency),
         "decoration.profile" => V::Str(c.gfx.setting.name().into()),
         "decoration.profile-governor" => V::Bool(c.gfx.governor),

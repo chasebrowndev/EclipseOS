@@ -42,9 +42,13 @@ Option 3.
 with `off_reason()`, nothing is drawn and no records are written.
 
 **Method.** One gated method, `remote_shell_state`, with a row in `ec-abyss-wire/src/gate.rs`.
-Abyss accepts it only from a peer whose `/proc/<pid>/exe` is the installed `apotheosis`
-binary (ADR 0094 style admission by executable path) and whose uid is the owner's; the
-gateway and every other peer are refused. The payload is a closed enum, not text:
+Abyss accepts it only from a peer whose `/proc/<pid>/exe` is an admitted `apotheosis` path
+(ADR 0094 style admission by executable path: `/usr/bin`, `/usr/local/bin`, or the owner's
+`~/.local/bin`, following symlinks) and whose uid is the owner's; the gateway and every other
+peer are refused. The `~/.local/bin` entry is a developer install in an owner-writable
+directory: it narrows the surface to one binary name but is no defence against the owner's own
+processes, which the control socket already trusts (ADR 0028). The packaged path is the
+production one. The payload is a closed enum, not text:
 `locked`, `unlocked { remaining_s }`, `attached { remaining_s, views }`, plus a device
 label that the compositor treats as data and truncates. No colour, no geometry.
 
@@ -56,12 +60,14 @@ shell, never "shell without a light". Only a state report the compositor has acc
 precede a grant.
 
 **Drawing.** Abyss draws a trusted surface on every output from each backend, as the
-capture eye is, whenever the state is not `locked`. It shows two states so the owner can
-tell "a shell could be opened right now" from "someone is in it": `unlocked` (rim only)
-and `attached` (filled), with the remaining time. The exact glyph, its placement and the
-remaining-time presentation are a visual task for `docs/STYLE.md` and are settled in the
-implementation PR, not here. It follows the Apple-glass rules already in the repo: a
-brighter fill and a crisp rim for emphasis, never a halo or glow.
+capture eye is, whenever the state is not `locked`: a small glass pill with a `>_` prompt in the
+corner away from the bar (so never on the bar or the session-lock pills). It shows two states so
+the owner can tell "a shell could be opened right now" from "someone is in it": `unlocked`
+(base fill, accent rim and prompt) and `attached` (accent fill, base prompt). A crisp rim and a
+brighter fill for emphasis, never a halo or glow. Version 1 does not draw the remaining time:
+the phone page shows the countdown and the `remote-shell` event carries it for a bar widget. If
+the server's reports stop, the indicator lapses after 15 s (it beats every 5 s while a lease is
+live); a dead server has no shell to show.
 
 **Config.** `ui.remote-shell-indicator-color` in `abyss.kdl`, Abyss-owned and live, like
 `ui.capture-indicator-color`. The default is distinct from the capture red. Alpha is forced
@@ -72,12 +78,14 @@ the schema.
 the same closed payload, so a bar widget can show the countdown later. That widget is a
 convenience; the compositor surface is the signal.
 
-**Audit.** A new builder in `audit/mod.rs`, gated on `remote-shell`, not `agents`, records
-`connect`, `disconnect`, `lease-granted`, `lease-extended`, `lease-expired` and
-`lease-revoked` with a device label and times. It has no field that can carry input,
-output or clipboard content or a password (the `SecretRecord` shape in
-`ec-brokerd/src/audit.rs`). Because only the compositor, agentd and brokerd may write to
-policyd, the builder lives in abyss and fires from the accepted state reports.
+**Audit.** Version 1 writes the lease's start and end, with the device label and no content, to
+the journal (`journalctl --user -t ec-abyss`). Every builder in `audit/mod.rs` is gated on the
+`agents` hook, so a tamper-evident record in the policyd chain needs its own gate and a
+decision on whether to reuse `Kind::Lifecycle` or add a kind (an S-04 schema change); that is
+follow-up work, not part of this ADR's first delivery. Because only the compositor, agentd and
+brokerd may write to policyd, the eventual builder lives in abyss and fires from the accepted
+state reports. It must have no field that can carry input, output or clipboard content or a
+password (the `SecretRecord` shape in `ec-brokerd/src/audit.rs`).
 
 ## Consequences
 - The trusted indicator is TCB-adjacent: `gate.rs`, `audit/` and the compositor drawing

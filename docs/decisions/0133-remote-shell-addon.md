@@ -101,8 +101,9 @@ The page prompts for reauthentication at 15, 10 and 5 minutes remaining. A reaut
 password again; the gateway then sends `extend`. An unanswered prompt lets the lease run
 out and the page shows the locked state. A `apoth remote lock` command revokes immediately.
 
-**Audit.** The compositor records connect, disconnect and lease events with a device
-identity only (0134). Never keystrokes, output or clipboard.
+**Audit.** Lease start and end are written to the journal with a device label only (0134);
+a tamper-evident record in the policyd chain is follow-up work (0134 says why). Never
+keystrokes, output or clipboard.
 
 **Language and assets.** The wasm module is Rust. The page is a data asset: T-00 §3.3 gains
 "the remote-shell page: one HTML file, one CSS file and one hand-written JS loader/canvas

@@ -23,16 +23,21 @@ pub enum Hook {
     /// `set_client_strips` (ADR 0079): a browser's add-on helper tells abyss
     /// where its page area starts, for the `translucent-region` strip.
     ClientStrips,
+    /// `remote_shell_state` (ADR 0134): the Apotheosis session server reports the
+    /// remote-shell lease, and the compositor draws the trusted indicator itself.
+    /// Off means the server cannot get a lease, so there is no remote shell.
+    RemoteShell,
 }
 
 impl Hook {
-    pub const ALL: [Hook; 6] = [
+    pub const ALL: [Hook; 7] = [
         Hook::Annotations,
         Hook::RegionSelect,
         Hook::TaskbarWidgets,
         Hook::Agents,
         Hook::TransitionShaders,
         Hook::ClientStrips,
+        Hook::RemoteShell,
     ];
 
     pub fn name(self) -> &'static str {
@@ -43,6 +48,7 @@ impl Hook {
             Hook::Agents => "agents",
             Hook::TransitionShaders => "transition-shaders",
             Hook::ClientStrips => "client-strips",
+            Hook::RemoteShell => "remote-shell",
         }
     }
 
@@ -56,6 +62,7 @@ impl Hook {
             Hook::Agents => "add-on hook `agents` is off",
             Hook::TransitionShaders => "add-on hook `transition-shaders` is off",
             Hook::ClientStrips => "add-on hook `client-strips` is off",
+            Hook::RemoteShell => "add-on hook `remote-shell` is off",
         }
     }
 

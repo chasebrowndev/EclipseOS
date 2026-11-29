@@ -93,6 +93,7 @@ a system gets; nothing else turns an add-on on.
 | `agents` | abyss | the privileged `ec-agent.sock` socket, agent and `eclipse_semantic_v1` globals, the `policyd` link, the "agents disabled" indicator, the agent lifecycle methods (`get_agents`, `pause_agent`, `resume_agent`, `terminate_agent`, `revoke_grants`) (ADR 0069) |
 | `transition-shaders` | abyss | the transition catalog `/usr/share/eclipse/transitions/` and its `pack:style` animation styles, compiled from package-owned GLSL (ADR 0073; the one in-process exception, at installed-package trust) |
 | `client-strips` | abyss | the `set_client_strips` method: a browser's helper sets the `translucent-region` strip on its parent's windows (ADR 0079) |
+| `remote-shell` | abyss | the `remote_shell_state` method: the Apotheosis session server reports the remote-shell lease, and the compositor draws the trusted indicator (ADR 0133, ADR 0134) |
 
 **The add-ons.**
 - **hyperion** enables `taskbar-widgets`. `eclipseos-meta` lists it as an

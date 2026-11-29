@@ -20,6 +20,7 @@ pub mod events;
 pub mod gate;
 pub(crate) mod hooks;
 pub(crate) mod methods;
+pub(crate) mod remote_shell;
 
 use std::{
     collections::VecDeque,
