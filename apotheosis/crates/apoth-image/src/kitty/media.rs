@@ -15,9 +15,9 @@ use crate::Limits;
 use std::fs::File;
 #[cfg(unix)]
 use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
 #[cfg(unix)]
 use std::path::{Component, Path};
-use std::path::PathBuf;
 
 /// Outcome of the policy class `graphics-file` for this request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
