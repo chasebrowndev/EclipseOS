@@ -290,6 +290,63 @@ mod tests {
         assert_eq!(RemoteShell::default().mode(t), None);
     }
 
+    /// The path that runs inside abyss: a report lights the indicator, only a change of shape is
+    /// announced (a beat is not), and clearing (hook off, lapse, locked) darkens it and says so.
+    #[test]
+    fn reports_light_the_indicator_announce_changes_and_clear() {
+        let mut h = crate::shell::focus::state_tests::harness();
+        let s = &mut h.state;
+        let report = |v: Value| parse(&v, Instant::now()).ok().unwrap();
+        let _ = crate::ipc::capture::take();
+        assert_eq!(s.remote_shell.mode(Instant::now()), None);
+
+        apply(
+            s,
+            report(json!({"state": "unlocked", "remaining_s": 3600, "device": "pixel"})),
+        );
+        assert_eq!(s.remote_shell.mode(Instant::now()), Some(Mode::Unlocked));
+        assert_eq!(
+            crate::ipc::capture::take(),
+            [(
+                "remote-shell".to_owned(),
+                json!({"state": "unlocked", "remaining_s": 3600, "views": 0})
+            )]
+        );
+
+        // A beat with the same shape lights nothing new and announces nothing.
+        apply(
+            s,
+            report(json!({"state": "unlocked", "remaining_s": 3595, "device": "pixel"})),
+        );
+        assert!(crate::ipc::capture::take().is_empty());
+
+        apply(
+            s,
+            report(json!({"state": "attached", "remaining_s": 3590, "views": 1, "device": "pixel"})),
+        );
+        assert_eq!(s.remote_shell.mode(Instant::now()), Some(Mode::Attached));
+        assert_eq!(
+            crate::ipc::capture::take(),
+            [(
+                "remote-shell".to_owned(),
+                json!({"state": "attached", "remaining_s": 3590, "views": 1})
+            )]
+        );
+
+        // The hook going off (or a lapse, or `locked`) clears it and says so, once.
+        clear(s);
+        assert_eq!(s.remote_shell.mode(Instant::now()), None);
+        assert_eq!(
+            crate::ipc::capture::take(),
+            [(
+                "remote-shell".to_owned(),
+                json!({"state": "locked", "remaining_s": 0, "views": 0})
+            )]
+        );
+        clear(s);
+        assert!(crate::ipc::capture::take().is_empty(), "nothing left to clear");
+    }
+
     #[test]
     fn labels_are_bounded_and_never_empty() {
         assert_eq!(clean_device(""), "unknown device");

@@ -9,6 +9,7 @@
 //! (abyss, hook `remote-shell`). Anything but an `ok` answer, including no compositor at
 //! all, is a refusal, so a lease never stands without the light.
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -78,12 +79,22 @@ pub(crate) struct Abyss {
     sock: PathBuf,
 }
 
+/// Where abyss's control socket is: the same rule as `ec_ipc` (`ECLIPSE_SOCKET_DIR` wins, which a
+/// nested or headless session sets for its children, else `$XDG_RUNTIME_DIR/eclipse`).
+fn socket_in(socket_dir: Option<&OsStr>, runtime: Option<&OsStr>) -> Option<PathBuf> {
+    if let Some(d) = socket_dir.filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(d).join("abyss.sock"));
+    }
+    runtime.map(|r| PathBuf::from(r).join("eclipse/abyss.sock"))
+}
+
 impl Abyss {
     pub(crate) fn new() -> Option<Abyss> {
-        let rt = std::env::var_os("XDG_RUNTIME_DIR")?;
-        Some(Abyss {
-            sock: PathBuf::from(rt).join("eclipse/abyss.sock"),
-        })
+        let sock = socket_in(
+            std::env::var_os("ECLIPSE_SOCKET_DIR").as_deref(),
+            std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+        )?;
+        Some(Abyss { sock })
     }
 }
 
@@ -219,6 +230,28 @@ mod tests {
         assert!(!accepted(r#"{"jsonrpc":"2.0","id":1}"#));
         assert!(!accepted("not json"));
         assert!(!accepted(""));
+    }
+
+    #[test]
+    fn the_socket_follows_ec_ipcs_rule() {
+        let rt = OsStr::new("/run/user/1000");
+        let dir = OsStr::new("/run/user/1000/eclipse-headless-wayland-1");
+        assert_eq!(
+            socket_in(None, Some(rt)),
+            Some(PathBuf::from("/run/user/1000/eclipse/abyss.sock"))
+        );
+        assert_eq!(
+            socket_in(Some(dir), Some(rt)),
+            Some(PathBuf::from(
+                "/run/user/1000/eclipse-headless-wayland-1/abyss.sock"
+            ))
+        );
+        // An empty override is no override.
+        assert_eq!(
+            socket_in(Some(OsStr::new("")), Some(rt)),
+            Some(PathBuf::from("/run/user/1000/eclipse/abyss.sock"))
+        );
+        assert_eq!(socket_in(None, None), None);
     }
 
     #[test]

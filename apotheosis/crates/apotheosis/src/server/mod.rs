@@ -824,7 +824,9 @@ impl Server {
     }
 
     /// Tell the compositor, which must accept before a lease stands (ADR 0134). On a refusal
-    /// the lease is ended and the reason returned.
+    /// the lease is revoked and the reason returned; the caller sends the reason to whoever
+    /// asked *first* and then calls [`Server::end_lease`], so the denial is never behind a
+    /// "locked" record the asker would take for the answer.
     fn confirm_indicator(&mut self) -> Result<(), String> {
         let want = self.want_state();
         match self.indicator.report(&want) {
@@ -835,7 +837,6 @@ impl Server {
             Err(indicator::Refused) => {
                 tracing::warn!("the compositor refused the remote-shell indicator; no lease");
                 self.lease.revoke();
-                self.end_lease("no indicator");
                 Err("the compositor did not accept the remote-shell indicator".to_owned())
             }
         }
@@ -893,8 +894,8 @@ impl Server {
             }
             None => want != indicator::State::Locked,
         };
-        if due {
-            let _ = self.confirm_indicator();
+        if due && self.confirm_indicator().is_err() {
+            self.end_lease("no indicator");
         }
     }
 
@@ -1086,6 +1087,7 @@ impl Server {
                         }
                         if let Err(why) = self.confirm_indicator() {
                             self.views[i].send(&ServerMsg::LeaseDenied { reason: why });
+                            self.end_lease("no indicator");
                         } else if !had {
                             tracing::info!(device = %self.device, "remote lease granted");
                         }
@@ -1107,6 +1109,7 @@ impl Server {
                     Ok(()) => {
                         if let Err(why) = self.confirm_indicator() {
                             self.views[i].send(&ServerMsg::LeaseDenied { reason: why });
+                            self.end_lease("no indicator");
                         } else {
                             tracing::info!(device = %self.device, "remote lease extended");
                         }
