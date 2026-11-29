@@ -1,0 +1,17 @@
+[package]
+name = "apoth-web"
+description = "wasm build of the Apotheosis terminal core for the remote-shell page (ADR 0133)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "AGPL-3.0-only"
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[lints]
+workspace = true

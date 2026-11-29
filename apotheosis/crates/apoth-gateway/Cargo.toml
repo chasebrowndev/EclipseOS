@@ -1,0 +1,18 @@
+[package]
+name = "apoth-gateway"
+description = "ec-remote-gateway: loopback HTTP and WebSocket bridge from the remote-shell page to the mux attach socket (ADR 0133)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "AGPL-3.0-only"
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "ec-remote-gateway"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -172,6 +172,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "apoth-gateway"
+version = "0.1.0"
+
+[[package]]
 name = "apoth-grid"
 version = "0.1.0"
 
@@ -301,6 +305,10 @@ dependencies = [
  "simdutf8",
  "vte",
 ]
+
+[[package]]
+name = "apoth-web"
+version = "0.1.0"
 
 [[package]]
 name = "apoth-wl"

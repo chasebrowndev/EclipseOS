@@ -23,6 +23,8 @@ members = [
   "crates/apoth-a11y",
   "crates/apoth-eclipse",
   "crates/apoth-testkit",
+  "crates/apoth-web",
+  "crates/apoth-gateway",
   "crates/apotheosis",
   "crates/apoth",
   "crates/xtask",
