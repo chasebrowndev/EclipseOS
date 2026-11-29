@@ -5,8 +5,17 @@
 //! the report that says so, and drops the lease when a later report is refused. The
 //! compositor draws; the server, which enforces the lease, is the only reporter.
 //!
-//! The compositor side (the gated `remote_shell_state` method) lands with M5. Until it
-//! does, the real indicator refuses every report, so no lease is ever granted.
+//! The compositor side is the gated `remote_shell_state` method on the control socket
+//! (abyss, hook `remote-shell`). Anything but an `ok` answer, including no compositor at
+//! all, is a refusal, so a lease never stands without the light.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// One report is one short, bounded round trip on the server's single thread.
+const ROUND_TRIP: Duration = Duration::from_millis(250);
 
 /// What the compositor is told. A closed set: no text but the device label, which it treats
 /// as data.
@@ -33,12 +42,77 @@ pub(crate) trait Indicator {
     fn report(&mut self, state: &State) -> Result<(), Refused>;
 }
 
-/// The default until the compositor side exists: always refuses.
+/// The request body for `state`: a closed set of fields, no free text but the device label.
+fn request(state: &State) -> String {
+    let params = match state {
+        State::Locked => serde_json::json!({"state": "locked"}),
+        State::Unlocked {
+            remaining_s,
+            device,
+        } => serde_json::json!({
+            "state": "unlocked", "remaining_s": remaining_s, "device": device,
+        }),
+        State::Attached {
+            remaining_s,
+            views,
+            device,
+        } => serde_json::json!({
+            "state": "attached", "remaining_s": remaining_s, "views": views, "device": device,
+        }),
+    };
+    serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "remote_shell_state", "params": params,
+    })
+    .to_string()
+}
+
+/// Whether a reply line is a success (`result` present, no `error`).
+fn accepted(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line)
+        .ok()
+        .is_some_and(|v| v.get("error").is_none() && v.get("result").is_some())
+}
+
+/// The compositor's control socket (`$XDG_RUNTIME_DIR/eclipse/abyss.sock`).
+pub(crate) struct Abyss {
+    sock: PathBuf,
+}
+
+impl Abyss {
+    pub(crate) fn new() -> Option<Abyss> {
+        let rt = std::env::var_os("XDG_RUNTIME_DIR")?;
+        Some(Abyss {
+            sock: PathBuf::from(rt).join("eclipse/abyss.sock"),
+        })
+    }
+}
+
+impl Indicator for Abyss {
+    fn report(&mut self, state: &State) -> Result<(), Refused> {
+        let s = UnixStream::connect(&self.sock).map_err(|_| Refused)?;
+        s.set_read_timeout(Some(ROUND_TRIP)).map_err(|_| Refused)?;
+        s.set_write_timeout(Some(ROUND_TRIP)).map_err(|_| Refused)?;
+        let mut w = &s;
+        w.write_all(request(state).as_bytes())
+            .map_err(|_| Refused)?;
+        w.write_all(b"\n").map_err(|_| Refused)?;
+        let mut line = String::new();
+        BufReader::new(&s)
+            .read_line(&mut line)
+            .map_err(|_| Refused)?;
+        if accepted(&line) {
+            Ok(())
+        } else {
+            Err(Refused)
+        }
+    }
+}
+
+/// No compositor channel at all: refuses everything but `Locked`, which can never harm.
 pub(crate) struct Unavailable;
 
 impl Indicator for Unavailable {
     fn report(&mut self, state: &State) -> Result<(), Refused> {
-        // Reporting "locked" can never harm, so it is always accepted.
         if matches!(state, State::Locked) {
             Ok(())
         } else {
@@ -109,12 +183,57 @@ pub(crate) fn open() -> Box<dyn Indicator> {
             log: None,
         });
     }
-    Box::new(Unavailable)
+    match Abyss::new() {
+        Some(a) => Box::new(a),
+        None => Box::new(Unavailable),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_request_is_a_closed_shape() {
+        let v: serde_json::Value = serde_json::from_str(&request(&State::Attached {
+            remaining_s: 90,
+            views: 1,
+            device: "pixel".into(),
+        }))
+        .unwrap();
+        assert_eq!(v["method"], "remote_shell_state");
+        assert_eq!(v["params"]["state"], "attached");
+        assert_eq!(v["params"]["remaining_s"], 90);
+        assert_eq!(v["params"]["views"], 1);
+        assert_eq!(v["params"]["device"], "pixel");
+        let l: serde_json::Value = serde_json::from_str(&request(&State::Locked)).unwrap();
+        assert_eq!(l["params"], serde_json::json!({"state": "locked"}));
+    }
+
+    #[test]
+    fn only_a_result_is_an_acceptance() {
+        assert!(accepted(r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#));
+        assert!(!accepted(
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"off"}}"#
+        ));
+        assert!(!accepted(r#"{"jsonrpc":"2.0","id":1}"#));
+        assert!(!accepted("not json"));
+        assert!(!accepted(""));
+    }
+
+    #[test]
+    fn no_compositor_means_no_light() {
+        let mut a = Abyss {
+            sock: "/nonexistent/abyss.sock".into(),
+        };
+        assert_eq!(
+            a.report(&State::Unlocked {
+                remaining_s: 1,
+                device: "x".into()
+            }),
+            Err(Refused)
+        );
+    }
 
     #[test]
     fn the_default_refuses_everything_but_locked() {
