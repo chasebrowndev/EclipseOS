@@ -236,6 +236,8 @@ impl Client {
             ServerMsg::Exited { pane, status } => {
                 self.panes.entry(pane).or_default().exited = Some(status);
             }
+            // The remote-shell lease records (ADR 0133) are not part of what a view shows.
+            ServerMsg::Lease { .. } | ServerMsg::LeaseDenied { .. } => {}
         }
     }
 

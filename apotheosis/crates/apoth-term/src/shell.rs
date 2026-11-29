@@ -9,8 +9,8 @@
 //! Command-line text (`cmdline=` / `cmdline_url=`) is held in memory only: it is never
 //! written to logs, files or the semantic tree (T-14 §1).
 
+use crate::clock::Instant;
 use std::collections::VecDeque;
-use std::time::Instant;
 
 use apoth_grid::Pin;
 

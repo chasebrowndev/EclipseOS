@@ -119,7 +119,7 @@ jobs:
               want=$(sed -n "s/^channel *= *\"\(.*\)\"/\1/p" "$t")
               [ "$want" = "$RUST_TOOLCHAIN" ] || { echo "::error::$t pins $want, workflow has $RUST_TOOLCHAIN"; exit 1; }
             done
-            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
             rustup default "$RUST_TOOLCHAIN"'
 
       - name: Import packaging key

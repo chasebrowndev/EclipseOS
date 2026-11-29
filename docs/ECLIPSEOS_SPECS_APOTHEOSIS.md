@@ -62,7 +62,7 @@ volume wins and the matrix row is corrected in the same PR.
 ## 2. Non-goals
 X11, macOS, Windows. An embedded scripting runtime (Lua, Python, WASM; ADR 0122). A
 plugin ABI. Cloud accounts, telemetry, AI features. An in-process ssh implementation.
-A web or mobile client. Tearing presentation by default. Bitmap-font-only rendering
+A web or mobile client, other than the opt-in remote-shell add-on (ADR 0133). Tearing presentation by default. Bitmap-font-only rendering
 paths beyond what the font stack gives for free.
 
 ## 3. Rules
@@ -100,8 +100,10 @@ Audio uses no library: a pure-Rust client speaks the PulseAudio native protocol 
 ### 3.3 Data assets
 The only non-Rust, non-KDL *source* we author: shell-integration snippets for bash, zsh
 and fish (each ≤ 8 KiB, embedded with `include_str!`, reviewed like code), WGSL shaders,
-and terminfo text generated from the Rust table. Test fixtures and Markdown are not
-source.
+and terminfo text generated from the Rust table; and (ADR 0133) the remote-shell page,
+one HTML file, one CSS file and one hand-written JS loader and canvas file, together at
+most 24 KiB, embedded with `include_str!`, reviewed like code, with no bundler, no npm
+and no third-party script. Test fixtures and Markdown are not source.
 
 ### 3.4 Prior art (ADR 0112)
 We study *how* other terminals solve a problem and write our own solution.
@@ -3174,6 +3176,15 @@ survive GUI and compositor restarts; detach/attach; several views of one session
     `apoth proxy` included — goes through consent (a glass sheet in an already-attached
     view; with no view attached, refuse).
   - Grants are rechecked on every pane added to the session after attach.
+  - **Leased peer (ADR 0133, ADR 0134).** The installed `ec-remote-gateway` (path checked
+    on the pidfd, uid and the refusals above applying first) is admitted only under a
+    lease, never pre-granted. A lease is at most 3600 s; `extend` is accepted only with
+    900 s or less remaining and is rate-limited; at expiry the server detaches the
+    gateway and the panes keep running. The lease covers only sessions the owner shared
+    with `apoth remote share`, plus a `remote` session the gateway may create. The
+    server grants a lease only while it holds an accepted `remote_shell_state` channel
+    to the compositor (ADR 0134); if that channel is absent, refused or closes, the lease
+    is refused or dropped.
   - `apoth proxy` (T-22 §5) is a peer of the remote server's socket and is subject to
     the same check there: pre-granted as above when started by the user's ssh session,
     refused (or asked on an attached view) from inside a pane or an agent session.

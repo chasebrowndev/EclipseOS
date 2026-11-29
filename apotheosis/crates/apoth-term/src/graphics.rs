@@ -32,9 +32,9 @@
 //! the foreground without `a=e` ([`crate::Term::image_session_gone`]) every placement of
 //! the session goes. `a=e` closes it cleanly: still images stay, animations go.
 
+use crate::clock::Instant;
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Instant;
 
 use apoth_grid::{Color, PinId, PinKind};
 use apoth_image::anim::{DEFAULT_GAP_MS, composite, frame_serial, rect_inside};

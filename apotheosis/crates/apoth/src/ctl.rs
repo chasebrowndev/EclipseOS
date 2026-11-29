@@ -77,6 +77,7 @@ Commands:
   server kill [SESSION]      end a session: close every pane, the daemon exits
   attach [SESSION]           open a window on a session daemon (default: default)
   detach [SESSION]           detach every window from a session daemon; panes keep running
+  remote <command>           the phone terminal add-on: setup, passwd, share, lock, status (ADR 0133)
   ssh [--hold] [--cwd DIR] [SSH-OPTIONS...] DESTINATION [COMMAND...]
                              system ssh with a shared master, askpass sheet and per-host
                              terminfo / environment (each asked once per host) (T-22)

@@ -22,10 +22,13 @@
 //! * Hyperlinks are not carried across `ED 3` (grid has no history-clear call yet).
 #![forbid(unsafe_code)]
 
+pub mod clock;
 mod color;
 pub mod config;
 mod csi;
 pub mod events;
+// Fuzz bodies read the host clock (`Instant::now`), which wasm32-unknown-unknown lacks.
+#[cfg(not(target_arch = "wasm32"))]
 pub mod fuzz;
 pub mod graphics;
 mod machine;
@@ -38,8 +41,8 @@ pub mod snapshot;
 #[cfg(test)]
 mod tests_batch;
 
+use crate::clock::Instant;
 use std::sync::Arc;
-use std::time::Instant;
 
 use apoth_grid::{Screen, SnapRow, Tag, Wide};
 use apoth_input::InputMirror;

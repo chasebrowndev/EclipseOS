@@ -716,6 +716,7 @@ workflows, research, hand-off) is in `docs/internal/apotheosis/`.
 | M39 | R2 remainder: OSC 66, BiDi, OSC 5522, fragments, output-match | not started | no OSC 66 or 5522 code |
 | X3–X4 | Abyss system-bell, toplevel-icon, shortcuts-inhibit, fifo, commit-timing | **done** | `5c25f981`; `ec-abyss/src/protocols/standard/` |
 | X5 | `ec-theme` `terminal_scheme` | **done** | `abyss/crates/ec-theme/src/terminal.rs` |
+| X6 | Remote shell add-on (ADR 0133, 0134): phone terminal over Tailscale | **partial** | Lease in the session server (`apotheosis/.../server/lease.rs`, `tests/remote_lease.rs`), gateway (`apoth-gateway`, `tests/e2e.rs`), wasm terminal (`apoth-web`, differential test), page, abyss hook `remote-shell`, `remote_shell_state` and the glass indicator, package `eclipseos-remote-shell`. Not done: audit-chain records (journal only), a tried-on-a-real-phone pass, PNG icons for Android install, image rendering in the page |
 
 "Done" here means the commit and crate evidence is in the tree, as of 2026-11-18; it is not an owner
 review. Known gaps across milestones:

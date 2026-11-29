@@ -1173,6 +1173,12 @@ pub const META: &[Meta] = &[
         "privacy",
         "capture",
     ),
+    m(
+        "ui.remote-shell-indicator-color",
+        "Remote shell indicator colour",
+        "privacy",
+        "capture",
+    ),
     // settings
     Meta {
         pane_label: None,

@@ -27,12 +27,13 @@ pub const TASKBAR_WIDGETS: &str = "taskbar-widgets";
 /// Where a hook lives, per ADR 0066's table. Hooks are a host change with
 /// their own review, so this list moves only when the ADR's table does; a
 /// manifest naming anything else still shows, as a hook nothing here knows.
-const HOOKS: [(&str, Host); 5] = [
+const HOOKS: [(&str, Host); 6] = [
     ("annotations", Host::Abyss),
     ("region-select", Host::Abyss),
     (TASKBAR_WIDGETS, Host::Abyss),
     ("agents", Host::Abyss),
     ("activity-lens", Host::Fog),
+    ("remote-shell", Host::Abyss),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

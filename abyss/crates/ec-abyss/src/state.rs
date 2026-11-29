@@ -351,6 +351,10 @@ pub struct AbyssState {
     pub capture_consumer: Option<std::path::PathBuf>,
     /// The capture indicator's eye: textures, clock, wake-up timer.
     pub capture_eye: ec_abyss_render::capture_eye::EyeState,
+    /// The remote-shell indicator (ADR 0134): what the session server last reported.
+    pub remote_shell: crate::ipc::remote_shell::RemoteShell,
+    /// The remote-shell indicator's cached textures.
+    pub remote_badge: ec_abyss_render::remote_badge::BadgeTextures,
 
     /// `ext_session_lock_v1` (COMP-10 §5).
     pub session_lock_state: SessionLockManagerState,
@@ -657,6 +661,8 @@ impl AbyssState {
             captures: Vec::new(),
             capture_seen: None,
             capture_eye: Default::default(),
+            remote_shell: Default::default(),
+            remote_badge: Default::default(),
             capture_consumer: None,
             text_input_manager_state,
             input_method_manager_state,

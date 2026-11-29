@@ -12,6 +12,7 @@ mod doctor;
 mod icat;
 mod play;
 mod proxy;
+mod remote;
 mod server;
 mod ssh;
 
@@ -39,6 +40,7 @@ fn main() {
         Some("detach") => server::detach(&args[1..]),
         Some("ssh") => ssh::run(&args[1..]),
         Some("proxy") => proxy::run(&args[1..]),
+        Some("remote") => remote::run(&args[1..]),
         Some("askpass") => askpass::run(&args[1..]),
         Some("-h" | "--help" | "help") => {
             let _ = std::io::Write::write_all(&mut std::io::stdout(), ctl::HELP.as_bytes());
@@ -68,6 +70,7 @@ fn is_command(a: &str) -> bool {
                 | "detach"
                 | "ssh"
                 | "proxy"
+                | "remote"
                 | "askpass"
                 | "help"
         )

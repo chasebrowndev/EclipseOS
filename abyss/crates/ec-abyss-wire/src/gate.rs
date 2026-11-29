@@ -85,6 +85,9 @@ pub const TABLE: &[Entry] = &[
     e("calibrate_output", Kind::Command, true),
     // ADR 0079: the handler narrows it to the caller's parent's windows.
     e("set_client_strips", Kind::Command, true),
+    // ADR 0134: the Apotheosis session server reports the remote-shell lease. The
+    // handler admits only the installed `apotheosis` executable (ADR 0094 style).
+    e("remote_shell_state", Kind::Command, true),
     // Annotation overlays (COMP-18 §3). Command and not Privileged: the pass
     // is untrusted by construction, carries no phrase, and a caller can affect
     // nothing but the glyphs inside a panel the compositor places.
@@ -259,6 +262,8 @@ pub const HOOKED: &[HookBinding] = &[
     hb("agent_install", None, Hook::Agents),
     // The Firefox glass helper (ADR 0079).
     hb("set_client_strips", None, Hook::ClientStrips),
+    // The remote-shell add-on (ADR 0134).
+    hb("remote_shell_state", None, Hook::RemoteShell),
 ];
 
 /// Hook check, tightened onto the outer [`check`] (the ratchet). A binding

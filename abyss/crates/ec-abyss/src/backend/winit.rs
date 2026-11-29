@@ -387,6 +387,18 @@ fn redraw(
                 active,
             ),
         );
+        let remote = state.remote_shell.mode(std::time::Instant::now());
+        elements.splice(
+            0..0,
+            crate::render::capture::remote_shell_indicator(
+                renderer,
+                &mut state.remote_badge,
+                &state.config,
+                &state.theme.appearance().seeds,
+                out,
+                remote,
+            ),
+        );
         // A trusted prompt (COMP-10) is front-most of all.
         elements.splice(
             0..0,

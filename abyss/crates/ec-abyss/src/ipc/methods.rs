@@ -68,6 +68,7 @@ pub fn dispatch(state: &mut AbyssState, conn: u64, method: &str, params: &Value)
         "set_minimized" => set_minimized(state, params),
         "set_window_chip_rect" => set_window_chip_rect(state, params),
         "set_client_strips" => super::client_strips::set_client_strips(state, conn, params),
+        "remote_shell_state" => super::remote_shell::remote_shell_state(state, conn, params),
         "switch_workspace" => switch_workspace(state, params),
         "switch_desktop_direction" => switch_desktop_direction(state, params),
         "open_window_menu" => open_window_menu(state, params),

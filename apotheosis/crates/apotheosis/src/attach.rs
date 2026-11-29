@@ -948,6 +948,9 @@ impl Demux {
                 self.panes.remove(&pane);
                 self.event(Event::Exited { sid: pane, status });
             }
+            // Lease records answer the remote-shell gateway and `apoth remote` (ADR 0133);
+            // the interface never asks for one.
+            ServerMsg::Lease { .. } | ServerMsg::LeaseDenied { .. } => {}
         }
         None
     }

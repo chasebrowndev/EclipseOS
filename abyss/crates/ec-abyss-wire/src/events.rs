@@ -33,4 +33,8 @@ pub const EVENTS: &[&str] = &[
     // ADR 0131: the compositor is exiting cleanly; `{}`, once, last. Never sent
     // on a crash.
     "session-end",
+    // ADR 0134: the remote shell's trusted-indicator state, `{state, remaining_s, views}`
+    // with `state` one of locked, unlocked, attached; on every change. No device label,
+    // no content.
+    "remote-shell",
 ];
