@@ -204,6 +204,7 @@ pub fn run(config: Config, stats: bool, session: bool) -> Result<()> {
             crate::protocols::agent::flush(state);
         })
         .context("event loop")?;
+    crate::ipc::announce_end(&mut state);
     crate::ipc::cleanup(&state);
     crate::trusted_ui::socket::cleanup(&state);
     crate::protocols::agent::cleanup(&state);
@@ -384,6 +385,18 @@ fn redraw(
                 &state.theme.appearance().seeds,
                 out,
                 active,
+            ),
+        );
+        let remote = state.remote_shell.mode(std::time::Instant::now());
+        elements.splice(
+            0..0,
+            crate::render::capture::remote_shell_indicator(
+                renderer,
+                &mut state.remote_badge,
+                &state.config,
+                &state.theme.appearance().seeds,
+                out,
+                remote,
             ),
         );
         // A trusted prompt (COMP-10) is front-most of all.

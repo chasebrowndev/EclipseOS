@@ -43,6 +43,18 @@ ADR 0065 (taskbar widgets: `media`, `audio`, `usage`, `custom`).
   per-user unix socket, `$XDG_RUNTIME_DIR/eclipse/progress.sock`, not D-Bus.
   The socket is 0600 in a 0700 dir, peer uid checked; its wire contract is
   `ec_ipc::progress`. It reads `/proc` only for the session user's processes.
+  Jobs carry an ETA with its basis (reported, rate, history); the history store
+  (`history.rs`) holds labels and durations only and is written by the progress
+  thread, never the GUI. It stores each label as written, in plaintext, so
+  labels are display text and never carry a secret. `abort` removes a job
+  without recording it; a scanned cargo/pacman job is recorded when it vanishes
+  whether or not it succeeded.
+- `restore.rs` and `notifications/system.rs` are the session-restore flow and the system-toast
+  path (ADR 0131). The manifest holds only desktop-entry id, workspace, tile slot and output
+  name: never a title, argv, env, cwd, grant or handle. A relaunch runs an installed desktop
+  entry through `apps::launch` and nothing else; nothing is replayed. Only this crate's system
+  path may set `Notification::class = System` or `question`; the D-Bus builder must keep
+  forcing `App`/`false`.
 - `tests/live_bus.rs` is `#[ignore]`d: it spawns a private `dbus-daemon` and
   must never run against the human's session bus.
 - Every `.rs` starts with `// SPDX-License-Identifier: AGPL-3.0-only`.

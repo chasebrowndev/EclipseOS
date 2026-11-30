@@ -20,6 +20,7 @@ pub mod events;
 pub mod gate;
 pub(crate) mod hooks;
 pub(crate) mod methods;
+pub(crate) mod remote_shell;
 
 use std::{
     collections::VecDeque,
@@ -311,6 +312,13 @@ pub fn start(state: &mut AbyssState, handle: &LoopHandle<'static, AbyssState>) {
     }
     tracing::info!(path = %path.display(), "control socket listening");
     state.ipc.path = Some(path);
+}
+
+/// Tell subscribers the compositor is leaving on purpose (`session-end`,
+/// ADR 0131). Call it once, after the event loop has returned normally and
+/// before [`cleanup`]; a crash never reaches it, and that absence is the signal.
+pub fn announce_end(state: &mut AbyssState) {
+    emit(state, "session-end", json!({}));
 }
 
 /// Unlink the socket. Called on a clean shutdown so the next start does not

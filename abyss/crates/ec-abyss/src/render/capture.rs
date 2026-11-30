@@ -685,6 +685,45 @@ pub fn indicator(
     out
 }
 
+/// The remote-shell indicator (ADR 0134): a glass pill with a `>_` prompt in the corner away
+/// from the bar, drawn while a lease is running (rim) or a phone is attached (filled). Trusted
+/// UI like the capture eye: the compositor's own pixels, over everything, never in a capture.
+pub fn remote_shell_indicator(
+    renderer: &mut GlesRenderer,
+    badge: &mut ec_abyss_render::remote_badge::BadgeTextures,
+    config: &ec_abyss_config::Config,
+    seeds: &ec_theme::Seeds,
+    output: &Output,
+    mode: Option<ec_abyss_render::remote_badge::Mode>,
+) -> Vec<AbyssRenderElement> {
+    use ec_abyss_render::remote_badge as rb;
+    let Some(mode) = mode else {
+        return Vec::new();
+    };
+    let Some(size) = output.current_mode() else {
+        return Vec::new();
+    };
+    let fractional = output.current_scale().fractional_scale();
+    let logical = output
+        .current_transform()
+        .transform_size(size.size)
+        .to_f64()
+        .to_logical(Scale::from(fractional));
+    let bottom = config.bar.position == ec_abyss_config::BarPosition::Bottom;
+    let colours = rb::Colours::from_palette(&ec_theme::derive(seeds), config.ui.remote_shell_indicator_color);
+    let mut out = Vec::with_capacity(1);
+    rb::elements(
+        badge,
+        renderer,
+        rb::anchor(logical, bottom),
+        fractional,
+        colours,
+        mode,
+        &mut out,
+    );
+    out
+}
+
 /// Service every queued capture. Called once per composite, from the backend
 /// that owns the renderer — the only place a `GlesRenderer` is reachable.
 ///

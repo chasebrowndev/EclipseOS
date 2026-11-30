@@ -1,0 +1,29 @@
+# The remote-shell add-on's gateway (ADR 0133): serves the phone page over a 0600 unix
+# socket that `tailscale serve` proxies to. It starts only once `apoth remote setup` has
+# recorded the tailnet host, and it starts locked: no shell until the master password is
+# entered on the phone and a session is shared. Install to ~/.config/systemd/user/ (the
+# package puts it in /usr/lib/systemd/user/).
+[Unit]
+Description=Eclipse remote shell gateway
+PartOf=graphical-session.target
+After=abyss-session.target
+Requisite=abyss-session.target
+ConditionPathExists=%S/eclipse/remote-shell/host
+ConditionPathExists=%S/eclipse/remote-shell/password
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ec-remote-gateway serve
+Restart=on-failure
+RestartSec=5
+Slice=session.slice
+NoNewPrivileges=yes
+PrivateTmp=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=abyss-session.target

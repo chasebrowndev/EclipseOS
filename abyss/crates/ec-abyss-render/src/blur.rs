@@ -53,6 +53,7 @@ use smithay::{
 use crate::effects::{FbMap, GlassPreset};
 use crate::glass_profile::{GlassProfile, Rebuild};
 use crate::gpu_timer::Span;
+use crate::stats::{self, Miss, Served};
 use ec_abyss_config::Blur;
 
 /// The offscreen chain is rendered in the same format the capture path uses.
@@ -126,6 +127,47 @@ pub fn crop_rects(
     let (y, h) = snap(want.loc.y, want.size.h, fb.fb.h);
     let tex = Rectangle::new((x, y).into(), (w, h).into());
     Some((tex, fb.phys_rect(tex)))
+}
+
+/// `region` (render space, y down) as the rectangle of backdrop texels it
+/// covers (`gl_FragCoord` space, see [`FbMap`]), clipped to the output. Empty
+/// when none of it is on the output.
+pub fn region_in_tex(region: Rectangle<i32, Physical>, fb: FbMap) -> Rectangle<i32, Physical> {
+    match region.intersection(Rectangle::from_size(fb.render_size())) {
+        Some(on) => fb.gl_rect(on),
+        None => Rectangle::new(region.loc, (0, 0).into()),
+    }
+}
+
+/// The uv rectangle (`min.xy`, `max.xy`) every blur tap is clamped to: `region`
+/// (in texels, as [`region_in_tex`]) inside `within`, the part of the texture
+/// the pass's source spans, inset half a texel so a bilinear tap never reaches
+/// past it. An empty overlap collapses to a point rather than inverting.
+pub fn clamp_uv(region: Rectangle<i32, Physical>, within: Rectangle<i32, Physical>) -> [f32; 4] {
+    let (w, h) = (within.size.w.max(1) as f32, within.size.h.max(1) as f32);
+    let x0 = (region.loc.x - within.loc.x) as f32 + 0.5;
+    let y0 = (region.loc.y - within.loc.y) as f32 + 0.5;
+    let x1 = ((region.loc.x + region.size.w - within.loc.x) as f32 - 0.5).max(x0);
+    let y1 = ((region.loc.y + region.size.h - within.loc.y) as f32 - 0.5).max(y0);
+    [x0 / w, y0 / h, x1 / w, y1 / h]
+}
+
+/// The clamps of one chain: for the backdrop (level 0, the whole output) and
+/// for every later level (which spans `tex`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Clamps {
+    level0: [f32; 4],
+    levels: [f32; 4],
+}
+
+impl Clamps {
+    fn new(region: Rectangle<i32, Physical>, tex: Rectangle<i32, Physical>, fb: FbMap) -> Self {
+        let r = region_in_tex(region, fb);
+        Self {
+            level0: clamp_uv(r, Rectangle::from_size(fb.fb)),
+            levels: clamp_uv(r, tex),
+        }
+    }
 }
 
 /// The blur invalidation rule (COMP-02 §3).
@@ -202,8 +244,21 @@ pub struct BlurElement<T: Texture = GlesTexture> {
     texture: T,
     context: ContextId<T>,
     alpha: f32,
+    /// Whether `texture` holds the lightly blurred level beside the blurred one.
+    packed: bool,
     /// An opaque window's bezel strips (see [`ring_strips`]), element-local.
     ring: Option<[Rectangle<i32, Physical>; 4]>,
+    /// The GPU span of this element's final draw, per mode ([`final_span`]).
+    span: Span,
+}
+
+/// The GPU span of a final draw for `mode` (see [`Span`]).
+fn final_span(mode: ec_abyss_config::BlurMode) -> Span {
+    match mode {
+        ec_abyss_config::BlurMode::Glass => Span::FinalGlass,
+        ec_abyss_config::BlurMode::Frost => Span::FinalFrost,
+        _ => Span::FinalBlur,
+    }
 }
 
 /// An empty uniform set (a slot that has drawn nothing yet).
@@ -259,12 +314,38 @@ impl<T: Texture + Clone + 'static> BlurElement<T> {
         alpha: f32,
         packed: bool,
     ) -> Self {
+        let mut element = Self::placed_wide(
+            id,
+            context,
+            texture,
+            crop,
+            region,
+            scale,
+            alpha,
+            if packed { 2.0 } else { 1.0 },
+        );
+        element.packed = packed;
+        element
+    }
+
+    /// [`BlurElement::placed_in`] for a texture `wide` times as wide as `crop`:
+    /// the element addresses only its first `1 / wide`.
+    #[allow(clippy::too_many_arguments)]
+    fn placed_wide(
+        id: Id,
+        context: ContextId<T>,
+        texture: T,
+        crop: Rectangle<i32, Physical>,
+        region: Rectangle<i32, Physical>,
+        scale: Scale<f64>,
+        alpha: f32,
+        wide: f64,
+    ) -> Self {
         // The result texture is built with a literal `texture_scale` of 1, so
         // `Element::src()` hands this rectangle straight to the GPU with no
         // further scaling. It must therefore already be in the texture's own
         // buffer space, i.e. `region` relative to `crop`, times the texture's
         // texels per output pixel (below 1 for a reduced-resolution result).
-        let wide = if packed { 2.0 } else { 1.0 };
         let sx = texture.width() as f64 / (crop.size.w.max(1) as f64 * wide);
         let sy = texture.height() as f64 / crop.size.h.max(1) as f64;
         let src = Rectangle::<f64, smithay::utils::Logical>::new(
@@ -305,9 +386,50 @@ impl<T: Texture + Clone + 'static> BlurElement<T> {
             texture,
             context,
             alpha,
+            packed: false,
             ring: None,
+            span: Span::FinalBlur,
         }
     }
+
+    /// The texture this element samples: the blurred result, packed or not.
+    pub(crate) fn texture(&self) -> &T {
+        &self.texture
+    }
+
+    /// The output-local physical rectangle the element covers.
+    pub(crate) fn region(&self) -> Rectangle<i32, Physical> {
+        self.region
+    }
+
+    /// The renderer context the element's texture belongs to.
+    pub(crate) fn context(&self) -> ContextId<T> {
+        self.context.clone()
+    }
+
+    /// Whether the texture holds the lightly blurred level beside the blurred one.
+    pub(crate) fn packed(&self) -> bool {
+        self.packed
+    }
+}
+
+/// A keyed lens (ADR 0132): a glass draw over `region` whose texture is three
+/// wide: the blurred backdrop, the lightly blurred one and the key mask. The
+/// element addresses only the first third, through `program` with `uniforms`.
+pub(crate) fn keyed_lens(
+    context: ContextId<GlesTexture>,
+    packed: GlesTexture,
+    region: Rectangle<i32, Physical>,
+    scale: Scale<f64>,
+    program: GlesTexProgram,
+    uniforms: Vec<Uniform<'static>>,
+    commit: CommitCounter,
+) -> BlurElement {
+    let mut element = BlurElement::placed_wide(Id::new(), context, packed, region, region, scale, 1.0, 3.0);
+    element.program = Some(program);
+    element.uniforms = Some(uniforms.into());
+    element.commit = commit;
+    element
 }
 
 impl<T: Texture + Clone + 'static> Element for BlurElement<T> {
@@ -395,7 +517,7 @@ impl RenderElement<GlesRenderer> for BlurElement<GlesTexture> {
             } else {
                 // The program and its uniforms go in by reference: the override
                 // path would take a fresh `Vec` of them per draw.
-                crate::gpu_timer::begin_in(frame, Span::Glass);
+                crate::gpu_timer::begin_in(frame, self.span);
                 let res = frame.render_texture_from_to(
                     &self.texture,
                     src,
@@ -411,7 +533,11 @@ impl RenderElement<GlesRenderer> for BlurElement<GlesTexture> {
                 res
             }
         } else {
-            RenderElement::<GlesRenderer>::draw(&self.inner, frame, src, dst, damage, opaque_regions)
+            crate::gpu_timer::begin_in(frame, self.span);
+            let res =
+                RenderElement::<GlesRenderer>::draw(&self.inner, frame, src, dst, damage, opaque_regions);
+            crate::gpu_timer::end_in(frame);
+            res
         };
         RING_DAMAGE.set(scratch);
         res
@@ -755,6 +881,10 @@ struct GroupBlur {
     result: Option<GlesTexture>,
     /// The output rectangle `result` covers: the union of the member crops.
     crop: Option<Rectangle<i32, Physical>>,
+    /// The union of the members' regions (in backdrop texels) the blur taps
+    /// were clamped to; a different one rebuilds in full, since the clamp is
+    /// baked into every level.
+    clamp: Option<Rectangle<i32, Physical>>,
     /// `(size, passes, packed)` the result was built with. `packed`: the result
     /// texture is twice as wide, the lightly blurred level beside the blurred one
     /// (chromatic aberration, only while `glass.dispersion` is above 0).
@@ -783,6 +913,8 @@ struct GroupBlur {
     last: u64,
     /// The store frame the group was last asked for.
     seen: u64,
+    /// The GPU span of its members' final draws (per mode, [`final_span`]).
+    span: Span,
 }
 
 /// A grouped surface's element bookkeeping (its backdrop is the group's).
@@ -974,6 +1106,27 @@ fn region_dirty(
     }
 }
 
+/// Why a backdrop unit was rebuilt: the first of these that applies (the order
+/// of [`Miss`]). `damaged` is whether damage behind it asked for the rebuild,
+/// before any throttle; without it the rebuild is a flush of held-back damage.
+fn miss_reason(first: bool, mode: bool, geometry: bool, margin: bool, kernel: bool, damaged: bool) -> Miss {
+    if first {
+        Miss::First
+    } else if mode {
+        Miss::Mode
+    } else if geometry {
+        Miss::Geometry
+    } else if margin {
+        Miss::Margin
+    } else if !damaged {
+        Miss::Defer
+    } else if kernel {
+        Miss::Kernel
+    } else {
+        Miss::Refraction
+    }
+}
+
 /// Per-surface blur bookkeeping, kept alive between frames.
 struct SurfaceBlur {
     /// Damage of the backdrop behind this window, tracked across frames. Only
@@ -984,6 +1137,10 @@ struct SurfaceBlur {
     /// The output rectangle `result` covers (see [`crop_rects`]). A region
     /// that needs a different one recomputes even if nothing behind it moved.
     crop: Option<Rectangle<i32, Physical>>,
+    /// The region (in backdrop texels, see [`region_in_tex`]) the blur taps
+    /// were clamped to. A region that moved or resized recomputes, as the
+    /// clamp is baked into `result`.
+    clamp: Option<Rectangle<i32, Physical>>,
     /// Bumped whenever `result` was recomputed; drives [`BlurElement`] damage.
     commit: CommitCounter,
     /// A stable id so the damage tracker can follow this element across frames.
@@ -995,6 +1152,8 @@ struct SurfaceBlur {
     look: Arc<[Uniform<'static>]>,
     /// `eclipse_glass_v1` panes drawn from `result`, by index in the pane list.
     panes: Vec<PaneSlot>,
+    /// Joined shapes (ADR 0130) drawn from `result`, by index in the shape list.
+    shapes: Vec<PaneSlot>,
     /// Damage landed while the store was crowded and the recompute was
     /// deferred; flushed once `last` is [`CROWDED_INTERVAL`] frames old.
     pending: bool,
@@ -1172,6 +1331,8 @@ impl BlurStore {
         element.program = program;
         element.uniforms = Some(entry.look.clone());
         element.ring = strips;
+        element.span = final_span(blur.mode);
+        stats::note_surface();
         Some(element)
     }
 
@@ -1184,7 +1345,69 @@ impl BlurStore {
     /// `i`'s output-local rect and uniforms, or `None` to skip it.
     /// Returns `None` when the backdrop could not be built (nothing pushed).
     #[allow(clippy::too_many_arguments)]
+    /// The pane elements of `count` panes over `union` (see [`Self::glass_units`]).
+    #[allow(clippy::too_many_arguments)]
     pub fn pane_elements<E>(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        fb: FbMap,
+        key: &BlurKey,
+        union: Rectangle<i32, Physical>,
+        behind: &[E],
+        blur: &Blur,
+        scale: Scale<f64>,
+        reach: i32,
+        program: &GlesTexProgram,
+        count: usize,
+        alpha: f32,
+        pane: impl FnMut(usize, &mut Vec<Uniform<'static>>) -> Option<Rectangle<i32, Physical>>,
+        out: &mut Vec<BlurElement>,
+        preset: GlassPreset,
+    ) -> Option<()>
+    where
+        E: Element + RenderElement<GlesRenderer>,
+    {
+        self.glass_units(
+            renderer, output, fb, key, union, behind, blur, scale, reach, program, count, alpha, pane, out,
+            preset, false,
+        )
+    }
+
+    /// The joined shape elements of `count` shapes over `union` (ADR 0130): the
+    /// same backdrop, drawn with `program` (the joined program).
+    #[allow(clippy::too_many_arguments)]
+    pub fn shape_elements<E>(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        fb: FbMap,
+        key: &BlurKey,
+        union: Rectangle<i32, Physical>,
+        behind: &[E],
+        blur: &Blur,
+        scale: Scale<f64>,
+        reach: i32,
+        program: &GlesTexProgram,
+        count: usize,
+        alpha: f32,
+        pane: impl FnMut(usize, &mut Vec<Uniform<'static>>) -> Option<Rectangle<i32, Physical>>,
+        out: &mut Vec<BlurElement>,
+        preset: GlassPreset,
+    ) -> Option<()>
+    where
+        E: Element + RenderElement<GlesRenderer>,
+    {
+        self.glass_units(
+            renderer, output, fb, key, union, behind, blur, scale, reach, program, count, alpha, pane, out,
+            preset, true,
+        )
+    }
+
+    /// One glass element per unit of `lane`: a pane (`joined` false) or a joined
+    /// shape (`joined` true), each in its own slot list so ids stay put.
+    #[allow(clippy::too_many_arguments)]
+    fn glass_units<E>(
         &mut self,
         renderer: &mut GlesRenderer,
         output: &Output,
@@ -1201,6 +1424,7 @@ impl BlurStore {
         mut pane: impl FnMut(usize, &mut Vec<Uniform<'static>>) -> Option<Rectangle<i32, Physical>>,
         out: &mut Vec<BlurElement>,
         preset: GlassPreset,
+        joined: bool,
     ) -> Option<()>
     where
         E: Element + RenderElement<GlesRenderer>,
@@ -1210,19 +1434,29 @@ impl BlurStore {
         )?;
         let entry = self.surfaces.get_mut(key)?;
         let texture = entry.result.clone()?;
-        while entry.panes.len() < count {
-            entry.panes.push(PaneSlot {
+        let slots = if joined {
+            &mut entry.shapes
+        } else {
+            &mut entry.panes
+        };
+        while slots.len() < count {
+            slots.push(PaneSlot {
                 id: Id::new(),
                 look: no_uniforms(),
                 commit: CommitCounter::default(),
                 seen: entry.commit,
             });
         }
-        entry.panes.truncate(count);
+        slots.truncate(count);
         let backdrop = entry.commit;
         let mut uniforms = std::mem::take(&mut self.pane_uniforms);
         let entry = self.surfaces.get_mut(key)?;
-        for (i, slot) in entry.panes.iter_mut().enumerate() {
+        let slots = if joined {
+            &mut entry.shapes
+        } else {
+            &mut entry.panes
+        };
+        for (i, slot) in slots.iter_mut().enumerate() {
             uniforms.clear();
             let Some(rect) = pane(i, &mut uniforms) else {
                 continue;
@@ -1250,6 +1484,8 @@ impl BlurStore {
             element.commit = slot.commit;
             element.program = Some(program.clone());
             element.uniforms = Some(slot.look.clone());
+            element.span = final_span(blur.mode);
+            stats::note_surface();
             out.push(element);
         }
         self.pane_uniforms = uniforms;
@@ -1297,11 +1533,13 @@ impl BlurStore {
             damage: OutputDamageTracker::from_output(output),
             result: None,
             crop: None,
+            clamp: None,
             variant: (passes, sharp),
             commit: CommitCounter::default(),
             id: Id::new(),
             look: no_uniforms(),
             panes: Vec::new(),
+            shapes: Vec::new(),
             pending: false,
             last: 0,
         });
@@ -1310,11 +1548,21 @@ impl BlurStore {
         // lands inside the region (or only the bezel's ring of it) grown by
         // the kernel radius.
         let strips = ring.map(|(inner, corner, bar)| ring_strips(region.size, inner, corner, bar));
+        // `--stats` only: whether the kernel alone (no refraction reach) also
+        // reaches the damage, which tells the two miss reasons apart.
+        let instr = stats::glass_on();
+        let mut kernel_hit = false;
         let dirty = {
             let (damage, _) = entry.damage.damage_output(1, behind).ok()?;
             let radius = kernel_radius(blur).saturating_add(reach.max(0));
             match damage {
-                Some(rects) => region_dirty(region, strips.as_ref(), shape, radius, rects),
+                Some(rects) => {
+                    let dirty = region_dirty(region, strips.as_ref(), shape, radius, rects);
+                    if dirty && instr {
+                        kernel_hit = region_dirty(region, strips.as_ref(), shape, kernel_radius(blur), rects);
+                    }
+                    dirty
+                }
                 // smithay returns `None` when there is no damage at all (an
                 // empty damage set), not "everything changed": the only reason
                 // left to rebuild is a backdrop that was never built.
@@ -1327,11 +1575,22 @@ impl BlurStore {
         let crowded = self.live.max(self.surfaces.len()) > CROWDED;
         let frame = self.frame;
         let entry = self.surfaces.get_mut(key)?;
+        let damaged = dirty;
         let mut dirty = dirty || entry.pending;
-        let fresh = entry.result.is_none() || entry.crop != Some(crop) || entry.variant != (passes, sharp);
+        let clamp_tex = region_in_tex(region, fb);
+        let fresh = entry.result.is_none()
+            || entry.crop != Some(crop)
+            || entry.clamp != Some(clamp_tex)
+            || entry.variant != (passes, sharp);
+        // Why a rebuild happens, for the counters (see [`Miss`] for the order).
+        let first = entry.result.is_none();
+        let mode = !first && entry.variant != (passes, sharp);
+        let geometry = !first && (entry.crop != Some(crop) || entry.clamp != Some(clamp_tex));
+        let mut held = false;
         if dirty && !fresh && crowded && frame.wrapping_sub(entry.last) < CROWDED_INTERVAL {
             entry.pending = true;
             dirty = false;
+            held = true;
         }
         // A crowd of new surfaces (a workspace opening) builds a few backdrops
         // a frame; the rest show unblurred until their turn.
@@ -1352,6 +1611,7 @@ impl BlurStore {
                 blur,
                 scale,
                 (tex, crop),
+                Clamps::new(region, tex, fb),
                 behind,
                 reuse,
                 sharp,
@@ -1360,8 +1620,15 @@ impl BlurStore {
             let entry = self.surfaces.get_mut(key)?;
             entry.result = Some(texture);
             entry.crop = Some(crop);
+            entry.clamp = Some(clamp_tex);
             entry.variant = (passes, sharp);
             entry.commit.increment();
+            if instr {
+                let reason = miss_reason(first, mode, geometry, false, kernel_hit, damaged);
+                stats::note_backdrop(Served::Miss(reason));
+            }
+        } else if instr {
+            stats::note_backdrop(if held { Served::Held } else { Served::Hit });
         }
         Some((crop, strips, sharp))
     }
@@ -1406,12 +1673,21 @@ impl BlurStore {
                 .map(|(_, crop)| crop)
         };
         let needed = crops().reduce(|a, b| a.merge(b))?;
+        // The blur only ever mixes what lies under the members: its taps are
+        // clamped to their union's bounding box.
+        let union = members
+            .clone()
+            .map(|m| m.region)
+            .filter(|r| !r.is_empty())
+            .reduce(|a, b| a.merge(b))?;
+        let clamp_tex = region_in_tex(union, fb);
         let params = (blur.size, passes, sharp);
         let frame = self.frame;
         let entry = self.groups.entry(key.clone()).or_insert_with(|| GroupBlur {
             damage: OutputDamageTracker::from_output(output),
             result: None,
             crop: None,
+            clamp: None,
             params,
             members: Vec::new(),
             rebuilds: 0,
@@ -1423,10 +1699,15 @@ impl BlurStore {
             pending: false,
             last: 0,
             seen: frame,
+            span: final_span(blur.mode),
         });
         entry.seen = frame;
+        entry.span = final_span(blur.mode);
         // One scan for the whole group; each member tests its own region.
-        let dirty = {
+        // `--stats` only: whether the margin, and the kernel alone (no
+        // refraction reach), account for the damage.
+        let instr = stats::glass_on();
+        let (dirty, margin_hit, kernel_hit) = {
             let (damage, _) = entry.damage.damage_output(1, behind).ok()?;
             match damage {
                 Some(rects) => {
@@ -1438,24 +1719,30 @@ impl BlurStore {
                             .iter()
                             .any(|d| built.overlaps(*d) && !crops().any(|c| c.contains_rect(*d)))
                     });
-                    margin
-                        || members.clone().any(|m| {
+                    let reached = |with_reach: bool| {
+                        members.clone().any(|m| {
                             let strips = m
                                 .ring
                                 .map(|(inner, corner, bar)| ring_strips(m.region.size, inner, corner, bar));
-                            let radius = kernel_radius(blur).saturating_add(m.reach.max(0));
+                            let reach = if with_reach { m.reach.max(0) } else { 0 };
+                            let radius = kernel_radius(blur).saturating_add(reach);
                             region_dirty(m.region, strips.as_ref(), m.shape, radius, rects)
                         })
+                    };
+                    let dirty = margin || reached(true);
+                    let kernel = instr && dirty && !margin && reached(false);
+                    (dirty, margin, kernel)
                 }
                 // `None` is no damage at all: only a never-built backdrop
                 // is a reason left to rebuild.
-                None => entry.result.is_none(),
+                None => (entry.result.is_none(), false, false),
             }
         };
         let same_members = entry.members.len() == members.clone().count()
             && entry.members.iter().zip(members.clone()).all(|(a, m)| a == m.key);
         let crowded = self.live > CROWDED;
         let entry = self.groups.get_mut(key)?;
+        let damaged = dirty;
         let mut dirty = dirty || entry.pending;
         let fresh = tier_fresh(
             entry.result.is_some(),
@@ -1464,11 +1751,18 @@ impl BlurStore {
             entry.params,
             params,
             same_members,
-        );
+        ) || entry.clamp != Some(clamp_tex);
+        // Why a rebuild happens, for the counters (see [`Miss`] for the order).
+        let first = entry.result.is_none();
+        let mode = !first && entry.params != params;
+        let geometry =
+            !first && (!covers(entry.crop, needed) || entry.clamp != Some(clamp_tex) || !same_members);
         // Same throttle as a surface's, but the unit is the group's rebuild.
+        let mut held = false;
         if dirty && !fresh && crowded && frame.wrapping_sub(entry.last) < CROWDED_INTERVAL {
             entry.pending = true;
             dirty = false;
+            held = true;
         }
         if crowded && entry.result.is_none() {
             if self.started >= CROWDED_STARTS {
@@ -1493,6 +1787,7 @@ impl BlurStore {
                 blur,
                 scale,
                 (tex, crop),
+                Clamps::new(union, tex, fb),
                 behind,
                 fresh || self.profile.full_only(),
                 sharp,
@@ -1500,6 +1795,7 @@ impl BlurStore {
             let entry = self.groups.get_mut(key)?;
             if fresh {
                 entry.crop = Some(crop);
+                entry.clamp = Some(clamp_tex);
                 entry.params = params;
                 entry.members.clear();
                 entry.members.extend(members.map(|m| m.key.clone()));
@@ -1509,6 +1805,18 @@ impl BlurStore {
             if changed {
                 entry.rebuilds = entry.rebuilds.wrapping_add(1);
             }
+            if instr {
+                let served = if changed {
+                    Served::Miss(miss_reason(
+                        first, mode, geometry, margin_hit, kernel_hit, damaged,
+                    ))
+                } else {
+                    Served::Idle
+                };
+                stats::note_backdrop(served);
+            }
+        } else if instr {
+            stats::note_backdrop(if held { Served::Held } else { Served::Hit });
         }
         Some(())
     }
@@ -1528,6 +1836,7 @@ impl BlurStore {
         blur: &Blur,
         scale: Scale<f64>,
         (tex, crop): (Rectangle<i32, Physical>, Rectangle<i32, Physical>),
+        clamp: Clamps,
         behind: &[E],
         full: bool,
         sharp: bool,
@@ -1556,6 +1865,7 @@ impl BlurStore {
             (down.as_ref()?, up.as_ref()?),
             (*chain_size, orient),
             (tex, crop),
+            clamp,
             scale,
             behind,
             blur,
@@ -1600,6 +1910,7 @@ impl BlurStore {
         let crop = g.crop?;
         let packed = g.params.2;
         let rebuilds = g.rebuilds;
+        let span = g.span;
         let slot = self.members.entry(key.clone()).or_insert_with(|| MemberSlot {
             id: Id::new(),
             look: no_uniforms(),
@@ -1637,6 +1948,8 @@ impl BlurStore {
         element.program = program;
         element.uniforms = Some(slot.look.clone());
         element.ring = ring.map(|(inner, corner, bar)| ring_strips(region.size, inner, corner, bar));
+        element.span = span;
+        stats::note_surface();
         Some(element)
     }
 
@@ -1650,6 +1963,7 @@ impl BlurStore {
         blur: &Blur,
         scale: Scale<f64>,
         (tex, crop): (Rectangle<i32, Physical>, Rectangle<i32, Physical>),
+        clamp: Clamps,
         behind: &[E],
         reuse: Option<GlesTexture>,
         sharp: bool,
@@ -1699,6 +2013,7 @@ impl BlurStore {
             level0.as_mut()?,
             chain.get_mut(&(tex.size.w, tex.size.h, passes))?,
             (tex, crop),
+            clamp,
             scale,
             down.as_ref()?,
             up.as_ref()?,
@@ -1820,6 +2135,7 @@ fn render_chain<E>(
     level0: &mut GlesTexture,
     mid: &mut [GlesTexture],
     (tex, crop): (Rectangle<i32, Physical>, Rectangle<i32, Physical>),
+    clamp: Clamps,
     scale: Scale<f64>,
     down: &GlesTexProgram,
     up: &GlesTexProgram,
@@ -1844,9 +2160,10 @@ where
     {
         let cropped = crop_behind(behind, scale, crop);
         let mut fb = Bind::bind(renderer, level0)?;
-        backdrop
-            .render_output(renderer, &mut fb, 0, &cropped, CLEAR)
-            .map_err(|_| GlesError::UnknownPixelFormat)?;
+        crate::gpu_timer::begin(renderer, Span::Backdrop);
+        let res = backdrop.render_output(renderer, &mut fb, 0, &cropped, CLEAR);
+        crate::gpu_timer::end(renderer);
+        res.map_err(|_| GlesError::UnknownPixelFormat)?;
     }
 
     let offset = sample_offset(blur);
@@ -1857,29 +2174,38 @@ where
         (tex.loc.x as f64, tex.loc.y as f64).into(),
         (tex.size.w as f64, tex.size.h as f64).into(),
     );
-    blit_full(
-        renderer,
-        level0,
-        &mut mid[0],
-        Some(down),
-        offset,
-        Transform::Normal,
-        Some(tex),
-    )?;
-    for level in 1..passes {
-        let (src, dst) = split_pair(mid, level - 1, level);
-        blit_full(renderer, src, dst, Some(down), offset, Transform::Normal, None)?;
-    }
+    timed(renderer, Span::Down, |renderer| -> Result<(), GlesError> {
+        blit_full(
+            renderer,
+            level0,
+            &mut mid[0],
+            Some(down),
+            offset,
+            Transform::Normal,
+            Some(tex),
+            clamp.level0,
+        )?;
+        for level in 1..passes {
+            let (src, dst) = split_pair(mid, level - 1, level);
+            blit_full(
+                renderer,
+                src,
+                dst,
+                Some(down),
+                offset,
+                Transform::Normal,
+                None,
+                clamp.levels,
+            )?;
+        }
+        Ok(())
+    })?;
 
     // 3. Upsample down to level 2. The last step writes level 1 (half size)
     //    into the per-window result texture so the element can hold it while
     //    the chain is reused for the next window; the element stretches it to
     //    the region with bilinear filtering. One pass has no level 2: level 1
     //    is copied as is.
-    for level in (2..passes).rev() {
-        let (src, dst) = split_pair(mid, level, level - 1);
-        blit_full(renderer, src, dst, Some(up), offset, Transform::Normal, None)?;
-    }
     // The result is upright: a quarter turn swaps the framebuffer's extent.
     let half = orient.transform_size(mid[0].size());
     // Packed (lens and regular glass): twice as wide, the lightly blurred level 1
@@ -1892,46 +2218,66 @@ where
     let mut result = sized(renderer, reuse, wide)?;
     let left = Rectangle::<i32, Physical>::from_size((half.w, half.h).into());
     let all = [left];
-    if passes >= 2 {
-        let src = mid[1].clone();
-        blit_to(
-            renderer,
-            &src,
-            &mut result,
-            Some(up),
-            offset,
-            orient,
-            None,
-            left,
-            &all,
-        )?;
-    } else {
-        let src = mid[0].clone();
-        blit_to(
-            renderer,
-            &src,
-            &mut result,
-            None,
-            offset,
-            orient,
-            None,
-            left,
-            &all,
-        )?;
-    }
+    timed(renderer, Span::Up, |renderer| -> Result<(), GlesError> {
+        for level in (2..passes).rev() {
+            let (src, dst) = split_pair(mid, level, level - 1);
+            blit_full(
+                renderer,
+                src,
+                dst,
+                Some(up),
+                offset,
+                Transform::Normal,
+                None,
+                clamp.levels,
+            )?;
+        }
+        if passes >= 2 {
+            let src = mid[1].clone();
+            blit_to(
+                renderer,
+                &src,
+                &mut result,
+                Some(up),
+                offset,
+                orient,
+                None,
+                left,
+                &all,
+                clamp.levels,
+            )
+        } else {
+            let src = mid[0].clone();
+            blit_to(
+                renderer,
+                &src,
+                &mut result,
+                None,
+                offset,
+                orient,
+                None,
+                left,
+                &all,
+                clamp.levels,
+            )
+        }
+    })?;
     if sharp {
         let right = Rectangle::new((half.w, 0).into(), left.size);
-        blit_to(
-            renderer,
-            &mid[0],
-            &mut result,
-            None,
-            offset,
-            orient,
-            None,
-            right,
-            &all,
-        )?;
+        timed(renderer, Span::Pack, |renderer| {
+            blit_to(
+                renderer,
+                &mid[0],
+                &mut result,
+                None,
+                offset,
+                orient,
+                None,
+                right,
+                &all,
+                clamp.levels,
+            )
+        })?;
     }
     // Down passes, up passes (levels `passes..=2`), then the final write.
     let ran = passes + passes.saturating_sub(2) + 1 + usize::from(sharp);
@@ -1970,6 +2316,7 @@ fn render_group<E>(
     (down, up): (&GlesTexProgram, &GlesTexProgram),
     (fb, orient): (Size<i32, Physical>, Transform),
     (tex, crop): (Rectangle<i32, Physical>, Rectangle<i32, Physical>),
+    clamp: Clamps,
     scale: Scale<f64>,
     behind: &[E],
     blur: &Blur,
@@ -2087,12 +2434,23 @@ where
                     Transform::Normal,
                     Some(from),
                     r,
+                    clamp.level0,
                 )?;
             } else {
                 let (src, dst) = split_pair(dn, level - 2, level - 1);
                 let all = whole(dst);
                 let r = if partial { &rects[level - 1][..] } else { &all[..] };
-                blit(renderer, src, dst, Some(down), offset, Transform::Normal, None, r)?;
+                blit(
+                    renderer,
+                    src,
+                    dst,
+                    Some(down),
+                    offset,
+                    Transform::Normal,
+                    None,
+                    r,
+                    clamp.levels,
+                )?;
             }
         }
         Ok(())
@@ -2130,14 +2488,36 @@ where
                     Transform::Normal,
                     None,
                     r,
+                    clamp.levels,
                 )?;
             } else {
                 let (src, dst) = split_pair(upv, level - 2, level - 3);
-                blit(renderer, src, dst, Some(up), offset, Transform::Normal, None, r)?;
+                blit(
+                    renderer,
+                    src,
+                    dst,
+                    Some(up),
+                    offset,
+                    Transform::Normal,
+                    None,
+                    r,
+                    clamp.levels,
+                )?;
             }
         }
         match passes {
-            1 => blit_to(renderer, &dn[0], &mut out, None, offset, orient, None, left, r),
+            1 => blit_to(
+                renderer,
+                &dn[0],
+                &mut out,
+                None,
+                offset,
+                orient,
+                None,
+                left,
+                r,
+                clamp.levels,
+            ),
             2 => blit_to(
                 renderer,
                 &dn[1],
@@ -2148,6 +2528,7 @@ where
                 None,
                 left,
                 r,
+                clamp.levels,
             ),
             _ => blit_to(
                 renderer,
@@ -2159,6 +2540,7 @@ where
                 None,
                 left,
                 r,
+                clamp.levels,
             ),
         }
     })?;
@@ -2167,7 +2549,18 @@ where
         // upright like the result.
         let right = Rectangle::new((half.w, 0).into(), left.size);
         timed(renderer, Span::Pack, |renderer| {
-            blit_to(renderer, &dn[0], &mut out, None, offset, orient, None, right, r)
+            blit_to(
+                renderer,
+                &dn[0],
+                &mut out,
+                None,
+                offset,
+                orient,
+                None,
+                right,
+                r,
+                clamp.levels,
+            )
         })?;
     }
     *result = Some(out);
@@ -2237,6 +2630,7 @@ fn split_pair(chain: &mut [GlesTexture], src: usize, dst: usize) -> (&GlesTextur
 }
 
 /// [`blit`] over the whole of `dst`.
+#[allow(clippy::too_many_arguments)]
 fn blit_full(
     renderer: &mut GlesRenderer,
     src: &GlesTexture,
@@ -2245,10 +2639,13 @@ fn blit_full(
     offset: f32,
     transform: Transform,
     from: Option<Rectangle<f64, BufferCoords>>,
+    clamp: [f32; 4],
 ) -> Result<(), GlesError> {
     let size = dst.size();
     let whole = [Rectangle::<i32, Physical>::from_size((size.w, size.h).into())];
-    blit(renderer, src, dst, program, offset, transform, from, &whole)
+    blit(
+        renderer, src, dst, program, offset, transform, from, &whole, clamp,
+    )
 }
 
 /// One Kawase pass: draw `src` (or just its `from` rectangle) over `dst`,
@@ -2267,10 +2664,13 @@ fn blit(
     transform: Transform,
     from: Option<Rectangle<f64, BufferCoords>>,
     damage: &[Rectangle<i32, Physical>],
+    clamp: [f32; 4],
 ) -> Result<(), GlesError> {
     let size = dst.size();
     let dest = Rectangle::<i32, Physical>::from_size((size.w, size.h).into());
-    blit_to(renderer, src, dst, program, offset, transform, from, dest, damage)
+    blit_to(
+        renderer, src, dst, program, offset, transform, from, dest, damage, clamp,
+    )
 }
 
 /// [`blit`] into the `dest` rectangle of `dst` (the left or right half of a
@@ -2286,12 +2686,14 @@ fn blit_to(
     from: Option<Rectangle<f64, BufferCoords>>,
     dest: Rectangle<i32, Physical>,
     damage: &[Rectangle<i32, Physical>],
+    clamp: [f32; 4],
 ) -> Result<(), GlesError> {
     let src_size = src.size();
     let dst_size = dst.size();
     let uniforms = [
         Uniform::new("halfpixel", [0.5 / src_size.w as f32, 0.5 / src_size.h as f32]),
         Uniform::new("blur_offset", offset),
+        Uniform::new("clamp_uv", clamp),
     ];
     let mut fb = Bind::bind(renderer, dst)?;
     let mut frame = renderer.render(&mut fb, (dst_size.w, dst_size.h).into(), Transform::Normal)?;
@@ -2316,6 +2718,7 @@ fn compile(renderer: &mut GlesRenderer, src: &str) -> Result<GlesTexProgram, Gle
         &[
             UniformName::new("halfpixel", UniformType::_2f),
             UniformName::new("blur_offset", UniformType::_1f),
+            UniformName::new("clamp_uv", UniformType::_4f),
         ],
     )
 }
@@ -2351,14 +2754,19 @@ uniform float tint;
 
 uniform vec2 halfpixel;
 uniform float blur_offset;
+uniform vec4 clamp_uv; // min.xy, max.xy of the glass region in this source's uv
+
+vec4 tap(vec2 uv) {
+    return texture2D(tex, clamp(uv, clamp_uv.xy, clamp_uv.zw));
+}
 
 void main() {
     vec2 o = halfpixel * blur_offset;
-    vec4 sum = texture2D(tex, v_coords) * 4.0;
-    sum += texture2D(tex, v_coords - o);
-    sum += texture2D(tex, v_coords + o);
-    sum += texture2D(tex, v_coords + vec2(o.x, -o.y));
-    sum += texture2D(tex, v_coords - vec2(o.x, -o.y));
+    vec4 sum = tap(v_coords) * 4.0;
+    sum += tap(v_coords - o);
+    sum += tap(v_coords + o);
+    sum += tap(v_coords + vec2(o.x, -o.y));
+    sum += tap(v_coords - vec2(o.x, -o.y));
     vec3 color = (sum / 8.0).rgb * alpha;
 
 #if defined(DEBUG_FLAGS)
@@ -2400,17 +2808,22 @@ uniform float tint;
 
 uniform vec2 halfpixel;
 uniform float blur_offset;
+uniform vec4 clamp_uv; // min.xy, max.xy of the glass region in this source's uv
+
+vec4 tap(vec2 uv) {
+    return texture2D(tex, clamp(uv, clamp_uv.xy, clamp_uv.zw));
+}
 
 void main() {
     vec2 o = halfpixel * blur_offset;
-    vec4 sum = texture2D(tex, v_coords + vec2(-o.x * 2.0, 0.0));
-    sum += texture2D(tex, v_coords + vec2(-o.x, o.y)) * 2.0;
-    sum += texture2D(tex, v_coords + vec2(0.0, o.y * 2.0));
-    sum += texture2D(tex, v_coords + vec2(o.x, o.y)) * 2.0;
-    sum += texture2D(tex, v_coords + vec2(o.x * 2.0, 0.0));
-    sum += texture2D(tex, v_coords + vec2(o.x, -o.y)) * 2.0;
-    sum += texture2D(tex, v_coords + vec2(0.0, -o.y * 2.0));
-    sum += texture2D(tex, v_coords + vec2(-o.x, -o.y)) * 2.0;
+    vec4 sum = tap(v_coords + vec2(-o.x * 2.0, 0.0));
+    sum += tap(v_coords + vec2(-o.x, o.y)) * 2.0;
+    sum += tap(v_coords + vec2(0.0, o.y * 2.0));
+    sum += tap(v_coords + vec2(o.x, o.y)) * 2.0;
+    sum += tap(v_coords + vec2(o.x * 2.0, 0.0));
+    sum += tap(v_coords + vec2(o.x, -o.y)) * 2.0;
+    sum += tap(v_coords + vec2(0.0, -o.y * 2.0));
+    sum += tap(v_coords + vec2(-o.x, -o.y)) * 2.0;
     vec3 color = (sum / 12.0).rgb * alpha;
 
 #if defined(DEBUG_FLAGS)
@@ -2684,6 +3097,59 @@ mod tests {
         assert_eq!(level_size(full, 1), (960, 540).into());
         assert_eq!(level_size(full, 2), (480, 270).into());
         assert_eq!(level_size(Size::from((3, 1)), 6), (1, 1).into());
+    }
+
+    #[test]
+    fn region_in_tex_flips_clips_and_turns_with_the_output() {
+        let fb = Size::<i32, Physical>::from((100, 50));
+        let at = |t, rect| region_in_tex(rect, FbMap { fb, transform: t });
+        assert_eq!(at(Transform::Normal, r(10, 5, 20, 10)), r(10, 5, 20, 10));
+        // Winit's y-mirrored framebuffer stores the bottom row first.
+        assert_eq!(at(Transform::Flipped180, r(10, 5, 20, 10)), r(10, 35, 20, 10));
+        // Hanging off the output: only the part on it.
+        assert_eq!(at(Transform::Normal, r(90, 0, 30, 10)), r(90, 0, 10, 10));
+        assert_eq!(at(Transform::Flipped180, r(-5, 40, 10, 30)), r(0, 0, 5, 10));
+        // Off the output altogether: empty.
+        assert!(at(Transform::Normal, r(200, 0, 10, 10)).is_empty());
+        // A quarter turn swaps the axes: the render space is 50x100.
+        let m = FbMap {
+            fb,
+            transform: Transform::_90,
+        };
+        let render = m.render_size();
+        assert_eq!((render.w, render.h), (50, 100));
+        let whole = region_in_tex(Rectangle::from_size(render), m);
+        assert_eq!(whole, Rectangle::from_size(fb));
+        let part = region_in_tex(r(10, 20, 5, 30), m);
+        assert_eq!((part.size.w, part.size.h), (30, 5));
+        assert!(Rectangle::from_size(fb).contains_rect(part));
+        assert_eq!(m.phys_rect(part), r(10, 20, 5, 30));
+    }
+
+    #[test]
+    fn clamp_uv_keeps_taps_inside_the_region() {
+        // A 20x10 region at (10, 20) of a 100x50 source: inset half a texel.
+        let c = clamp_uv(r(10, 20, 20, 10), r(0, 0, 100, 50));
+        assert_eq!(c, [10.5 / 100.0, 20.5 / 50.0, 29.5 / 100.0, 29.5 / 50.0]);
+        // Relative to a crop that starts at (8, 16): same texels, crop-sized uv.
+        let c = clamp_uv(r(10, 20, 20, 10), r(8, 16, 64, 32));
+        assert_eq!(c, [2.5 / 64.0, 4.5 / 32.0, 21.5 / 64.0, 13.5 / 32.0]);
+        // An empty region never inverts.
+        let c = clamp_uv(r(10, 20, 0, 0), r(0, 0, 100, 50));
+        assert!(c[0] <= c[2] && c[1] <= c[3]);
+        // A region on the output's edge keeps the old edge clamp (half a texel in).
+        let c = clamp_uv(r(0, 0, 100, 50), r(0, 0, 100, 50));
+        assert_eq!(c, [0.5 / 100.0, 0.5 / 50.0, 99.5 / 100.0, 49.5 / 50.0]);
+    }
+
+    #[test]
+    fn a_mirrored_clamp_follows_the_texture_rows() {
+        let fb = Size::<i32, Physical>::from((100, 50));
+        let m = map(fb, true);
+        // A bar along the top of a y-mirrored output is the texture's last rows.
+        let cl = Clamps::new(r(0, 0, 100, 10), r(0, 0, 100, 50), m);
+        assert_eq!(cl.level0, [0.5 / 100.0, 40.5 / 50.0, 99.5 / 100.0, 49.5 / 50.0]);
+        assert_eq!(cl.level0, cl.levels);
     }
 
     #[test]
@@ -3609,5 +4075,50 @@ mod tests {
         let (tex, crop) = crop_rects(r(0, 0, 400, 30), 8, fb, 1, true).unwrap();
         assert_eq!(crop.loc.y, 0);
         assert_eq!(tex.loc.y + tex.size.h, 1080);
+    }
+
+    #[test]
+    fn a_rebuild_is_blamed_on_its_first_cause() {
+        // (first, mode, geometry, margin, kernel, damaged), most to least specific.
+        assert_eq!(miss_reason(true, true, true, true, true, true), Miss::First);
+        assert_eq!(miss_reason(false, true, true, true, true, true), Miss::Mode);
+        assert_eq!(miss_reason(false, false, true, true, true, true), Miss::Geometry);
+        assert_eq!(miss_reason(false, false, false, true, true, true), Miss::Margin);
+        assert_eq!(miss_reason(false, false, false, false, true, true), Miss::Kernel);
+        assert_eq!(
+            miss_reason(false, false, false, false, false, true),
+            Miss::Refraction
+        );
+        // Only a throttled flush: nothing new behind it.
+        assert_eq!(miss_reason(false, false, false, false, false, false), Miss::Defer);
+    }
+
+    /// Damage just inside a member's reach (kernel plus refraction) forces a
+    /// rebuild; just outside it does not. Without the refraction term the same
+    /// strip is outside the reach.
+    #[test]
+    fn damage_just_inside_reach_forces_a_rebuild_and_just_outside_does_not() {
+        let blur = blur(8, 4);
+        let kernel = kernel_radius(&blur);
+        assert_eq!(kernel, 128);
+        let region = r(500, 500, 200, 200);
+        let reach = 20;
+        let radius = kernel + reach;
+        // The sampled area starts at `region.x - radius`; its edge is exclusive.
+        let edge = region.loc.x - radius;
+        let outside = [r(edge - 12, 600, 12, 10)];
+        let inside = [r(edge - 12, 600, 13, 10)];
+        assert!(
+            !region_dirty(region, None, None, radius, &outside),
+            "outside the reach"
+        );
+        assert!(
+            region_dirty(region, None, None, radius, &inside),
+            "inside the reach"
+        );
+        assert!(
+            !region_dirty(region, None, None, kernel, &inside),
+            "no refraction reach"
+        );
     }
 }

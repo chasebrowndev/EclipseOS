@@ -27,6 +27,7 @@ pub mod gpu_timer;
 pub mod groups;
 pub mod hud;
 pub mod hud_font;
+pub mod keyed_lens;
 pub mod menu;
 pub mod output_overscan;
 pub mod overscan;
@@ -35,6 +36,7 @@ pub mod palette;
 pub mod partial;
 pub mod popup_shape;
 pub mod prompt;
+pub mod remote_badge;
 pub use prompt::{
     prompt_backdrop, prompt_backdrop_release, PromptMember, PROMPT_MIN_PASSES, PROMPT_MIN_TINT_ALPHA,
 };
@@ -172,6 +174,40 @@ fn layer_sees_no_window(
     mut windows: impl Iterator<Item = Rectangle<i32, Physical>>,
 ) -> bool {
     index <= base_start && !windows.any(|w| w.overlaps(region))
+}
+
+/// The keyed lens (ADR 0132) that goes just above `backdrop`, if its window
+/// asked for one and it can be built. `None` leaves the flat key as it was.
+#[allow(clippy::too_many_arguments)]
+fn lens_for(
+    renderer: &mut GlesRenderer,
+    store: &mut BorderStore,
+    output: &Output,
+    config: &Config,
+    scale: Scale<f64>,
+    lenses: &[keyed_lens::LensRequest],
+    key: &blur::BlurKey,
+    backdrop: &blur::BlurElement,
+    crop: Option<Rectangle<i32, Physical>>,
+) -> Option<AbyssRenderElement> {
+    let req = lenses.iter().find(|l| &l.key == key)?;
+    let (_, _, glass) = store.gpu.keyed_lens.get(renderer)?;
+    let mode = output.current_mode()?.size;
+    let upscale = scale.x.max(scale.y);
+    let blur = &config.decoration.blur;
+    let lens = keyed_lens::element(
+        renderer,
+        &glass,
+        req,
+        backdrop,
+        scale,
+        &blur.glass,
+        config.appearance.glass_light(),
+        blur.adaptive.effective(),
+        upscale,
+        (mode.w, mode.h),
+    )?;
+    wrap_blur(lens, crop, scale)
 }
 
 /// Wrap a backdrop element as the list holds it: cut to its tile if it has one.
@@ -733,6 +769,8 @@ pub struct BorderGpu {
     /// Tint-keyed texture program (ADR 0079), compiled on the first frame a
     /// keyed strip draws; `Err` once it failed, so it is not retried per frame.
     keyed: Option<Result<smithay::backend::renderer::gles::GlesTexProgram, ()>>,
+    /// The keyed lens's label, distance and glass programs (ADR 0132).
+    keyed_lens: keyed_lens::Programs,
     /// Frost and glass backdrop programs, compiled on the first frame that
     /// draws a backdrop in that mode.
     frost: Option<smithay::backend::renderer::gles::GlesTexProgram>,
@@ -744,6 +782,10 @@ pub struct BorderGpu {
     /// The glass program failed to compile; layers with panes keep the
     /// whole-surface glass instead (and it is not retried per frame).
     glass_failed: bool,
+    /// The joined glass program (ADR 0130) and whether its compile failed;
+    /// joined panes then draw apart (not retried per frame).
+    joined_glass: Option<smithay::backend::renderer::gles::GlesTexProgram>,
+    joined_failed: bool,
     /// Backdrop programs (by name) whose compile failed: warned once, not
     /// retried every frame.
     compile_failed: Vec<&'static str>,
@@ -796,6 +838,10 @@ pub struct BorderStore {
     gpu: context::PerContext<BorderGpu>,
     /// Glass pane elements built this frame, kept to reuse the allocation.
     pane_scratch: Vec<blur::BlurElement>,
+    /// Joined shapes of the pane set this frame (ADR 0130), and their elements,
+    /// kept to reuse the allocations.
+    pane_shapes: glass::Shapes,
+    pane_shape_scratch: Vec<blur::BlurElement>,
     /// Blur requests prepared this frame, kept to reuse the allocation (Phase 1a).
     blur_prep: Vec<BlurPrep>,
     blur_cull: Vec<bool>,
@@ -1258,6 +1304,7 @@ pub fn collect_elements(
     ghost_elements(renderer, borders, output, space, config, &mut elements);
     let mut wins = std::mem::take(&mut borders.blur_wins);
     wins.clear();
+    let mut lenses: Vec<keyed_lens::LensRequest> = Vec::new();
     window_elements(
         renderer,
         space,
@@ -1268,6 +1315,7 @@ pub fn collect_elements(
         &mut elements,
         &mut blur_requests,
         &mut pane_requests,
+        &mut lenses,
         &mut wins,
     );
     // Everything from here down lies below every window.
@@ -1294,6 +1342,7 @@ pub fn collect_elements(
         config,
         blur_requests,
         pane_requests,
+        lenses,
         &mut elements,
         &wins,
         base_start,
@@ -1383,6 +1432,7 @@ pub fn lock_glass_elements(
         config,
         Vec::new(),
         vec![req],
+        Vec::new(),
         &mut elements,
         // No windows under the lock: nothing to cull.
         &[],
@@ -1464,6 +1514,7 @@ fn insert_blur(
     config: &Config,
     requests: Vec<BlurRequest>,
     panes: Vec<PaneRequest>,
+    lenses: Vec<keyed_lens::LensRequest>,
     elements: &mut Vec<AbyssRenderElement>,
     wins: &[WinRec],
     base_start: usize,
@@ -1751,6 +1802,9 @@ fn insert_blur(
     let mut glass = std::mem::take(&mut store.blur_glass);
     glass.clear();
     glass.resize_with(preps.len(), || None);
+    // Each prep's keyed lens (ADR 0132), spliced just above its backdrop.
+    let mut lens_out: Vec<Option<AbyssRenderElement>> = Vec::new();
+    lens_out.resize_with(preps.len(), || None);
     let mut refs = std::mem::take(&mut store.blur_refs);
     for d in 0..groups::MAX_TIERS as u8 {
         // The topmost member (last in back-to-front order) sets how much of
@@ -1822,6 +1876,19 @@ fn insert_blur(
                 preps[p].ring,
                 scale,
             );
+            lens_out[p] = element.as_ref().and_then(|e| {
+                lens_for(
+                    renderer,
+                    store,
+                    output,
+                    config,
+                    scale,
+                    &lenses,
+                    &preps[p].key,
+                    e,
+                    preps[p].crop,
+                )
+            });
             glass[p] = element.and_then(|e| wrap_blur(e, preps[p].crop, scale));
         }
     }
@@ -1838,30 +1905,41 @@ fn insert_blur(
         } else {
             let draw = preps[p].draw.take().map(|program| (program, &mut pool[p]));
             let behind = &elements[index..];
-            store
-                .gpu
-                .blur
-                .entry(output.clone())
-                .or_default()
-                .element(
+            let raw = store.gpu.blur.entry(output.clone()).or_default().element(
+                renderer,
+                output,
+                &preps[p].key,
+                preps[p].region,
+                behind,
+                cfg,
+                scale,
+                draw,
+                preps[p].reach,
+                preps[p].ring,
+                preps[p].shape.as_ref(),
+                1.0,
+                preps[p].preset,
+            );
+            lens_out[p] = raw.as_ref().and_then(|e| {
+                lens_for(
                     renderer,
+                    store,
                     output,
-                    &preps[p].key,
-                    preps[p].region,
-                    behind,
-                    cfg,
+                    config,
                     scale,
-                    draw,
-                    preps[p].reach,
-                    preps[p].ring,
-                    preps[p].shape.as_ref(),
-                    1.0,
-                    preps[p].preset,
+                    &lenses,
+                    &preps[p].key,
+                    e,
+                    preps[p].crop,
                 )
-                .and_then(|e| wrap_blur(e, preps[p].crop, scale))
+            });
+            raw.and_then(|e| wrap_blur(e, preps[p].crop, scale))
         };
         if let Some(element) = element {
             elements.insert(index, element);
+            if let Some(lens) = lens_out[p].take() {
+                elements.insert(index, lens);
+            }
         }
     }
     preps.clear();
@@ -1952,6 +2030,24 @@ fn insert_panes(
     let reach = effects::preset_reach_for(effects::GlassPreset::Lens, &cfg.glass, upscale, short);
     let mut blurs = std::mem::take(&mut store.pane_scratch);
     blurs.clear();
+    // Joined shapes (ADR 0130): touching panes drawn as one piece of glass, each
+    // at its lowest member's place. Without the joined program they draw apart.
+    let drawn = |i: usize| {
+        glass::look_on(&panes[i], light > 0.0, req.stacked).is_some() && rect_of(&panes[i]).is_some()
+    };
+    let mut shapes = std::mem::take(&mut store.pane_shapes);
+    glass::find_shapes(panes, req.set.joins(), req.set.clip.is_some(), drawn, &mut shapes);
+    let joined = if shapes.list.is_empty() {
+        None
+    } else {
+        ensure_joined_glass(renderer, store)
+    };
+    if joined.is_none() {
+        shapes.list.clear();
+        shapes.of = [glass::ALONE; glass::MAX_PANES];
+    }
+    let mut shape_blurs = std::mem::take(&mut store.pane_shape_scratch);
+    shape_blurs.clear();
     // A bare window's panes skip its glass; stacked ones sample it and take a
     // lighter smoke (`PaneRequest::behind_start`).
     let behind = &elements[req.behind_start()..];
@@ -1969,6 +2065,10 @@ fn insert_panes(
         panes.len(),
         req.alpha,
         |i, uniforms| {
+            // A joined member draws as its shape (below), not alone.
+            if shapes.of[i] != glass::ALONE {
+                return None;
+            }
             let pane = &panes[i];
             let look = glass::look_on(pane, light > 0.0, req.stacked)?;
             let rect = rect_of(pane)?;
@@ -2053,6 +2153,75 @@ fn insert_panes(
         &mut blurs,
         effects::GlassPreset::Lens,
     );
+    if let Some(joined) = &joined {
+        let common = effects::JoinedCommon {
+            dispersion: lens.dispersion,
+            rim_color: rim.map_or([1.0; 4], |r| r.2),
+            scheme_light: light,
+            adapt: cfg.adaptive.effective(),
+            layers: 2.0,
+            shade_ref: (upscale * grown) as f32,
+        };
+        let count = shapes.list.len();
+        store.gpu.blur.entry(output.clone()).or_default().shape_elements(
+            renderer,
+            output,
+            fb,
+            &req.key,
+            union,
+            behind,
+            cfg,
+            scale,
+            reach,
+            joined,
+            count,
+            req.alpha,
+            |s, uniforms| {
+                let shape = shapes.list[s];
+                let mut members = Vec::with_capacity(shape.len);
+                let mut bbox_shape: Option<Rectangle<i32, Physical>> = None;
+                let mut bbox_drawn: Option<Rectangle<i32, Physical>> = None;
+                for (k, &m) in shape.members().iter().enumerate() {
+                    let pane = &panes[m as usize];
+                    let look = glass::look_on(pane, light > 0.0, req.stacked)?;
+                    let rect = rect_of(pane)?;
+                    let shape_box = shape_of(pane)?;
+                    bbox_shape = Some(bbox_shape.map_or(shape_box, |b| b.merge(shape_box)));
+                    bbox_drawn = Some(bbox_drawn.map_or(rect, |b| b.merge(rect)));
+                    // The same bend the single pane gets, from its own box.
+                    let bend_bevel = if pane.bezel == 0 {
+                        lens.bevel * grown as f32
+                    } else {
+                        glass::band(pane, shape_box, upscale * grown)
+                    };
+                    let (member_strength, member_bevel) = effects::effective_bend(
+                        effects::GlassPreset::Lens,
+                        shape_box,
+                        strength * glass::lens_scale(pane),
+                        bend_bevel,
+                        0.0,
+                        0.0,
+                        effects::LENS_STRENGTH_FRACTION_PANE,
+                    );
+                    members.push(effects::JoinedMember {
+                        rect: shape_box,
+                        radius: (pane.radius as f64 * upscale * grown) as f32,
+                        fillet: (shape.fillet[k] as f64 * upscale * grown) as f32,
+                        bevel: member_bevel,
+                        strength: member_strength,
+                        lift: glass::slab_lift(pane, light > 0.0, look.lift),
+                        shade: look.shade,
+                        smoke: look.smoke,
+                        rim: lens.rim * look.rim,
+                    });
+                }
+                effects::joined_uniforms_into(uniforms, fb, bbox_shape?, &members, &common, fb_size);
+                bbox_drawn
+            },
+            &mut shape_blurs,
+            effects::GlassPreset::Lens,
+        );
+    }
     // The contact shadows go in before the glass, at the same index, so they
     // lie under every pane's glass (STYLE.md Light; the shell cell's drop).
     // A pressed or resting cell casts none (`glass::casts_shadow`).
@@ -2118,12 +2287,22 @@ fn insert_panes(
     // Inserting each at the same index leaves the last pane in front. `blurs`
     // holds one element per drawn pane, in pane order.
     let mut glass_of = blurs.drain(..);
-    for pane in panes.iter() {
-        let drawn = glass::look_on(pane, light > 0.0, req.stacked).is_some() && rect_of(pane).is_some();
-        if !drawn {
+    let mut shape_glass = shape_blurs.drain(..);
+    for i in 0..panes.len() {
+        if !drawn(i) {
             continue;
         }
-        let Some(element) = glass_of.next() else { break };
+        let element = if shapes.of[i] == glass::ALONE {
+            glass_of.next()
+        } else {
+            let shape = &shapes.list[shapes.of[i] as usize];
+            // A shape sits at its lowest member; the rest draw nothing of their own.
+            if shape.members()[0] as usize != i {
+                continue;
+            }
+            shape_glass.next()
+        };
+        let Some(element) = element else { break };
         let element = match req.crop {
             Some(crop) => {
                 CropRenderElement::from_element(element, scale, crop).map(AbyssRenderElement::CroppedBlur)
@@ -2135,7 +2314,28 @@ fn insert_panes(
         }
     }
     drop(glass_of);
+    drop(shape_glass);
     store.pane_scratch = blurs;
+    store.pane_shape_scratch = shape_blurs;
+    store.pane_shapes = shapes;
+}
+
+/// The joined glass program (ADR 0130), compiled on first use and kept per
+/// renderer. `None` when it failed to compile: joined panes draw apart.
+fn ensure_joined_glass(
+    renderer: &mut GlesRenderer,
+    store: &mut BorderStore,
+) -> Option<smithay::backend::renderer::gles::GlesTexProgram> {
+    if store.gpu.joined_glass.is_none() && !store.gpu.joined_failed {
+        match effects::compile_glass_joined(renderer) {
+            Ok(program) => store.gpu.joined_glass = Some(program),
+            Err(err) => {
+                store.gpu.joined_failed = true;
+                tracing::warn!(?err, "compiling the joined glass shader; joined panes draw apart");
+            }
+        }
+    }
+    store.gpu.joined_glass.clone()
 }
 
 /// The drop-shadow program for pane contact shadows, compiled on first use and
@@ -2576,6 +2776,7 @@ fn window_elements(
     out: &mut Vec<AbyssRenderElement>,
     blurred: &mut Vec<BlurRequest>,
     pane_requests: &mut Vec<PaneRequest>,
+    lenses: &mut Vec<keyed_lens::LensRequest>,
     wins: &mut Vec<WinRec>,
 ) {
     let Some(output_geo) = space.output_geometry(output) else {
@@ -3134,6 +3335,8 @@ fn window_elements(
         let pushed_from = out.len();
         let pushed_expected = popups.len() + bands.iter().map(|(s, _)| s.len()).sum::<usize>();
         let surface_count: usize = bands.iter().map(|(s, _)| s.len()).sum();
+        // A keyed lens (ADR 0132) the backdrop pass below turns into glass.
+        let mut keyed_lens_req: Option<keyed_lens::LensRequest> = None;
         match (scaled, &rounding, geo) {
             // Tint-keyed strip (ADR 0079): the popups, then the whole surface
             // tree, each through the keyed program; only key-coloured pixels
@@ -3149,6 +3352,40 @@ fn window_elements(
                 let radius = deco.rounding as f64 * scale.x.max(scale.y);
                 let mask = rounding.as_ref().map(|_| (rect, radius as f32));
                 let region = key_region;
+                // ADR 0132: a lens key draws glass over its own pixels, when
+                // the lens can be built over the backdrop it covers. Its pixels
+                // are then holes, so the lens beneath shows through them.
+                let lens_rect = if keys.any_everywhere() { Some(rect) } else { region };
+                let backed = match (lens_rect, backdrop.as_ref()) {
+                    (Some(lr), Some((bregion, ..)))
+                        if keys.any_lens() && keyed_lens::within(lr, *bregion) =>
+                    {
+                        Some(lr)
+                    }
+                    _ => None,
+                };
+                let lens_mask = backed.and_then(|lr| {
+                    let programs = store.gpu.keyed_lens.get(renderer)?;
+                    let surfaces = bands.first().map(|(s, _)| s)?;
+                    keyed_lens::mask(renderer, &programs, surfaces, lr.loc, lr.size, scale, &keys)
+                        .map(|m| (lr, m))
+                });
+                let keys_draw = if lens_mask.is_some() {
+                    keys.lens_holes()
+                } else {
+                    keys
+                };
+                if let Some((lr, m)) = lens_mask {
+                    keyed_lens_req = Some(keyed_lens::LensRequest {
+                        key: blur::BlurKey::Window(window.clone()),
+                        region: lr,
+                        round: rect,
+                        radius: radius as f32,
+                        fb,
+                        keys,
+                        mask: m,
+                    });
+                }
                 let popup_crop = overhangs.then_some(out_rect);
                 let push_keyed = |out: &mut Vec<AbyssRenderElement>,
                                   els: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
@@ -3190,7 +3427,7 @@ fn window_elements(
                     push_keyed(
                         out,
                         surfaces,
-                        effects::keyed_uniforms(mask, region, fb, &keys),
+                        effects::keyed_uniforms(mask, region, fb, &keys_draw),
                         crop,
                     );
                 }
@@ -3455,6 +3692,9 @@ fn window_elements(
                     scaled,
                     alpha: t.alpha,
                 });
+            }
+            if let Some(lens) = keyed_lens_req.take() {
+                lenses.push(lens);
             }
             blurred.push((
                 blur::BlurKey::Window(window.clone()),

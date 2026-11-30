@@ -2017,6 +2017,36 @@ fn an_unknown_capture_toasts_mode_is_rejected_and_keeps_redact() {
 }
 
 #[test]
+fn toasts_over_fullscreen_defaults_off_and_parses_a_bool() {
+    assert!(!Config::default().ui.toasts_over_fullscreen);
+    let doc: KdlDocument = "ui { toasts-over-fullscreen #true }".parse().unwrap();
+    let mut cfg = Config::default();
+    cfg.apply(&doc, &mut Vec::new());
+    assert!(cfg.errors.is_empty(), "{:?}", cfg.errors);
+    assert!(cfg.ui.toasts_over_fullscreen);
+    let doc: KdlDocument = r#"ui { toasts-over-fullscreen "yes" }"#.parse().unwrap();
+    let mut cfg = Config::default();
+    cfg.apply(&doc, &mut Vec::new());
+    assert_eq!(cfg.errors.len(), 1, "{:?}", cfg.errors);
+    assert!(!cfg.ui.toasts_over_fullscreen);
+}
+
+#[test]
+fn restore_offer_in_quiet_defaults_on_and_parses_a_bool() {
+    assert!(Config::default().ui.restore_offer_in_quiet);
+    let doc: KdlDocument = "ui { restore-offer-in-quiet #false }".parse().unwrap();
+    let mut cfg = Config::default();
+    cfg.apply(&doc, &mut Vec::new());
+    assert!(cfg.errors.is_empty(), "{:?}", cfg.errors);
+    assert!(!cfg.ui.restore_offer_in_quiet);
+    let doc: KdlDocument = r#"ui { restore-offer-in-quiet 3 }"#.parse().unwrap();
+    let mut cfg = Config::default();
+    cfg.apply(&doc, &mut Vec::new());
+    assert_eq!(cfg.errors.len(), 1, "{:?}", cfg.errors);
+    assert!(cfg.ui.restore_offer_in_quiet);
+}
+
+#[test]
 fn parses_capture_hide_layer() {
     let doc: KdlDocument = r#"
             capture { hide-layer "hyperion:eclipse-eye" "foo:ns:with:colons" }
@@ -4138,6 +4168,31 @@ fn capture_indicator_color_defaults_red_and_is_forced_opaque() {
     let bad = cfg("ui { capture-indicator-color \"red\"; }\n");
     assert!(!bad.errors.is_empty());
     assert_eq!(bad.ui.capture_indicator_color, [1.0, 0.15, 0.15, 1.0]);
+}
+
+/// ADR 0134: the remote-shell indicator's colour is its own key, opaque always, and its
+/// default is not the capture eye's red.
+#[test]
+fn remote_shell_indicator_color_is_opaque_and_its_own() {
+    fn cfg(text: &str) -> Config {
+        let doc: KdlDocument = text.parse().unwrap();
+        let mut cfg = Config::default();
+        cfg.apply(&doc, &mut Vec::new());
+        cfg
+    }
+    let d = Config::default();
+    assert_ne!(d.ui.remote_shell_indicator_color, d.ui.capture_indicator_color);
+    assert_eq!(d.ui.remote_shell_indicator_color[3], 1.0);
+    let c = cfg("ui { remote-shell-indicator-color \"#2060ff40\"; }\n");
+    assert!(c.errors.is_empty(), "{:?}", c.errors);
+    assert_eq!(c.ui.remote_shell_indicator_color[3], 1.0);
+    assert_eq!(
+        c.ui.capture_indicator_color,
+        [1.0, 0.15, 0.15, 1.0],
+        "the other key is untouched"
+    );
+    let bad = cfg("ui { remote-shell-indicator-color \"red\"; }\n");
+    assert!(!bad.errors.is_empty());
 }
 
 /// The kiosk compositor's own config (ADR 0126) must parse clean: it is the

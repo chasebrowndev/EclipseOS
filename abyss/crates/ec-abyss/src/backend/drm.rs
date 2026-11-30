@@ -2001,6 +2001,7 @@ pub fn run(config: Config, stats: bool, session_handoff: bool) -> Result<()> {
         let _ = state.display_handle.flush_clients();
         crate::protocols::agent::flush(state);
     })?;
+    crate::ipc::announce_end(&mut state);
     crate::ipc::cleanup(&state);
     crate::trusted_ui::socket::cleanup(&state);
     crate::protocols::agent::cleanup(&state);
@@ -2180,6 +2181,7 @@ fn render_output(state: &mut AbyssState, index: usize) {
     crate::trusted_ui::indicator::tick(state);
     crate::outputs::wallpaper::tick(state);
     let capture_active = state.capture_active();
+    let remote_mode = state.remote_shell.mode(Instant::now());
     let prompt = crate::trusted_ui::holds_seat(state);
     // Over a slot card or an indicator too, the compositor's arrow replaces
     // the client cursor.
@@ -2301,6 +2303,14 @@ fn render_output(state: &mut AbyssState, index: usize) {
         &state.theme.appearance().seeds,
         &output,
         capture_active,
+    ));
+    elements.extend(crate::render::capture::remote_shell_indicator(
+        renderer,
+        &mut state.remote_badge,
+        &state.config,
+        &state.theme.appearance().seeds,
+        &output,
+        remote_mode,
     ));
     // The region selector (COMP-18 §1.3): untrusted too, but above the
     // annotation pass it is about to feed.

@@ -3,8 +3,8 @@
 //!
 //! Replies and events are queued, never written; nothing here reads a clock or does I/O.
 
+use crate::clock::Instant;
 use std::sync::Arc;
-use std::time::Instant;
 
 use apoth_grid::{
     CellAttrs, Color, Glyph, Region, Screen, ScreenConfig, Semantic, Style, TabStops, flags,

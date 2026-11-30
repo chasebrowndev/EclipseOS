@@ -22,7 +22,7 @@
 /// Major protocol version: a different major is refused (T-21 §4).
 pub const MUX_MAJOR: u16 = 1;
 /// Minor protocol version: informational; unknown records of a newer minor are skipped.
-pub const MUX_MINOR: u16 = 1;
+pub const MUX_MINOR: u16 = 2;
 /// Longest record (kind byte and payload): one page of a full-size alternate screen.
 pub const MAX_RECORD: usize = 64 * 1024 * 1024 + 4096;
 /// Longest `Tee` / `Input` payload a sender puts in one record.
@@ -106,6 +106,25 @@ pub enum ViewMsg {
     /// Close every pane (HUP, TERM, KILL) and end the server: tmux `kill-session`
     /// (`apoth server kill`, the `session.kill` action). Minor 1.
     KillSession,
+    /// Mark this session shareable with the remote-shell gateway, or not (ADR 0133).
+    /// Refused to agents and to the gateway itself. Minor 2.
+    Share {
+        /// Shared (true) or private.
+        on: bool,
+    },
+    /// The gateway asks for a lease (ADR 0133): at most 3600 s, only on a shared session
+    /// and only while the compositor accepts the indicator report (ADR 0134). Minor 2.
+    LeaseGrant {
+        /// The device label the gateway authenticated (Tailscale node name); data only,
+        /// shown by the indicator and recorded in the audit log, never trusted.
+        device: String,
+    },
+    /// Reset a running lease to the cap; accepted only with 900 s or less remaining. Minor 2.
+    LeaseExtend,
+    /// End the lease now (`apoth remote lock`, or the page's lock button). Minor 2.
+    LeaseRevoke,
+    /// Ask for the current [`ServerMsg::Lease`]. Minor 2.
+    LeaseStatus,
 }
 
 /// One pane in a [`ServerMsg::Panes`] list. Ids, sizes and state only: no titles, no
@@ -206,6 +225,19 @@ pub enum ServerMsg {
         /// Exit status.
         status: Option<i32>,
     },
+    /// The lease state (answers `LeaseStatus`, `LeaseGrant`, `LeaseExtend`, `LeaseRevoke`,
+    /// and is sent to the gateway when the lease lapses). Minor 2.
+    Lease {
+        /// The session is shared with the gateway.
+        shared: bool,
+        /// Seconds left; 0 = locked.
+        remaining_s: u32,
+    },
+    /// A lease request was refused; the stream stays open. Minor 2.
+    LeaseDenied {
+        /// Why, for the user (no content).
+        reason: String,
+    },
 }
 
 /// A decoding failure. The stream is unusable afterwards.
@@ -251,6 +283,11 @@ mod kind {
     pub(super) const DETACH: u8 = 9;
     pub(super) const DETACH_ALL: u8 = 10;
     pub(super) const KILL_SESSION: u8 = 11;
+    pub(super) const SHARE: u8 = 12;
+    pub(super) const LEASE_GRANT: u8 = 13;
+    pub(super) const LEASE_EXTEND: u8 = 14;
+    pub(super) const LEASE_REVOKE: u8 = 15;
+    pub(super) const LEASE_STATUS: u8 = 16;
 
     pub(super) const WELCOME: u8 = 64;
     pub(super) const REFUSED: u8 = 65;
@@ -262,6 +299,8 @@ mod kind {
     pub(super) const RESIZED: u8 = 71;
     pub(super) const SPAWNED: u8 = 72;
     pub(super) const EXITED: u8 = 73;
+    pub(super) const LEASE: u8 = 74;
+    pub(super) const LEASE_DENIED: u8 = 75;
 }
 
 // ---- encoding ----------------------------------------------------------------------------
@@ -371,6 +410,17 @@ impl ViewMsg {
             ViewMsg::Detach => e = Enc::new(kind::DETACH),
             ViewMsg::DetachAll => e = Enc::new(kind::DETACH_ALL),
             ViewMsg::KillSession => e = Enc::new(kind::KILL_SESSION),
+            ViewMsg::Share { on } => {
+                e = Enc::new(kind::SHARE);
+                e.bool(*on);
+            }
+            ViewMsg::LeaseGrant { device } => {
+                e = Enc::new(kind::LEASE_GRANT);
+                e.str(device);
+            }
+            ViewMsg::LeaseExtend => e = Enc::new(kind::LEASE_EXTEND),
+            ViewMsg::LeaseRevoke => e = Enc::new(kind::LEASE_REVOKE),
+            ViewMsg::LeaseStatus => e = Enc::new(kind::LEASE_STATUS),
         }
         e.done()
     }
@@ -420,6 +470,13 @@ impl ViewMsg {
             kind::DETACH => ViewMsg::Detach,
             kind::DETACH_ALL => ViewMsg::DetachAll,
             kind::KILL_SESSION => ViewMsg::KillSession,
+            kind::SHARE => ViewMsg::Share { on: d.bool()? },
+            kind::LEASE_GRANT => ViewMsg::LeaseGrant {
+                device: d.str(MAX_MUX_STR)?,
+            },
+            kind::LEASE_EXTEND => ViewMsg::LeaseExtend,
+            kind::LEASE_REVOKE => ViewMsg::LeaseRevoke,
+            kind::LEASE_STATUS => ViewMsg::LeaseStatus,
             other => return Ok(Decoded::Skipped(other)),
         };
         d.end()?;
@@ -502,6 +559,17 @@ impl ServerMsg {
                     .bool(status.is_some())
                     .u32(status.unwrap_or(0) as u32);
             }
+            ServerMsg::Lease {
+                shared,
+                remaining_s,
+            } => {
+                e = Enc::new(kind::LEASE);
+                e.bool(*shared).u32(*remaining_s);
+            }
+            ServerMsg::LeaseDenied { reason } => {
+                e = Enc::new(kind::LEASE_DENIED);
+                e.str(reason);
+            }
         }
         e.done()
     }
@@ -582,6 +650,13 @@ impl ServerMsg {
                     status: some.then_some(st),
                 }
             }
+            kind::LEASE => ServerMsg::Lease {
+                shared: d.bool()?,
+                remaining_s: d.u32()?,
+            },
+            kind::LEASE_DENIED => ServerMsg::LeaseDenied {
+                reason: d.str(MAX_MUX_STR)?,
+            },
             other => return Ok(Decoded::Skipped(other)),
         };
         d.end()?;
@@ -817,6 +892,14 @@ mod tests {
             ViewMsg::Detach,
             ViewMsg::DetachAll,
             ViewMsg::KillSession,
+            ViewMsg::Share { on: true },
+            ViewMsg::Share { on: false },
+            ViewMsg::LeaseGrant {
+                device: "pixel".into(),
+            },
+            ViewMsg::LeaseExtend,
+            ViewMsg::LeaseRevoke,
+            ViewMsg::LeaseStatus,
         ]
     }
 
@@ -877,6 +960,17 @@ mod tests {
             ServerMsg::Exited {
                 pane: 4,
                 status: None,
+            },
+            ServerMsg::Lease {
+                shared: true,
+                remaining_s: 3600,
+            },
+            ServerMsg::Lease {
+                shared: false,
+                remaining_s: 0,
+            },
+            ServerMsg::LeaseDenied {
+                reason: "not shared".into(),
             },
         ]
     }

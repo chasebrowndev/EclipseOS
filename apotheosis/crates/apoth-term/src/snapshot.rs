@@ -18,7 +18,9 @@
 //! bounded and checked, and each page goes through `Page::from_bytes`.
 
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::clock::Instant;
 
 use apoth_grid::{Limits, PageSpec, Screen, ScreenMeta, Semantic, Style, TabStops};
 use apoth_input::{InputModes, KittyFlagStack, KittyState};

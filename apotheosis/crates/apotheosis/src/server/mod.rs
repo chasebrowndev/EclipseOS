@@ -23,6 +23,8 @@
 //! input, command lines or working directories.
 
 pub(crate) mod auth;
+mod indicator;
+mod lease;
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -63,6 +65,11 @@ const INPUT_BACKLOG: usize = 256 << 10;
 const READS_PER_TURN: usize = 4;
 /// Grace between the close signals (T-18 §7, SECURITY-28).
 const CLOSE_STEP: Duration = Duration::from_secs(1);
+/// While a lease is live the compositor hears the state at least this often; a refusal
+/// then ends the lease ("no indicator, no shell", ADR 0134).
+const INDICATOR_BEAT: Duration = Duration::from_secs(5);
+/// The device label is data from the gateway: kept short, printable only.
+const DEVICE_MAX: usize = 48;
 
 /// How the server sizes a pane several views ask different sizes for (T-21 §3):
 /// `sessions.resize` (`Settings::resize_policy`), default `latest`.
@@ -199,6 +206,8 @@ struct View {
     hello: bool,
     attached: bool,
     grant: Grant,
+    /// The peer is the installed remote-shell gateway (ADR 0133).
+    gateway: bool,
     /// Backed up: no tee until `out` drains, then fresh snapshots.
     stale: bool,
     /// Refused or detached: nothing more is read; closed once `out` drains.
@@ -275,6 +284,16 @@ struct Server {
     buf: Vec<u8>,
     /// `KillSession` arrived: every pane is closing, nothing new starts.
     killing: bool,
+    /// The installed `ec-remote-gateway`, admitted only under a lease (ADR 0133).
+    gateway: Option<PathBuf>,
+    /// The remote-shell lease and whether the session is shared (ADR 0133).
+    lease: lease::Lease,
+    /// Tells the compositor; no indicator, no shell (ADR 0134).
+    indicator: Box<dyn indicator::Indicator>,
+    /// The device the gateway named when it took the lease.
+    device: String,
+    /// What the compositor was last told, and when.
+    reported: Option<(indicator::State, Instant)>,
 }
 
 /// What a poll turn saw.
@@ -329,7 +348,23 @@ impl Server {
             next_view: 1,
             buf: vec![0; MAX_CHUNK],
             killing: false,
+            gateway: auth::gateway_exe(),
+            lease: Self::new_lease(),
+            indicator: indicator::open(),
+            device: String::new(),
+            reported: None,
         }
+    }
+
+    fn new_lease() -> lease::Lease {
+        let mut l = lease::Lease::new(lease::Cfg::from_env());
+        // Debug builds only: start shared, so a test client (which is one process and cannot
+        // also be the owner's tool) can take a lease.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("APOTH_TEST_SHARED").is_some() {
+            l.set_shared(true);
+        }
+        l
     }
 
     /// Start a pane: `argv` empty = the configured shell. Nothing is logged but sizes.
@@ -499,6 +534,14 @@ impl Server {
                 min(v.since + HELLO_WITHIN);
             }
         }
+        if let Some(t) = self.lease.deadline() {
+            min(t);
+        }
+        if self.lease.live(Instant::now())
+            && let Some((_, at)) = &self.reported
+        {
+            min(*at + INDICATOR_BEAT);
+        }
         d
     }
 
@@ -605,6 +648,11 @@ impl Server {
             }
             let id = self.next_view;
             self.next_view += 1;
+            let peer_exe = peer.exe.clone();
+            // The gateway daemon, not every run of its binary (`share`, `lock`, `status` are the
+            // owner's tools and must be able to do what the gateway may not).
+            let is_gateway = auth::is_gateway(peer_exe.as_deref(), self.gateway.as_deref())
+                && auth::runs_serve(peer.pid, &peer.pidfd);
             tracing::debug!(view = id, pid = peer.pid, "view connected");
             self.views.push(View {
                 id,
@@ -617,6 +665,7 @@ impl Server {
                 hello: false,
                 attached: false,
                 grant: Grant::None("not attached"),
+                gateway: is_gateway,
                 stale: false,
                 closing: false,
                 dead: false,
@@ -746,6 +795,114 @@ impl Server {
         }
     }
 
+    /// The lease record for view `i`.
+    fn send_lease(&mut self, i: usize) {
+        let m = ServerMsg::Lease {
+            shared: self.lease.shared(),
+            remaining_s: self.lease.remaining_s(Instant::now()),
+        };
+        self.views[i].send(&m);
+    }
+
+    /// What the compositor should be told right now.
+    fn want_state(&self) -> indicator::State {
+        let now = Instant::now();
+        if !self.lease.live(now) {
+            return indicator::State::Locked;
+        }
+        let remaining_s = self.lease.remaining_s(now);
+        let device = self.device.clone();
+        let views = self.views.iter().filter(|v| v.gateway && v.sees()).count() as u32;
+        if views > 0 {
+            indicator::State::Attached {
+                remaining_s,
+                views,
+                device,
+            }
+        } else {
+            indicator::State::Unlocked {
+                remaining_s,
+                device,
+            }
+        }
+    }
+
+    /// Tell the compositor, which must accept before a lease stands (ADR 0134). On a refusal
+    /// the lease is revoked and the reason returned; the caller sends the reason to whoever
+    /// asked *first* and then calls [`Server::end_lease`], so the denial is never behind a
+    /// "locked" record the asker would take for the answer.
+    fn confirm_indicator(&mut self) -> Result<(), String> {
+        let want = self.want_state();
+        match self.indicator.report(&want) {
+            Ok(()) => {
+                self.reported = Some((want, Instant::now()));
+                Ok(())
+            }
+            Err(indicator::Refused) => {
+                tracing::warn!("the compositor refused the remote-shell indicator; no lease");
+                self.lease.revoke();
+                Err("the compositor did not accept the remote-shell indicator".to_owned())
+            }
+        }
+    }
+
+    /// The lease is over: every gateway view stops seeing panes, the panes keep running.
+    fn end_lease(&mut self, why: &str) {
+        tracing::info!(why, "remote lease ended");
+        let m = ServerMsg::Lease {
+            shared: self.lease.shared(),
+            remaining_s: 0,
+        };
+        let ids: Vec<u64> = self
+            .views
+            .iter()
+            .filter(|v| v.gateway)
+            .map(|v| v.id)
+            .collect();
+        for v in self.views.iter_mut().filter(|v| v.gateway) {
+            v.attached = false;
+            v.grant = Grant::None("the remote shell is locked");
+            v.send(&m);
+        }
+        for p in &mut self.panes {
+            p.asks.retain(|a| !ids.contains(&a.0));
+            p.pending.retain(|id| !ids.contains(id));
+        }
+        self.device.clear();
+        let _ = self.indicator.report(&indicator::State::Locked);
+        self.reported = Some((indicator::State::Locked, Instant::now()));
+    }
+
+    /// Lapse, and keep the compositor told: on a change of who is attached, and every
+    /// [`INDICATOR_BEAT`] while a lease is live. A refusal ends the lease.
+    fn lease_tick(&mut self) {
+        let now = Instant::now();
+        if self.lease.lapse(now) {
+            self.end_lease("expired");
+            return;
+        }
+        let want = self.want_state();
+        let same_shape = |a: &indicator::State, b: &indicator::State| match (a, b) {
+            (indicator::State::Locked, indicator::State::Locked) => true,
+            (indicator::State::Unlocked { .. }, indicator::State::Unlocked { .. }) => true,
+            (
+                indicator::State::Attached { views: x, .. },
+                indicator::State::Attached { views: y, .. },
+            ) => x == y,
+            _ => false,
+        };
+        let due = match &self.reported {
+            Some((last, at)) => {
+                !same_shape(last, &want)
+                    || (want != indicator::State::Locked && now >= *at + INDICATOR_BEAT)
+            }
+            None => want != indicator::State::Locked,
+        };
+        if due && self.confirm_indicator().is_err() {
+            self.end_lease("no indicator");
+        }
+    }
+
     fn pane_index(&self, id: u64) -> Option<usize> {
         self.panes
             .iter()
@@ -783,13 +940,22 @@ impl Server {
                     return;
                 }
                 let (pid, pidfd) = (v.peer.pid, &v.peer.pidfd);
-                let grant = auth::attach_grant(
-                    &v.peer.facts,
-                    v.peer.exe.as_deref(),
-                    &self.allowed,
-                    self.proxy.as_deref(),
-                    || auth::runs_proxy(pid, pidfd),
-                );
+                let grant = if v.gateway {
+                    // Never pre-granted: shared session and a live lease (ADR 0133).
+                    auth::gateway_grant(
+                        &v.peer.facts,
+                        self.lease.shared(),
+                        self.lease.live(Instant::now()),
+                    )
+                } else {
+                    auth::attach_grant(
+                        &v.peer.facts,
+                        v.peer.exe.as_deref(),
+                        &self.allowed,
+                        self.proxy.as_deref(),
+                        || auth::runs_proxy(pid, pidfd),
+                    )
+                };
                 if let Grant::None(reason) = grant {
                     tracing::info!(view = v.id, pid = v.peer.pid, "attach refused");
                     v.refuse(reason);
@@ -881,7 +1047,7 @@ impl Server {
                 v.dead = true;
             }
             ViewMsg::KillSession => {
-                if !auth::may_kill_session(&v.peer.facts) {
+                if !auth::may_kill_session(&v.peer.facts, v.gateway) {
                     v.refuse("agent sessions cannot kill a session");
                     return;
                 }
@@ -895,8 +1061,90 @@ impl Server {
                     }
                 }
             }
+            ViewMsg::Share { on } => {
+                if !auth::may_share(&v.peer.facts, v.gateway) {
+                    v.send(&ServerMsg::LeaseDenied {
+                        reason: "only the owner's own tools can share a session".to_owned(),
+                    });
+                    return;
+                }
+                let ended = self.lease.set_shared(on);
+                tracing::info!(view = v.id, shared = on, "session share changed");
+                if ended {
+                    self.end_lease("session unshared");
+                }
+                self.send_lease(i);
+            }
+            ViewMsg::LeaseGrant { device } => {
+                if !auth::may_lease(&v.peer.facts, v.gateway) {
+                    v.send(&ServerMsg::LeaseDenied {
+                        reason: "only the remote-shell gateway can start a lease".to_owned(),
+                    });
+                    return;
+                }
+                let device = clean_device(&device);
+                let had = self.lease.live(Instant::now());
+                match self.lease.grant(Instant::now()) {
+                    Ok(()) => {
+                        if !had {
+                            self.device = device;
+                        }
+                        if let Err(why) = self.confirm_indicator() {
+                            self.views[i].send(&ServerMsg::LeaseDenied { reason: why });
+                            self.end_lease("no indicator");
+                        } else if !had {
+                            tracing::info!(device = %self.device, "remote lease granted");
+                        }
+                    }
+                    Err(d) => v.send(&ServerMsg::LeaseDenied {
+                        reason: d.reason().to_owned(),
+                    }),
+                }
+                self.send_lease(i);
+            }
+            ViewMsg::LeaseExtend => {
+                if !auth::may_lease(&v.peer.facts, v.gateway) {
+                    v.send(&ServerMsg::LeaseDenied {
+                        reason: "only the remote-shell gateway can extend a lease".to_owned(),
+                    });
+                    return;
+                }
+                match self.lease.extend(Instant::now()) {
+                    Ok(()) => {
+                        if let Err(why) = self.confirm_indicator() {
+                            self.views[i].send(&ServerMsg::LeaseDenied { reason: why });
+                            self.end_lease("no indicator");
+                        } else {
+                            tracing::info!(device = %self.device, "remote lease extended");
+                        }
+                    }
+                    Err(d) => v.send(&ServerMsg::LeaseDenied {
+                        reason: d.reason().to_owned(),
+                    }),
+                }
+                self.send_lease(i);
+            }
+            ViewMsg::LeaseRevoke => {
+                if !auth::may_revoke(&v.peer.facts) {
+                    v.send(&ServerMsg::LeaseDenied {
+                        reason: "agent sessions cannot end a lease".to_owned(),
+                    });
+                    return;
+                }
+                if self.lease.revoke() {
+                    self.end_lease("revoked");
+                }
+                self.send_lease(i);
+            }
+            ViewMsg::LeaseStatus => {
+                if !auth::may_revoke(&v.peer.facts) {
+                    v.refuse("agent sessions cannot read the lease");
+                    return;
+                }
+                self.send_lease(i);
+            }
             ViewMsg::DetachAll => {
-                if !auth::may_detach_all(&v.peer.facts) {
+                if !auth::may_detach_all(&v.peer.facts, v.gateway) {
                     v.refuse("agent sessions cannot detach views");
                     return;
                 }
@@ -959,6 +1207,7 @@ impl Server {
     }
 
     fn timers(&mut self) {
+        self.lease_tick();
         let now = Instant::now();
         for p in &mut self.panes {
             if let Some((at, stage)) = p.closing
@@ -1111,6 +1360,21 @@ impl Server {
             }
             self.panes.remove(k);
         }
+    }
+}
+
+/// The gateway's device label: printable ASCII only, bounded. It is shown by the indicator
+/// and written to the audit log, so nothing else may ride in it.
+fn clean_device(raw: &str) -> String {
+    let s: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(DEVICE_MAX)
+        .collect();
+    if s.trim().is_empty() {
+        "unknown device".to_owned()
+    } else {
+        s.trim().to_owned()
     }
 }
 

@@ -1,0 +1,29 @@
+[package]
+name = "apoth-gateway"
+description = "ec-remote-gateway: loopback HTTP and WebSocket bridge from the remote-shell page to the mux attach socket (ADR 0133)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "AGPL-3.0-only"
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "ec-remote-gateway"
+path = "src/main.rs"
+
+[dependencies]
+apoth-proto = { workspace = true }
+# Master-password verifier (ADR 0133). Same shape as ec-brokerd's passphrase sealer: raw
+# Argon2id with our own salt from the kernel, no rand_core and no password-hash.
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
+zeroize = "1"
+getrandom = "0.4.3"
+base64 = "0.22"
+# WebSocket handshake accept key (RFC 6455 §4.2.2); not a security use of SHA-1.
+sha1 = "0.10"
+serde_json = { version = "1", default-features = false, features = ["std"] }
+rustix = { version = "1", features = ["std", "fs", "net", "stdio", "termios", "process"] }
+
+[lints]
+workspace = true

@@ -360,6 +360,10 @@ pub fn apply(state: &mut AbyssState, next: Addons) {
     if turned_off(Hook::ClientStrips) {
         crate::ipc::clear_all_client_strips(state);
     }
+    // ADR 0134: nothing may stay lit for an add-on that is gone.
+    if turned_off(Hook::RemoteShell) {
+        crate::ipc::remote_shell::clear(state);
+    }
     if before.is_on(Hook::TransitionShaders) != now.is_on(Hook::TransitionShaders) {
         crate::config::transitions::sync(state);
     }
@@ -521,6 +525,10 @@ mod tests {
                     "firefox-glass.kdl",
                     "id \"firefox-glass\"\nname \"Glass\"\nhooks \"client-strips\"\n",
                 ),
+                (
+                    "remote-shell.kdl",
+                    "id \"remote-shell\"\nname \"Remote shell\"\nhooks \"remote-shell\"\n",
+                ),
             ],
         );
         let a = Addons::load_from(&d);
@@ -535,7 +543,8 @@ mod tests {
                 "taskbar-widgets",
                 "agents",
                 "transition-shaders",
-                "client-strips"
+                "client-strips",
+                "remote-shell"
             ]
         );
         // Sorted file order.

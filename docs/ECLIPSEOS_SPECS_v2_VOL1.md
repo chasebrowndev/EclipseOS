@@ -1616,7 +1616,12 @@ implemented via Smithay's helpers or our own renderer path.
   No snapshot is written yet; runtime vs state dir stays open, COMP-01 §12
   item 2)*.
 - On restart, clients are gone (Wayland limitation), but layout is restored
-  so re-launched apps land where they were.
+  so re-launched apps land where they were. *(amended ADR 0131, 2026-11-25:
+  after an unclean end the shell may offer to reopen the previous apps, from a
+  manifest in `$XDG_STATE_HOME/eclipse/session.json`, since the runtime dir
+  does not survive a reboot. The user consents each time; clients are
+  relaunched through the normal launcher and policy path with fresh grants,
+  never restored.)*
 - Panic handler: log, dump state, attempt to switch VT so the machine is not
   bricked.
 
@@ -2744,6 +2749,7 @@ default; a layer anchored to three edges or to an opposite pair stays square,
 unless it holds a positive exclusive zone (the bar), which uses
 `bar.rounding`. The COMP-14 §6 shedding order is unchanged.
 *(amended ADR 0127, 2026-11-19)* `eclipse_glass_v1` version 2 adds `set_clip`: a pane flagged `clipped` keeps its whole outline for shape, radius and rim but is drawn only inside the surface's clip rectangle, so a pane cut by a scroll viewport ends in a straight, unrounded cut.
+*(amended ADR 0130, 2026-11-25)* `eclipse_glass_v1` version 3 adds `set_joins`: records `{a, b, radius}` (pane indices, join radius in logical px, capped at 64) that ask the compositor to draw touching panes as one shape. A shape is drawn as a smooth union of its members' rounded boxes, so a concave fillet and a single outline follow from the distance field; each fragment takes bend, bezel, strength and rim from its nearest member. Joins chain, `set_panes` clears pending joins, and they are double-buffered with the panes. Limits: at most 64 joins per surface and 16 panes per shape (the 16 lowest indices keep the shape; the rest draw alone). A join between panes that do not touch, a clipped pane or a cell pane is ignored. An out-of-range or self join is `bad_join`; more than 64 is `too_many_joins`. Unjoined panes render exactly as before, and a compositor below version 3 draws joined panes apart.
 
 *(added C-13, 2026-09-27)* Blur has a **mode**, `decoration.blur.mode`:
 `off | blur | frost | glass`, default `blur`. All three drawing modes share
@@ -5502,7 +5508,7 @@ above gains:
 | `calibrate_output` | overscan calibration (COMP-03 §1.1) |
 | `annotation_create` / `annotation_update` / `annotation_destroy` / `annotation_clear` | untrusted overlay pass (COMP-18 §3); a Command, not Privileged |
 | `set_idle_inhibit` | idle inhibit on behalf of a D-Bus client, lapses with the connection (ADR 0051) |
-| `set_client_strips` | `{keys:[{color,opacity,everywhere?}] (1–4), windows:[{width,height,content,body?}]}`: keys the caller's parent process's toplevels whose surface size matches, and their popups (C-23); re-matched when such a window commits a new size, keeping its current stamp until a request matches the new size; replaces the connection's previous request and lapses with it. Command, owner uid, refused while hook `client-strips` is off; a user rule wins (ADR 0079, 0080) |
+| `set_client_strips` | `{keys:[{color,opacity,everywhere?,lens?}] (1–4), windows:[{width,height,content,body?}]}`: keys the caller's parent process's toplevels whose surface size matches, and their popups (C-23); re-matched when such a window commits a new size, keeping its current stamp until a request matches the new size; replaces the connection's previous request and lapses with it. `lens` (boolean, default `false`; a non-boolean is `invalid_params`) draws that key's matched pixels as glass with the `decoration.blur.glass.lens.*` optics instead of the flat tint (ADR 0132, proposed; amends 0080). Command, owner uid, refused while hook `client-strips` is off; a user rule wins (ADR 0079, 0080) |
 | `get_config` / `validate_config` / `set_config_value` | the §1.4 write API; which file a write may touch is decided by the file, not the method kind |
 | `unsubscribe` | ends a `subscribe` stream |
 
