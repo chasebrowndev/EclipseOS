@@ -59,14 +59,19 @@ absent (a nested dev backend that lacks it, a different compositor), the answer 
 shell, never "shell without a light". Only a state report the compositor has accepted may
 precede a grant.
 
-**Drawing.** Abyss draws a trusted surface on every output from each backend, as the
-capture eye is, whenever the state is not `locked`: a small glass pill with a `>_` prompt in the
-corner away from the bar (so never on the bar or the session-lock pills). It shows two states so
-the owner can tell "a shell could be opened right now" from "someone is in it": `unlocked`
-(base fill, accent rim and prompt) and `attached` (accent fill, base prompt). A crisp rim and a
-brighter fill for emphasis, never a halo or glow. Version 1 does not draw the remaining time:
-the phone page shows the countdown and the `remote-shell` event carries it for a bar widget. If
-the server's reports stop, the indicator lapses after 15 s (it beats every 5 s while a lease is
+**Drawing.** There is one indicator, the capture eye (COMP-10 §3.6): the taskbar's eclipse eye
+the compositor draws on every output from each backend, over the bar's launcher spot, never into
+a capture. The remote shell lights that same eye whenever the state is not `locked`, with its
+own colour: a remote lease alone gives the eye a pupil in the remote-shell colour that rests,
+open and still, while a shell could be opened (`unlocked`) and moves like the capture pupil
+while someone is in it (`attached`). A capture and a lease at once: the capture keeps the pupil
+(being recorded is the more urgent signal) and the remote shell colours the iris ring, so both
+are always readable. No second glyph, no new surface: there is nothing for a client or the
+add-on to supply but a state. (A first version drew a separate `>_` pill; the owner asked for
+the eye and it was removed.) The pupil is a pure function of time like the capture eye's, so a
+resting eye needs frames only while it opens. Version 1 does not draw the remaining time: the
+phone page shows the countdown and the `remote-shell` event carries it for a bar widget. If the
+server's reports stop, the indicator lapses after 15 s (it beats every 5 s while a lease is
 live); a dead server has no shell to show.
 
 **Config.** `ui.remote-shell-indicator-color` in `abyss.kdl`, Abyss-owned and live, like

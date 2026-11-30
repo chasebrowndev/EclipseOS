@@ -355,7 +355,7 @@ Legacy forms still load, and `ec-ctl config migrate` rewrites them: `enabled #fa
 | `ui.toasts-over-fullscreen` | bool | `#false` | live | Show notification toasts over a fullscreen window (ADR 0127). Off suppresses them while something is fullscreen and keeps them in the history as unread; a system question waits until fullscreen ends. |
 | `ui.restore-offer-in-quiet` | bool | `#true` | live | Show the session-restore offer ("Eclipse ended unexpectedly") once even in Quiet or Do Not Disturb (ADR 0131); the mode applies again afterwards. Off drops the offer in those modes. |
 | `ui.capture-indicator-color` | colour `#rrggbb[aa]` | `#ff2626ff` | live | Pupil colour of the capture indicator, the taskbar's eclipse eye the compositor draws while a client captures the screen. Alpha is ignored: the indicator is always opaque. |
-| `ui.remote-shell-indicator-color` | colour `#rrggbb[aa]` | `#ffaf2dff` | live | Accent colour of the remote-shell indicator the compositor draws while the remote-shell add-on has a lease running or a phone attached (rim while a shell could be opened, filled while one is attached). Alpha is ignored: the indicator is always opaque. |
+| `ui.remote-shell-indicator-color` | colour `#rrggbb[aa]` | `#ffaf2dff` | live | Colour of the remote-shell light in the eclipse eye the compositor draws while the remote-shell add-on has a lease running or a phone attached (the pupil: still while a shell could be opened, moving while one is attached; the iris ring while a capture owns the pupil). Alpha is ignored: the indicator is always opaque. |
 
 ### `settings`
 

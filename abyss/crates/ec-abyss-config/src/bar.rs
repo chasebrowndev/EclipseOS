@@ -323,8 +323,9 @@ pub struct Ui {
     /// always 1.0: a translucent indicator could be hidden behind a window's
     /// own glass, so [`Config::apply_ui`] forces it opaque.
     pub capture_indicator_color: [f32; 4],
-    /// The remote-shell indicator's accent (ADR 0134): its rim while a shell could be
-    /// opened, its fill while one is attached. Opaque always, for the same reason.
+    /// The remote-shell light in the eclipse eye (ADR 0134): the pupil while a shell could be
+    /// opened (still) or is attached (moving), the iris ring while a capture owns the pupil.
+    /// Opaque always, for the same reason.
     pub remote_shell_indicator_color: [f32; 4],
 }
 

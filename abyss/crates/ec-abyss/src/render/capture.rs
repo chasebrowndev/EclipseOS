@@ -631,28 +631,35 @@ pub fn hide_layer(
 /// interval so the indicator does not flicker.
 pub const INDICATOR_LINGER: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// The compositor-drawn capture indicator (COMP-10 §3.6): the taskbar's
-/// eclipse eye with a red (configurable) moving pupil, on every output,
-/// over the spot where the bar draws its launcher ring, bar running or not,
-/// for as long as capture is happening. It is trusted UI, so it is drawn only
-/// by the backends into the on-screen frame — never by [`capture_elements`],
-/// which is why a capture client cannot see, capture or spoof it.
+/// The compositor-drawn indicator (COMP-10 §3.6, ADR 0134): the taskbar's eclipse eye with a
+/// moving pupil, on every output, over the spot where the bar draws its launcher ring, bar
+/// running or not. It is lit while capture is happening (red, configurable) and while a remote
+/// shell lease is running (amber, configurable): see [`ce::look`] for what each combination
+/// shows. It is trusted UI, so it is drawn only by the backends into the on-screen frame --
+/// never by [`capture_elements`], which is why a capture client cannot see, capture or spoof it.
 ///
 /// The eye is opaque and over the bar's own layer surfaces; a click on it
 /// goes to the launcher beneath (the emergency panel opens on the override
 /// chord, §3.3). `eye` keeps the textures and the clock: the pupil is a pure
 /// function of the time since the indicator lit, and `backend::eye_kick`
 /// wakes the loop only while it moves.
+///
+/// [`ce::look`]: ec_abyss_render::capture_eye::look
 pub fn indicator(
     renderer: &mut GlesRenderer,
     eye: &mut ec_abyss_render::capture_eye::EyeState,
     config: &ec_abyss_config::Config,
     seeds: &ec_theme::Seeds,
     output: &Output,
-    active: bool,
+    capture: bool,
+    remote: Option<ec_abyss_render::capture_eye::Mode>,
 ) -> Vec<AbyssRenderElement> {
     use ec_abyss_render::capture_eye as ce;
-    let Some(since) = eye.since(active, std::time::Instant::now()) else {
+    let look = ce::look(capture, remote);
+    let Some(since) = eye.since(look.is_some(), std::time::Instant::now()) else {
+        return Vec::new();
+    };
+    let Some(look) = look else {
         return Vec::new();
     };
     let Some(mode) = output.current_mode() else {
@@ -671,7 +678,21 @@ pub fn indicator(
         f64::from(config.general.gaps_out),
         f64::from(config.general.gaps_out_y()),
     );
-    let colours = ce::Colours::from_palette(&ec_theme::derive(seeds), config.ui.capture_indicator_color);
+    let palette = ec_theme::derive(seeds);
+    let pupil_colour = if look.remote_pupil {
+        config.ui.remote_shell_indicator_color
+    } else {
+        config.ui.capture_indicator_color
+    };
+    let mut colours = ce::Colours::from_palette(&palette, pupil_colour);
+    if look.remote_ring {
+        colours = colours.with_ring(config.ui.remote_shell_indicator_color);
+    }
+    let pupil = if look.moving {
+        ce::pupil(since)
+    } else {
+        ce::pupil_resting(since)
+    };
     let mut out = Vec::with_capacity(2);
     ce::elements(
         &mut eye.textures,
@@ -679,46 +700,7 @@ pub fn indicator(
         centre,
         fractional,
         colours,
-        ce::pupil(since),
-        &mut out,
-    );
-    out
-}
-
-/// The remote-shell indicator (ADR 0134): a glass pill with a `>_` prompt in the corner away
-/// from the bar, drawn while a lease is running (rim) or a phone is attached (filled). Trusted
-/// UI like the capture eye: the compositor's own pixels, over everything, never in a capture.
-pub fn remote_shell_indicator(
-    renderer: &mut GlesRenderer,
-    badge: &mut ec_abyss_render::remote_badge::BadgeTextures,
-    config: &ec_abyss_config::Config,
-    seeds: &ec_theme::Seeds,
-    output: &Output,
-    mode: Option<ec_abyss_render::remote_badge::Mode>,
-) -> Vec<AbyssRenderElement> {
-    use ec_abyss_render::remote_badge as rb;
-    let Some(mode) = mode else {
-        return Vec::new();
-    };
-    let Some(size) = output.current_mode() else {
-        return Vec::new();
-    };
-    let fractional = output.current_scale().fractional_scale();
-    let logical = output
-        .current_transform()
-        .transform_size(size.size)
-        .to_f64()
-        .to_logical(Scale::from(fractional));
-    let bottom = config.bar.position == ec_abyss_config::BarPosition::Bottom;
-    let colours = rb::Colours::from_palette(&ec_theme::derive(seeds), config.ui.remote_shell_indicator_color);
-    let mut out = Vec::with_capacity(1);
-    rb::elements(
-        badge,
-        renderer,
-        rb::anchor(logical, bottom),
-        fractional,
-        colours,
-        mode,
+        pupil,
         &mut out,
     );
     out

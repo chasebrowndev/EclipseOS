@@ -36,7 +36,6 @@ pub mod palette;
 pub mod partial;
 pub mod popup_shape;
 pub mod prompt;
-pub mod remote_badge;
 pub use prompt::{
     prompt_backdrop, prompt_backdrop_release, PromptMember, PROMPT_MIN_PASSES, PROMPT_MIN_TINT_ALPHA,
 };
