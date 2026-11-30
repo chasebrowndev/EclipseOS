@@ -22,7 +22,7 @@ Read the root `CLAUDE.md` first. The remote-shell add-on (ADR 0066, 0133, 0134).
   stored (only the verifier is), and `--dev-login` is development only.
 - **No async runtime, no TLS, no C.** `std` threads, hand-written HTTP/1.1 and RFC 6455, pure-Rust
   crypto. `ci/lang-rule.sh` must stay green.
-- The page is embedded with `include_str!` and capped at 24 KiB (T-00 §3.3). The wasm module is
+- The page is embedded with `include_str!` and capped at 64 KiB (T-00 §3.3, ADR 0133 amendment). The wasm module is
   read from `--assets` (packaged under `/usr/share/eclipse/remote-shell`).
 - Tests: `tests/e2e.rs` runs a real server and this binary; it skips when `apotheosis` is not built
   next to it.

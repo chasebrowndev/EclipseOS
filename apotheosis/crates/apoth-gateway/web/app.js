@@ -328,6 +328,11 @@ function vp() {
 	scrollTo(0, 0);
 }
 visualViewport.onresize = visualViewport.onscroll = vp;
+// One pane has one size and the newest ask wins (T-21), so whichever device you are using claims
+// it: on focus, or when the tab comes back, measure again and send the size even if it is unchanged.
+const claim = () => { if (state === 'live') { fit(); resize(1); } };
+addEventListener('focus', claim);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) claim(); });
 new ResizeObserver(() => { if (state !== 'boot') fit(); }).observe(stage);
 vp(); reset();
 (async () => {

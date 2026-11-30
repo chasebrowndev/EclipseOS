@@ -102,7 +102,7 @@ The only non-Rust, non-KDL *source* we author: shell-integration snippets for ba
 and fish (each ≤ 8 KiB, embedded with `include_str!`, reviewed like code), WGSL shaders,
 and terminfo text generated from the Rust table; and (ADR 0133) the remote-shell page,
 one HTML file, one CSS file and one hand-written JS loader and canvas file, together at
-most 24 KiB, embedded with `include_str!`, reviewed like code, with no bundler, no npm
+most 64 KiB (ADR 0133, raised from 24 KiB for animation and polish), embedded with `include_str!`, reviewed like code, with no bundler, no npm
 and no third-party script. Test fixtures and Markdown are not source.
 
 ### 3.4 Prior art (ADR 0112)
