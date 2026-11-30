@@ -18,6 +18,9 @@ Read the root `CLAUDE.md` first. The remote-shell add-on (ADR 0066, 0133, 0134).
 - **Never listens on a network address.** A `0600` unix socket in production (`tailscale serve
   unix:...`), loopback TCP only for `--dev-login` development. It refuses to start while Tailscale
   Funnel is on.
+  `setup` never replaces another site on the tailnet name: it serves on 443 only when that is
+  free (or already ours), else the first free HTTPS port from 8443, and the host check accepts that
+  port (the name must still match exactly).
 - **The password** lives in `Zeroizing` memory just long enough to compare, is never logged or
   stored (only the verifier is), and `--dev-login` is development only.
 - **No async runtime, no TLS, no C.** `std` threads, hand-written HTTP/1.1 and RFC 6455, pure-Rust
