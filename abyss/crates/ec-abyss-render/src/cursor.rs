@@ -246,6 +246,29 @@ fn resize_pixels(axis: Axis, accent: u32) -> Vec<u8> {
     out
 }
 
+/// A client cursor surface smaller than this (device px, either side) on a
+/// scaled output is the X server's built-in core bitmap, 10x16 and never
+/// scaled by Xwayland, not an image a toolkit sized for the output.
+const TINY_CLIENT_CURSOR: f64 = 24.0;
+
+/// Is `surface` the X server's unscaled core cursor on a scaled output? Only
+/// there: at scale 1 that bitmap is the right size, and a Wayland client sizes
+/// its own cursor for the output. It is drawn as the built-in arrow instead.
+fn is_tiny_client_cursor(
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    scale: Scale<f64>,
+) -> bool {
+    if scale.x < 1.25 {
+        return false;
+    }
+    smithay::backend::renderer::utils::with_renderer_surface_state(surface, |s| s.surface_size())
+        .flatten()
+        .is_some_and(|size| {
+            let (w, h) = (f64::from(size.w) * scale.x, f64::from(size.h) * scale.y);
+            w.max(h) < TINY_CLIENT_CURSOR
+        })
+}
+
 /// Elements for the pointer at `location` (output-local, logical). Empty when
 /// the cursor is hidden.
 pub fn elements(
@@ -255,6 +278,14 @@ pub fn elements(
     location: Point<f64, smithay::utils::Logical>,
     scale: Scale<f64>,
 ) -> Vec<AbyssRenderElement> {
+    let default;
+    let status = match status {
+        CursorImageStatus::Surface(surface) if is_tiny_client_cursor(surface, scale) => {
+            default = CursorImageStatus::default_named();
+            &default
+        }
+        other => other,
+    };
     match status {
         CursorImageStatus::Hidden => Vec::new(),
         CursorImageStatus::Surface(surface) => {
