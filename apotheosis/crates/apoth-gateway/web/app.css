@@ -1,56 +1,121 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* docs/STYLE.md: glass on warm black, gold on labels only, brighter fill and crisp rim for focus; no gradient, no glow */
-:root{color-scheme:dark light;--bg:#0b0906;--glass:rgba(24,21,16,.8);--f:rgba(255,255,255,.05);--fh:rgba(255,255,255,.08);--fp:rgba(255,255,255,.12);--fo:rgba(255,255,255,.12);
---r:rgba(255,255,255,.1);--rh:rgba(255,255,255,.16);--rf:rgba(255,255,255,.62);--t1:#fff;--t2:rgba(255,255,255,.66);--gold:#f5cf5c;--bad:#ff9d8a;
---sh:0 16px 40px -16px rgba(0,0,0,.8);--blur:blur(28px) saturate(1.4);--d:.16s}
-@media(prefers-color-scheme:light){:root{--bg:#faf9f6;--glass:rgba(250,249,246,.96);--f:rgba(26,22,16,.05);--fh:rgba(26,22,16,.09);--fp:rgba(26,22,16,.13);--fo:rgba(255,255,255,.7);
---r:rgba(26,22,16,.12);--rh:rgba(26,22,16,.18);--rf:rgba(26,22,16,.6);--t1:#1a1610;--t2:rgba(26,22,16,.66);--gold:#856000;--bad:#bd3a26;--sh:0 18px 56px -10px rgba(60,45,20,.28)}}
-@media(prefers-reduced-motion:reduce){:root{--d:0s}}
+/* The remote-shell page (ADR 0133). docs/STYLE.md: glass, not glowy. Focus, selection and press are a
+   brighter fill and a crisp 1px rim; gold marks labels only; no gradient, no glow. Motion is transform
+   and opacity over 160-240ms, and it stops once a surface has settled. */
+:root{color-scheme:dark light;
+--bg:#0b0906;--term:#0b0906;--glass:rgba(22,21,19,.88);--card:rgba(31,30,28,.86);
+--f:rgba(255,255,255,.05);--fh:rgba(255,255,255,.09);--fp:rgba(255,255,255,.14);--fo:rgba(255,255,255,.13);
+--r:rgba(255,255,255,.1);--rh:rgba(255,255,255,.18);--rf:rgba(255,255,255,.7);--hair:rgba(255,255,255,.08);
+--t1:#fff;--t2:rgba(255,255,255,.66);--gold:#f5cf5c;--bad:#ff9d8a;--badr:rgba(255,157,138,.4);
+--sh:0 24px 60px -20px rgba(0,0,0,.9);--blur:blur(28px) saturate(1.4);
+--rs:12px;--rk:20px;--pill:99px;
+--d:.16s;--in:.24s;--mv:.24s;--ease:cubic-bezier(.22,1,.36,1)}
+@media(prefers-color-scheme:light){:root{
+--bg:#faf9f6;--glass:rgba(250,249,246,.94);--card:rgba(255,255,255,.97);
+--f:rgba(26,22,16,.05);--fh:rgba(26,22,16,.09);--fp:rgba(26,22,16,.13);--fo:#fff;
+--r:rgba(26,22,16,.12);--rh:rgba(26,22,16,.18);--rf:rgba(26,22,16,.55);--hair:rgba(26,22,16,.08);
+--t1:#1a1610;--t2:rgba(26,22,16,.66);--gold:#856000;--bad:#bd3a26;--badr:rgba(189,58,38,.42);
+--sh:0 18px 56px -10px rgba(60,45,20,.28)}}
+@media(prefers-reduced-motion:reduce){:root{--mv:0s}}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;height:100%;background:var(--bg);color:var(--t1);font:15px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;overscroll-behavior:none}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--t1);font:15px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;overscroll-behavior:none;-webkit-font-smoothing:antialiased}
 #app{position:fixed;left:0;top:0;width:100%;height:100dvh;display:flex;flex-direction:column;padding:0 env(safe-area-inset-right) 0 env(safe-area-inset-left)}
 [hidden]{display:none!important}
 p{margin:0}
-svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
-button,input{font:inherit;color:inherit;min-height:40px;min-width:40px;padding:0 12px;border-radius:12px;background:var(--f);border:1px solid var(--r);transition:background var(--d),border-color var(--d)}
-button{touch-action:manipulation;user-select:none;-webkit-user-select:none}
-@media(hover:hover){button:hover,input:hover{background:var(--fh);border-color:var(--rh)}}
-button:active{background:var(--fp);border-color:var(--rh)}
-button:focus-visible,input:focus{outline:2px solid var(--rf);outline-offset:1px;background:var(--fp)}
+h1{margin:0;font-size:24px;font-weight:600;letter-spacing:-.01em}
+b{font-variant-numeric:tabular-nums;font-weight:500}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+/* controls: rest, hover (pointer only), pressed, keyboard focus, disabled; 44px targets */
+button,input{font:inherit;color:inherit;min-width:44px;min-height:44px;padding:0 14px;border-radius:var(--rs);background:var(--f);border:1px solid var(--r);transition:background-color var(--d),border-color var(--d),color var(--d),opacity var(--d),transform var(--mv) var(--ease)}
+button{touch-action:manipulation;user-select:none;-webkit-user-select:none;cursor:pointer}
+@media(hover:hover){button:not(:disabled):hover,input:hover{background:var(--fh);border-color:var(--rh)}}
+button:not(:disabled):active{background:var(--fp);border-color:var(--rh);transform:scale(.96)}
+button:focus-visible{outline:none;background:var(--fo);border-color:var(--rf)}
+button:disabled{opacity:.38;cursor:default}
+input{width:100%;min-height:48px;padding:0 16px;font-size:16px;cursor:text}
+input::placeholder{color:var(--t2)}
+input:focus{outline:none;background:var(--fo);border-color:var(--rf)}
 .pri{color:var(--gold)}
 .bad,#tl.low{color:var(--bad)}
-input{width:100%;min-height:46px;padding:0 16px;font-size:16px}
-input::placeholder{color:var(--t2)}
-#bar{display:flex;align-items:center;gap:8px;padding:max(8px,env(safe-area-inset-top)) 12px 8px;background:var(--glass);border-bottom:1px solid var(--r);flex:none}
-#bar button{border-color:transparent;background:none;display:grid;place-items:center;padding:0}
+.err{color:var(--bad);font-size:14px}
+.err:empty{display:none}
+.err:not(:empty){animation:fade var(--in) var(--ease)}
+
+/* header: status dot, session, countdown pill, keyboard, menu */
+#bar{display:flex;align-items:center;gap:8px;padding:max(8px,env(safe-area-inset-top)) 12px 8px;background:var(--glass);border-bottom:1px solid var(--hair);flex:none}
+#bar button{border-color:transparent;background:transparent;display:grid;place-items:center;padding:0}
+@media(hover:hover){#bar button:not(:disabled):hover{background:var(--fh);border-color:var(--r)}}
+#bar button:not(:disabled):active{background:var(--fp);border-color:var(--rh)}
 #bar [aria-pressed=true],#bar [aria-expanded=true]{background:var(--fo);border-color:var(--rh)}
-#dot{width:8px;height:8px;border-radius:50%;background:var(--t2);flex:none}
-.rc #dot{background:none;border:1.5px solid var(--t2)}
+#bar button:focus-visible{background:var(--fo);border-color:var(--rf)}
+#dot{width:9px;height:9px;margin:0 4px 0 6px;border-radius:50%;flex:none;background-color:transparent;box-shadow:inset 0 0 0 1.5px var(--t2);transition:background-color var(--in) var(--ease),box-shadow var(--in) var(--ease)}
+#app[data-s=live] #dot{background-color:var(--t1);box-shadow:inset 0 0 0 1.5px var(--t1)}
+#app:is([data-s=conn],[data-s=rc]) #dot{animation:breathe 1.2s ease-in-out infinite}
 #sn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
-#tl,b{font-variant-numeric:tabular-nums;font-weight:500}
-#tl{color:var(--t2);font-size:14px}
-#stage{flex:1;min-height:0;position:relative;overflow:hidden}
+#sn.prog{font:500 13px/1.2 ui-monospace,"SF Mono",Menlo,monospace}
+#tl{flex:none;padding:4px 10px;border:1px solid var(--hair);border-radius:var(--pill);background:var(--f);color:var(--t2);font-size:13px;transition:color var(--in) var(--ease),border-color var(--in) var(--ease)}
+#tl.low{border-color:var(--badr)}
+
+/* the bar, stage and keys crossfade in as the lock fades out, and step back out on lock */
+#bar,#stage,#xk{opacity:0;visibility:hidden;transition:opacity var(--in) var(--ease),visibility 0s linear var(--in)}
+#app:is([data-s=conn],[data-s=rc],[data-s=live]) :is(#bar,#stage,#xk){opacity:1;visibility:visible;transition:opacity var(--in) var(--ease),visibility 0s}
+
+/* terminal: dark in both schemes; the stage's inline ground is the terminal's own */
+#stage{flex:1;min-height:0;position:relative;overflow:hidden;background:var(--term)}
 #cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;transition:opacity var(--d)}
 .rc #cv{opacity:.5}
-#tt{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);max-width:90%;padding:8px 16px;font-size:14px;border-radius:99px;opacity:0;pointer-events:none;transition:opacity var(--d)}
-#tt.on{opacity:1}
-#xk{display:flex;gap:5px;padding:6px 8px max(6px,env(safe-area-inset-bottom));background:var(--glass);border-top:1px solid var(--r);overflow-x:auto;scrollbar-width:none;flex:none}
-.kb #xk{padding-bottom:6px}
-#xk button{flex:none;min-height:44px;padding:0 8px;font:14px ui-monospace,"SF Mono",Menlo,monospace}
-#xk [aria-pressed=true]{background:var(--fo);border-color:var(--rh);color:var(--gold)}
-.card,#tt{background:var(--glass);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border:1px solid var(--rh)}
-.card{display:flex;flex-direction:column;gap:12px;border-radius:20px;box-shadow:var(--sh);padding:16px}
+#busy{position:absolute;left:50%;top:50%;width:52px;height:52px;margin:-26px 0 0 -26px;border-radius:50%;display:grid;place-items:center;background:var(--card);border:1px solid var(--rh);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);box-shadow:var(--sh);opacity:0;visibility:hidden;pointer-events:none;transition:opacity var(--in) var(--ease),visibility 0s linear var(--in)}
+#busy i{width:20px;height:20px;border-radius:50%;border:2px solid var(--t2);border-top-color:var(--t1);animation:spin .9s linear infinite}
+#app:is([data-s=conn],[data-s=rc]) #busy{opacity:1;visibility:visible;transition:opacity var(--in) var(--ease),visibility 0s}
+#tt{position:absolute;bottom:14px;left:0;right:0;margin:0 auto;width:max-content;max-width:88%;padding:9px 16px;font-size:14px;line-height:1.3;color:var(--t1);background:var(--card);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border:1px solid var(--rh);border-radius:var(--pill);box-shadow:var(--sh);opacity:0;transform:translateY(8px) scale(.97);pointer-events:none;transition:opacity var(--in) var(--ease),transform var(--mv) var(--ease)}
+#tt.on{opacity:1;transform:none}
+
+/* cards and sheets: glass with a crisp rim; they enter and leave by opacity and transform */
+.card{display:flex;flex-direction:column;gap:12px;padding:16px;border-radius:var(--rk);background:var(--card);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border:1px solid var(--rh);box-shadow:var(--sh)}
+.sheet{opacity:0;visibility:hidden;pointer-events:none;transform:translateY(-8px) scale(.98);transform-origin:top center;transition:opacity var(--in) var(--ease),transform var(--mv) var(--ease),visibility 0s linear var(--in)}
+.sheet.on{opacity:1;visibility:visible;pointer-events:auto;transform:none;transition:opacity var(--in) var(--ease),transform var(--mv) var(--ease),visibility 0s}
 .row{display:flex;align-items:center;gap:8px;justify-content:space-between}
 .row>span{color:var(--t2)}
 .row>button{flex:1}
-#menu{position:absolute;right:12px;top:calc(max(8px,env(safe-area-inset-top)) + 52px);width:min(300px,calc(100% - 24px));z-index:3}
-#rx{position:absolute;left:12px;right:12px;top:12px;max-width:460px;margin:auto;z-index:2}
-#lock{position:absolute;inset:0;z-index:5;display:grid;place-items:center;padding:16px;background:var(--bg)}
-#lock .card{width:min(360px,100%);text-align:center;padding:24px}
-#lock img{align-self:center;border-radius:14px}
-h1{margin:0;font-size:24px;font-weight:600;letter-spacing:-.01em}
+#rx{position:absolute;left:12px;right:12px;top:12px;max-width:460px;margin:0 auto;z-index:2}
+#rx .row{flex-wrap:wrap}
+
+/* menu: opens from the menu key, scale and fade anchored to its top right corner */
+#menu{position:absolute;right:12px;top:calc(max(8px,env(safe-area-inset-top)) + 66px);width:min(300px,calc(100% - 24px));padding:6px 6px 8px;gap:0;z-index:3;transform-origin:top right;transform:scale(.94)}
+#menu.on{transform:none}
+#menu .row{min-height:48px;padding:0 10px}
+#menu .row+.row{border-top:1px solid var(--hair)}
+#menu .row:last-child{gap:8px;padding:8px 4px 0}
+.step{display:flex;align-items:center;gap:6px}
+#fv{min-width:30px;text-align:center}
+
+/* lock: the unlock card rises in over the ground, and fades out into the terminal */
+#lock{position:absolute;inset:0;z-index:5;display:grid;place-items:center;padding:16px;background:var(--bg);opacity:0;visibility:hidden;transition:opacity var(--in) var(--ease),visibility 0s linear var(--in)}
+#lock.on{opacity:1;visibility:visible;transition:opacity var(--in) var(--ease),visibility 0s}
+#lock .card{width:min(360px,100%);text-align:center;padding:28px 24px 24px;gap:14px}
+#lock.on .card{animation:rise var(--in) var(--ease) both}
+#lock img{align-self:center;border-radius:16px}
 #lm{color:var(--t2)}
-.err{color:var(--bad)}
-.err:empty{display:none}
+form.busy .pri{opacity:.5}
+form.busy input{opacity:.7}
+
+/* extra keys: a row of glass keys, with a gap after the arrows, the pipe group and Paste */
+#xk{display:flex;gap:6px;padding:6px 8px max(6px,env(safe-area-inset-bottom));background:var(--glass);border-top:1px solid var(--hair);overflow-x:auto;scrollbar-width:none;flex:none}
+#xk::-webkit-scrollbar{display:none}
+.kb #xk{padding-bottom:6px}
+#xk button{flex:none;min-height:44px;min-width:44px;padding:0 10px;font:500 14px/1 ui-monospace,"SF Mono",Menlo,monospace}
+#xk button:nth-child(5),#xk button:nth-child(9),#xk button:nth-child(14){margin-left:8px}
+#xk [aria-pressed=true]{background:var(--fo);border-color:var(--rh);color:var(--gold)}
 #ta{position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;border:0;padding:0;font-size:16px;caret-color:transparent;resize:none;pointer-events:none}
-@media(max-height:480px){#bar{padding-block:2px}#bar button{min-height:34px}#lock img{display:none}}
+
+@keyframes fade{from{opacity:0}}
+@keyframes rise{from{opacity:0;transform:translateY(10px) scale(.98)}}
+@keyframes spin{to{transform:rotate(1turn)}}
+@keyframes pulse{50%{opacity:.25}}
+@keyframes breathe{50%{opacity:.35}}
+@media(max-height:480px){#lock img{display:none}}
+@media(prefers-reduced-motion:reduce){
+#lock.on .card{animation-name:fade}
+#busy i{animation:pulse 1.6s ease-in-out infinite}
+}
