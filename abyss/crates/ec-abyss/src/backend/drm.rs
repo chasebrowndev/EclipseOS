@@ -2303,13 +2303,6 @@ fn render_output(state: &mut AbyssState, index: usize) {
         &state.theme.appearance().seeds,
         &output,
         capture_active,
-    ));
-    elements.extend(crate::render::capture::remote_shell_indicator(
-        renderer,
-        &mut state.remote_badge,
-        &state.config,
-        &state.theme.appearance().seeds,
-        &output,
         remote_mode,
     ));
     // The region selector (COMP-18 §1.3): untrusted too, but above the

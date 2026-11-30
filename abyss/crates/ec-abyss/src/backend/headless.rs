@@ -599,6 +599,7 @@ fn redraw(
         );
         // Trusted UI, drawn on top of everything and never into a capture.
         let active = state.capture_active();
+        let remote = state.remote_shell.mode(std::time::Instant::now());
         elements.splice(
             0..0,
             crate::render::capture::indicator(
@@ -608,17 +609,6 @@ fn redraw(
                 &state.theme.appearance().seeds,
                 out,
                 active,
-            ),
-        );
-        let remote = state.remote_shell.mode(std::time::Instant::now());
-        elements.splice(
-            0..0,
-            crate::render::capture::remote_shell_indicator(
-                renderer,
-                &mut state.remote_badge,
-                &state.config,
-                &state.theme.appearance().seeds,
-                out,
                 remote,
             ),
         );

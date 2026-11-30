@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ec_abyss_render::remote_badge::Mode;
+use ec_abyss_render::capture_eye::Mode;
 use ec_abyss_wire::rpc::RpcError;
 use serde_json::{json, Value};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
@@ -174,6 +174,8 @@ pub fn apply(state: &mut AbyssState, report: Option<Report>) {
         );
         // The indicator is trusted UI: repaint every output now, not at the next frame.
         crate::backend::damage_all(state);
+        // The eye is the indicator: wake its timer so a moving pupil keeps getting frames.
+        crate::backend::eye_kick(state);
     }
     arm(state);
 }

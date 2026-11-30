@@ -2100,9 +2100,10 @@ pub const TABLE: &[Key] = &[
         Color(crate::bar::REMOTE_SHELL_INDICATOR_COLOR),
         Abyss,
         Live,
-        "Accent colour of the remote-shell indicator the compositor draws \
-       while the remote-shell add-on has a lease running or a phone attached \
-       (rim while a shell could be opened, filled while one is attached). \
+        "Colour of the remote-shell light in the eclipse eye the compositor \
+       draws while the remote-shell add-on has a lease running or a phone \
+       attached (the pupil: still while a shell could be opened, moving while \
+       one is attached; the iris ring while a capture owns the pupil). \
        Alpha is ignored: the indicator is always opaque.",
     ),
     // settings: the settings app's own preferences

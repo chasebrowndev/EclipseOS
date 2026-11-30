@@ -67,6 +67,72 @@ impl Colours {
     }
 }
 
+impl Colours {
+    /// The same eye with its rim drawn in `ring` (alpha forced to 1): the remote shell's colour
+    /// around an eye whose pupil is the capture indicator's.
+    #[must_use]
+    pub fn with_ring(self, ring: Rgba) -> Colours {
+        Colours {
+            rim: [ring[0], ring[1], ring[2], 1.0],
+            ..self
+        }
+    }
+}
+
+/// What the remote shell is doing (ADR 0134), as the session server reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// A lease is running and nobody is attached.
+    Unlocked,
+    /// A remote view is attached.
+    Attached,
+}
+
+/// What the one eye shows for a capture and a remote lease (ADR 0134, COMP-10 §3.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Look {
+    /// The pupil darts about; otherwise it opens and rests in the middle.
+    pub moving: bool,
+    /// The pupil is the remote shell's colour (otherwise the capture colour).
+    pub remote_pupil: bool,
+    /// The rim is the remote shell's colour, so a remote lease stays readable while the pupil
+    /// is the capture's.
+    pub remote_ring: bool,
+}
+
+/// `None` = the eye is dark. A capture owns the pupil (being recorded is the more urgent
+/// signal) and a remote lease then rings the iris, so both are always readable; a remote lease
+/// alone has the pupil in its own colour, resting while nobody is attached and moving once
+/// someone is.
+#[must_use]
+pub fn look(capture: bool, remote: Option<Mode>) -> Option<Look> {
+    match (capture, remote) {
+        (false, None) => None,
+        (true, r) => Some(Look {
+            moving: true,
+            remote_pupil: false,
+            remote_ring: r.is_some(),
+        }),
+        (false, Some(m)) => Some(Look {
+            moving: m == Mode::Attached,
+            remote_pupil: true,
+            remote_ring: false,
+        }),
+    }
+}
+
+/// The pupil of an eye that is lit but not moving: it opens like any other and then rests.
+#[must_use]
+pub fn pupil_resting(since: Duration) -> Pupil {
+    pupil(since.min(Duration::from_millis(m::EYE_RESIZE_MS)))
+}
+
+/// When a resting eye next needs a frame: while it opens, then never.
+#[must_use]
+pub fn next_frame_resting(since: Duration) -> Option<Duration> {
+    (since < Duration::from_millis(m::EYE_RESIZE_MS)).then(|| next_frame(since))
+}
+
 fn flatten(c: Rgba, base: Rgba) -> Rgba {
     let a = c[3].clamp(0.0, 1.0);
     let f = |i: usize| c[i] * a + base[i] * (1.0 - a);
@@ -354,6 +420,49 @@ mod tests {
 
     const fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    #[test]
+    fn the_eye_shows_capture_and_remote_by_the_agreed_rules() {
+        assert_eq!(look(false, None), None);
+        // A capture alone: red pupil, moving, no ring.
+        let c = look(true, None).unwrap();
+        assert!(c.moving && !c.remote_pupil && !c.remote_ring);
+        // A remote lease alone: its own pupil, resting until someone attaches.
+        let u = look(false, Some(Mode::Unlocked)).unwrap();
+        assert!(!u.moving && u.remote_pupil && !u.remote_ring);
+        let a = look(false, Some(Mode::Attached)).unwrap();
+        assert!(a.moving && a.remote_pupil && !a.remote_ring);
+        // Both: the capture keeps the pupil and the remote shell rings the iris.
+        for r in [Mode::Unlocked, Mode::Attached] {
+            let b = look(true, Some(r)).unwrap();
+            assert!(b.moving && !b.remote_pupil && b.remote_ring, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn a_resting_eye_opens_then_holds_still_and_stops_asking_for_frames() {
+        let open = ms(m::EYE_RESIZE_MS);
+        for t in [open, open + ms(1), ms(60_000)] {
+            let p = pupil_resting(t);
+            assert_eq!(p.offset, (0.0, 0.0), "{t:?}");
+            assert!((p.radius - m::EYE_PUPIL).abs() < 1e-4);
+            assert_eq!(next_frame_resting(t), None);
+        }
+        assert!(next_frame_resting(ms(10)).is_some());
+        assert_eq!(pupil_resting(ms(0)).radius, 0.0);
+    }
+
+    #[test]
+    fn the_ring_only_changes_the_rim() {
+        let c = Colours {
+            iris: [0.1, 0.1, 0.1, 1.0],
+            rim: [0.5, 0.5, 0.5, 1.0],
+            pupil: [1.0, 0.0, 0.0, 1.0],
+        };
+        let r = c.with_ring([1.0, 0.7, 0.2, 0.3]);
+        assert_eq!((r.iris, r.pupil), (c.iris, c.pupil));
+        assert_eq!(r.rim, [1.0, 0.7, 0.2, 1.0]);
     }
 
     #[test]
