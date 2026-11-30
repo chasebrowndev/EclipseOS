@@ -6,7 +6,8 @@
 [Unit]
 Description=Eclipse remote shell gateway
 PartOf=graphical-session.target
-After=abyss-session.target
+After=abyss-session.target ec-remote-session.service
+Wants=ec-remote-session.service
 Requisite=abyss-session.target
 ConditionPathExists=%S/eclipse/remote-shell/host
 ConditionPathExists=%S/eclipse/remote-shell/password

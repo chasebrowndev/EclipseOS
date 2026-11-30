@@ -117,6 +117,44 @@ pub(crate) fn socket_path(session: &str) -> Option<PathBuf> {
     crate::ctl::path::socket_dir(rt.as_deref()).map(|d| d.join(format!("server-{session}.sock")))
 }
 
+/// Where the owner's share of `session` is remembered across server restarts:
+/// `$XDG_STATE_HOME/eclipse/remote-shell/shared/<session>` (or under `~/.local/state`). It records
+/// only that the owner chose to share; a lease still needs the gateway, the indicator and the
+/// master password. Only the owner's `Share` message writes it (never the gateway).
+fn share_marker(session: &str) -> Option<PathBuf> {
+    if session.starts_with('.') || !valid_session(session) {
+        return None;
+    }
+    let base = match std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".local/state"),
+    };
+    Some(base.join("eclipse/remote-shell/shared").join(session))
+}
+
+fn persist_share(session: &str, on: bool) {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let Some(path) = share_marker(session) else {
+        return;
+    };
+    if !on {
+        let _ = std::fs::remove_file(&path);
+        return;
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir);
+    }
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path);
+}
+
 /// What `--server` was started with.
 #[derive(Debug, Default)]
 pub(crate) struct Options {
@@ -334,6 +372,7 @@ impl Server {
             | apoth_term::deny::GRAPHICS_FILE
             | apoth_term::deny::CLIPBOARD_READ;
         deny &= !apoth_term::deny::GRAPHICS_FILE_ASK;
+        let lease = Self::new_lease(share_marker(&session).is_some_and(|m| m.exists()));
         Server {
             settings,
             interpreters,
@@ -349,15 +388,16 @@ impl Server {
             buf: vec![0; MAX_CHUNK],
             killing: false,
             gateway: auth::gateway_exe(),
-            lease: Self::new_lease(),
+            lease,
             indicator: indicator::open(),
             device: String::new(),
             reported: None,
         }
     }
 
-    fn new_lease() -> lease::Lease {
+    fn new_lease(owner_shared: bool) -> lease::Lease {
         let mut l = lease::Lease::new(lease::Cfg::from_env());
+        l.set_shared(owner_shared);
         // Debug builds only: start shared, so a test client (which is one process and cannot
         // also be the owner's tool) can take a lease.
         #[cfg(debug_assertions)]
@@ -1069,6 +1109,7 @@ impl Server {
                     return;
                 }
                 let ended = self.lease.set_shared(on);
+                persist_share(&self.session, on);
                 tracing::info!(view = v.id, shared = on, "session share changed");
                 if ended {
                     self.end_lease("session unshared");
@@ -1402,6 +1443,14 @@ mod tests {
             pick_size(ResizePolicy::Latest, &[], Some((5, 6))),
             Some((5, 6))
         );
+    }
+
+    #[test]
+    fn the_share_marker_is_per_session_and_never_a_path() {
+        assert!(share_marker("remote").is_some_and(|p| p.ends_with("remote-shell/shared/remote")));
+        for bad in ["", ".", "..", ".hidden", "a/b", "x y"] {
+            assert!(share_marker(bad).is_none(), "{bad:?}");
+        }
     }
 
     #[test]

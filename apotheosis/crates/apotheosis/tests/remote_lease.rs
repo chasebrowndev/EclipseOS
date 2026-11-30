@@ -58,9 +58,33 @@ fn start(name: &str, o: &Opts) -> Server {
     std::fs::create_dir_all(dir.join("home/.config")).unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     let indicator_log = dir.join("indicator.log");
+    let (child, sock) = spawn(&dir, &indicator_log, o);
+    Server {
+        child,
+        dir,
+        sock,
+        indicator_log,
+    }
+}
+
+impl Server {
+    /// Kill the server and start it again in the same directories (a reboot of the session).
+    fn restart(&mut self, o: &Opts) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.sock);
+        let (child, sock) = spawn(&self.dir, &self.indicator_log, o);
+        self.child = child;
+        self.sock = sock;
+    }
+}
+
+fn spawn(dir: &Path, indicator_log: &Path, o: &Opts) -> (Child, PathBuf) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_apotheosis"));
-    c.env("XDG_RUNTIME_DIR", &dir)
+    c.env("XDG_RUNTIME_DIR", dir)
         .env("HOME", dir.join("home"))
+        // The owner's share marker goes here, never into the developer's real state dir.
+        .env("XDG_STATE_HOME", dir.join("home/.local/state"))
         .env("XDG_CONFIG_HOME", dir.join("home/.config"))
         .env("XDG_CACHE_HOME", dir.join("home/.cache"))
         .env("SHELL", "/bin/sh")
@@ -108,12 +132,7 @@ fn start(name: &str, o: &Opts) -> Server {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    Server {
-        child,
-        dir,
-        sock,
-        indicator_log,
-    }
+    (child, sock)
 }
 
 struct Client {
@@ -403,4 +422,43 @@ fn a_peer_that_is_not_the_gateway_cannot_mint_a_lease() {
     c.send(&ViewMsg::Share { on: true });
     let (shared, _) = c.lease();
     assert!(shared);
+}
+
+/// The owner's share survives a restart of the session server, so the phone works after a reboot
+/// with no command. It is the owner's tool that writes it, and unsharing removes it.
+#[test]
+fn the_owners_share_survives_a_restart() {
+    let o = Opts {
+        shared: false,
+        gateway: false,
+        indicator: "log",
+        lease: "2000,1500,100",
+    };
+    let mut s = start("persist", &o);
+    let shared = |s: &Server| {
+        let mut c = Client::connect(&s.sock);
+        c.send(&ViewMsg::LeaseStatus);
+        c.lease().0
+    };
+    assert!(!shared(&s), "a fresh session is private");
+
+    let mut c = Client::connect(&s.sock);
+    c.send(&ViewMsg::Share { on: true });
+    assert!(c.lease().0);
+    drop(c);
+    assert!(
+        s.dir
+            .join("home/.local/state/eclipse/remote-shell/shared/t")
+            .exists(),
+        "the choice is written"
+    );
+    s.restart(&o);
+    assert!(shared(&s), "still shared after a restart");
+
+    let mut c = Client::connect(&s.sock);
+    c.send(&ViewMsg::Share { on: false });
+    assert!(!c.lease().0);
+    drop(c);
+    s.restart(&o);
+    assert!(!shared(&s), "private again stays private after a restart");
 }

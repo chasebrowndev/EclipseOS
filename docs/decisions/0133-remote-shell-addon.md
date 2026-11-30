@@ -92,7 +92,13 @@ asks the Apotheosis server for a lease. The server:
   **only when 900 s or less remain**, and is rate-limited;
 - detaches the gateway at expiry. The panes keep running, exactly like any detach;
 - lets the lease cover only sessions the owner **shared** (`apoth remote share [SESSION]`)
-  plus a dedicated `remote` session the gateway may create. Nothing is visible by default;
+  plus a dedicated `remote` session the gateway may create. Nothing is visible by default.
+  The owner's choice is remembered across restarts: the owner's `Share` message writes
+  `$XDG_STATE_HOME/eclipse/remote-shell/shared/<session>` (and unsharing removes it), and the
+  server reads it at start. It records only that the owner chose to share; every lease still
+  needs the gateway, the indicator and the master password, and the gateway can never write
+  it. The `remote` session runs as its own user unit (`ec-remote-session.service`, up at login,
+  restarted if it exits) so restarting the gateway never ends an open shell;
 - reports lease state to the compositor for the indicator (0134). **If the compositor
   cannot be reached, or refuses the report, the server refuses the lease** ("no indicator,
   no shell").
