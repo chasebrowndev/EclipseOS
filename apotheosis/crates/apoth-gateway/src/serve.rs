@@ -107,6 +107,14 @@ pub(crate) struct Identity {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Deny(pub(crate) u16, pub(crate) &'static str);
 
+/// The host the browser asked for. `tailscale serve` proxying to a unix socket rewrites `Host`
+/// to `localhost` and carries the real name in `X-Forwarded-Host`, so that wins when present;
+/// the socket is `0600` and only the Tailscale daemon (or the owner) can set either.
+pub(crate) fn public_host(req: &Request) -> Option<&str> {
+    req.header("x-forwarded-host")
+        .or_else(|| req.header("host"))
+}
+
 /// Who is asking. Fail-closed: no header, wrong host or an empty allowlist all deny.
 pub(crate) fn identify(
     host: Option<&str>,
@@ -245,7 +253,7 @@ pub(crate) fn handle(sh: &Arc<Shared>, mut s: Stream) {
     let id = match identify(
         sh.cfg.host.as_deref(),
         sh.cfg.dev_login.as_deref(),
-        req.header("host"),
+        public_host(&req),
         req.header("tailscale-user-login"),
         &allow,
     ) {
@@ -417,7 +425,7 @@ fn relay(sh: &Arc<Shared>, id: &Identity, req: &Request, mut s: Stream) {
     {
         return deny(&mut s, 400, "not a websocket upgrade");
     }
-    if !origin_ok(req.header("origin"), req.header("host")) {
+    if !origin_ok(req.header("origin"), public_host(req)) {
         return deny(&mut s, 403, "bad origin");
     }
     let Some(tok) = req
@@ -580,6 +588,49 @@ mod tests {
                 &allow()
             )
             .is_ok()
+        );
+    }
+
+    /// `tailscale serve` to a unix socket sends `Host: localhost` and the real name in
+    /// `X-Forwarded-Host` (seen on the wire). The browser's host is the forwarded one.
+    #[test]
+    fn behind_tailscale_serve_the_forwarded_host_is_the_host() {
+        let head = |h: &str| {
+            http::parse_head(format!("GET / HTTP/1.1\r\n{h}\r\n\r\n").as_bytes())
+                .unwrap()
+                .0
+        };
+        let via_serve = head(
+            "Host: localhost\r\nX-Forwarded-Host: m.ts.net\r\nTailscale-User-Login: me@example.com",
+        );
+        assert_eq!(public_host(&via_serve), Some("m.ts.net"));
+        let ok = identify(
+            Some("m.ts.net"),
+            None,
+            public_host(&via_serve),
+            via_serve.header("tailscale-user-login"),
+            &allow(),
+        );
+        assert_eq!(ok.unwrap().login, "me@example.com");
+        assert!(origin_ok(Some("https://m.ts.net"), public_host(&via_serve)));
+        // The forwarded name still has to be the right one.
+        let evil = head("Host: localhost\r\nX-Forwarded-Host: evil.test");
+        assert_eq!(
+            identify(
+                Some("m.ts.net"),
+                None,
+                public_host(&evil),
+                Some("me@example.com"),
+                &allow()
+            )
+            .unwrap_err()
+            .1,
+            "wrong host"
+        );
+        // Without a proxy (dev loopback) it is plain Host.
+        assert_eq!(
+            public_host(&head("Host: 127.0.0.1:8787")),
+            Some("127.0.0.1:8787")
         );
     }
 
