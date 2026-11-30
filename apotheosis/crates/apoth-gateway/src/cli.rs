@@ -264,7 +264,10 @@ pub(crate) fn setup(listen: &net::Listen, dry: bool) -> i32 {
         return 1;
     };
     println!("Tailnet login: {}", me.login);
-    println!("Page address:  https://{}/", me.dns_name);
+    // Never replace another site on this tailnet name: take 443 only when it is free.
+    let port = tailscale::pick_port(&tailscale::serve_state(), &sock.display().to_string());
+    let addr = page_address(&me.dns_name, port);
+    println!("Page address:  {addr}");
     if dry {
         println!(
             "(dry run) would allow {}, record the host, and run tailscale serve.",
@@ -290,7 +293,7 @@ pub(crate) fn setup(listen: &net::Listen, dry: bool) -> i32 {
         eprintln!("ec-remote-gateway: cannot write state: {e}");
         return 1;
     }
-    if let Err(e) = tailscale::serve_socket(sock) {
+    if let Err(e) = tailscale::serve_socket(sock, port) {
         println!(
             "`tailscale serve` failed: {e}\n\
              If it says access denied, allow your user once: `sudo tailscale set --operator=$USER`."
@@ -298,13 +301,21 @@ pub(crate) fn setup(listen: &net::Listen, dry: bool) -> i32 {
         return 1;
     }
     println!(
-        "\nDone. Open https://{host}/ on your phone (on the tailnet), then use Share > Add to\n\
+        "\nDone. Open {addr} on your phone (on the tailnet), then use Share > Add to\n\
          Home Screen so you never type it. For a shorter address, rename your tailnet in the\n\
          Tailscale admin console. Next: `apoth remote passwd`, `apoth remote share`, and start\n\
          the gateway (systemctl --user start ec-remote-gateway).",
-        host = me.dns_name
     );
     0
+}
+
+/// `https://HOST/`, or `https://HOST:PORT/` when the page is not on 443.
+pub(crate) fn page_address(host: &str, port: u16) -> String {
+    if port == 443 {
+        format!("https://{host}/")
+    } else {
+        format!("https://{host}:{port}/")
+    }
 }
 
 /// The saved MagicDNS host `setup` recorded.

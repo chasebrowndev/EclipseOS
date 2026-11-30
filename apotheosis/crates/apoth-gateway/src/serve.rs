@@ -115,6 +115,17 @@ pub(crate) fn public_host(req: &Request) -> Option<&str> {
         .or_else(|| req.header("host"))
 }
 
+/// `name:443` -> `name`: the page may be served on a port other than 443 (another site can own
+/// that one), and the browser's host then carries it. Only a trailing all-digit port is removed.
+fn strip_port(h: &str) -> &str {
+    match h.rsplit_once(':') {
+        Some((n, p)) if !n.is_empty() && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+            n
+        }
+        _ => h,
+    }
+}
+
 /// Who is asking. Fail-closed: no header, wrong host or an empty allowlist all deny.
 pub(crate) fn identify(
     host: Option<&str>,
@@ -124,7 +135,10 @@ pub(crate) fn identify(
     allow: &[String],
 ) -> Result<Identity, Deny> {
     if let Some(h) = host
-        && req_host.map(str::to_ascii_lowercase).as_deref() != Some(&h.to_ascii_lowercase())
+        && req_host
+            .map(|r| strip_port(r).to_ascii_lowercase())
+            .as_deref()
+            != Some(&h.to_ascii_lowercase())
     {
         return Err(Deny(403, "wrong host"));
     }
@@ -632,6 +646,27 @@ mod tests {
             public_host(&head("Host: 127.0.0.1:8787")),
             Some("127.0.0.1:8787")
         );
+    }
+
+    #[test]
+    fn the_host_may_carry_the_port_the_page_is_served_on() {
+        assert_eq!(strip_port("m.ts.net:8443"), "m.ts.net");
+        assert_eq!(strip_port("m.ts.net"), "m.ts.net");
+        assert_eq!(strip_port("m.ts.net:"), "m.ts.net:");
+        assert_eq!(strip_port("m.ts.net:x"), "m.ts.net:x");
+        let ok = |h| {
+            identify(
+                Some("m.ts.net"),
+                None,
+                Some(h),
+                Some("me@example.com"),
+                &allow(),
+            )
+            .is_ok()
+        };
+        assert!(ok("m.ts.net") && ok("m.ts.net:8443") && ok("M.TS.NET:443"));
+        // Only the port is tolerated; the name must still be exact.
+        assert!(!ok("evil.test:8443") && !ok("m.ts.net.evil.test:8443") && !ok("m.ts.net:8443:1"));
     }
 
     #[test]

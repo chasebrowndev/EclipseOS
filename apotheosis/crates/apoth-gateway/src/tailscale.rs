@@ -89,15 +89,109 @@ pub(crate) fn funnel_on() -> bool {
         .is_some_and(|v| funnel_in(&v))
 }
 
-/// `tailscale serve --bg unix:PATH`.
-pub(crate) fn serve_socket(path: &std::path::Path) -> Result<(), String> {
-    run(&["serve", "--bg", &format!("unix:{}", path.display())]).map(|_| ())
+/// The HTTPS ports `serve` already answers on (`TCP` entries with `HTTPS: true`).
+pub(crate) fn https_ports_in(v: &Value) -> Vec<u16> {
+    let mut ports: Vec<u16> = v
+        .get("TCP")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, e)| e.get("HTTPS").and_then(Value::as_bool) == Some(true))
+        .filter_map(|(p, _)| p.parse().ok())
+        .collect();
+    ports.sort_unstable();
+    ports
+}
+
+/// The HTTPS port whose handlers already proxy to `sock`: our own earlier setup.
+pub(crate) fn our_port_in(v: &Value, sock: &str) -> Option<u16> {
+    let want = format!("unix:{sock}");
+    v.get("Web")?.as_object()?.iter().find_map(|(hostport, w)| {
+        let ours = w
+            .get("Handlers")
+            .and_then(Value::as_object)?
+            .values()
+            .any(|h| h.get("Proxy").and_then(Value::as_str) == Some(want.as_str()));
+        if ours {
+            hostport.rsplit_once(':')?.1.parse().ok()
+        } else {
+            None
+        }
+    })
+}
+
+/// Where to serve the page: the port we already own, else 443 when free, else the first free
+/// port from 8443. Another site on the tailnet name must never be replaced.
+pub(crate) fn pick_port(v: &Value, sock: &str) -> u16 {
+    if let Some(p) = our_port_in(v, sock) {
+        return p;
+    }
+    let taken = https_ports_in(v);
+    std::iter::once(443)
+        .chain(8443..8500)
+        .find(|p| !taken.contains(p))
+        .unwrap_or(8443)
+}
+
+/// What `tailscale serve` serves now, as JSON; `Null` when nothing is or tailscale is absent.
+pub(crate) fn serve_state() -> Value {
+    run(&["serve", "status", "--json"])
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// `tailscale serve --bg --https=PORT unix:PATH`.
+pub(crate) fn serve_socket(path: &std::path::Path, port: u16) -> Result<(), String> {
+    run(&[
+        "serve",
+        "--bg",
+        &format!("--https={port}"),
+        &format!("unix:{}", path.display()),
+    ])
+    .map(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn serve(port: &str, proxy: &str) -> Value {
+        json!({
+            "TCP": {port: {"HTTPS": true}},
+            "Web": {format!("h.ts.net:{port}"): {"Handlers": {"/": {"Proxy": proxy}}}}
+        })
+    }
+
+    #[test]
+    fn a_free_443_is_used_and_a_taken_one_is_never_replaced() {
+        const SOCK: &str = "/run/user/1000/eclipse/remote-shell.sock";
+        assert_eq!(pick_port(&Value::Null, SOCK), 443);
+        assert_eq!(pick_port(&json!({}), SOCK), 443);
+        // Another site owns 443 (mainframe's real state): leave it alone, take 8443.
+        let other = serve("443", "http://127.0.0.1:8080");
+        assert_eq!(https_ports_in(&other), vec![443]);
+        assert_eq!(pick_port(&other, SOCK), 8443);
+        // Our own earlier setup: reuse it, on whichever port it has.
+        assert_eq!(pick_port(&serve("443", &format!("unix:{SOCK}")), SOCK), 443);
+        assert_eq!(
+            pick_port(&serve("8443", &format!("unix:{SOCK}")), SOCK),
+            8443
+        );
+        // 443 and 8443 both taken by others: the next one.
+        let mut two = serve("443", "http://127.0.0.1:8080");
+        two["TCP"]["8443"] = json!({"HTTPS": true});
+        assert_eq!(pick_port(&two, SOCK), 8444);
+        // A plain TCP forward does not take an HTTPS port.
+        assert_eq!(
+            pick_port(
+                &json!({"TCP": {"443": {"TCPForward": "127.0.0.1:22"}}}),
+                SOCK
+            ),
+            443
+        );
+    }
 
     #[test]
     fn me_comes_from_self_and_the_user_table() {
