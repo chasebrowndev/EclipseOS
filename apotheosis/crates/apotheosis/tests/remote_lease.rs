@@ -78,6 +78,9 @@ fn start(name: &str, o: &Opts) -> Server {
         c.env("APOTH_TEST_SHARED", "1");
     }
     if o.gateway {
+        // The client is this test binary, which is not `ec-remote-gateway serve`; the debug
+        // hook stands in for the daemon's argv (tests/e2e.rs in apoth-gateway checks the real one).
+        c.env("APOTH_TEST_GATEWAY_ANYARGV", "1");
         c.env("APOTH_TEST_GATEWAY_EXE", std::env::current_exe().unwrap());
     } else {
         // Pre-granted as a plain view, so it is a peer that is not the gateway.

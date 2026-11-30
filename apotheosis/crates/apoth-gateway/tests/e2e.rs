@@ -62,7 +62,7 @@ fn env(c: &mut Command, dir: &Path) {
         .env_remove("APOTHEOSIS_SOCKET");
 }
 
-fn rig(name: &str, lease: &str) -> Option<Rig> {
+fn rig(name: &str, lease: &str, shared: bool) -> Option<Rig> {
     let Some(apoth) = apotheosis_bin() else {
         eprintln!("skipped: the apotheosis binary is not built next to the gateway");
         return None;
@@ -89,8 +89,10 @@ fn rig(name: &str, lease: &str) -> Option<Rig> {
 
     let mut s = Command::new(&apoth);
     env(&mut s, &dir);
+    if shared {
+        s.env("APOTH_TEST_SHARED", "1");
+    }
     s.env("APOTH_TEST_GATEWAY_EXE", gateway_bin())
-        .env("APOTH_TEST_SHARED", "1")
         .env(
             "APOTH_TEST_INDICATOR",
             format!("file:{}", dir.join("ind.log").display()),
@@ -352,7 +354,7 @@ fn server_up(rig: &Rig) -> bool {
 
 #[test]
 fn password_then_lease_then_a_working_shell_then_lock() {
-    let Some(rig) = rig("flow", "30000,20000,100") else {
+    let Some(rig) = rig("flow", "30000,20000,100", true) else {
         return;
     };
     let port = rig.port;
@@ -476,7 +478,7 @@ fn password_then_lease_then_a_working_shell_then_lock() {
 
 #[test]
 fn three_wrong_passwords_lock_everyone_out() {
-    let Some(rig) = rig("limit", "30000,20000,100") else {
+    let Some(rig) = rig("limit", "30000,20000,100", true) else {
         return;
     };
     let port = rig.port;
@@ -492,7 +494,7 @@ fn three_wrong_passwords_lock_everyone_out() {
 #[test]
 fn the_lease_runs_out_and_reauth_extends_it() {
     // Cap 3 s, extend allowed in the last 2 s.
-    let Some(rig) = rig("expiry", "3000,2000,100") else {
+    let Some(rig) = rig("expiry", "3000,2000,100", true) else {
         return;
     };
     let port = rig.port;
@@ -536,7 +538,7 @@ fn the_lease_runs_out_and_reauth_extends_it() {
 
 #[test]
 fn a_login_that_is_not_allowed_gets_nothing() {
-    let Some(rig) = rig("allow", "30000,20000,100") else {
+    let Some(rig) = rig("allow", "30000,20000,100", true) else {
         return;
     };
     std::fs::write(
@@ -547,4 +549,34 @@ fn a_login_that_is_not_allowed_gets_nothing() {
     let r = http(rig.port, "GET", "/api/status", None, "");
     assert_eq!(r.status, 403, "{}", r.body);
     assert_eq!(login(rig.port, PASSWORD).status, 403);
+}
+
+/// The owner's `share` is the same binary as the daemon. It must work for the owner (the server
+/// refuses the *gateway* the right to share), and only `serve` counts as the gateway: a lease
+/// still needs the password afterwards. This is the real argv rule; no debug stand-in is set.
+#[test]
+fn the_share_command_is_the_owners_tool_and_only_serve_is_the_gateway() {
+    let Some(rig) = rig("sharecli", "30000,20000,100", false) else {
+        return;
+    };
+    let port = rig.port;
+    // Not shared yet: the page cannot unlock anything.
+    let r = login(port, PASSWORD);
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert!(r.body.contains("no session is shared"), "{}", r.body);
+
+    // The real command, as `apoth remote share` runs it.
+    let mut c = Command::new(gateway_bin());
+    env(&mut c, &rig.dir);
+    let out = c.args(["share", "remote"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "share failed: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Now the page can unlock it, with the password.
+    let ok = login(port, PASSWORD);
+    assert_eq!(ok.status, 200, "{}", ok.body);
 }
