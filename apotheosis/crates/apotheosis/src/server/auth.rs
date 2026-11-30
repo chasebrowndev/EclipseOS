@@ -137,15 +137,39 @@ pub(crate) fn proxy_exe() -> Option<PathBuf> {
 }
 
 /// `argv` (NUL-separated, as `/proc/<pid>/cmdline`) is `apoth proxy …`.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn argv_is_proxy(cmdline: &[u8]) -> bool {
+    argv_is_verb(cmdline, b"proxy")
+}
+
+/// `argv` (NUL-separated, as `/proc/<pid>/cmdline`) is `<program> <verb> ...`.
+#[must_use]
+pub(crate) fn argv_is_verb(cmdline: &[u8], verb: &[u8]) -> bool {
     let mut it = cmdline.split(|&b| b == 0);
-    it.next().is_some_and(|a0| !a0.is_empty()) && it.next() == Some(b"proxy")
+    it.next().is_some_and(|a0| !a0.is_empty()) && it.next() == Some(verb)
 }
 
 /// The peer `pid` runs `apoth proxy`: its argv says so and the pidfd shows the process
 /// still alive after the read (so the pid was not recycled in between).
 pub(crate) fn runs_proxy(pid: i32, pidfd: &impl std::os::fd::AsFd) -> bool {
+    runs_verb(pid, pidfd, b"proxy")
+}
+
+/// The peer `pid` runs `ec-remote-gateway serve`, the daemon. The same binary is also the
+/// owner's `share`, `lock` and `status` commands, which are the owner's tools and not the
+/// gateway: judged by executable alone they would be refused the right to share a session
+/// (ADR 0133). Debug builds also take `APOTH_TEST_GATEWAY_ANYARGV` so the lease integration
+/// test, whose client is the test binary, can stand in for the daemon.
+pub(crate) fn runs_serve(pid: i32, pidfd: &impl std::os::fd::AsFd) -> bool {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("APOTH_TEST_GATEWAY_ANYARGV").is_some() {
+        return true;
+    }
+    runs_verb(pid, pidfd, b"serve")
+}
+
+fn runs_verb(pid: i32, pidfd: &impl std::os::fd::AsFd, verb: &[u8]) -> bool {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
         return false;
@@ -156,7 +180,7 @@ pub(crate) fn runs_proxy(pid: i32, pidfd: &impl std::os::fd::AsFd) -> bool {
         tv_nsec: 0,
     };
     let exited = matches!(poll(&mut fds, Some(&zero)), Ok(n) if n > 0);
-    !exited && argv_is_proxy(&cmd)
+    !exited && argv_is_verb(&cmd, verb)
 }
 
 /// The attach grant for one pane (the same rule for every pane today; it is evaluated per
@@ -332,6 +356,28 @@ mod tests {
         assert!(may_spawn(Grant::Full));
         assert!(!may_spawn(Grant::ReadOnly));
         assert!(!may_spawn(Grant::None("x")));
+    }
+
+    #[test]
+    fn only_the_serve_verb_is_the_gateway_daemon() {
+        assert!(argv_is_verb(
+            b"/usr/bin/ec-remote-gateway\0serve\0--assets\0x\0",
+            b"serve"
+        ));
+        assert!(argv_is_verb(b"ec-remote-gateway\0serve", b"serve"));
+        // The owner's commands run the same binary and are not the daemon.
+        for no in [
+            &b"/usr/bin/ec-remote-gateway\0share\0remote\0"[..],
+            b"/usr/bin/ec-remote-gateway\0lock\0",
+            b"/usr/bin/ec-remote-gateway\0status\0",
+            b"/usr/bin/ec-remote-gateway\0passwd\0",
+            b"/usr/bin/ec-remote-gateway\0serveX\0",
+            b"/usr/bin/ec-remote-gateway\0",
+            b"\0serve\0",
+            b"",
+        ] {
+            assert!(!argv_is_verb(no, b"serve"), "{no:?}");
+        }
     }
 
     #[test]

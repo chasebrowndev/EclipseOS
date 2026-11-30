@@ -140,30 +140,23 @@ impl Conn {
         }
     }
 
-    /// Send a lease request and read the answer. `Err` carries the server's reason.
+    /// Send a lease request and read the answer. `Err` carries the server's reason. A denial
+    /// is the answer: the server does not always follow it with a lease record, so waiting for
+    /// one would turn a refusal into a timeout.
     pub(crate) fn lease_call(&mut self, m: &ViewMsg) -> Result<Lease, String> {
         self.send(m)?;
-        let mut denied = None;
-        loop {
-            match self.wait(Duration::from_secs(5), |m| {
-                matches!(m, ServerMsg::Lease { .. } | ServerMsg::LeaseDenied { .. })
-            })? {
-                ServerMsg::LeaseDenied { reason } => denied = Some(reason),
-                ServerMsg::Lease {
-                    shared,
-                    remaining_s,
-                } => {
-                    // A denial arrives before the lease record that follows it.
-                    return match denied {
-                        Some(r) => Err(r),
-                        None => Ok(Lease {
-                            shared,
-                            remaining_s,
-                        }),
-                    };
-                }
-                _ => {}
-            }
+        match self.wait(Duration::from_secs(5), |m| {
+            matches!(m, ServerMsg::Lease { .. } | ServerMsg::LeaseDenied { .. })
+        })? {
+            ServerMsg::LeaseDenied { reason } => Err(reason),
+            ServerMsg::Lease {
+                shared,
+                remaining_s,
+            } => Ok(Lease {
+                shared,
+                remaining_s,
+            }),
+            _ => Err("unexpected answer from the session".to_owned()),
         }
     }
 }
@@ -188,6 +181,32 @@ pub(crate) fn statuses() -> Vec<(String, Lease)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refusal the server sends alone (no lease record after it) is returned at once, not
+    /// after a timeout.
+    #[test]
+    fn a_lone_denial_is_the_answer() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        a.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        b.write_all(
+            &ServerMsg::LeaseDenied {
+                reason: "no".into(),
+            }
+            .encode(),
+        )
+        .unwrap();
+        let mut c = Conn {
+            stream: a,
+            dec: RecordDecoder::new(),
+            q: VecDeque::new(),
+        };
+        let t = Instant::now();
+        assert_eq!(c.lease_call(&ViewMsg::LeaseStatus), Err("no".to_owned()));
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "it must not wait out the timeout"
+        );
+    }
 
     #[test]
     fn session_names_follow_the_servers_rule() {

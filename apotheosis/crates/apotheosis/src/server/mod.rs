@@ -649,6 +649,10 @@ impl Server {
             let id = self.next_view;
             self.next_view += 1;
             let peer_exe = peer.exe.clone();
+            // The gateway daemon, not every run of its binary (`share`, `lock`, `status` are the
+            // owner's tools and must be able to do what the gateway may not).
+            let is_gateway = auth::is_gateway(peer_exe.as_deref(), self.gateway.as_deref())
+                && auth::runs_serve(peer.pid, &peer.pidfd);
             tracing::debug!(view = id, pid = peer.pid, "view connected");
             self.views.push(View {
                 id,
@@ -661,7 +665,7 @@ impl Server {
                 hello: false,
                 attached: false,
                 grant: Grant::None("not attached"),
-                gateway: auth::is_gateway(peer_exe.as_deref(), self.gateway.as_deref()),
+                gateway: is_gateway,
                 stale: false,
                 closing: false,
                 dead: false,
