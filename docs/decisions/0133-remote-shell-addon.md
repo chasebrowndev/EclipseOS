@@ -113,10 +113,16 @@ keystrokes, output or clipboard.
 
 **Language and assets.** The wasm module is Rust. The page is a data asset: T-00 §3.3 gains
 "the remote-shell page: one HTML file, one CSS file and one hand-written JS loader/canvas
-file, together at most 24 KiB, embedded with `include_str!`, reviewed like code, with no
+file, together at most 64 KiB, embedded with `include_str!`, reviewed like code, with no
 bundler, no npm and no third-party script". Generated glue is not allowed to grow past that
 budget; if the wasm build cannot meet it, the budget is raised by an amendment to this ADR,
 not silently.
+
+*Amendment (2026-11-29):* the budget is raised from 24 KiB to **64 KiB**. The page shipped at
+24.5 KiB with no room left for following the active device or for the animation and visual
+polish the owner wants; the rest of the rule (no bundler, no npm, no third-party script,
+hand-written, reviewed like code) is unchanged, and it is still an amendment to this ADR, not a
+silent overrun.
 
 **Spec amendments made with this ADR.** T-00 §2: "A web or mobile client" becomes "A web
 or mobile client, other than the opt-in remote-shell add-on (ADR 0133)". T-00 §3.3 gains the

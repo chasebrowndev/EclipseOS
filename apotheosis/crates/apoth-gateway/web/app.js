@@ -9,7 +9,7 @@ let X, h = 0, pane = 0, ws, sess = '', end = 0, state = 'boot', retry = 0, rt, s
 let fs = +sto('fs') || 13, cw = 8, ch = 16, base = 12, dpr = 1, rows = 0, cols = 0, sc = 0, sa = 0, raf = 0, want = 0;
 let sentK = '', fKey = '', bgc = '', comp = '', composing = 0;
 const pr = (e, v) => e.setAttribute('aria-pressed', !!v);
-const ex = (v) => { menu.hidden = !v; bm.setAttribute('aria-expanded', !!v); };
+const ex = (v) => { menu.classList.toggle('on', !!v); bm.setAttribute('aria-expanded', !!v); };
 const fmt = (s) => { s = Math.max(0, Math.round(s)); return (s / 60 | 0) + ':' + String(s % 60).padStart(2, '0'); };
 
 async function load() {
@@ -203,7 +203,7 @@ function draw() {
 function setFs(v) {
 	v = Math.min(32, Math.max(8, Math.round(v * 2) / 2));
 	if (v === fs) return;
-	fs = v; sto('fs', v); fv.textContent = v; fit();
+	fs = v; sto('fs', v); fv.textContent = v; fm.disabled = v <= 8; fp.disabled = v >= 32; fit();
 }
 
 // touch: drag scrolls history, tap raises the keyboard
@@ -255,20 +255,22 @@ async function revive() { // socket gone: still unlocked? reopen
 }
 function setState(s) {
 	state = s;
+	app.dataset.s = s;
 	app.classList.toggle('rc', s !== 'live');
 	sn.textContent = s === 'rc' ? 'Reconnecting…' : s === 'conn' ? 'Connecting…' : sess;
+	sn.classList.toggle('prog', s === 'live');
 }
 function lockUi(msg) {
 	state = 'locked'; clearTimeout(rt);
 	const s = ws; ws = 0; if (s) s.close();
 	if (h) { X.apw_session_free(h); h = 0; }
 	pane = 0; bgc = stage.style.background = ''; g.clearRect(0, 0, cv.width, cv.height);
-	ta.blur(); mods(0, 0); app.classList.remove('rc'); ex(0); rx.hidden = true;
-	lt.textContent = 'Locked'; lm.textContent = msg; le.textContent = pw.value = ''; lock.hidden = false;
+	ta.blur(); mods(0, 0); app.classList.remove('rc'); app.dataset.s = 'locked'; ex(0); rx.classList.remove('on');
+	lt.textContent = 'Locked'; lm.textContent = msg; le.textContent = pw.value = ''; lock.classList.add('on');
 }
 function start(j) {
 	sess = j.sessions[0].name; end = Date.now() + j.remaining_s * 1000; shown = 0;
-	lock.hidden = true; pw.value = tl.textContent = '';
+	lock.classList.remove('on'); pw.value = tl.textContent = '';
 	setState('conn'); fit(); connect();
 }
 async function post(path, pass) {
@@ -282,25 +284,25 @@ function auth(f, i, e, url, done) {
 	f.onsubmit = async (ev) => {
 		ev.preventDefault();
 		if (!i.value || f.busy) return;
-		f.busy = 1; e.textContent = '';
+		f.busy = 1; f.classList.add('busy'); e.textContent = '';
 		try {
 			const [r, j] = await post(url, i.value);
 			if (r.ok) done(j); else if (j.error === 'locked') lockUi(ENDED); else { e.textContent = why(r, j); i.select(); }
 		} catch { e.textContent = 'Cannot reach the gateway.'; }
-		f.busy = 0;
+		f.busy = 0; f.classList.remove('busy');
 	};
 }
 auth(lock, pw, le, '/api/login', start);
 auth(rx, rp, re, '/api/extend', (j) => { end = Date.now() + j.remaining_s * 1000; shown = 0; rd.click(); });
-rd.onclick = () => { rx.hidden = true; rp.value = re.textContent = ''; };
-const ask = (left) => { rx.hidden = false; ex(0); rm.textContent = 'Session ends in ' + fmt(left) + '. Enter the master password to extend.'; };
+rd.onclick = () => { rx.classList.remove('on'); rp.value = re.textContent = ''; };
+const ask = (left) => { rx.classList.add('on'); ex(0); rm.textContent = 'Session ends in ' + fmt(left) + '. Enter the master password to extend.'; };
 ext.onclick = () => { ask((end - Date.now()) / 1000); rp.focus(); };
 lk.onclick = async () => { try { await fetch('/api/lock', { method: 'POST' }); } catch { /* ends anyway */ } lockUi('Your panes keep running.'); };
-bm.onclick = () => { ex(menu.hidden); tick(); };
+bm.onclick = () => { ex(!menu.classList.contains('on')); tick(); };
 bk.onclick = () => { if (document.activeElement === ta) ta.blur(); else foc(); };
 fm.onclick = () => setFs(fs - 1);
 fp.onclick = () => setFs(fs + 1);
-document.onpointerdown = (e) => { if (!menu.hidden && !e.target.closest('#menu,#bm')) ex(0); };
+document.onpointerdown = (e) => { if (menu.classList.contains('on') && !e.target.closest('#menu,#bm')) ex(0); };
 function say(m) { tt.textContent = m; tt.className = 'on'; clearTimeout(tT); tT = setTimeout(() => { tt.className = ''; }, 2600); }
 
 function tick() {
@@ -310,7 +312,7 @@ function tick() {
 	ms.textContent = sess; fv.textContent = fs;
 	if (left <= 0) { lockUi(ENDED); return; }
 	const lvl = T.filter((t) => left <= t).length;
-	if (lvl > shown || !rx.hidden) ask(left);
+	if (lvl > shown || rx.classList.contains('on')) ask(left);
 	shown = lvl;
 }
 setInterval(tick, 1000);
@@ -328,10 +330,15 @@ function vp() {
 	scrollTo(0, 0);
 }
 visualViewport.onresize = visualViewport.onscroll = vp;
+// One pane has one size and the newest ask wins (T-21), so whichever device you are using claims
+// it: on focus, or when the tab comes back, measure again and send the size even if it is unchanged.
+const claim = () => { if (state === 'live') { fit(); resize(1); } };
+addEventListener('focus', claim);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) claim(); });
 new ResizeObserver(() => { if (state !== 'boot') fit(); }).observe(stage);
-vp(); reset();
+vp(); reset(); fv.textContent = fs; fm.disabled = fs <= 8; fp.disabled = fs >= 32;
 (async () => {
 	const [j] = await Promise.all([stat(), load().catch(() => { le.textContent = 'Terminal module failed to load.'; })]);
-	state = 'locked';
-	if (X && j.unlocked) start(j);
+	state = 'locked'; app.dataset.s = 'locked';
+	if (X && j.unlocked) start(j); else lock.classList.add('on');
 })();
