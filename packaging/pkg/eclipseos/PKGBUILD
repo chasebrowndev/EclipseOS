@@ -358,6 +358,8 @@ package_eclipseos-remote-shell() {
   _bin ec-remote-gateway
   _unit ec-remote-gateway.service
   _want ec-remote-gateway.service
+  _unit ec-remote-session.service
+  _want ec-remote-session.service
   install -Dm0644 "$srcdir/$_src/packaging/addons/remote-shell.kdl" \
     "$pkgdir/usr/share/eclipse/addons/remote-shell.kdl"
   install -Dm0644 "$srcdir/target/wasm32-unknown-unknown/web/apoth_web.wasm" \

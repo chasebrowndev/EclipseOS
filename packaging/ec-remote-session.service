@@ -1,0 +1,22 @@
+# The remote-shell add-on's persistent session (ADR 0133): the Apotheosis session server the
+# phone attaches to. Its own unit, so restarting the gateway never ends an open shell, and it
+# is up at login with no command. It runs your own shell as you, so it is not sandboxed (a
+# sandbox would take sudo away from the very shell you want). Nothing reaches it from the
+# network: the phone goes through the gateway, which needs a password and a lease. Install
+# to ~/.config/systemd/user/ (the package puts it in /usr/lib/systemd/user/).
+[Unit]
+Description=Eclipse remote shell session
+PartOf=graphical-session.target
+After=abyss-session.target
+Requisite=abyss-session.target
+ConditionPathExists=%S/eclipse/remote-shell/password
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/apotheosis --server --session remote
+Restart=always
+RestartSec=2
+Slice=session.slice
+
+[Install]
+WantedBy=abyss-session.target
