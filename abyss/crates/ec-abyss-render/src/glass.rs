@@ -430,26 +430,35 @@ pub fn cell_parent(panes: &[Pane], i: usize) -> Option<usize> {
     })
 }
 
-/// A cell's fill: alpha of the scheme's fill colour, how strongly it fades
-/// top to bottom, and the hairline strength.
+/// A cell's look: the alpha of the scheme's fill colour (flat, no vertical
+/// ramp: a nested cell is the same glass as a bar cell) and the hairline
+/// strength.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CellLook {
     pub fill: f32,
-    pub grad: f32,
     pub rim: f32,
 }
 
-/// Fill alpha of a plain cell at rest, dark (white fill) and light (ink fill).
-const CELL_FILL_D: f32 = 0.09;
-const CELL_FILL_L: f32 = 0.03;
-/// The extra a focused or selected cell takes, and hover and press steps.
-const CELL_FOCUS_D: f32 = 0.085;
-const CELL_FOCUS_L: f32 = 0.03;
-const CELL_HOT: f32 = 0.03;
-const CELL_PRESS: f32 = 0.05;
-/// Gradient strength: plain, focused.
-const CELL_GRAD_PLAIN: f32 = 0.5;
-const CELL_GRAD_FOCUS: f32 = 0.9;
+/// Fill alpha of a plain cell at rest. Dark: the bar cell's rest step
+/// (`rgba(255,255,255,.05)`), which renders as written. Light: the rendered
+/// step, not the STYLE intent `rgba(26,22,16,.05)`. Measured on the compositor
+/// over the light sheet (a clean frame, the client's frost tint on top): an ink
+/// fill of .05 or .15 leaves the sheet at 255, .30 darkens it by about 20
+/// levels and .50 by about 65. Below about .2 the light cell does not register,
+/// so every light step sits above that floor.
+const CELL_FILL_D: f32 = 0.05;
+const CELL_FILL_L: f32 = 0.26;
+/// The extra a focused or selected cell takes. Dark: a step clearer than rest
+/// (white `.12`). Light: the focused cell is the one lift, so it takes NO ink
+/// (`white .70` over the sheet, STYLE.md Light); its crisp ink rim carries the
+/// selection, and it reads lighter than the ink cells beside it.
+const CELL_FOCUS_D: f32 = 0.07;
+/// The extra a hovered cell takes, and a pressed one (light: on top of the
+/// rendered rest step, so each is a step the eye can read).
+const CELL_HOT_D: f32 = 0.03;
+const CELL_HOT_L: f32 = 0.05;
+const CELL_PRESS_D: f32 = 0.07;
+const CELL_PRESS_L: f32 = 0.08;
 
 /// The look of a cell, scaled by the pane's alpha; `None` when it draws nothing
 /// (the same cases as [`look`]).
@@ -459,19 +468,29 @@ pub fn cell_look(pane: &Pane, light: bool) -> Option<CellLook> {
     let hot = pressed || pane.state & HOVERED != 0;
     let focus = pane.tone == Tone::Focused;
     let a = pane.alpha as f32 / 255.0;
-    let mut fill = if light { CELL_FILL_L } else { CELL_FILL_D };
+    // A focused light cell takes no ink: the lift is the sheet showing through
+    // a rim, not a fill (STYLE.md Light, selection is the one lift).
+    let mut fill = match (light, focus) {
+        (true, true) => 0.0,
+        (true, false) => CELL_FILL_L,
+        (false, _) => CELL_FILL_D,
+    };
     if pane.tone == Tone::Away {
         fill *= 0.5;
     }
-    if focus {
-        fill += if light { CELL_FOCUS_L } else { CELL_FOCUS_D };
+    if focus && !light {
+        fill += CELL_FOCUS_D;
     }
     if hot {
-        fill += if pressed { CELL_PRESS } else { CELL_HOT };
+        fill += match (light, pressed) {
+            (true, true) => CELL_PRESS_L,
+            (true, false) => CELL_HOT_L,
+            (false, true) => CELL_PRESS_D,
+            (false, false) => CELL_HOT_D,
+        };
     }
     Some(CellLook {
         fill: fill * a,
-        grad: if focus { CELL_GRAD_FOCUS } else { CELL_GRAD_PLAIN },
         rim: l.rim,
     })
 }
@@ -1188,11 +1207,13 @@ mod tests {
         };
         for light in [false, true] {
             let (p, f) = (cell_look(&plain, light).unwrap(), cell_look(&sel, light).unwrap());
-            assert!(p.fill > 0.0 && p.fill < 0.2, "faint");
-            assert!(
-                f.fill > p.fill && f.grad > p.grad && f.rim > p.rim,
-                "the selected row is clearer"
-            );
+            assert!(p.fill > 0.0 && p.fill < 0.3, "faint");
+            assert!(f.rim > p.rim, "the selected row has the crisper rim");
+            if light {
+                assert!(f.fill < p.fill, "light: the selected row is the lift, less ink");
+            } else {
+                assert!(f.fill > p.fill, "dark: the selected row is the clearer fill");
+            }
         }
         assert_eq!(cell_look(&Pane { alpha: 0, ..plain }, false), None);
         let card = Pane {
