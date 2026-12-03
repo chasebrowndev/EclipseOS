@@ -41,7 +41,11 @@ yellow accent. Use this as art direction; do not copy any specific screen.
   text. The grip is part of its cell: it paints no ground, only its line brightens on hover.
   A widget that reveals reserves no grip column while open: the grip draws over its leading
   pad and the cell eases 8px wider under the pointer. Alphas above are sRGB intent; iced
-  blends in linear light, so `tokens.rs` carries the linear equivalents
+  blends in linear light, so `tokens.rs` carries the linear equivalents.
+  A control nested inside a glass pane (the power drawer's rows inside the bar sheet) is the same
+  cell: the same flat fill and crisp hairline, no vertical ramp, no grey fade toward the bottom.
+  Its focus is the brighter fill and the crisp rim, never a glow. A lit rim is neutral: its brightness may
+  follow the backdrop, its hue never does (no gold halo over a warm wallpaper, in either scheme)
 - Accent: the theme's `accent` seed (#f2c33c gold in the built-in themes), user-overridable with
   `general.accent` (`#rrggbb`, live; Settings > Effects > Blur & glass > Colour scheme offers
   Gold, Coral, Rose, Violet, Azure, Teal, Green, a hex field and a picker). The accent text is
@@ -68,9 +72,12 @@ the same rules (ADR 0084).
   tracks, at roughly the same α (.06-.14). The compositor rim of a window or layer stays white
   but is no longer alone: white on near-white frost is no edge, so light adds an ink hairline
   on the outermost pixel (α .45) and a white specular (.85) on the lit top-left lobe just
-  inside it. Panes already rim in ink and take neither
+  inside it. Panes already rim in ink and take neither. The compositor's light cell registers only above about
+  .2 alpha over the sheet (measured, GLASS_PROFILING): the rendered rest fill is .26 where this section says
+  .05, and the focused cell takes no ink at all (the lift), so its crisp rim carries the selection
 - Bar cells: rgba(26,22,16,.05) fill (darker than the frost: stacked glass moves away from the backdrop), rgba(26,22,16,.12) hairline. Hover darkens: .09 fill / .18 hairline;
-  press .13, no shadow. A focused cell thins to .58 white on hover and .46 on press.
+  press .13, no shadow. A focused cell thins to .58 white on hover and .46 on press. A nested cell
+  (a control inside a pane) takes the same flat steps, with no vertical ramp.
   Compositor glass does the same: `Look::shade` mixes toward ink. Focused / selected: .70 white and a crisp rgba(26,22,16,.18) hairline,
   gold on the label only. The same rules as dark: glassy, not glowy
 - Shadow: warm and soft, rgba(60,45,20,.18-.28). A light window must not sit in a black halo.
