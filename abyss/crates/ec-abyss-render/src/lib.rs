@@ -752,8 +752,20 @@ fn layer_shows(
 /// Four solid quads (top, bottom, left, right) per window.
 type Border = [SolidColorBuffer; 4];
 /// A pane's contact shadow kept between frames: its element, the uniforms it was
-/// last given (range, radius, drop, colour), and the alpha it was built with.
-type PaneShadow = (PixelShaderElement, [f32; 6], f32);
+/// last given (range, radius, drop, colour), the alpha it was built with and the
+/// area it covers.
+type PaneShadow = (PixelShaderElement, [f32; 6], f32, Rectangle<i32, Logical>);
+
+/// Whether a kept pane shadow no longer matches what the pane asks for. The
+/// cache is keyed by pane index, so the pane under an index can move, resize or
+/// give way to another one between frames; a shadow kept on alpha alone would
+/// go on drawing the old box where a pane used to be.
+fn pane_shadow_stale(
+    kept: (&[f32; 6], f32, Rectangle<i32, Logical>),
+    now: (&[f32; 6], f32, Rectangle<i32, Logical>),
+) -> bool {
+    kept != now
+}
 
 /// The GPU objects of a [`BorderStore`]: programs, and the elements and
 /// backdrop chains built on them. A program belongs to the renderer that
@@ -2245,7 +2257,7 @@ fn insert_panes(
                 };
             let params = [range, radius, drop, rgb[0], rgb[1], rgb[2]];
             let uniforms = || effects::shadow_uniforms([range, radius, drop], 0.0, rgb);
-            let (element, applied, applied_alpha) = store
+            let (element, applied, applied_alpha, applied_area) = store
                 .gpu
                 .pane_shadows
                 .entry((output.clone(), req.key.clone(), i))
@@ -2261,12 +2273,15 @@ fn insert_panes(
                         ),
                         params,
                         alpha,
+                        area,
                     )
                 });
-            if *applied_alpha != alpha {
+            if pane_shadow_stale((applied, *applied_alpha, *applied_area), (&params, alpha, area)) {
                 *element =
                     PixelShaderElement::new(shadow.clone(), area, None, alpha, uniforms(), Kind::Unspecified);
                 *applied = params;
+                *applied_alpha = alpha;
+                *applied_area = area;
             }
             let element = match req.cut(pane, scale) {
                 Some(crop) => CropRenderElement::from_element(element.clone(), scale, crop)
@@ -4471,6 +4486,19 @@ mod tests {
         }
     }
     use super::*;
+
+    #[test]
+    fn a_kept_pane_shadow_follows_its_pane_not_just_its_alpha() {
+        let params = [10.0, 8.0, 2.0, 0.0, 0.0, 0.0];
+        let area = Rectangle::<i32, Logical>::new((1, 45).into(), (380, 56).into());
+        let moved = Rectangle::<i32, Logical>::new((1, 0).into(), (54, 56).into());
+        assert!(!pane_shadow_stale((&params, 1.0, area), (&params, 1.0, area)));
+        // The pane under the index moved or resized: same alpha, new box.
+        assert!(pane_shadow_stale((&params, 1.0, area), (&params, 1.0, moved)));
+        assert!(pane_shadow_stale((&params, 1.0, area), (&params, 0.5, area)));
+        let looks = [10.0, 8.0, 3.0, 0.0, 0.0, 0.0];
+        assert!(pane_shadow_stale((&params, 1.0, area), (&looks, 1.0, area)));
+    }
 
     fn pane_set(boxes: &[(i32, i32, i32, i32)]) -> glass::PaneSet {
         let bytes: Vec<u8> = boxes
