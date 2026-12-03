@@ -655,4 +655,65 @@ mod tests {
         assert_eq!(menu.confirm, None);
         assert_eq!(menu.confirm_update, None);
     }
+
+    #[test]
+    fn a_reopened_drawer_keeps_its_answers() {
+        let mut menu = menu_with(Availability::Yes);
+        menu.reset();
+        for action in MACHINE {
+            assert_eq!(menu.answer(action), Some(Availability::Yes));
+            assert!(menu.enabled(action), "{action:?} stays offered after a close");
+        }
+    }
+
+    #[test]
+    fn answered_rows_open_without_a_checking_note() {
+        let mut menu = Menu::default();
+        menu.set_answers(vec![
+            (Action::Lock, Availability::Yes),
+            (Action::LogOut, Availability::Yes),
+            (Action::Suspend, Availability::Challenge),
+            (Action::Reboot, Availability::Yes),
+            (Action::PowerOff, Availability::No),
+        ]);
+        for action in MACHINE {
+            let note = availability_note(menu.answer(action));
+            assert_ne!(note, Some("checking"), "{action:?} is answered, not checking");
+        }
+        assert_eq!(
+            availability_note(menu.answer(Action::PowerOff)),
+            Some("not permitted")
+        );
+    }
+
+    #[test]
+    fn nothing_is_offered_before_the_probe_answers() {
+        let menu = Menu::default();
+        for action in MACHINE {
+            assert_eq!(menu.answer(action), None);
+            assert!(!menu.enabled(action), "{action:?} waits for logind");
+        }
+        assert!(!menu.can_update(After::Reboot));
+        assert!(!menu.can_update(After::PowerOff));
+    }
+
+    #[test]
+    fn a_missing_answer_is_not_offered() {
+        let mut menu = Menu::default();
+        menu.set_answers(vec![(Action::Lock, Availability::Yes)]);
+        assert!(menu.enabled(Action::Lock));
+        assert!(
+            !menu.enabled(Action::Suspend),
+            "no entry for Suspend: not offered"
+        );
+    }
+
+    #[test]
+    fn a_refresh_of_the_answers_keeps_the_update_row() {
+        let mut menu = menu_with(Availability::Yes);
+        menu.fold_update(pending(1, 3));
+        menu.set_answers(all_answer(Availability::Challenge));
+        assert_eq!(menu.update, Some(Pending { total: 3 }));
+        assert!(menu.can_update(After::Reboot), "a Challenge is still offered");
+    }
 }
