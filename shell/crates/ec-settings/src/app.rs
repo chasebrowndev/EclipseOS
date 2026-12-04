@@ -895,6 +895,8 @@ fn boot_inner(page: Page) -> (App, Task<Message>) {
     let mut app = App::with_page(page);
     let pictures = if page == Page::LoginScreen {
         crate::login_screen::refresh_pictures(&mut app.login)
+    } else if page == Page::LockScreen {
+        crate::login_screen::lock::reload(&mut app)
     } else {
         Task::none()
     };
@@ -1067,7 +1069,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 return crate::login_screen::reload(app);
             }
             if app.page == Page::LockScreen {
-                crate::login_screen::lock::load(app);
+                return crate::login_screen::lock::reload(app);
             }
         }
 
@@ -1322,12 +1324,11 @@ fn go(app: &mut App, page: Page) -> Task<Message> {
     }
     let pictures = if page == Page::LoginScreen {
         crate::login_screen::reload(app)
+    } else if page == Page::LockScreen {
+        crate::login_screen::lock::reload(app)
     } else {
         Task::none()
     };
-    if page == Page::LockScreen {
-        crate::login_screen::lock::load(app);
-    }
     Task::batch([
         pictures,
         iced::widget::operation::snap_to(SCROLL, iced::widget::scrollable::RelativeOffset::START),

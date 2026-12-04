@@ -405,6 +405,21 @@ pub mod pane {
     pub const PILL_PANE_ALPHA: u8 = 1;
 }
 
+pub mod lock_picture {
+    //! The Lock screen page's picture card (`ec-settings`): the thumbnail of
+    //! the picture the lock shows. The frame is the 16:9 the lock draws its
+    //! picture at, so a thumbnail reads as the lock would.
+
+    /// The thumbnail frame's width, logical px.
+    pub const THUMB_W: f32 = 176.0;
+    /// The frame's height: the same 16:9 as the screen it stands for.
+    pub const THUMB_H: f32 = THUMB_W * 9.0 / 16.0;
+    /// The decoded thumbnail's size in pixels: twice the frame, so it stays
+    /// sharp on a 2x output.
+    pub const THUMB_PX_W: u32 = 352;
+    pub const THUMB_PX_H: u32 = 198;
+}
+
 pub mod art {
     //! Settings' drawn art: the icon tile every category carries, the header
     //! vignette, and the previews. Hues are data (restrained, mid-chroma),
