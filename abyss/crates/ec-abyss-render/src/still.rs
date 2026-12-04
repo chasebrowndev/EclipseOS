@@ -46,11 +46,11 @@ use ec_abyss_config::{BlurMode, Config};
 
 use crate::{
     bar_depth, bezel_ready, bezel_width, blur, border_frame, committed_panes, effects, ensure_glass,
-    explicit_bezel, explicit_blur, explicit_window_backdrop, fills_area, glow_colors, glow_program,
-    insert_blur, is_scrim, layer_radius, layer_shape, layer_shows, opaque_of, panes_stacked, phys,
-    push_border, push_dim, push_glow, push_popups, push_shadow, shadow_program, strip_backdrop, strip_crops,
-    strip_rect, union_with_bar, userdata, window_backdrop, window_takes_panes, AbyssRenderElement, Bezel,
-    BlurRequest, BorderFrame, BorderStore, PaneRequest, BEZEL_DIM,
+    explicit_bezel, explicit_blur, explicit_window_backdrop, fills_area, glass_source, glow_colors,
+    glow_program, insert_blur, is_scrim, layer_radius, layer_shape, layer_shows, opaque_of, panes_stacked,
+    phys, push_border, push_dim, push_glow, push_popups, push_shadow, shadow_program, strip_backdrop,
+    strip_crops, strip_rect, union_with_bar, userdata, window_backdrop, window_takes_panes,
+    AbyssRenderElement, Bezel, BlurRequest, BorderFrame, BorderStore, GlassSource, PaneRequest, BEZEL_DIM,
 };
 
 /// The capture pass's own effect store. Kept between captures so a
@@ -380,6 +380,33 @@ impl Frame<'_> {
         // A `translucent-region` rule asks for glass behind the strip, so a
         // toolkit's empty blur region (GTK declares one) does not veto it.
         let explicit = explicit.filter(|a| strip.is_none() || *a != blur::BlurArea::Nothing);
+        // `eclipse_glass_v1` on a window (GLASS-01): glass under each pane,
+        // directly above the backdrop and bezel. Only where the window is glass
+        // already; a keyed, strip or fullscreen window keeps its behaviour. The
+        // panes sit at rest, as the live path lays them out at the target.
+        let takes_panes = window_takes_panes(
+            mode,
+            keyed.is_some(),
+            strip.is_some(),
+            fills_area(window),
+            effects::pane_fb_map(self.output).is_some(),
+        );
+        let pane = takes_panes
+            .then(|| WaylandFocus::wl_surface(window))
+            .flatten()
+            .and_then(|surface| {
+                let set = committed_panes(&surface)?;
+                let store = &mut *self.store;
+                ensure_glass(renderer, store).then_some(())?;
+                let size = with_states(&surface, |states| {
+                    states
+                        .data_map
+                        .get::<RendererSurfaceStateUserData>()
+                        .and_then(|d| d.lock().unwrap().surface_size())
+                })
+                .unwrap_or_else(|| window.bbox().size);
+                Some((set, size))
+            });
         let backdrop = (mode != BlurMode::Off)
             .then(|| {
                 let opaque = opaque_of(&surfaces, scale);
@@ -432,6 +459,11 @@ impl Frame<'_> {
                 }
             })
             .flatten();
+        // Panes that draw take the whole-body glass with them, as on the live
+        // path (`glass_source`). The titlebar still gets its own glass below.
+        let panes_drawn = pane.is_some();
+        let panes_replace = glass_source(panes_drawn, backdrop.is_some()) == GlassSource::Panes;
+        let backdrop = if panes_replace { None } else { backdrop };
         // The titlebar is glass whatever the client is, as in `window_elements`
         // (a still has no bezel, so the region is simply grown over the bar).
         let backdrop = match bar {
@@ -458,34 +490,6 @@ impl Frame<'_> {
             }
             _ => backdrop,
         };
-
-        // `eclipse_glass_v1` on a window (GLASS-01): glass under each pane,
-        // directly above the backdrop and bezel. Only where the window is glass
-        // already; a keyed, strip or fullscreen window keeps its behaviour. The
-        // panes sit at rest, as the live path lays them out at the target.
-        let takes_panes = window_takes_panes(
-            mode,
-            keyed.is_some(),
-            strip.is_some(),
-            fills_area(window),
-            effects::pane_fb_map(self.output).is_some(),
-        );
-        let pane = takes_panes
-            .then(|| WaylandFocus::wl_surface(window))
-            .flatten()
-            .and_then(|surface| {
-                let set = committed_panes(&surface)?;
-                let store = &mut *self.store;
-                ensure_glass(renderer, store).then_some(())?;
-                let size = with_states(&surface, |states| {
-                    states
-                        .data_map
-                        .get::<RendererSurfaceStateUserData>()
-                        .and_then(|d| d.lock().unwrap().surface_size())
-                })
-                .unwrap_or_else(|| window.bbox().size);
-                Some((set, size))
-            });
 
         let out_rect = Rectangle::new(
             Point::from((0, 0)),
@@ -713,8 +717,9 @@ impl Frame<'_> {
                 // The root surface's origin, output-local physical.
                 loc: render_loc,
                 crop: None,
-                over: true,
-                stacked: panes_stacked(backdrop.as_ref().and_then(|b| b.2.as_ref()).map(|b| b.opaque)),
+                over: backdrop.is_some(),
+                stacked: !panes_replace
+                    && panes_stacked(backdrop.as_ref().and_then(|b| b.2.as_ref()).map(|b| b.opaque)),
                 sub: false,
                 scaled: None,
                 alpha: 1.0,
