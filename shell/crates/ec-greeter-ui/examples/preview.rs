@@ -14,6 +14,8 @@
 //! `PREVIEW_TILES="clock 0 0 12 6/battery 12 0 6 4"` sets an exact layout (tiles
 //! `kind x y w h` split by `/`; keep Users and Password in it), `PREVIEW_BAT`
 //! (`none|one|several`) and `PREVIEW_LINK` (`none|strong|weak`) the Glance data,
+//! `PREVIEW_SESSIONS` (`1` two fake sessions, `2` one) the session picker's
+//! list, with `PREVIEW_MENU=session` to open it, and
 //! `PREVIEW_CLOCK` (`24h|12h|24h-date|12h-date`) the clock preset, and
 //! `PREVIEW_LIGHT=1` the light palette. These are for comparing against the
 //! layout builder's preview.
@@ -101,6 +103,7 @@ fn main() -> iced::Result {
     let menu = match std::env::var("PREVIEW_MENU").as_deref() {
         Ok("users") => Some(ec_greeter_ui::Menu::Users),
         Ok("power") => Some(ec_greeter_ui::Menu::Power),
+        Ok("session") => Some(ec_greeter_ui::Menu::Session),
         _ => None,
     };
     let mut options = Options {
@@ -195,10 +198,24 @@ fn main() -> iced::Result {
         .unwrap_or(all.len())
         .min(all.len());
     let users = &all[..n];
+    // `PREVIEW_SESSIONS=1` offers two fake sessions for the picker (the first is
+    // the default); `2` offers the one installed session only, which hides it.
+    let sessions: &[(&str, &str)] = match std::env::var("PREVIEW_SESSIONS").as_deref() {
+        Ok("1") => &[
+            ("abyss.desktop", "Abyss"),
+            ("abyss-previous.desktop", "Abyss (previous)"),
+        ],
+        Ok("2") => &[("abyss.desktop", "Abyss")],
+        _ => &[],
+    };
     if std::env::var_os("PREVIEW_PROMPT").is_some() {
-        let mut auth = FakeAuth::with_answer(users, Duration::ZERO);
+        let mut auth = FakeAuth::with_answer(users, Duration::ZERO).with_sessions(sessions);
         auth.begin("robin");
         return run_with(settings, Box::new(auth), options);
     }
-    run_with(settings, Box::new(FakeAuth::new(users)), options)
+    run_with(
+        settings,
+        Box::new(FakeAuth::new(users).with_sessions(sessions)),
+        options,
+    )
 }

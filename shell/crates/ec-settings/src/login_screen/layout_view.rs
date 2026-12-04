@@ -16,6 +16,7 @@
 //! between the cells it would land on, and a dropped, resized, added or reset
 //! tile settles on a bouncy spring (`ec_ui::motion`).
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use ec_layout::{
@@ -2327,7 +2328,7 @@ fn mock(
             &mut pen,
             cells::session_dropdown(inner),
             at,
-            Some(MOCK_SESSION),
+            Some(mock_session()),
             cells::SESSION_HEAD,
         ),
         (Kind::Password, Some(Variant::Password(PasswordVariant::Bar))) => {
@@ -2769,9 +2770,19 @@ fn power_mock(p: &mut Pen<'_>, inner: tile::Inner, at: Rectangle) {
     }
 }
 
-/// The session's name in the mock picker (no session list exists yet; the
-/// greeter starts the one session it has).
-const MOCK_SESSION: &str = "Desktop";
+/// The session's name in the mock picker: the one a sign-in starts by default, as
+/// the greeter names it (ADR 0126). Read once from the same root-owned files the
+/// greeter reads; with none installed, the greeter's own words for the default.
+fn mock_session() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        ec_greeter::sessions::discover()
+            .into_iter()
+            .find(|s| s.exec == ec_greeter_ui::greetd::SESSION_CMD)
+            .map(|s| s.name)
+            .unwrap_or_else(|| cells::SESSION_DEFAULT.to_owned())
+    })
+}
 
 /// The disclosure mark of a dropdown: a V (`s` wide, `s / 2` deep) drawn as a
 /// row of five dots down the two arms, so it reads as a line, not as dots.

@@ -19,10 +19,14 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::auth::{Auth, AuthState, Power, Refusal};
+use ec_greeter::sessions::{self, Session};
+
+use crate::auth::{Auth, AuthState, Power, Refusal, SessionEntry};
 use crate::secret::Secret;
 
-/// What the greeter starts for a signed-in user (`packaging/abyss.desktop`).
+/// What the greeter starts for a signed-in user when no session was chosen
+/// (`packaging/abyss.desktop`). A chosen session's command comes from a
+/// root-owned desktop file instead (`ec_greeter::sessions`, ADR 0126).
 pub const SESSION_CMD: &str = "/usr/bin/abyss-session";
 /// A reply from greetd that takes longer than this is a dead greetd.
 const REPLY: Duration = Duration::from_secs(60);
@@ -39,6 +43,10 @@ enum Cmd {
 pub struct GreetdAuth {
     sock: String,
     users: Vec<String>,
+    /// The installed sessions, read once at start. Their commands stay here.
+    sessions: Vec<Session>,
+    /// The index into `sessions` the next sign-in starts; `None` is [`SESSION_CMD`].
+    chosen: Option<usize>,
     state: Arc<Mutex<AuthState>>,
     tx: Option<Sender<Cmd>>,
 }
@@ -51,9 +59,19 @@ impl GreetdAuth {
         Some(GreetdAuth {
             sock,
             users: login_users(&passwd),
+            sessions: sessions::discover(),
+            chosen: None,
             state: Arc::new(Mutex::new(AuthState::Idle)),
             tx: None,
         })
+    }
+
+    /// The command the next sign-in starts: the chosen session's, else the default.
+    fn command(&self) -> String {
+        self.chosen
+            .and_then(|i| self.sessions.get(i))
+            .map(|s| s.exec.clone())
+            .unwrap_or_else(|| SESSION_CMD.to_owned())
     }
 
     fn set(&self, s: AuthState) {
@@ -97,6 +115,26 @@ impl Auth for GreetdAuth {
         self.users.clone()
     }
 
+    fn sessions(&self) -> Vec<SessionEntry> {
+        self.sessions
+            .iter()
+            .map(|s| SessionEntry {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                default: s.exec == SESSION_CMD,
+            })
+            .collect()
+    }
+
+    fn choose_session(&mut self, id: &str) {
+        if self.state() != AuthState::Idle {
+            return;
+        }
+        if let Some(i) = self.sessions.iter().position(|s| s.id == id) {
+            self.chosen = Some(i);
+        }
+    }
+
     fn begin(&mut self, user: &str) {
         self.end_worker();
         if !self.users.iter().any(|u| u == user) {
@@ -106,9 +144,12 @@ impl Auth for GreetdAuth {
         self.set(AuthState::Starting);
         let (tx, rx) = channel();
         self.tx = Some(tx);
+        // The command is fixed here, when the attempt starts: a choice cannot
+        // change what the running attempt launches.
+        let cmd = self.command();
         let (sock, user, state) = (self.sock.clone(), user.to_owned(), self.state.clone());
         std::thread::spawn(move || {
-            let end = converse(&sock, &user, &state, &rx);
+            let end = converse(&sock, &user, &cmd, &state, &rx);
             set(&state, end);
         });
     }
@@ -206,7 +247,8 @@ fn answer(secret: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// One login attempt, retried on a wrong password. Returns the state it ends in.
-fn converse(sock: &str, user: &str, state: &Mutex<AuthState>, rx: &Receiver<Cmd>) -> AuthState {
+/// `cmd` is the command greetd starts on success.
+fn converse(sock: &str, user: &str, cmd: &str, state: &Mutex<AuthState>, rx: &Receiver<Cmd>) -> AuthState {
     let unavailable = AuthState::Refused(Refusal::Unavailable);
     let Ok(mut s) = UnixStream::connect(sock) else {
         return unavailable;
@@ -261,8 +303,7 @@ fn converse(sock: &str, user: &str, state: &Mutex<AuthState>, rx: &Receiver<Cmd>
                 Some("success") => {
                     // Authenticated: start the session. greetd replies `success` once
                     // it will exec it when this process exits.
-                    let start =
-                        json(serde_json::json!({"type":"start_session","cmd":[SESSION_CMD],"env":[]}));
+                    let start = json(serde_json::json!({"type":"start_session","cmd":[cmd],"env":[]}));
                     if write_frame(&mut s, start).is_err() {
                         return unavailable;
                     }
@@ -310,8 +351,9 @@ mod tests {
         assert!(answer(&[0xff, 0xfe]).is_none());
     }
 
-    /// A stand-in greetd: one wrong answer, then the right one.
-    fn serve(l: UnixListener, right: &'static str) {
+    /// A stand-in greetd: one wrong answer, then the right one. It checks the
+    /// command the session starts is `cmd`.
+    fn serve(l: UnixListener, right: &'static str, cmd: &'static str) {
         std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
             let mut tries = 0;
@@ -330,7 +372,12 @@ mod tests {
                         }
                     }
                     "start_session" => {
-                        assert_eq!(req["cmd"][0], SESSION_CMD);
+                        assert_eq!(req["cmd"][0], cmd);
+                        assert_eq!(
+                            req["cmd"].as_array().map(Vec::len),
+                            Some(1),
+                            "one argv entry, no args"
+                        );
                         write_frame(&mut s, json(serde_json::json!({"type":"success"}))).unwrap();
                         assert_eq!(tries, 2);
                         return;
@@ -362,10 +409,12 @@ mod tests {
     fn a_wrong_password_retries_and_the_right_one_starts_the_session() {
         let path = std::env::temp_dir().join(format!("ecg-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        serve(UnixListener::bind(&path).unwrap(), "good");
+        serve(UnixListener::bind(&path).unwrap(), "good", SESSION_CMD);
         let mut a = GreetdAuth {
             sock: path.to_string_lossy().into(),
             users: vec!["sam".into()],
+            sessions: Vec::new(),
+            chosen: None,
             state: Arc::new(Mutex::new(AuthState::Idle)),
             tx: None,
         };
@@ -383,6 +432,8 @@ mod tests {
         let mut a = GreetdAuth {
             sock: "/nonexistent/greetd.sock".into(),
             users: vec!["sam".into()],
+            sessions: Vec::new(),
+            chosen: None,
             state: Arc::new(Mutex::new(AuthState::Idle)),
             tx: None,
         };
@@ -390,5 +441,98 @@ mod tests {
         wait(&a, AuthState::Refused(Refusal::Unavailable));
         a.begin("root");
         assert_eq!(a.state(), AuthState::Refused(Refusal::Unavailable));
+    }
+
+    fn session(id: &str, name: &str, exec: &str) -> Session {
+        Session {
+            id: id.into(),
+            name: name.into(),
+            exec: exec.into(),
+        }
+    }
+
+    fn with_sessions(sock: &str, list: Vec<Session>) -> GreetdAuth {
+        GreetdAuth {
+            sock: sock.into(),
+            users: vec!["sam".into()],
+            sessions: list,
+            chosen: None,
+            state: Arc::new(Mutex::new(AuthState::Idle)),
+            tx: None,
+        }
+    }
+
+    #[test]
+    fn the_list_is_offered_by_id_and_name_and_the_default_is_marked() {
+        let a = with_sessions(
+            "/nonexistent/x.sock",
+            vec![
+                session("abyss.desktop", "Abyss", SESSION_CMD),
+                session("other.desktop", "Other", "/usr/bin/other"),
+            ],
+        );
+        let got = a.sessions();
+        assert_eq!(got.len(), 2);
+        assert_eq!(
+            got[0],
+            SessionEntry {
+                id: "abyss.desktop".into(),
+                name: "Abyss".into(),
+                default: true
+            }
+        );
+        assert_eq!(
+            got[1],
+            SessionEntry {
+                id: "other.desktop".into(),
+                name: "Other".into(),
+                default: false
+            }
+        );
+        // The command is not in what the UI is handed.
+        assert!(!format!("{got:?}").contains("/usr/bin/other"));
+    }
+
+    #[test]
+    fn an_unknown_id_is_ignored_and_the_default_command_stands() {
+        let mut a = with_sessions(
+            "/nonexistent/x.sock",
+            vec![session("other.desktop", "Other", "/usr/bin/other")],
+        );
+        a.choose_session("../../etc/evil");
+        a.choose_session("");
+        assert_eq!(a.chosen, None);
+        assert_eq!(a.command(), SESSION_CMD);
+    }
+
+    #[test]
+    fn the_choice_is_frozen_once_an_account_is_chosen() {
+        let mut a = with_sessions(
+            "/nonexistent/x.sock",
+            vec![session("other.desktop", "Other", "/usr/bin/other")],
+        );
+        a.set(AuthState::Starting);
+        a.choose_session("other.desktop");
+        assert_eq!(a.chosen, None, "no change while Starting");
+        a.set(AuthState::Idle);
+        a.choose_session("other.desktop");
+        assert_eq!(a.command(), "/usr/bin/other");
+    }
+
+    #[test]
+    fn start_session_sends_the_chosen_exec() {
+        let path = std::env::temp_dir().join(format!("ecg-chosen-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        serve(UnixListener::bind(&path).unwrap(), "good", "/usr/bin/other");
+        let mut a = with_sessions(
+            &path.to_string_lossy(),
+            vec![session("other.desktop", "Other", "/usr/bin/other")],
+        );
+        a.choose_session("other.desktop");
+        a.begin("sam");
+        wait(&a, AuthState::Prompting);
+        a.submit(typed("good"));
+        wait(&a, AuthState::Granted);
+        let _ = std::fs::remove_file(path);
     }
 }

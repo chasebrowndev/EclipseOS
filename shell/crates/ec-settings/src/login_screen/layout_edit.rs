@@ -172,7 +172,8 @@ pub fn default_size(screen: Screen, kind: Kind) -> (i32, i32) {
         Kind::Users => (8, 4),
         Kind::Password => (8, 2),
         Kind::NowPlaying => (8, 3),
-        Kind::Session => (6, 1),
+        // Two rows: the open list shows two sessions without a "+N more".
+        Kind::Session => (6, 2),
         Kind::Account => (4, 3),
     };
     let (mw, mh) = kind.min_size();

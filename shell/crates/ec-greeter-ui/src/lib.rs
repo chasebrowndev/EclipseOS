@@ -23,5 +23,5 @@ mod app;
 mod view;
 
 pub use app::{palette_for, run, run_with, Menu, Options, SHIPPED_WALLPAPER};
-pub use auth::{Auth, AuthState, FakeAuth, Power, Refusal};
+pub use auth::{Auth, AuthState, FakeAuth, Power, Refusal, SessionEntry};
 pub use secret::Secret;

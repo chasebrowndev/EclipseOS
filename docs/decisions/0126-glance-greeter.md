@@ -167,3 +167,43 @@ names, which is the only dependency it gained.
   alone. Two accounts: the picker is required again, whatever the file says.
 - Settings files gain an optional look word; old readers reject a file that names one, so a
   look-carrying file is written only once every reader on the machine has this amendment.
+
+## Amendment 2026-12-04: the session picker
+
+The `Session` tile is drawn now. The sentence above that leaves it empty is superseded.
+
+**Where a session's command comes from.** Only from a desktop file in
+`/usr/share/wayland-sessions` that root owns and that group and others cannot write
+(`ec_greeter::sessions`). Nothing else supplies one: not the layout file, not the
+settings, not the screen, not the environment. The file is opened without following
+links, read at most 4 KiB, and parsed strictly: `[Desktop Entry]`, `Type=Application`,
+`Name`, `Exec`, no `Hidden=true` or `NoDisplay=true`, no repeated key, no stray line,
+no control character. `Exec` is one absolute path with no arguments, no field codes
+(`%x`), no shell metacharacters and no `.` or `..` part, and it must name an existing
+regular file that root owns, that group and others cannot write, and that is
+executable. The directory must pass the same owner and write rule. Anything that fails
+drops that one entry. At most 16 sessions are offered. A name is text from the file: it
+goes through `ec_glance::clean` and is capped at 32 characters.
+
+**What the screen gets.** `Auth::sessions()` returns `(id, name, default)`. The id is the
+file name. The command never leaves the backend. `Auth::choose_session(id)` takes an id
+that must match a listed entry, and is ignored otherwise.
+
+**Default and choice.** With nothing chosen the greeter starts `SESSION_CMD`
+(`/usr/bin/abyss-session`), as before, byte for byte. A choice is remembered in memory for
+this run only. The command is fixed when a sign-in begins, so a choice is taken only while
+the backend is `Idle`: once an account is chosen, the picker is inert.
+
+**Showing it.** The tile is drawn only with two or more valid sessions. It is a closed
+dropdown (`cells::session_dropdown`) that opens its list in its own tile. Escape closes an
+open list before it cancels a sign-in. With one or no valid session the tile is not drawn
+and the built-in session starts.
+
+**Settings builder.** The builder's mock names the session the greeter starts by default,
+read from the same directory; with none installed it shows `cells::SESSION_DEFAULT`.
+
+**Consequences.** A session entry is a root-written file, so only root can add one. A
+session whose command takes arguments (`abyss-previous.desktop` as shipped runs
+`abyss-session --previous`) is refused until its command is a plain path, such as a
+wrapper with no arguments. That is deliberate: the rule keeps the command out of the
+argument grammar. `SESSION_CMD` need not be among the entries.

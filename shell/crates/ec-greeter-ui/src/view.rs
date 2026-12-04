@@ -127,10 +127,8 @@ fn tile<'a>(app: &'a App, p: &Placed, state: AuthState) -> Option<Element<'a, Ms
         Kind::Wifi => wifi(&cx),
         // Needs a session: the layout reader refuses it, so it is never drawn.
         Kind::NowPlaying => return None,
-        // The session picker has no list to draw yet: the backend does not
-        // report the sessions the machine offers (`Auth` has no session list), so
-        // the picker is hidden, as it is with one session or none.
-        Kind::Session => return None,
+        // Hidden with one session or none (`session`): nothing to pick.
+        Kind::Session => session(&cx)?,
     };
     let body = container(content)
         .padding(pad)
@@ -436,6 +434,123 @@ fn users_dropdown<'a>(cx: &Cx<'a>) -> Element<'a, Msg> {
             .height(Length::Fixed(plan.trigger_h)),
     )
     .into()
+}
+
+/// The session picker (`Kind::Session`, its Dropdown look). Drawn only when there
+/// are two or more sessions to choose from: with one or none there is nothing to
+/// pick, and the built-in session starts as it always has.
+fn session<'a>(cx: &Cx<'a>) -> Option<Element<'a, Msg>> {
+    if cx.app.sessions.len() < 2 {
+        return None;
+    }
+    if cx.app.menu == Some(Menu::Session) {
+        Some(session_list(cx))
+    } else {
+        Some(session_trigger(cx))
+    }
+}
+
+/// The picker, closed: the session that the next sign-in starts, and a chevron.
+/// Pressing it opens the list in the tile. Inert, and dimmed, once a sign-in
+/// has begun: the command is fixed then (`Auth::choose_session`).
+fn session_trigger<'a>(cx: &Cx<'a>) -> Element<'a, Msg> {
+    let app = cx.app;
+    let pal = cx.pal;
+    let plan = cells::session_dropdown(Inner { w: cx.iw, h: cx.ih });
+    let live = cx.state == AuthState::Idle;
+    let dim = if live { 1.0 } else { tokens::backdrop::DISABLED };
+    let ink_dim = if live {
+        1.0
+    } else {
+        tokens::disabled_ink(pal.scheme)
+    };
+    let name = app.session_name().unwrap_or(cells::SESSION_DEFAULT);
+    let line = row![
+        label(
+            name,
+            size::BODY,
+            font::UI_MEDIUM,
+            pal.text.with_alpha(pal.text.0[3] * ink_dim)
+        ),
+        Space::new().width(Length::Fill),
+        looks::glyph(
+            Glyph::ChevronDown,
+            plan.chevron,
+            pal.text_secondary.with_alpha(pal.text_secondary.0[3] * ink_dim),
+        ),
+    ]
+    .spacing(cell::LINE_GAP)
+    .align_y(alignment::Vertical::Center);
+    let body = container(line)
+        .padding([space::ZERO, cell::ROW_PAD_X])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(alignment::Vertical::Center);
+    let trigger = ground(cx, body.into(), CELL_RADIUS).fade(cx.fade * dim);
+    let trigger = if live {
+        trigger.on_press(Msg::Menu(Some(Menu::Session)))
+    } else {
+        trigger
+    };
+    let mut col = column![].spacing(cell::LINE_GAP).height(Length::Fill);
+    if plan.head {
+        col = col.push(heading(cx, cells::SESSION_HEAD));
+    }
+    col.push(
+        container(trigger)
+            .width(Length::Fill)
+            .height(Length::Fixed(plan.trigger_h)),
+    )
+    .into()
+}
+
+/// The picker, open: the sessions in the tile's own box, one row each, the one
+/// that starts marked with the focus tone. The heading closes it when the tile
+/// has room for it under two rows; a shorter tile drops the heading, and a press
+/// on any row (or Escape) closes the list. The plan is `cells::session_list`.
+fn session_list<'a>(cx: &Cx<'a>) -> Element<'a, Msg> {
+    let app = cx.app;
+    let pal = cx.pal;
+    let plan = cells::session_list(Inner { w: cx.iw, h: cx.ih }, app.sessions.len());
+    let live = cx.state == AuthState::Idle;
+    let mut list = column![].spacing(cell::ROW_GAP);
+    for s in app.sessions.iter().take(plan.shown) {
+        let current = match app.session.as_deref() {
+            Some(id) => id == s.id,
+            None => s.default,
+        };
+        let cell_body = container(label(s.name.clone(), size::BODY, font::UI_MEDIUM, pal.text))
+            .padding([space::ZERO, cell::ROW_PAD_X])
+            .width(Length::Fill)
+            .height(Length::Fixed(plan.row_h))
+            .align_y(alignment::Vertical::Center);
+        let tone = if current { Tone::Focused } else { Tone::Plain };
+        let mut cell = ground(cx, cell_body.into(), CELL_RADIUS).tone(tone);
+        if live {
+            cell = cell.on_press(Msg::PickSession(s.id.clone()));
+        }
+        list = list.push(cell);
+    }
+    if plan.more > 0 {
+        list = list.push(label(
+            cells::more_label(plan.more),
+            size::MICRO,
+            font::DATA,
+            pal.text_tertiary,
+        ));
+    }
+    let mut col = column![].spacing(cell::LINE_GAP).height(Length::Fill);
+    if plan.head {
+        let row_head = row![
+            heading(cx, cells::SESSION_HEAD),
+            Space::new().width(Length::Fill),
+            looks::glyph(Glyph::ChevronUp, size::BODY_SMALL, pal.text_tertiary),
+        ]
+        .align_y(alignment::Vertical::Center)
+        .width(Length::Fill);
+        col = col.push(mouse_area(row_head).on_press(Msg::Menu(None)));
+    }
+    col.push(list).into()
 }
 
 /// The Avatars look: a row of discs, the chosen one ringed. Each disc names its
@@ -916,6 +1031,7 @@ mod tests {
             "cells::password(",
             "cells::power(",
             "cells::users_dropdown(",
+            "cells::session_dropdown(",
             "cells::users_avatars(",
             "cells::password_bar(",
             "cells::power_icons(",
@@ -935,6 +1051,43 @@ mod tests {
     fn the_power_words_are_the_shared_table() {
         for (p, (full, short)) in Power::ALL.iter().zip(cells::POWER) {
             assert_eq!((p.label(), p.short()), (full, short));
+        }
+    }
+
+    /// The picker is drawn with two sessions or more, and never with one or none.
+    #[test]
+    fn the_picker_is_hidden_with_one_session_or_none() {
+        use crate::auth::{Auth, AuthState, FakeAuth};
+        for (list, shown) in [
+            (&[][..], false),
+            (&[("abyss.desktop", "Abyss")][..], false),
+            (
+                &[("abyss.desktop", "Abyss"), ("other.desktop", "Other")][..],
+                true,
+            ),
+        ] {
+            let auth = FakeAuth::new(&["robin"]).with_sessions(list);
+            let users = auth.users();
+            let sessions = auth.sessions();
+            let app = App::assemble(
+                ec_layout::Layout::default(),
+                None,
+                crate::clock::format_of(None),
+                String::new(),
+                users,
+                sessions,
+                Box::new(auth),
+            );
+            let cx = Cx {
+                app: &app,
+                pal: &app.pal,
+                iw: 300.0,
+                ih: 60.0,
+                fade: 1.0,
+                state: AuthState::Idle,
+                scale: 1.0,
+            };
+            assert_eq!(session(&cx).is_some(), shown, "{} sessions", list.len());
         }
     }
 }

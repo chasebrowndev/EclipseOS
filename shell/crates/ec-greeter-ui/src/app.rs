@@ -18,7 +18,7 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
 use iced::{event, window, Color, Event, Size, Subscription, Task};
 
-use crate::auth::{Auth, AuthState, FakeAuth, Power};
+use crate::auth::{Auth, AuthState, FakeAuth, Power, SessionEntry};
 use crate::backdrop::Backdrop;
 use crate::clock::{self, Face, Format};
 use crate::glance::{self, Snapshot};
@@ -61,6 +61,8 @@ pub enum Msg {
     Power(Power),
     /// A menu opens (`Some`) or closes (`None`) inside its own tile.
     Menu(Option<Menu>),
+    /// A session was picked in the session list, by id.
+    PickSession(String),
 }
 
 /// The menus a tile can open in its own box. One at a time: a menu takes the
@@ -71,6 +73,8 @@ pub enum Menu {
     Users,
     /// The Power tile in its Menu look: the three actions.
     Power,
+    /// The Session tile: the sessions to start.
+    Session,
 }
 
 /// Names only: a message can carry typed text or a user name, and neither is logged.
@@ -90,6 +94,7 @@ impl std::fmt::Debug for Msg {
             Msg::Cancel => "Cancel",
             Msg::Power(_) => "Power",
             Msg::Menu(_) => "Menu",
+            Msg::PickSession(_) => "PickSession",
         })
     }
 }
@@ -113,6 +118,10 @@ pub struct App {
     auto_picked: bool,
     /// The menu open in a tile, if any.
     pub(crate) menu: Option<Menu>,
+    /// The sessions the picker offers, read once at start. Empty: no picker.
+    pub(crate) sessions: Vec<SessionEntry>,
+    /// The id the person picked this run, if any. Memory only, never saved.
+    pub(crate) session: Option<String>,
 }
 
 /// Show the greeter with `settings` and the backend `auth`. Blocks until the
@@ -247,6 +256,7 @@ impl App {
     fn new(settings: Settings, auth: Box<dyn Auth>) -> Self {
         // Read once: the same list decides the layout's account picker and the screen.
         let users = auth.users();
+        let sessions = auth.sessions();
         let layout = settings
             .layout
             .filter(|l| usable(l, users.len()))
@@ -262,6 +272,7 @@ impl App {
             clock::format_of(settings.clock),
             greeting,
             users,
+            sessions,
             auth,
         )
     }
@@ -277,16 +288,19 @@ impl App {
             clock::format_of(None),
             DEFAULT_GREETING.to_owned(),
             users,
+            Vec::new(),
             Box::new(auth),
         )
     }
 
-    fn assemble(
+    /// The screen over `layout`, `users` and `sessions` as the backend listed them.
+    pub(crate) fn assemble(
         layout: Layout,
         theme: Option<&GreeterTheme>,
         format: Format,
         greeting: String,
         users: Vec<String>,
+        sessions: Vec<SessionEntry>,
         auth: Box<dyn Auth>,
     ) -> Self {
         let now = Instant::now();
@@ -309,9 +323,22 @@ impl App {
             glance_fixed: false,
             auto_picked: false,
             menu: None,
+            sessions,
+            session: None,
         };
         app.refresh_clock();
         app
+    }
+
+    /// The name of the session a sign-in starts now: the one picked this run,
+    /// else the default. `None` when neither is in the list (the view then says
+    /// the built-in session).
+    pub(crate) fn session_name(&self) -> Option<&str> {
+        self.session
+            .as_deref()
+            .and_then(|id| self.sessions.iter().find(|s| s.id == id))
+            .or_else(|| self.sessions.iter().find(|s| s.default))
+            .map(|s| s.name.as_str())
     }
 
     /// With exactly one account there is nothing to choose: open its
@@ -413,6 +440,15 @@ impl App {
                 self.auth.power(action);
             }
             Msg::Menu(open) => self.menu = open,
+            Msg::PickSession(id) => {
+                self.menu = None;
+                // Only before an account is chosen: the command is fixed when a
+                // sign-in starts, so a choice after that would not be the one run.
+                if self.state() == AuthState::Idle && self.sessions.iter().any(|s| s.id == id) {
+                    self.auth.choose_session(&id);
+                    self.session = Some(id);
+                }
+            }
         }
         Task::none()
     }
@@ -501,6 +537,24 @@ mod tests {
             clock::format_of(None),
             DEFAULT_GREETING.to_owned(),
             list,
+            Vec::new(),
+            Box::new(auth),
+        )
+    }
+
+    /// Two accounts and two sessions; the first session is the default.
+    fn picker() -> App {
+        let auth = FakeAuth::with_answer(&["robin", "sam"], Duration::ZERO)
+            .with_sessions(&[("abyss.desktop", "Abyss"), ("other.desktop", "Other")]);
+        let users = auth.users();
+        let sessions = auth.sessions();
+        App::assemble(
+            Layout::default(),
+            None,
+            clock::format_of(None),
+            DEFAULT_GREETING.to_owned(),
+            users,
+            sessions,
             Box::new(auth),
         )
     }
@@ -532,6 +586,7 @@ mod tests {
             clock::format_of(None),
             DEFAULT_GREETING.to_owned(),
             vec!["robin".to_owned()],
+            Vec::new(),
             Box::new(FakeAuth::new(&["robin"])),
         );
         let _ = a.update(Msg::Tick);
@@ -579,5 +634,50 @@ mod tests {
         let _ = a.update(Msg::Cancel);
         let _ = a.update(Msg::Tick);
         assert!(a.selected.is_none());
+    }
+
+    #[test]
+    fn the_default_session_is_named_until_one_is_picked() {
+        let mut a = picker();
+        assert_eq!(a.session_name(), Some("Abyss"));
+        let _ = a.update(Msg::PickSession("other.desktop".into()));
+        assert_eq!(a.session_name(), Some("Other"));
+        assert_eq!(a.session.as_deref(), Some("other.desktop"));
+    }
+
+    #[test]
+    fn an_unknown_session_id_is_ignored() {
+        let mut a = picker();
+        let _ = a.update(Msg::PickSession("../../evil".into()));
+        assert_eq!(a.session, None);
+        assert_eq!(a.session_name(), Some("Abyss"));
+    }
+
+    #[test]
+    fn the_session_is_fixed_once_a_sign_in_starts() {
+        let mut a = picker();
+        let _ = a.update(Msg::Pick("robin".into()));
+        assert!(a.state() != AuthState::Idle);
+        let _ = a.update(Msg::PickSession("other.desktop".into()));
+        assert_eq!(a.session, None, "no pick while a sign-in runs");
+    }
+
+    #[test]
+    fn escape_closes_the_session_list_before_it_cancels_a_sign_in() {
+        let mut a = picker();
+        let _ = a.update(Msg::Pick("robin".into()));
+        a.menu = Some(Menu::Session);
+        let _ = a.update(Msg::Cancel);
+        assert_eq!(a.menu, None);
+        assert!(a.state() != AuthState::Idle, "the sign-in is untouched");
+        assert_eq!(a.selected.as_deref(), Some("robin"));
+    }
+
+    #[test]
+    fn the_session_choice_survives_a_cancel_in_the_same_run() {
+        let mut a = picker();
+        let _ = a.update(Msg::PickSession("other.desktop".into()));
+        let _ = a.update(Msg::Cancel);
+        assert_eq!(a.session_name(), Some("Other"));
     }
 }

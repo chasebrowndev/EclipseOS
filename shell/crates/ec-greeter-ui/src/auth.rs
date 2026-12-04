@@ -87,10 +87,34 @@ impl AuthState {
     }
 }
 
+/// A session the greeter offers (ADR 0126, amendment 2026-12-04). The launch
+/// command is the backend's own and never reaches the screen: the UI names a
+/// session by `id` only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionEntry {
+    /// The handle [`Auth::choose_session`] takes.
+    pub id: String,
+    /// The name the picker shows (clean text, length-capped by the backend).
+    pub name: String,
+    /// The session a sign-in starts when nothing was chosen.
+    pub default: bool,
+}
+
 /// The login backend. See the module docs for what each method promises.
 pub trait Auth: Send {
     /// The account names to offer, in display order.
     fn users(&self) -> Vec<String>;
+
+    /// The sessions the picker offers. Empty means no picker: the built-in
+    /// session starts, as it always has.
+    fn sessions(&self) -> Vec<SessionEntry> {
+        Vec::new()
+    }
+
+    /// Choose the session the next sign-in starts, by `id`. Only while `Idle`: a
+    /// choice made once an account is chosen would not be the one that starts.
+    /// An unknown id is ignored.
+    fn choose_session(&mut self, _id: &str) {}
 
     /// Choose `user` and start a session for them. The state is `Starting`
     /// when this returns.
@@ -116,6 +140,8 @@ pub const FAKE_ANSWER: Duration = Duration::from_millis(700);
 /// screenshots only: no account here is real and no session is opened.
 pub struct FakeAuth {
     users: Vec<String>,
+    sessions: Vec<SessionEntry>,
+    chosen: Option<usize>,
     state: AuthState,
     /// The state a pending answer settles into, and when it does.
     pending: Option<(AuthState, Instant)>,
@@ -134,10 +160,34 @@ impl FakeAuth {
     pub fn with_answer(users: &[&str], answer: Duration) -> Self {
         FakeAuth {
             users: users.iter().map(|u| (*u).to_owned()).collect(),
+            sessions: Vec::new(),
+            chosen: None,
             state: AuthState::Idle,
             pending: None,
             answer,
         }
+    }
+
+    /// The sessions the picker offers, as `(id, name)`. The first one is the
+    /// default. For previews and tests; no session is started.
+    pub fn with_sessions(mut self, list: &[(&str, &str)]) -> Self {
+        self.sessions = list
+            .iter()
+            .enumerate()
+            .map(|(i, (id, name))| SessionEntry {
+                id: (*id).to_owned(),
+                name: (*name).to_owned(),
+                default: i == 0,
+            })
+            .collect();
+        self
+    }
+
+    /// The id the next sign-in starts, once one was chosen.
+    pub fn chosen_session(&self) -> Option<&str> {
+        self.chosen
+            .and_then(|i| self.sessions.get(i))
+            .map(|s| s.id.as_str())
     }
 
     fn settle(&mut self, now: Instant) {
@@ -157,6 +207,19 @@ impl FakeAuth {
 impl Auth for FakeAuth {
     fn users(&self) -> Vec<String> {
         self.users.clone()
+    }
+
+    fn sessions(&self) -> Vec<SessionEntry> {
+        self.sessions.clone()
+    }
+
+    fn choose_session(&mut self, id: &str) {
+        if self.state() != AuthState::Idle {
+            return;
+        }
+        if let Some(i) = self.sessions.iter().position(|s| s.id == id) {
+            self.chosen = Some(i);
+        }
     }
 
     fn begin(&mut self, user: &str) {
@@ -247,6 +310,39 @@ mod tests {
         a.begin("robin");
         a.cancel();
         assert_eq!(a.state(), AuthState::Idle);
+    }
+
+    #[test]
+    fn a_session_is_chosen_by_id_only_while_idle() {
+        let mut a = FakeAuth::with_answer(&["robin"], Duration::ZERO)
+            .with_sessions(&[("abyss.desktop", "Abyss"), ("other.desktop", "Other")]);
+        assert_eq!(a.sessions().len(), 2);
+        assert!(a.sessions()[0].default && !a.sessions()[1].default);
+        assert_eq!(a.chosen_session(), None, "nothing chosen: the default starts");
+        a.choose_session("nope");
+        assert_eq!(a.chosen_session(), None, "an unknown id is ignored");
+        a.choose_session("other.desktop");
+        assert_eq!(a.chosen_session(), Some("other.desktop"));
+        a.begin("robin");
+        a.choose_session("abyss.desktop");
+        assert_eq!(
+            a.chosen_session(),
+            Some("other.desktop"),
+            "no change once Starting"
+        );
+        a.submit(secret("demo"));
+        a.cancel();
+        assert_eq!(
+            a.chosen_session(),
+            Some("other.desktop"),
+            "the choice holds for the run"
+        );
+    }
+
+    #[test]
+    fn no_sessions_means_no_picker() {
+        let a = FakeAuth::new(&["robin"]);
+        assert!(a.sessions().is_empty());
     }
 
     #[test]
