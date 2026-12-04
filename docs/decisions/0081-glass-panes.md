@@ -62,6 +62,14 @@ We take **3**.
   a slab, a small lift and a stronger rim so it reads raised. Layer-shell panes
   are unchanged. Subsurface panes are skipped when the window's surface tree is
   cropped (a tiled window overhanging its tile) or keyed/strip/multi-band.
+- **Panes replace the backdrop** *(amended 2026-12-04)*. When a transparent
+  window's root-surface panes actually draw (the login greeter: a transparent
+  toplevel carrying its tiles as panes), they take the place of the window's
+  own glass backdrop and bezel instead of stacking on it, so glass appears only
+  where the client placed it. Decided by `glass_source` in
+  `ec-abyss-render/src/lib.rs`. Windows with no panes, and subsurface-only panes,
+  keep the backdrop as before. This supersedes the 2026-11-15 line that root
+  panes sample the window's own glass, for pane-drawing transparent windows.
 
 ## Consequences
 - **One material.** Windows and DE cells now share it, so a chip and a window
