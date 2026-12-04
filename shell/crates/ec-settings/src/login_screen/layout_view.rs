@@ -1037,7 +1037,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for Editor<'_, M> {
                 fill(
                     r,
                     rect,
-                    t::TILE_RADIUS,
+                    tile_radius(rect, g.pv.width),
                     ink.scale_alpha(t::GHOST_FILL * a),
                     Some((ink.scale_alpha(t::GHOST_RIM * a), t::GHOST_RIM_W)),
                 );

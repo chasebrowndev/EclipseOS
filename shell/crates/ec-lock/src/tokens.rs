@@ -9,6 +9,10 @@ pub const TILE_GAP: u32 = ec_glance::cells::lock::TILE_GAP;
 pub const PANE_RADIUS: f32 = ec_glance::cells::lock::PANE_RADIUS;
 /// A cell inside a pane: the account disc's row, a pill.
 pub const PILL_RADIUS: f32 = ec_glance::cells::lock::PILL_RADIUS;
+/// The password field's corner radius on glass: the greeter's own cell radius,
+/// so the two fields round the same. `ec_ui`'s inset radius is for the
+/// opaque fall-back, where the field is not a compositor pane.
+pub const FIELD_RADIUS: f32 = ec_glance::cells::CELL_RADIUS;
 /// Pane padding as a share of its short side, and its bounds.
 /// The pad never exceeds this share of the pane's short side.
 /// A pane rests on the ground with a soft drop: depth, never a halo.
