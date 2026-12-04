@@ -28,6 +28,9 @@ use crate::secret::Secret;
 /// (`packaging/abyss.desktop`). A chosen session's command comes from a
 /// root-owned desktop file instead (`ec_greeter::sessions`, ADR 0126).
 pub const SESSION_CMD: &str = "/usr/bin/abyss-session";
+/// The session entry that is the default, by file name: an install may point its
+/// `Exec` at `/usr/local/bin` rather than `/usr/bin`, so the path cannot name it.
+pub const DEFAULT_SESSION_ID: &str = "abyss.desktop";
 /// A reply from greetd that takes longer than this is a dead greetd.
 const REPLY: Duration = Duration::from_secs(60);
 /// The longest frame accepted from the socket.
@@ -66,10 +69,12 @@ impl GreetdAuth {
         })
     }
 
-    /// The command the next sign-in starts: the chosen session's, else the default.
+    /// The command the next sign-in starts: the chosen session's, else the default
+    /// entry's (still from a root-owned desktop file), else [`SESSION_CMD`].
     fn command(&self) -> String {
         self.chosen
             .and_then(|i| self.sessions.get(i))
+            .or_else(|| self.sessions.iter().find(|s| s.id == DEFAULT_SESSION_ID))
             .map(|s| s.exec.clone())
             .unwrap_or_else(|| SESSION_CMD.to_owned())
     }
@@ -121,7 +126,7 @@ impl Auth for GreetdAuth {
             .map(|s| SessionEntry {
                 id: s.id.clone(),
                 name: s.name.clone(),
-                default: s.exec == SESSION_CMD,
+                default: s.id == DEFAULT_SESSION_ID,
             })
             .collect()
     }

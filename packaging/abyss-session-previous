@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# The "Abyss (previous)" session entry's command (ADR 0101). The greeter's session
+# picker only accepts a desktop file whose Exec is one absolute path with no
+# arguments, so the --previous flag lives here. Install next to abyss-session.
+exec "$(dirname "$0")/abyss-session" --previous
