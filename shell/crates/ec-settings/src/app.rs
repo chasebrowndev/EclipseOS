@@ -910,6 +910,8 @@ fn boot_inner(page: Page) -> (App, Task<Message>) {
         crate::login_screen::refresh_pictures(&mut app.login)
     } else if page == Page::LockScreen {
         crate::login_screen::lock::reload(&mut app)
+    } else if page == Page::Wallpaper {
+        crate::wallpaper::thumb_task(&mut app)
     } else {
         Task::none()
     };
@@ -976,6 +978,10 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
     // Any message can move the bar picture: a knob, the order, a reload.
     if app.page.section() == Section::Taskbar {
         crate::taskbar::sync(app, std::time::Instant::now());
+    }
+    // And the lock picture's thumbnail follows whatever the compositor reports.
+    if app.page == Page::Wallpaper {
+        return Task::batch([task, crate::wallpaper::thumb_task(app)]);
     }
     task
 }
@@ -1972,12 +1978,14 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
         Page::LoginScreen => blocks.extend(crate::login_screen::blocks(app)),
         // The displays, then the picked display's card. "All displays" keeps
         // the page's own global rows.
+        // The lock picture goes under the desktop picture, for every choice.
         Page::Wallpaper => {
             blocks.push(crate::wallpaper::hero(app));
             match app.wall.card_for() {
                 Some(name) => blocks.push(crate::wallpaper::card(app, name)),
                 None => blocks.push(schema_page(app)),
             }
+            blocks.push(crate::wallpaper::lock_block(app));
         }
         Page::LockScreen => blocks.extend(crate::login_screen::lock::blocks(app)),
         p if p.is_terminal() => blocks.extend(crate::terminal::blocks(app, p)),
@@ -2149,6 +2157,8 @@ fn schema_page(app: &App) -> Element<'_, Message, Theme> {
                 crate::gpu::MODE | crate::gpu::SECONDARY => app.discrete_gpu.is_some(),
                 crate::gpu::APPS => false,
                 crate::maximize::TOGGLE | crate::maximize::EXEMPT => false,
+                // The lock picture has its own block on the Wallpaper page.
+                crate::wallpaper::LOCK_PATH => false,
                 _ => true,
             }
     };

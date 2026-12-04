@@ -11,8 +11,6 @@
 //! state, which is the page's answer to "does this display differ?". The
 //! choices are white (`pick_pill`), and the canvas tiles are clearer glass.
 
-use std::path::Path;
-
 use iced::widget::{column, container, row, text, Column, Space};
 use iced::{Alignment, Color, Element, Length, Theme};
 
@@ -22,10 +20,10 @@ use ec_ui::tokens::{color, font, size, space};
 use ec_ui::widget::arrangement_geometry::Rect;
 use ec_ui::widget::{
     arrangement, arrangement_tile, color_picker, elide, fold, glass_inset, glass_panel as panel, hairline,
-    micro_label, pick_pill, pill_group, row_caption, swatch_button, value as mono, Tile,
+    micro_label, pick_pill, picture_tile, pill_group, row_caption, swatch_button, value as mono, Tile,
 };
 
-use super::{effective_path, output_of, scale_warning, Msg, Pane, COLOR, DEFAULT_MODE, MODE};
+use super::{effective_path, file_name, output_of, scale_warning, Msg, Pane, COLOR, DEFAULT_MODE, MODE};
 use crate::app::{App, Message};
 use crate::output::Output;
 
@@ -155,12 +153,6 @@ fn global_color(app: &App) -> Option<String> {
     app.key(COLOR)
         .and_then(|k| k.value.as_str().or_else(|| k.default.as_str()))
         .map(str::to_owned)
-}
-
-fn file_name(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .map_or_else(|| path.to_owned(), |f| f.to_string_lossy().into_owned())
 }
 
 /// `[r, g, b, a]` as the colour it is.
@@ -362,6 +354,60 @@ pub fn card<'a>(app: &'a App, name: &'a str) -> Element<'a, Message, Theme> {
     }
 
     panel(app.glass_radius, app.hairline_cards, col)
+}
+
+/// The lock screen's picture, as its own card under the desktop picture. The
+/// thumbnail is the picture the lock draws, beside what it is and the two
+/// choices; narrow, the thumbnail stacks above them (`fold`). The card has no
+/// accent: the page's one live yellow stays on the picked display's "Own
+/// picture", and "Same as desktop" is disabled while the lock has none of its own.
+pub fn lock_block(app: &App) -> Element<'_, Message, Theme> {
+    let pane: &Pane = &app.wall;
+    let picture = pane
+        .lock_thumb
+        .as_ref()
+        .filter(|(p, _)| pane.lock.as_deref() == Some(p.as_str()))
+        .and_then(|(_, h)| h.clone());
+    let busy = pane.lock.is_some() && pane.lock_busy == pane.lock;
+    let empty = match &pane.lock {
+        None => "Same as desktop",
+        Some(_) if busy => "Reading\u{2026}",
+        Some(_) => "No preview",
+    };
+    let tile = picture_tile(picture, empty);
+
+    let named: Element<'_, Message, Theme> = match &pane.lock {
+        Some(p) => mono(&elide(&file_name(p), FILE_CHARS)),
+        None => text("Not set")
+            .font(font::UI_MEDIUM)
+            .size(size::BODY_SMALL)
+            .style(theme::text_secondary)
+            .into(),
+    };
+    let choices = row![
+        pick_pill("Choose\u{2026}", false, Some(msg(Msg::LockBrowse))),
+        pick_pill(
+            "Same as desktop",
+            false,
+            pane.lock.is_some().then(|| msg(Msg::LockClear)),
+        ),
+    ]
+    .spacing(space::PILL_GAP)
+    .align_y(Alignment::Center)
+    .wrap()
+    .vertical_spacing(space::PILL_GAP);
+    let trail = column![named, choices].spacing(space::ROW_Y);
+
+    let hint = match &pane.lock {
+        None => "The lock shows the desktop picture. Choose one to give the lock its own.",
+        Some(_) => "Shown only behind the lock. Its glass blurs it, as it does the desktop.",
+    };
+    let body = column![fold(tile, trail), caption(hint)].spacing(space::ROW_Y);
+    panel(
+        app.glass_radius,
+        app.hairline_cards,
+        column![micro_label("Lock screen"), body].spacing(space::ROW_Y),
+    )
 }
 
 #[cfg(test)]

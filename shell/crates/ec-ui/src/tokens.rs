@@ -427,6 +427,13 @@ pub mod lock_picture {
     pub const THUMB_PX_H: u32 = 198;
 }
 
+/// A picture's thumbnail on a settings page (the lock screen's own picture).
+pub mod thumb {
+    /// Width of a thumbnail. The height is the 16:9 of the screen it stands for.
+    pub const W: f32 = 192.0;
+    pub const H: f32 = 108.0;
+}
+
 pub mod art {
     //! Settings' drawn art: the icon tile every category carries, the header
     //! vignette, and the previews. Hues are data (restrained, mid-chroma),
