@@ -301,6 +301,18 @@ pub mod layout_edit {
     pub const GRIP_LEN: f32 = 12.0;
     pub const GRIP_W: f32 = 2.5;
     pub const GRIP_EDGE_LEN: f32 = 16.0;
+    /// The look pill: a tile's variant word at its bottom centre, above the
+    /// south grip. Shown only on a tile big enough to hold it.
+    pub const LOOK_H: f32 = 16.0;
+    pub const LOOK_PAD_X: f32 = 8.0;
+    pub const LOOK_GAP: f32 = 4.0;
+    pub const LOOK_TEXT: f32 = 10.0;
+    pub const LOOK_MIN_W: f32 = 120.0;
+    pub const LOOK_MIN_H: f32 = 64.0;
+    /// A dropdown's disclosure mark: its steps from tip to tip, and the size of
+    /// each dot as a share of a step.
+    pub const CHEVRON_STEPS: f32 = 4.0;
+    pub const CHEVRON_DOT: f32 = 0.9;
     /// Hit zones: the corner square and the edge strips.
     pub const HIT_CORNER: f32 = 20.0;
     pub const HIT_EDGE: f32 = 10.0;
@@ -391,6 +403,21 @@ pub mod pane {
     /// at 1 the pill keeps its blur, bend and tint but its rim and lift all but
     /// vanish, so each cell's own rim is the only lensed edge in the bar.
     pub const PILL_PANE_ALPHA: u8 = 1;
+}
+
+pub mod lock_picture {
+    //! The Lock screen page's picture card (`ec-settings`): the thumbnail of
+    //! the picture the lock shows. The frame is the 16:9 the lock draws its
+    //! picture at, so a thumbnail reads as the lock would.
+
+    /// The thumbnail frame's width, logical px.
+    pub const THUMB_W: f32 = 176.0;
+    /// The frame's height: the same 16:9 as the screen it stands for.
+    pub const THUMB_H: f32 = THUMB_W * 9.0 / 16.0;
+    /// The decoded thumbnail's size in pixels: twice the frame, so it stays
+    /// sharp on a 2x output.
+    pub const THUMB_PX_W: u32 = 352;
+    pub const THUMB_PX_H: u32 = 198;
 }
 
 pub mod art {

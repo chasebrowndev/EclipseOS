@@ -5,6 +5,6 @@
 [Desktop Entry]
 Name=Abyss (previous)
 Comment=The Abyss compositor from before the last update
-Exec=/usr/bin/abyss-session --previous
+Exec=/usr/bin/abyss-session-previous
 Type=Application
 DesktopNames=Abyss

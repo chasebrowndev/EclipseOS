@@ -6,7 +6,8 @@
 //! `kind x y w h` split by `/`), `PREVIEW_BAT` (`none|one|several`),
 //! `PREVIEW_LINK` (`none|strong|weak`), `PREVIEW_CLOCK`
 //! (`24h|12h|24h-date|12h-date`), `PREVIEW_LIGHT=1` the light theme and
-//! `BUILDER_W` the window width, px, and `LOCK=1` the lock screen's editor
+//! `PREVIEW_ACCOUNTS` (the accounts on the machine, default 2: one lets the
+//! Users picker go), `BUILDER_W` the window width, px, and `LOCK=1` the lock screen's editor
 //! (compare with `ec-lock`'s `preview` example, which takes a layout file).
 //!
 //! Run it under a nested abyss, never on the host session.
@@ -47,12 +48,17 @@ fn view(state: &State) -> Element<'_, Layout, Theme> {
         .height(Length::Fill)
         .into();
     }
-    container(ec_settings::login_screen::preview_editor(
+    let accounts = std::env::var("PREVIEW_ACCOUNTS")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(2);
+    container(ec_settings::login_screen::preview_editor_with(
         &state.layout,
         light,
         clock,
         &bat,
         &link,
+        accounts,
         |l| l,
     ))
     .width(Length::Fill)
@@ -77,10 +83,16 @@ fn main() -> iced::Result {
                     let mut it = t.split_whitespace();
                     let kind = Kind::from_name(it.next()?)?;
                     let mut n = || it.next()?.parse::<i32>().ok();
-                    Some(Tile {
-                        kind,
-                        rect: Rect::new(n()?, n()?, n()?, n()?),
-                    })
+                    let rect = Rect::new(n()?, n()?, n()?, n()?);
+                    // An optional look word after the numbers (`users avatars`).
+                    match it.next() {
+                        None => Some(Tile::new(kind, rect)),
+                        Some(look) => Some(Tile::with_variant(
+                            kind,
+                            rect,
+                            ec_layout::Variant::from_name(kind, look)?,
+                        )),
+                    }
                 })
                 .collect(),
         },

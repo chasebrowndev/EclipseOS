@@ -97,6 +97,12 @@ pub struct Stage {
 }
 
 impl Stage {
+    /// The layout the stage draws: the screen reads each tile's look from it,
+    /// and a test reads what the screen fell back to.
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
     pub fn new(layout: Layout, size: Size, now: Instant) -> Self {
         let mut s = Stage {
             layout,

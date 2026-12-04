@@ -158,20 +158,33 @@ impl Conn {
     /// One blocking call. A dropped socket clears the client so the next
     /// interaction reconnects instead of failing forever.
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, Problem> {
+        self.call_coded(method, params).map_err(|(_, problem)| problem)
+    }
+
+    /// [`Conn::call`], keeping the JSON-RPC code of a refusal. `None` is a
+    /// failure with no code (no socket, a dropped one, a malformed reply).
+    /// A page that must tell an older compositor from a refusal reads the
+    /// code; everything else takes the [`Problem`].
+    pub fn call_coded(&mut self, method: &str, params: Value) -> Result<Value, (Option<i32>, Problem)> {
         let Some(client) = self.client.as_mut() else {
-            return Err(self
+            let problem = self
                 .problem
                 .clone()
-                .unwrap_or_else(|| Problem::Disconnected("not connected".into())));
+                .unwrap_or_else(|| Problem::Disconnected("not connected".into()));
+            return Err((None, problem));
         };
         match client.call(method, params) {
             Ok(v) => Ok(v),
             Err(e) => {
+                let code = match &e {
+                    Error::Rpc { code, .. } => Some(*code),
+                    _ => None,
+                };
                 let problem = Problem::from_error(e);
                 if matches!(problem, Problem::Disconnected(_)) {
                     self.client = None;
                 }
-                Err(problem)
+                Err((code, problem))
             }
         }
     }
