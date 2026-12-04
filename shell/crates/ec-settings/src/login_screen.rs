@@ -260,6 +260,9 @@ pub struct LoginScreen {
     /// means "Use my theme" is unavailable.
     pub theme: Option<LoginTheme>,
     pub wallpaper: Wallpaper,
+    /// The accounts the greeter offers, counted the greeter's way (`login_users`).
+    /// Decides whether the Users picker may be absent (ADR 0126, 2026-12-04).
+    pub accounts: usize,
     /// "Use my theme" toggle.
     pub use_theme: bool,
     /// The greeting field; empty means the shipped greeting.
@@ -421,6 +424,7 @@ pub fn load(app: &mut App) {
         .and_then(|v| ec_ui::ipc::parse_theme(&v))
         .and_then(|info| login_theme(&info.seeds));
     let p = &mut app.login;
+    p.accounts = login_accounts();
     p.theme = theme;
     p.adopt(current);
     // A saved theme the active one no longer matches still shows as on, with a
@@ -428,6 +432,14 @@ pub fn load(app: &mut App) {
     p.last = None;
     p.image_error = None;
     p.path.clear();
+}
+
+/// The accounts a greeter on this machine offers: the greeter's own rule
+/// (`ec_greeter_ui::greetd::login_users`) over the same passwd file.
+fn login_accounts() -> usize {
+    std::fs::read_to_string("/etc/passwd")
+        .map(|t| ec_greeter_ui::greetd::login_users(&t).len())
+        .unwrap_or(0)
 }
 
 fn off_thread<T: Send + 'static>(
@@ -585,7 +597,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::SampleLink(l) => p.sample_link = l,
         Msg::SetLayout(l) => {
             // The editor only ever sends a valid one; a bad one is dropped.
-            if ec_layout::validate(&l).is_ok() {
+            if ec_layout::validate_for(&l, p.accounts).is_ok() {
                 p.layout = l;
             }
         }
@@ -783,6 +795,20 @@ pub fn preview_editor<'a, M: Clone + 'a>(
     link: &str,
     on_change: impl Fn(Layout) -> M + 'a,
 ) -> Element<'a, M, Theme> {
+    preview_editor_with(layout, theme, clock, batteries, link, 2, on_change)
+}
+
+/// [`preview_editor`] for a machine with `accounts` accounts: the Users picker
+/// is required at two or more, as on the machine.
+pub fn preview_editor_with<'a, M: Clone + 'a>(
+    layout: &'a Layout,
+    theme: Option<LoginTheme>,
+    clock: Option<Clock>,
+    batteries: &str,
+    link: &str,
+    accounts: usize,
+    on_change: impl Fn(Layout) -> M + 'a,
+) -> Element<'a, M, Theme> {
     let pal = ec_greeter_ui::palette_for(theme.as_ref(), color::palette().scheme);
     let skin = layout_view::Skin {
         base: color::to_iced(pal.base),
@@ -805,7 +831,9 @@ pub fn preview_editor<'a, M: Clone + 'a>(
         greeting: ec_ui::tokens::layout_edit::MOCK_GREETING.to_owned(),
         backdrop: None,
     };
-    layout_view::editor(layout, skin, on_change).into()
+    layout_view::editor(layout, skin, on_change)
+        .screen(layout_edit::Screen::Login(accounts))
+        .into()
 }
 
 /// The hero: the login screen itself as a live editor, at its proportions,
@@ -842,7 +870,9 @@ fn hero(app: &App) -> Element<'_, Message, Theme> {
             .spacing(space::CONTROL_GAP)
             .align_y(Alignment::Center),
             container(
-                layout_view::editor(&p.layout, skin(p), |l| msg(Msg::SetLayout(l))).bar(layout_view::Bar {
+                layout_view::editor(&p.layout, skin(p), |l| msg(Msg::SetLayout(l)))
+                    .screen(layout_edit::Screen::Login(p.accounts))
+                    .bar(layout_view::Bar {
                     summary: summary(p),
                     note: p.last.as_ref().map(|(a, o)| (o.message(*a), o.is_success())),
                     can_apply: p.can_apply(),
@@ -1156,7 +1186,8 @@ pub fn preview_env(p: &mut LoginScreen) {
                 match val {
                     "bw" => {
                         for k in [ec_layout::Kind::Battery, ec_layout::Kind::Wifi] {
-                            l = layout_edit::add(layout_edit::Screen::Login, &l, k, None).unwrap_or(l);
+                            l = layout_edit::add(layout_edit::Screen::Login(p.accounts), &l, k, None)
+                                .unwrap_or(l);
                         }
                     }
                     // Every tile at its smallest, for the mocks' degradation.
@@ -1168,7 +1199,8 @@ pub fn preview_env(p: &mut LoginScreen) {
                     }
                     "bare" => {
                         for k in layout_edit::OPTIONAL {
-                            l = layout_edit::remove(layout_edit::Screen::Login, &l, k).unwrap_or(l);
+                            l = layout_edit::remove(layout_edit::Screen::Login(p.accounts), &l, k)
+                                .unwrap_or(l);
                         }
                     }
                     _ => {}
@@ -1198,14 +1230,19 @@ pub fn preview_env(p: &mut LoginScreen) {
                         let mut it = t.split_whitespace();
                         let kind = ec_layout::Kind::from_name(it.next()?)?;
                         let mut n = || it.next()?.parse::<i32>().ok();
-                        Some(ec_layout::Tile::new(
-                            kind,
-                            ec_layout::Rect::new(n()?, n()?, n()?, n()?),
-                        ))
+                        let rect = ec_layout::Rect::new(n()?, n()?, n()?, n()?);
+                        // An optional look word after the numbers (`users avatars`).
+                        match it.next() {
+                            None => Some(ec_layout::Tile::new(kind, rect)),
+                            Some(look) => {
+                                let v = ec_layout::Variant::from_name(kind, look)?;
+                                Some(ec_layout::Tile::with_variant(kind, rect, v))
+                            }
+                        }
                     })
                     .collect();
                 let l = Layout { tiles };
-                if ec_layout::validate(&l).is_ok() {
+                if ec_layout::validate_for(&l, p.accounts).is_ok() {
                     p.layout = l;
                 }
             }
@@ -1337,8 +1374,12 @@ mod tests {
     fn the_bar_names_what_changed_in_a_few_words() {
         let mut p = LoginScreen::default();
         assert_eq!(summary(&p), None);
-        p.layout =
-            layout_edit::remove(layout_edit::Screen::Login, &p.layout, ec_layout::Kind::Power).unwrap();
+        p.layout = layout_edit::remove(
+            layout_edit::Screen::Login(p.accounts),
+            &p.layout,
+            ec_layout::Kind::Power,
+        )
+        .unwrap();
         assert_eq!(summary(&p).as_deref(), Some("Layout changed"));
         p.greeting = "hi".into();
         assert_eq!(summary(&p).as_deref(), Some("Layout and greeting changed"));
@@ -1361,7 +1402,7 @@ mod tests {
         app.login.greeting = "edited".into();
         app.login.clock = Some(Clock::Date12);
         app.login.layout = layout_edit::remove(
-            layout_edit::Screen::Login,
+            layout_edit::Screen::Login(2),
             &app.login.layout,
             ec_layout::Kind::Power,
         )
@@ -1454,7 +1495,7 @@ mod tests {
         assert_eq!(p.pending().layout, None);
         assert!(!p.can_apply());
         p.layout = layout_edit::add(
-            layout_edit::Screen::Login,
+            layout_edit::Screen::Login(p.accounts),
             &p.layout,
             ec_layout::Kind::Battery,
             None,
@@ -1485,8 +1526,12 @@ mod tests {
             ..Default::default()
         }));
         assert!(!p.can_apply() && !p.can_reset());
-        p.layout =
-            layout_edit::remove(layout_edit::Screen::Login, &p.layout, ec_layout::Kind::Power).unwrap();
+        p.layout = layout_edit::remove(
+            layout_edit::Screen::Login(p.accounts),
+            &p.layout,
+            ec_layout::Kind::Power,
+        )
+        .unwrap();
         assert!(p.can_apply());
     }
 
@@ -1494,7 +1539,7 @@ mod tests {
     fn set_layout_keeps_only_valid_layouts_and_reset_restores_the_default() {
         let mut app = App::new();
         let ok = layout_edit::add(
-            layout_edit::Screen::Login,
+            layout_edit::Screen::Login(2),
             &Layout::default(),
             ec_layout::Kind::Wifi,
             None,

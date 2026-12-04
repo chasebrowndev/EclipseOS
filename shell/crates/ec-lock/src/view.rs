@@ -55,7 +55,7 @@ use iced::{alignment, Alignment, Color, Element, Font, Length, Shadow, Size, The
 use ec_glance::cells;
 use ec_glance::tile::{self, BatteryPlan, Inner, WifiPlan};
 use ec_glance::{clean, Charge};
-use ec_layout::{Kind, Rect};
+use ec_layout::{ClockVariant, Kind, PasswordVariant, Rect, Variant};
 use ec_ui::theme::{self, CellTone};
 use ec_ui::tokens::{color, font, lock, radius, size, space};
 use ec_ui::widget::{dot_run, glass_card, glass_ground, secret_field, spinner, Fade, FieldState};
@@ -151,7 +151,8 @@ fn tiles<'a>(s: Scene<'a>, output: Size) -> Element<'a, Message, Theme> {
         let (x, y, w, h) = rect.to_px(ow, oh, tokens::TILE_GAP);
         let (w, h) = (w as f32, h as f32);
         let appeared = s.face.appeared(i, kind);
-        let Some(tile) = tile(s, kind, w, h, appeared) else {
+        let look = layout.variant(kind);
+        let Some(tile) = tile(s, kind, look, w, h, appeared) else {
             continue;
         };
         // `pin` lays its child out in the room left after its own offset, so
@@ -176,7 +177,14 @@ const GLANCE_TYPE: tile::Type = tile::Type {
     body: size::BODY,
 };
 
-fn tile<'a>(s: Scene<'a>, kind: Kind, w: f32, h: f32, appeared: f32) -> Option<Element<'a, Message, Theme>> {
+fn tile<'a>(
+    s: Scene<'a>,
+    kind: Kind,
+    look: Option<Variant>,
+    w: f32,
+    h: f32,
+    appeared: f32,
+) -> Option<Element<'a, Message, Theme>> {
     // The shared frame: a pill's content keeps clear of its curve.
     let frame = cells::lock_frame(w, h, kind == Kind::Greeting);
     let (pad, pad_x) = (frame.pad, frame.pad_x);
@@ -189,17 +197,33 @@ fn tile<'a>(s: Scene<'a>, kind: Kind, w: f32, h: f32, appeared: f32) -> Option<E
     // The clock is bare type on the opaque fall-back, where it needs no
     // ground. On glass it has none to lean on (bare type on any wallpaper can
     // fail contrast), so it is a pane like the rest.
-    let (content, radius) = match kind {
-        Kind::Clock if !glass => return Some(fading(clock(&cx), appeared)),
-        Kind::Clock => (clock(&cx), tokens::PANE_RADIUS),
-        Kind::Greeting => (greeting(&cx), tokens::PILL_RADIUS),
-        Kind::Password => (password(&cx), tokens::PANE_RADIUS),
-        Kind::Battery => (battery(&cx), tokens::PANE_RADIUS),
-        Kind::Wifi => (wifi(&cx), tokens::PANE_RADIUS),
+    // A tile's look comes from the layout (`ec_layout`'s variant); unset, the
+    // default. The clock's and the password's looks are the ones the lock draws.
+    let (content, radius) = match (kind, look) {
+        (Kind::Clock, Some(Variant::Clock(ClockVariant::Line))) => {
+            if !glass {
+                return Some(fading(clock_line(&cx), appeared));
+            }
+            (clock_line(&cx), tokens::PANE_RADIUS)
+        }
+        (Kind::Clock, look) => {
+            let time_only = look == Some(Variant::Clock(ClockVariant::TimeOnly));
+            if !glass {
+                return Some(fading(clock(&cx, time_only), appeared));
+            }
+            (clock(&cx, time_only), tokens::PANE_RADIUS)
+        }
+        (Kind::Greeting, _) => (greeting(&cx), tokens::PILL_RADIUS),
+        (Kind::Password, Some(Variant::Password(PasswordVariant::Bar))) => {
+            (password_bar(&cx), tokens::PANE_RADIUS)
+        }
+        (Kind::Password, _) => (password(&cx), tokens::PANE_RADIUS),
+        (Kind::Battery, _) => (battery(&cx), tokens::PANE_RADIUS),
+        (Kind::Wifi, _) => (wifi(&cx), tokens::PANE_RADIUS),
         // Not drawn on the lock: one account, no power menu, and a session
         // bus is not for a locked screen. The session picker and the account
         // are the greeter's too.
-        Kind::Users | Kind::Power | Kind::NowPlaying | Kind::Session | Kind::Account => return None,
+        (Kind::Users | Kind::Power | Kind::NowPlaying | Kind::Session | Kind::Account, _) => return None,
     };
     let radius = radius.min(w.min(h) / 2.0);
     let body = container(content)
@@ -370,11 +394,17 @@ fn label<'a>(s: impl Into<String>, px: f32, font: Font, ink: Color) -> Element<'
         .into()
 }
 
-fn clock<'a>(cx: &Cx<'a>) -> Element<'a, Message, Theme> {
+fn clock<'a>(cx: &Cx<'a>, time_only: bool) -> Element<'a, Message, Theme> {
     let r = cx.s.clock;
     // The shared rules: sized against the widest strings of the 12/24-hour
-    // choice and the date, so the minute rolling over never moves it.
-    let plan = tile::clock(Inner { w: cx.iw, h: cx.ih }, r.format.twelve, r.format.date);
+    // choice and the date, so the minute rolling over never moves it. The
+    // time-only look leaves the date out and sizes for the time alone.
+    let inner = Inner { w: cx.iw, h: cx.ih };
+    let plan = if time_only {
+        tile::clock_time_only(inner, r.format.twelve)
+    } else {
+        tile::clock(inner, r.format.twelve, r.format.date)
+    };
     let mut col = column![label(
         r.time.clone(),
         plan.numeral,
@@ -390,6 +420,30 @@ fn clock<'a>(cx: &Cx<'a>) -> Element<'a, Message, Theme> {
         tile::Align::Centre => c.center(Length::Fill).into(),
         tile::Align::BottomLeft => c.align_y(alignment::Vertical::Bottom).into(),
     }
+}
+
+/// The compact clock (`ClockVariant::Line`): the time, the date beside it when
+/// the width holds both, else the time alone, on one line.
+fn clock_line<'a>(cx: &Cx<'a>) -> Element<'a, Message, Theme> {
+    let r = cx.s.clock;
+    let plan = tile::clock_line(Inner { w: cx.iw, h: cx.ih }, r.format.twelve, r.format.date);
+    let time = label(r.time.clone(), plan.text, font::UI_MEDIUM, color::text());
+    let line: Element<'a, Message, Theme> = match (plan.date, r.date.is_empty()) {
+        (Some(date), false) => row![
+            time,
+            label(r.date.clone(), date, font::UI, color::text_secondary()),
+        ]
+        .spacing(tile::GROUP_GAP)
+        .align_y(Alignment::Center)
+        .into(),
+        _ => time,
+    };
+    container(line)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_y(Length::Fill)
+        .clip(true)
+        .into()
 }
 
 /// The account as one line: its disc, its name, and whether it is locked.
@@ -452,7 +506,7 @@ fn password<'a>(cx: &Cx<'a>) -> Element<'a, Message, Theme> {
     let plan = cells::lock_password(Inner { w: cx.iw, h: cx.ih });
     let (room_for_hints, field_h) = (plan.hints, plan.field_h);
 
-    let mut col = column![field(s, field_h, plan.tight), note(s)]
+    let mut col = column![field(s, field_h, plan.tight, true), note(s)]
         .spacing(cell::NOTE_GAP)
         .width(Length::Fill);
     if room_for_hints {
@@ -466,6 +520,18 @@ fn password<'a>(cx: &Cx<'a>) -> Element<'a, Message, Theme> {
         col = col.push(line);
     }
     container(col).center(Length::Fill).into()
+}
+
+/// The minimal password bar (`PasswordVariant::Bar`): the same field, its
+/// caret and dots, with no Unlock pill, no note and no hints. Enter submits,
+/// as it does on the field, through the same path.
+fn password_bar<'a>(cx: &Cx<'a>) -> Element<'a, Message, Theme> {
+    let s = &cx.s;
+    let plan = cells::password_bar(Inner { w: cx.iw, h: cx.ih });
+    let tight = cells::lock_password(Inner { w: cx.iw, h: cx.ih }).tight;
+    container(field(s, plan.bar_h, tight, false))
+        .center(Length::Fill)
+        .into()
 }
 
 fn battery<'a>(cx: &Cx<'a>) -> Element<'a, Message, Theme> {
@@ -660,7 +726,7 @@ fn quiet<'a>(line: &str) -> Element<'a, Message, Theme> {
 
 /// The field: the typed length while it takes keys, the check while PAM has
 /// the password, the exit while the lock goes.
-fn field<'a>(s: &Scene<'a>, height: f32, tight: bool) -> Element<'a, Message, Theme> {
+fn field<'a>(s: &Scene<'a>, height: f32, tight: bool, pill: bool) -> Element<'a, Message, Theme> {
     let quiet = |label: &str| {
         text(label.to_owned())
             .font(font::UI)
@@ -700,7 +766,7 @@ fn field<'a>(s: &Scene<'a>, height: f32, tight: bool) -> Element<'a, Message, Th
             } else {
                 dot_run(s.typed, color::accent())
             };
-            (state, body, Some(unlock(s.can_submit, tight)))
+            (state, body, pill.then(|| unlock(s.can_submit, tight)))
         }
     };
     let field = secret_field(state, MARKER, body, trailing).height(Length::Fixed(height));

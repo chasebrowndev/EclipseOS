@@ -86,12 +86,19 @@ pub const POWER_FULL_W: f32 = 300.0;
 // ---- words ---------------------------------------------------------------------
 
 pub const ACCOUNTS_HEAD: &str = "ACCOUNTS";
+/// The session picker's heading, when it has room for one.
+pub const SESSION_HEAD: &str = "SESSION";
 pub const NO_ACCOUNTS: &str = "No accounts";
 pub const PLACEHOLDER: &str = "Password";
 /// The greeter's button beside the field.
 pub const SIGN_IN: &str = "Sign in";
 /// The note under the field before an account is chosen: how the screen starts.
 pub const NOTE_IDLE: &str = "Choose an account to sign in";
+/// The account the Dropdown and Account looks show before one is chosen.
+pub const CHOOSE_ACCOUNT: &str = "Choose account";
+/// The one button of the Power menu look, and the menu's way out.
+pub const POWER_MENU: &str = "Power";
+pub const MENU_CANCEL: &str = "Cancel";
 /// The power pills, `(full label, short label)`, in order: suspend, restart,
 /// power off. The short ones are for a tile too narrow for three full ones.
 pub const POWER: [(&str, &str); 3] = [("Suspend", "Sleep"), ("Restart", "Restart"), ("Power off", "Off")];
@@ -305,6 +312,33 @@ pub const ACCOUNT_GAP: f32 = 6.0;
 /// The shortest box a stacked account keeps its name in: a minimum disc, the gap
 /// and one line of the smallest name. Shorter, it shows the avatar alone.
 pub const ACCOUNT_STACK_MIN_H: f32 = AVATAR_MIN + ACCOUNT_GAP + LINE * ACCOUNT_NAME_MIN;
+
+/// The account's parts for `name` in look `v`, fitted by width as well as by
+/// height: the name is never wider than the room beside (or under) the disc.
+/// A name that would need less than the smallest size is hidden, not shrunk
+/// under the floor, as every other text here is. Use this where the name is
+/// known; [`account`] alone sizes the name by height only.
+pub fn account_named(v: AccountVariant, inner: Inner, name: &str) -> AccountPlan {
+    let mut plan = account(v, inner);
+    let Some(px) = plan.name_px else {
+        return plan;
+    };
+    let chars = name.chars().count().max(1) as f32;
+    let avail = if plan.below {
+        inner.w.max(0.0)
+    } else {
+        (inner.w.max(0.0) - plan.disc - ACCOUNT_GAP).max(0.0)
+    };
+    let by_w = avail / (chars * crate::tile::TEXT_EM);
+    let fitted = px.min(by_w);
+    if fitted < ACCOUNT_NAME_MIN {
+        plan.name_px = None;
+        plan.below = false;
+    } else {
+        plan.name_px = Some(fitted);
+    }
+    plan
+}
 
 /// The account's parts for look `v` in `inner`.
 pub fn account(v: AccountVariant, inner: Inner) -> AccountPlan {
@@ -803,5 +837,43 @@ mod tests {
     fn the_radius_is_clamped_to_half_the_short_side() {
         assert_eq!(radius(PILL_RADIUS, 40.0), 20.0);
         assert_eq!(radius(CARD_RADIUS, 500.0), CARD_RADIUS);
+    }
+}
+
+#[cfg(test)]
+mod account_name_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_name_is_fitted_into_the_width_beside_the_disc() {
+        let inner = Inner { w: 200.0, h: 120.0 };
+        let short = account_named(AccountVariant::Inline, inner, "ada");
+        let long = account_named(AccountVariant::Inline, inner, &"x".repeat(40));
+        let (sn, ln) = (short.name_px.unwrap_or(0.0), long.name_px);
+        assert!(
+            ln.is_none() || ln.unwrap_or(0.0) < sn,
+            "a long name is smaller or hidden"
+        );
+        if let Some(px) = ln {
+            let room = inner.w - long.disc - ACCOUNT_GAP;
+            assert!(40.0 * crate::tile::TEXT_EM * px <= room + 0.01, "fits the width");
+        }
+    }
+
+    #[test]
+    fn a_name_under_the_floor_is_hidden_not_shrunk() {
+        let inner = Inner { w: 40.0, h: 120.0 };
+        let p = account_named(AccountVariant::Stacked, inner, &"m".repeat(60));
+        assert_eq!(p.name_px, None);
+        assert!(!p.below);
+    }
+
+    #[test]
+    fn a_short_name_keeps_the_height_fit() {
+        let inner = Inner { w: 300.0, h: 160.0 };
+        let base = account(AccountVariant::Stacked, inner);
+        let p = account_named(AccountVariant::Stacked, inner, "ada");
+        assert_eq!(p.name_px, base.name_px);
+        assert!(p.below);
     }
 }

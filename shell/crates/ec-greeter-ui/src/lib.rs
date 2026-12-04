@@ -13,6 +13,7 @@ pub mod gauge;
 pub mod glance;
 pub mod glass;
 pub mod greetd;
+pub mod looks;
 pub mod motion;
 pub mod parts;
 pub mod secret;
@@ -21,6 +22,6 @@ pub mod tokens;
 mod app;
 mod view;
 
-pub use app::{palette_for, run, run_with, Options, SHIPPED_WALLPAPER};
+pub use app::{palette_for, run, run_with, Menu, Options, SHIPPED_WALLPAPER};
 pub use auth::{Auth, AuthState, FakeAuth, Power, Refusal};
 pub use secret::Secret;

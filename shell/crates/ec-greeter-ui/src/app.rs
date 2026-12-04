@@ -59,6 +59,18 @@ pub enum Msg {
     Submit,
     Cancel,
     Power(Power),
+    /// A menu opens (`Some`) or closes (`None`) inside its own tile.
+    Menu(Option<Menu>),
+}
+
+/// The menus a tile can open in its own box. One at a time: a menu takes the
+/// tile's room rather than an overlay that could leave the screen's panes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    /// The Users tile in its Dropdown look: the account list.
+    Users,
+    /// The Power tile in its Menu look: the three actions.
+    Power,
 }
 
 /// Names only: a message can carry typed text or a user name, and neither is logged.
@@ -77,6 +89,7 @@ impl std::fmt::Debug for Msg {
             Msg::Submit => "Submit",
             Msg::Cancel => "Cancel",
             Msg::Power(_) => "Power",
+            Msg::Menu(_) => "Menu",
         })
     }
 }
@@ -98,6 +111,8 @@ pub struct App {
     glance_fixed: bool,
     /// The lone account was chosen for the person already (once per run).
     auto_picked: bool,
+    /// The menu open in a tile, if any.
+    pub(crate) menu: Option<Menu>,
 }
 
 /// Show the greeter with `settings` and the backend `auth`. Blocks until the
@@ -113,6 +128,8 @@ pub struct Options {
     pub shipped_wallpaper: PathBuf,
     /// Fixed Glance data: the sysfs readers are not polled. For screenshots.
     pub glance: Option<Snapshot>,
+    /// A menu open at start. For screenshots: the screen never opens one itself.
+    pub menu: Option<Menu>,
 }
 
 impl Default for Options {
@@ -120,6 +137,7 @@ impl Default for Options {
         Self {
             shipped_wallpaper: PathBuf::from(SHIPPED_WALLPAPER),
             glance: None,
+            menu: None,
         }
     }
 }
@@ -136,6 +154,7 @@ pub fn run_with(settings: Settings, auth: Box<dyn Auth>, options: Options) -> ic
         app0.pal = tokens::palette(&seeds(theme.as_ref(), scheme), scheme);
     }
     app0.backdrop = backdrop;
+    app0.menu = options.menu;
     if let Some(fixed) = options.glance {
         app0.stage.set_devices(fixed.batteries.len(), Instant::now());
         app0.glance = fixed;
@@ -289,6 +308,7 @@ impl App {
             backdrop: None,
             glance_fixed: false,
             auto_picked: false,
+            menu: None,
         };
         app.refresh_clock();
         app
@@ -354,6 +374,7 @@ impl App {
             }
             Msg::Glance(None) => {}
             Msg::Pick(user) => {
+                self.menu = None;
                 if matches!(self.state(), AuthState::Idle | AuthState::Refused(_)) {
                     self.selected = Some(user.clone());
                     self.secret.clear();
@@ -379,11 +400,19 @@ impl App {
                 }
             }
             Msg::Cancel => {
+                // Escape first closes an open menu; the sign-in is untouched.
+                if self.menu.take().is_some() {
+                    return Task::none();
+                }
                 self.secret.clear();
                 self.selected = None;
                 self.auth.cancel();
             }
-            Msg::Power(action) => self.auth.power(action),
+            Msg::Power(action) => {
+                self.menu = None;
+                self.auth.power(action);
+            }
+            Msg::Menu(open) => self.menu = open,
         }
         Task::none()
     }

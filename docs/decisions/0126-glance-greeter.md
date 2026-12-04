@@ -129,13 +129,32 @@ first of each list is the default):
 Each look has its own minimum and default size in `ec_layout` (`Variant::min_size`,
 `Variant::default_size`); `validate` holds a tile to its own look's minimum. `Greeting`,
 `Battery`, `Wifi`, `NowPlaying` have no looks. `Session` and `Account` are not in the
-default layout and are not offered by the settings builder yet. The greeter draws neither
-yet and leaves their pane empty.
+default layout. The settings builder offers both (`+ Session`, `+ Account`, from the
+tray). The greeter draws the account (`Account`: the chosen account's disc and name, or a
+bare `?` disc with no name while nothing is chosen) and leaves `Session` empty: there is no
+session list to draw until the auth backend has one, so a session pane is a gap, not a
+feature.
 
 **Lock.** The lock's layout may hold the Clock and Password looks, and only kinds the lock
 draws (`LOCK_KINDS`). `ec_layout::validate_lock` refuses anything else (Users, Power,
 Session, Account, NowPlaying) whole. The lock's own reader still reads such a file and
 ignores those tiles, as the rule above says; switching it to refuse is a separate decision.
+
+**Builder.** The login builder (Settings > Desktop > Login screen) and the lock builder
+(Settings > Desktop > Lock screen) both edit this grammar. The Users remove control is
+live only with one account; with two or more it is drawn dimmed and its reason shows on
+hover, and `layout_edit::Screen::Login(accounts)` carries the count the rules use. A tile
+with more than one look shows its look word as a pill; a click cycles to the next look,
+and the pill is only drawn on hover or while the tile is held, so a resting tile stays
+clear. The lock builder edits the same grammar, per gesture, into the user's own
+`lock-layout` file (no Apply bar, as before). The lock draws the Clock `line` and
+`time_only` looks and the Password `bar`: the same field with no Unlock pill, no note and
+no hints; Enter still submits, through the same path as the field.
+
+**Account name.** An account's name is fitted by width as well as by height
+(`ec_glance::cells::account_named`): it is never wider than the room beside or under its
+disc. A name that would need less than the smallest size is hidden, not shrunk under the
+text floor.
 
 **Plans.** Each look has a pure plan in `ec_glance::cells` (`users_dropdown`,
 `session_dropdown`, `users_avatars`, `account`, `password_bar`, `power_icons`,

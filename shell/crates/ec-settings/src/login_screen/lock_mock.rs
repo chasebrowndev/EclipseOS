@@ -21,7 +21,7 @@
 
 use ec_glance::cells::{self, lock};
 use ec_glance::tile::{self, Inner};
-use ec_layout::Kind;
+use ec_layout::{ClockVariant, Kind, PasswordVariant, Variant};
 use ec_ui::tokens::{color, font, layout_edit as t, radius, size, space};
 use iced::advanced::renderer;
 use iced::advanced::text;
@@ -29,7 +29,8 @@ use iced::advanced::Renderer as _;
 use iced::{border, Color, Point, Rectangle, Shadow, Size, Vector};
 
 use super::layout_view::{
-    battery_mock, clock_mock, fill, glyph_card, lerp, measure, real_size, wifi_mock, Pen, Skin,
+    battery_mock, clock_line_mock, clock_mock, fill, glyph_card, lerp, measure, password_bar_mock, real_size,
+    wifi_mock, Pen, Skin,
 };
 
 /// One lock tile: its pane, then its content.
@@ -46,6 +47,7 @@ pub(super) fn tile(
     _lifted: bool,
     pv_w: f32,
     sk: &Skin,
+    look: Option<Variant>,
 ) {
     let k = pv_w / t::REAL_W;
     if k <= 0.0 {
@@ -54,6 +56,8 @@ pub(super) fn tile(
     let pal = color::palette();
     let ink = color::to_iced(pal.text);
     let pill = kind == Kind::Greeting;
+    // The look's ground: a password bar is a field, not a pane with a pill.
+    let bar = matches!(look, Some(Variant::Password(PasswordVariant::Bar)));
     let ask = if pill {
         lock::PILL_RADIUS
     } else {
@@ -125,10 +129,15 @@ pub(super) fn tile(
     };
     let inner = frame.inner;
     match kind {
-        Kind::Clock => clock_mock(&mut pen, inner, at, sk),
+        Kind::Clock => match look {
+            Some(Variant::Clock(ClockVariant::Line)) => clock_line_mock(&mut pen, inner, at, sk),
+            Some(Variant::Clock(ClockVariant::TimeOnly)) => clock_mock(&mut pen, inner, at, sk, true),
+            _ => clock_mock(&mut pen, inner, at, sk, false),
+        },
         Kind::Battery => battery_mock(&mut pen, inner, at, sk),
         Kind::Wifi => wifi_mock(&mut pen, inner, at, sk),
         Kind::Greeting => greeting(&mut pen, inner, at),
+        Kind::Password if bar => password_bar_mock(&mut pen, inner, at),
         Kind::Password => password(&mut pen, inner, at),
         // The lock draws none of these; the editor never offers them.
         Kind::Users | Kind::Power | Kind::NowPlaying | Kind::Session | Kind::Account => {}
