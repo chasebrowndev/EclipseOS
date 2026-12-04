@@ -706,21 +706,26 @@ fn field<'a>(s: &Scene<'a>, height: f32, tight: bool) -> Element<'a, Message, Th
     if !glass_live() {
         return field.into();
     }
-    // A pane of the inset's tone, as `ec_ui`'s `secret_field_pane`: the pane is
-    // the ground, and the client keeps only a rim that says something (focus,
-    // refusal).
+    // The greeter's field, drawn by the compositor: the pane is the ground, and
+    // focus is its tone (a brighter fill and a crisp rim), as the greeter's
+    // `Tone::Focused`. The client draws no rim of its own, so focus is not
+    // outlined twice, except a refusal, which keeps its danger rim.
+    let tone = if state == FieldState::Resting {
+        CellTone::Plain
+    } else {
+        CellTone::Focused
+    };
     let field = field.style(move |t: &Theme| {
         let mut s = theme::inset_field(state != FieldState::Resting)(t);
+        s.background = None;
         if state == FieldState::Refused {
             s.border.color = color::danger().scale_alpha(lock::FAIL_RIM);
-        }
-        s.background = None;
-        if state == FieldState::Resting {
+        } else {
             s.border.color = Color::TRANSPARENT;
         }
         s
     });
-    glass_card(field, CellTone::Plain, radius::INSET)
+    glass_card(field, tone, tokens::FIELD_RADIUS)
 }
 
 /// Unlock: a ghost until there is something PAM may check, then a white lift.
