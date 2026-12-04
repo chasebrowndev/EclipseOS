@@ -46,6 +46,16 @@ ignore = [
     # attacker-supplied documents. Unmaintained, not vulnerable. Revisit when
     # resvg moves to harfrust.
     "RUSTSEC-2026-0206",
+
+    # RUSTSEC-2026-0620 — wrong scalar-multiplication results in
+    # `curve25519-dalek`'s AVX-512 backend only. It reaches us through
+    # `ed25519-dalek`, which `ec-policy-eval` uses to verify grant signatures.
+    # That backend is off unless a build sets `--cfg curve25519_dalek_backend`
+    # or `target-cpu=native` on an AVX-512 CPU, and none of ours does (no
+    # rustflags in the repo, CI or packaging). Even affected, the worst case is
+    # a valid signature reading as invalid, which fails closed. Revisit when a
+    # fixed release lands, and never build releases with `target-cpu=native`.
+    "RUSTSEC-2026-0620",
 ]
 
 # ---------------------------------------------------------------------------
