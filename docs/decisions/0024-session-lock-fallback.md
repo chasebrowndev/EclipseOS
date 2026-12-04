@@ -47,8 +47,9 @@ session stays shut. Recovery is another locker binding
 Input follows the pixels. While locked, keyboard focus is handed to the first
 lock surface and no compositor binding is allowed to act on the session
 behind the lock (the VT-switch intercept stays, so the human is never trapped
-on a wedged GPU). Pointer motion still moves the compositor-drawn cursor but
-reports no surface under it.
+on a wedged GPU; so do the fixed volume/mute/brightness hardware keys, whose
+commands are compiled into the compositor and never read from config). Pointer
+motion still moves the compositor-drawn cursor but reports no surface under it.
 
 The idle lock timeout refuses to self-lock when no `lock-command` is
 configured, and logs why: locking with no locker able to start would strand

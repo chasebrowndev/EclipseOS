@@ -65,6 +65,38 @@ pub fn bind_sym(sym: Keysym, state: &ModifiersState) -> Keysym {
     Keysym::new(if state.shift { lower & !0x20 } else { lower })
 }
 
+#[cfg(test)]
+mod hw_tests;
+
+/// The fixed command for a volume, mute or brightness key, the same ones the
+/// default binds run. Used where config binds are off (session lock, greeter
+/// kiosk), so the owner's rebinds never reach a locked screen. Plain F1, F2,
+/// F3, F7 and F8 stand in for the media keys on keyboards that send F-keys
+/// unless Fn is held; `plain` is true when no modifier is down, so
+/// Ctrl+Alt+F-n VT switching and chords are untouched. Brightness falls back
+/// to DDC (`ddcutil`, optional) when there is no backlight device.
+fn hardware_key(raw: u32, plain: bool) -> Option<&'static str> {
+    use smithay::input::keyboard::keysyms as k;
+    const UP: &str = "brightnessctl -e4 -n2 set 5%+ || ddcutil setvcp 10 + 10";
+    const DOWN: &str = "brightnessctl -e4 -n2 set 5%- || ddcutil setvcp 10 - 10";
+    const VOL_UP: &str = "wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+";
+    const VOL_DOWN: &str = "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-";
+    const MUTE: &str = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle";
+    Some(match raw {
+        k::KEY_XF86AudioRaiseVolume => VOL_UP,
+        k::KEY_XF86AudioLowerVolume => VOL_DOWN,
+        k::KEY_XF86AudioMute => MUTE,
+        k::KEY_XF86MonBrightnessUp => UP,
+        k::KEY_XF86MonBrightnessDown => DOWN,
+        k::KEY_F1 if plain => MUTE,
+        k::KEY_F2 if plain => VOL_DOWN,
+        k::KEY_F3 if plain => VOL_UP,
+        k::KEY_F7 if plain => DOWN,
+        k::KEY_F8 if plain => UP,
+        _ => return None,
+    })
+}
+
 /// What one key event asks of the code after the keyboard filter returns
 /// (the filter itself may not touch focus: the keyboard is locked then).
 #[derive(Default)]
@@ -226,8 +258,20 @@ impl AbyssState {
                 }
                 // Locked: no binding may act on the session behind the lock.
                 // Keys still reach the locker, which holds keyboard focus.
+                // Volume and brightness keys are the exception: a fixed
+                // command, nothing from config, nothing on the session.
                 if state.lock.locked {
-                    return FilterResult::Forward;
+                    return match hardware_key(raw, facts.1) {
+                        Some(cmd) => FilterResult::Intercept(Action::Hardware(cmd)),
+                        None => FilterResult::Forward,
+                    };
+                }
+                // The greeter's kiosk drops every `Spawn`; these keys keep
+                // their fixed commands there too.
+                if state.kiosk {
+                    if let Some(cmd) = hardware_key(raw, facts.1) {
+                        return FilterResult::Intercept(Action::Hardware(cmd));
+                    }
                 }
                 // A trusted prompt takes the keyboard before anything else
                 // can (COMP-10 §4): no client and no binding sees the key,
@@ -385,6 +429,7 @@ impl AbyssState {
             }
             Action::RegionSelect(key) => self.region_select_key(key),
             Action::Prompt(sym) => crate::trusted_ui::key(self, sym),
+            Action::Hardware(cmd) => shell::spawn(self, cmd),
             Action::WindowMenu(sym) => shell::winmenu::key(self, sym),
             // Contained (ADR 0102): a panic in the overlays closes them and
             // turns them off; the key was already consumed.

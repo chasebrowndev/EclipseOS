@@ -44,13 +44,19 @@ pub fn init(state: &mut AbyssState) {
 ///   must keep working so a stuck greeter can be left.
 /// - `Prompt`: only produced while a trusted prompt (the override panel) owns
 ///   the seat; dropping it would trap the keys.
+/// - `Hardware`: volume and brightness keys, a fixed command from
+///   `input::hardware_key`, never one from config.
 ///
 /// Everything else is dropped: `Spawn` and `Quit` (a shell pre-auth),
 /// `AgentAttention` (Super+space opens phrase entry, a trusted prompt with no
 /// user session), window management, add-on chords, calibration, selection.
 pub fn permits(action: &Action) -> bool {
     match action {
-        Action::AgentOverride | Action::AgentTerminate | Action::SwitchVt(_) | Action::Prompt(_) => true,
+        Action::AgentOverride
+        | Action::AgentTerminate
+        | Action::SwitchVt(_)
+        | Action::Prompt(_)
+        | Action::Hardware(_) => true,
         Action::Quit
         | Action::Spawn(_)
         | Action::Close
