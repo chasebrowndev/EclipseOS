@@ -107,7 +107,9 @@ pub struct Settings {
     pub theme: Option<Theme>,
     pub greeting: Option<String>,
     pub clock: Option<Clock>,
-    /// Where each tile sits. `None` is the built-in default layout.
+    /// Where each tile sits. `None` is the built-in default layout. The file
+    /// checks the shape only: whether Users may be absent turns on the account
+    /// count, which the greeter checks with `ec_layout::validate_for`.
     pub layout: Option<Layout>,
 }
 
@@ -174,16 +176,6 @@ fn unquote(s: &str) -> Option<String> {
     Some(out)
 }
 
-/// `"x y w h"`: four plain decimal cells, single spaces, nothing else.
-fn parse_rect(s: &str) -> Option<ec_layout::Rect> {
-    let mut it = s.split(' ').map(|n| {
-        let plain = !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit());
-        plain.then(|| n.parse::<i32>().ok()).flatten()
-    });
-    let r = ec_layout::Rect::new(it.next()??, it.next()??, it.next()??, it.next()??);
-    it.next().is_none().then_some(r)
-}
-
 impl Settings {
     /// Strict: an unknown or repeated key, or a bad value, fails the whole file.
     pub fn parse(text: &str) -> Result<Settings, Error> {
@@ -229,19 +221,19 @@ impl Settings {
                 "accent_text" => colour(&mut accent_text, value)?,
                 _ => match key.strip_prefix("tile.").and_then(Kind::from_name) {
                     Some(kind) if !kind.needs_session() && !tiles.iter().any(|t| t.kind == kind) => {
-                        let rect = unquote(value).and_then(|v| parse_rect(&v));
-                        tiles.push(Tile {
-                            kind,
-                            rect: rect.ok_or(Error::Invalid("tile"))?,
-                        });
+                        // `"x y w h"`, or with a look name after it. An unknown look fails the file.
+                        let tile = unquote(value).and_then(|v| Tile::from_value(kind, &v).ok());
+                        tiles.push(tile.ok_or(Error::Invalid("tile"))?);
                     }
                     _ => return Err(Error::Invalid("key")),
                 },
             }
         }
         if !tiles.is_empty() {
+            // The shape only: whether Users may be absent turns on the account
+            // count, which the greeter reads from its own list (ec_layout::validate_for).
             let layout = Layout { tiles };
-            ec_layout::validate(&layout).map_err(|_| Error::Invalid("layout"))?;
+            ec_layout::validate_shape(&layout).map_err(|_| Error::Invalid("layout"))?;
             s.layout = Some(layout);
         }
         s.theme = match (base, ink, accent, accent_text) {
@@ -280,10 +272,7 @@ impl Settings {
             out += &format!("clock = \"{}\"\n", c.name());
         }
         if let Some(l) = &self.layout {
-            for t in &l.tiles {
-                let r = t.rect;
-                out += &format!("tile.{} = \"{} {} {} {}\"\n", t.kind.name(), r.x, r.y, r.w, r.h);
-            }
+            out += &l.to_lines();
         }
         out
     }
@@ -667,6 +656,9 @@ mod tests {
             "tile.now_playing = \"0 0 6 2\"",
             "tile.users = \"0 0 4 3\"\ntile.password = \"2 2 6 2\"",
             "tile.users = \"0 0 4 3\"\ntile.users = \"0 4 4 3\"",
+            "tile.users = \"8 5 8 4 bogus\"",
+            "tile.clock = \"8 1 8 3 dropdown\"",
+            "tile.users = \"8 5 8 4 dropdown extra\"",
             "base = \"#0b0906\"",
             "base = \"red\"\nink = \"#ffffff\"\naccent = \"#ffffff\"\naccent_text = \"#ffffff\"",
         ] {
@@ -675,6 +667,30 @@ mod tests {
         let long = format!("greeting = \"{}\"", "a".repeat(MAX_GREETING + 1));
         assert_eq!(Settings::parse(&long), Err(Error::Invalid("greeting")));
         assert!(Settings::parse(&"a".repeat(MAX_SETTINGS + 1)).is_err());
+    }
+
+    #[test]
+    fn a_look_and_a_missing_account_picker_round_trip() {
+        // One account: the picker may be absent. The file keeps the shape only.
+        let mut l = Layout::default();
+        assert!(l.remove_for(ec_layout::Kind::Users, 1));
+        let s = Settings {
+            layout: Some(l),
+            ..Settings::default()
+        };
+        assert_eq!(Settings::parse(&s.to_text()), Ok(s));
+        let text = "tile.users = \"8 5 8 2 dropdown\"\ntile.password = \"8 9 8 2\"\n";
+        let l = Settings::parse(text).unwrap().layout.unwrap();
+        assert_eq!(
+            l.variant(ec_layout::Kind::Users),
+            Some(ec_layout::Variant::Users(ec_layout::UsersVariant::Dropdown))
+        );
+        assert!(ec_layout::validate_for(&l, 1).is_ok());
+        assert!(ec_layout::validate_for(&l, 2).is_ok());
+        // Without a picker and two accounts the file parses, and the greeter refuses the layout.
+        let text = "tile.password = \"8 9 8 2\"\ntile.clock = \"8 1 8 3\"\n";
+        let l = Settings::parse(text).unwrap().layout.unwrap();
+        assert!(ec_layout::validate_for(&l, 2).is_err());
     }
 
     #[test]

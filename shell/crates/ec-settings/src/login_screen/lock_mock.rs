@@ -131,7 +131,7 @@ pub(super) fn tile(
         Kind::Greeting => greeting(&mut pen, inner, at),
         Kind::Password => password(&mut pen, inner, at),
         // The lock draws none of these; the editor never offers them.
-        Kind::Users | Kind::Power | Kind::NowPlaying => {}
+        Kind::Users | Kind::Power | Kind::NowPlaying | Kind::Session | Kind::Account => {}
     }
 }
 

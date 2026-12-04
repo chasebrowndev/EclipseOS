@@ -123,6 +123,9 @@ fn tile<'a>(app: &'a App, p: &Placed, state: AuthState) -> Option<Element<'a, Ms
         Kind::Wifi => wifi(&cx),
         // Needs a session: the layout reader refuses it, so it is never drawn.
         Kind::NowPlaying => return None,
+        // The session picker and the selected account are not drawn yet (ADR 0126,
+        // amendment 2026-12-04); the pane stays empty rather than guessing a look.
+        Kind::Session | Kind::Account => return None,
     };
     let body = container(content)
         .padding(pad)

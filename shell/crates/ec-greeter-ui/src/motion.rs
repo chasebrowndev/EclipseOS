@@ -97,6 +97,12 @@ pub struct Stage {
 }
 
 impl Stage {
+    /// The layout the stage draws; a test reads what the screen fell back to.
+    #[cfg(test)]
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
     pub fn new(layout: Layout, size: Size, now: Instant) -> Self {
         let mut s = Stage {
             layout,

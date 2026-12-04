@@ -37,10 +37,7 @@ fn wallpaper() -> PathBuf {
 
 /// Clock and form on the left; Glances to the right.
 fn glances_layout() -> Layout {
-    let t = |kind, x, y, w, h| Tile {
-        kind,
-        rect: Rect::new(x, y, w, h),
-    };
+    let t = |kind, x, y, w, h| Tile::new(kind, Rect::new(x, y, w, h));
     Layout {
         tiles: vec![
             t(Kind::Clock, 2, 1, 10, 3),
@@ -56,10 +53,7 @@ fn glances_layout() -> Layout {
 
 /// A tall, narrow clock beside the form: the portrait tile.
 fn portrait_layout() -> Layout {
-    let t = |kind, x, y, w, h| Tile {
-        kind,
-        rect: Rect::new(x, y, w, h),
-    };
+    let t = |kind, x, y, w, h| Tile::new(kind, Rect::new(x, y, w, h));
     Layout {
         tiles: vec![
             t(Kind::Clock, 2, 1, 5, 12),
@@ -120,10 +114,7 @@ fn main() -> iced::Result {
                 let mut it = t.split_whitespace();
                 let kind = Kind::from_name(it.next()?)?;
                 let mut n = || it.next()?.parse::<i32>().ok();
-                Some(Tile {
-                    kind,
-                    rect: Rect::new(n()?, n()?, n()?, n()?),
-                })
+                Some(Tile::new(kind, Rect::new(n()?, n()?, n()?, n()?)))
             })
             .collect();
         settings.layout = Some(Layout { tiles });

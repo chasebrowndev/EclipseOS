@@ -10,3 +10,7 @@ Read the root `CLAUDE.md` first. Governing spec: ADR 0089, D-01 §3.5, §4.1.
   shipped `/etc/eclipse/greetd` files.
 - No dependency on a desktop crate or `ec-ui`: this package has no edge to the
   desktop packages, so removing one cannot take the login screen with it.
+- `Settings::parse` checks a layout's shape with `ec_layout::validate_shape`, so a file may
+  leave out the account picker. Whether it may (one account) is the greeter-ui's call, with the
+  account count from its own list (`ec_layout::validate_for`). A tile's optional look word is
+  parsed by `ec_layout::Tile::from_value`; an unknown look fails the whole file.
