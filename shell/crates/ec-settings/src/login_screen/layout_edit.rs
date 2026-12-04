@@ -165,6 +165,8 @@ pub fn default_size(screen: Screen, kind: Kind) -> (i32, i32) {
         Kind::Users => (8, 4),
         Kind::Password => (8, 2),
         Kind::NowPlaying => (8, 3),
+        Kind::Session => (6, 1),
+        Kind::Account => (4, 3),
     };
     let (mw, mh) = kind.min_size();
     (w.max(mw), h.max(mh))
@@ -192,6 +194,8 @@ pub fn home(screen: Screen, kind: Kind) -> (i32, i32) {
         Kind::Battery => (17, 1),
         Kind::Wifi => (17, 8),
         Kind::NowPlaying => (8, 1),
+        Kind::Session => (15, 12),
+        Kind::Account => (17, 5),
     }
 }
 

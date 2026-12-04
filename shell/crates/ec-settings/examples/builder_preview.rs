@@ -77,10 +77,7 @@ fn main() -> iced::Result {
                     let mut it = t.split_whitespace();
                     let kind = Kind::from_name(it.next()?)?;
                     let mut n = || it.next()?.parse::<i32>().ok();
-                    Some(Tile {
-                        kind,
-                        rect: Rect::new(n()?, n()?, n()?, n()?),
-                    })
+                    Some(Tile::new(kind, Rect::new(n()?, n()?, n()?, n()?)))
                 })
                 .collect(),
         },

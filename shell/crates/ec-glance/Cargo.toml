@@ -16,3 +16,6 @@ path = "src/lib.rs"
 # Constants only, no code and no dependencies of its own: the lock's plans use the
 # desktop's own type scale and spacing so the lock and the builder's preview read one table.
 ec-style-tokens = { path = "../../../abyss/crates/ec-style-tokens" }
+# The tile looks (`UsersVariant`, `PowerVariant`, ...) are ec-layout's, the one place they are named.
+# ec-layout has no dependencies of its own, so this adds no weight to the lock or the greeter.
+ec-layout = { path = "../ec-layout" }
