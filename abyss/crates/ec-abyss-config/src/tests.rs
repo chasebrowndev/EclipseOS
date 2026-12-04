@@ -241,6 +241,38 @@ fn wallpaper_defaults_when_absent() {
     assert_eq!(schema::get(&cfg, "wallpaper.path"), Some(schema::Value::Null));
 }
 
+/// `lock-path` is unset by default, parses as a string, empty means unset,
+/// and a non-string is refused and keeps the previous value.
+#[test]
+fn wallpaper_lock_path_parses_and_defaults_to_unset() {
+    let cfg = wallpaper_cfg("general { gaps-in 4; }\n");
+    assert_eq!(cfg.wallpaper.lock_path, None);
+    assert_eq!(
+        schema::get(&cfg, "wallpaper.lock-path"),
+        Some(schema::Value::Null)
+    );
+
+    let cfg = wallpaper_cfg("wallpaper {\n    path \"/a.png\"\n    lock-path \"~/lock.png\"\n}\n");
+    assert!(cfg.errors.is_empty(), "{:?}", cfg.errors);
+    assert_eq!(cfg.wallpaper.lock_path.as_deref(), Some("~/lock.png"));
+    assert_eq!(cfg.wallpaper.path.as_deref(), Some("/a.png"));
+    assert_eq!(
+        schema::get(&cfg, "wallpaper.lock-path"),
+        Some(schema::Value::Str("~/lock.png".into()))
+    );
+
+    let cfg = wallpaper_cfg("wallpaper {\n    lock-path \"  \"\n}\n");
+    assert!(cfg.errors.is_empty(), "{:?}", cfg.errors);
+    assert_eq!(cfg.wallpaper.lock_path, None);
+
+    let cfg = wallpaper_cfg("wallpaper {\n    lock-path 7\n}\n");
+    assert!(cfg
+        .errors
+        .iter()
+        .any(|e| e.message.contains("wallpaper.lock-path")));
+    assert_eq!(cfg.wallpaper.lock_path, None);
+}
+
 #[test]
 fn wallpaper_parses_each_mode_and_keys() {
     for m in ["fill", "fit", "center"] {

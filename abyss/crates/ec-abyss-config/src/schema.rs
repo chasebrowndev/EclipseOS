@@ -212,6 +212,14 @@ pub const TABLE: &[Key] = &[
         "PNG or JPEG file the compositor draws behind all windows, on every output. Unset, unreadable or not a PNG/JPEG falls back to color; while it loads the output shows the color.",
     ),
     k(
+        "wallpaper.lock-path",
+        Ty::Str,
+        Null,
+        Abyss,
+        Live,
+        "PNG or JPEG file drawn behind the lock screen while the session is locked, on every output, in place of `wallpaper.path`. Unset (or empty) keeps the desktop picture. Its `mode` and `color` are the desktop's. Only the picture changes: the lock's glass blurs it and nothing else. A file that is missing, unreadable or not a PNG/JPEG falls back to the desktop picture, and to the colour if that fails too.",
+    ),
+    k(
         "wallpaper.mode",
         Ty::Enum(WALLPAPER_MODES),
         Str("fill"),
@@ -3150,6 +3158,7 @@ pub fn get(c: &Config, path: &str) -> Option<Value> {
         "components.launcher" => V::Str(c.components.launcher.clone()),
         "components.notifications" => V::Str(c.components.notifications.clone()),
         "wallpaper.path" => s(&c.wallpaper.path),
+        "wallpaper.lock-path" => s(&c.wallpaper.lock_path),
         "wallpaper.mode" => V::Str(c.wallpaper.mode.clone()),
         "wallpaper.color" => V::Color(c.wallpaper.color),
         "annotations.accent" => V::Color(c.annotations.accent),

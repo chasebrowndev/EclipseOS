@@ -73,6 +73,27 @@ behind it). Only the root surface's panes are honoured; subsurface panes are
 not. Locked frames cost one persistent backdrop chain over the panes' union,
 kept by the existing damage-limited refresh.
 
+## Amendment: a lock picture (`wallpaper.lock-path`)
+The owner may pick a picture for the lock screen that differs from the desktop's.
+The setting is `wallpaper.lock-path` in `abyss.kdl`, not a lock-side file: the
+compositor draws the picture (ADR 0104), so the compositor reads it, and the
+settings path that writes `wallpaper.*` (`set_config_value`) is already gated and
+live. `ec-lock` is unchanged; it never learns which picture is behind its glass.
+
+- Unset or empty: the desktop picture, as before.
+- While locked, with a lock picture set: the output's wallpaper element shows the
+  lock picture, `mode` and `color` as the desktop's (`ec_abyss_render::wallpaper::choose`).
+  The lock's glass still blurs that element and nothing else. The security
+  invariant above is untouched: the element is still the compositor's wallpaper.
+- Unlocked: the desktop picture returns (a rebuild on unlock; the lock picture
+  stays on screen until that decode lands, the same picture the owner chose).
+- Failure: a lock picture that is missing, unreadable, over the size cap or not a
+  PNG/JPEG falls back to the desktop picture, and to the colour only if that
+  fails too. It never fails to the desktop windows, which are never drawn behind
+  the lock in any case.
+- Decode is the desktop's loader, on the worker thread, with the same pixel cap,
+  plus a 96 MiB file cap and `O_NONBLOCK` open so a FIFO cannot wedge the batch.
+
 ## Revisit when
 A locker needs subsurface panes, or the Lens/Regular presets and blur tiers
 (branch `adaptive-glass`) land: pane looks and the tier-0 wallpaper-only

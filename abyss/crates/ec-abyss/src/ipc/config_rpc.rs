@@ -1787,12 +1787,14 @@ mod tests {
                 .clone()
         };
         assert_eq!(row(&mut h, "wallpaper.path")["value"], Value::Null);
+        assert_eq!(row(&mut h, "wallpaper.lock-path")["value"], Value::Null);
         assert_eq!(row(&mut h, "wallpaper.mode")["value"], json!("fill"));
         assert_eq!(row(&mut h, "wallpaper.color")["value"], json!("#0b0906ff"));
         assert_eq!(row(&mut h, "wallpaper.color")["default"], json!("#0b0906ff"));
 
         for (path, v) in [
             ("wallpaper.path", json!("~/Pictures/x.png")),
+            ("wallpaper.lock-path", json!("~/Pictures/lock.png")),
             ("wallpaper.mode", json!("center")),
             ("wallpaper.color", json!("#202122")),
         ] {
@@ -1800,6 +1802,18 @@ mod tests {
             assert!(r.is_ok(), "{path}: {:?}", r.err().map(|e| e.message));
         }
         assert_eq!(row(&mut h, "wallpaper.path")["value"], json!("~/Pictures/x.png"));
+        assert_eq!(
+            row(&mut h, "wallpaper.lock-path")["value"],
+            json!("~/Pictures/lock.png")
+        );
+        // Clearing it (null) is unset again: the desktop picture under the lock.
+        let r = set_config_value(
+            &mut h.state,
+            Decision::Allow,
+            &json!({"path": "wallpaper.lock-path", "value": null}),
+        );
+        assert!(r.is_ok(), "{:?}", r.err().map(|e| e.message));
+        assert_eq!(row(&mut h, "wallpaper.lock-path")["value"], Value::Null);
         assert_eq!(row(&mut h, "wallpaper.mode")["value"], json!("center"));
         assert_eq!(row(&mut h, "wallpaper.color")["value"], json!("#202122ff"));
         assert!(set_config_value(

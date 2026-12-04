@@ -47,6 +47,12 @@ pub const META: &[Meta] = &[
     ),
     // wallpaper
     m("wallpaper.path", "Path", "desktop/wallpaper", "wallpaper"),
+    m(
+        "wallpaper.lock-path",
+        "Lock screen picture",
+        "desktop/wallpaper",
+        "wallpaper",
+    ),
     m("wallpaper.mode", "Mode", "desktop/wallpaper", "wallpaper"),
     m("wallpaper.color", "Color", "desktop/wallpaper", "wallpaper"),
     // annotations

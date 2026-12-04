@@ -2604,6 +2604,10 @@ backdrop directly beneath it (§9). The drag icon is not yet drawn (code owed).
 *(amended ADR 0104, 2026-11-12)* Beneath everything, the compositor draws the
 wallpaper (`wallpaper.*` in `abyss.kdl`), class `public`; a background
 layer-shell client still draws over it. Capture passes draw it too, bottom-most.
+*(amended ADR 0129, 2026-12-04)* While the session is locked, the same element shows
+`wallpaper.lock-path` when that is set (else the desktop picture): the lock screen's own
+picture, under the lock's glass. Unlock brings the desktop picture back. A lock picture that
+fails falls back to the desktop picture, then the colour. Nothing else changes.
 
 Trusted UI is a pass, not a client surface, and nothing can be scheduled
 after it (COMP-10, T9).

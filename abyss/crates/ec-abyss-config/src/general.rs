@@ -648,6 +648,11 @@ impl Default for Components {
 #[derive(Debug, Clone)]
 pub struct Wallpaper {
     pub path: Option<String>,
+    /// `lock-path`: the picture drawn while the session is locked (ADR 0129
+    /// amendment). `None` (unset, or an empty string) means the desktop `path`
+    /// is kept under the lock too. Only the picture changes: `mode` and
+    /// `color` are the desktop's.
+    pub lock_path: Option<String>,
     /// One of [`schema::WALLPAPER_MODES`].
     pub mode: String,
     pub color: [f32; 4],
@@ -660,6 +665,7 @@ impl Default for Wallpaper {
     fn default() -> Self {
         Self {
             path: None,
+            lock_path: None,
             mode: "fill".into(),
             color: schema::WALLPAPER_DEFAULT_COLOR,
             outputs: Vec::new(),
