@@ -214,7 +214,7 @@ impl Variant {
             Variant::Users(UsersVariant::List) => (8, 4),
             Variant::Users(UsersVariant::Dropdown) => (8, 2),
             Variant::Users(UsersVariant::Avatars) => (8, 2),
-            Variant::Session(SessionVariant::Dropdown) => (6, 1),
+            Variant::Session(SessionVariant::Dropdown) => (6, 2),
             Variant::Password(PasswordVariant::Field) => (8, 2),
             Variant::Password(PasswordVariant::Bar) => (8, 1),
             Variant::Account(AccountVariant::Stacked) => (4, 3),
