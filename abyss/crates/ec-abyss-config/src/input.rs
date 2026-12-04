@@ -112,6 +112,11 @@ pub enum Action {
     /// from config -- the input filter synthesises it while a prompt holds
     /// the seat.
     Prompt(Keysym),
+    /// A volume, mute or brightness key pressed where bindings are off (the
+    /// session lock, the greeter kiosk). Carries a fixed command from the
+    /// compositor's own table, never one from config. Not bindable from
+    /// config -- the input filter synthesises it.
+    Hardware(&'static str),
     /// One keypress consumed by the window menu (COMP-05 §7.1, `mode "de"`).
     /// Not bindable from config -- the input filter synthesises it while the
     /// menu is open, so no client and no binding sees the key.
