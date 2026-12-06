@@ -4240,3 +4240,39 @@ fn the_greeter_kiosk_config_is_valid() {
     );
     assert_eq!(cfg.wallpaper.mode, "fill");
 }
+
+#[test]
+fn power_defaults_are_smart_on() {
+    let p = Config::default().power;
+    assert!(p.smart);
+    assert_eq!(p.gaming_profile, PowerChoice::Performance);
+    assert_eq!(p.idle_profile, PowerChoice::Balanced);
+    assert_eq!(p.low_battery_percent, 25);
+    assert_eq!(p.low_battery_profile, PowerChoice::PowerSaver);
+}
+
+#[test]
+fn power_block_parses_and_rejects_bad_values() {
+    let c = blur_cfg(
+        "power { smart #false; gaming-profile \"balanced\"; idle-profile \"power-saver\"; \
+         low-battery-percent 40; low-battery-profile \"balanced\"; }\n",
+    );
+    assert!(c.errors.is_empty(), "{:?}", c.errors);
+    assert!(!c.power.smart);
+    assert_eq!(c.power.gaming_profile, PowerChoice::Balanced);
+    assert_eq!(c.power.idle_profile, PowerChoice::PowerSaver);
+    assert_eq!(c.power.low_battery_percent, 40);
+    assert_eq!(c.power.low_battery_profile, PowerChoice::Balanced);
+
+    for bad in [
+        "power { low-battery-percent 4; }\n",
+        "power { low-battery-percent 51; }\n",
+        "power { gaming-profile \"turbo\"; }\n",
+        "power { smart \"yes\"; }\n",
+        "power { auto-profile #true; }\n",
+    ] {
+        let c = blur_cfg(bad);
+        assert!(!c.errors.is_empty(), "{bad}");
+        assert_eq!(c.power, Power::default(), "{bad}");
+    }
+}

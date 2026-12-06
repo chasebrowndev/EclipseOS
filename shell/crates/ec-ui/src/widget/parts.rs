@@ -863,6 +863,43 @@ pub fn drawer_choice<'a, Message: Clone + 'a>(
     })
 }
 
+/// An on/off row of a drawer: a mark, a label and a [`crate::widget::Toggle`]
+/// at the right.
+///
+/// A widget and not a [`drawer_choice`] with a toggle in it because the
+/// toggle is itself the control: nesting it in a pressable cell would
+/// deliver the click twice. Same [`drawer::ROW_H`] slot and the same
+/// mark rail, so a [`drawer_note`] under it hangs off the label.
+pub fn drawer_switch_row<'a, Message: 'a>(
+    mark: Element<'a, Message, Theme>,
+    label: &str,
+    toggle: impl Into<Element<'a, Message, Theme>>,
+) -> Element<'a, Message, Theme> {
+    slot(
+        container(
+            row![
+                container(mark)
+                    .width(Length::Fixed(drawer::MARK))
+                    .height(Length::Fixed(drawer::MARK))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+                text(label.to_string())
+                    .font(font::UI)
+                    .size(size::BODY_SMALL)
+                    .color(color::text()),
+                Space::new().width(Length::Fill),
+                toggle.into(),
+            ]
+            .spacing(drawer::MARK_GAP)
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fill)
+        .align_y(Alignment::Center)
+        .padding([0.0, drawer::ROW_X])
+        .into(),
+    )
+}
+
 /// A row's slot: [`drawer::ROW_H`] tall, with the row's lozenge inset on the
 /// vertical so neighbours never touch. The sheet's arithmetic reads the slot.
 fn slot<'a, Message: 'a>(body: Element<'a, Message, Theme>) -> Element<'a, Message, Theme> {

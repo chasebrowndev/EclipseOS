@@ -272,6 +272,9 @@ pub enum Message {
     BtDisconnect(String),
     /// The battery drawer's selector: ask the power-profiles daemon for one.
     PowerSet(ec_services::power_profiles::Profile),
+    /// The battery drawer's "Smart power management" toggle: write
+    /// `power.smart` and follow it.
+    SmartPowerSet(bool),
     /// The power-profiles service said something.
     Power(ec_services::power_profiles::Event),
     /// The progress service's list changed: every job in flight, oldest first.
@@ -483,6 +486,11 @@ pub struct App {
     pub calendar: crate::calendar::Calendar,
     /// The battery drawer's view of the power-profiles service.
     pub power: crate::widgets::battery::Power,
+    /// `power.smart`: smart power management (game and low battery).
+    pub smart_power: bool,
+    /// The other four `power.*` settings.
+    pub power_cfg: crate::auto_power::PowerCfg,
+    auto_power_state: crate::auto_power::AutoPower,
     /// `bar { action … }`: the configured quick actions, gated. Read at start
     /// and on every reload, never from a draw.
     pub quick_actions: Vec<crate::widgets::quick_actions::Slot>,
@@ -910,6 +918,7 @@ impl App {
         let (_, focused) = conn.outputs();
         let widget_cfg = conn.widgets_config();
         let (launcher_menu, hints) = conn.menu_config();
+        let (smart_power, power_cfg) = conn.power_config();
         let mut app = App {
             conn,
             snapshot,
@@ -946,6 +955,9 @@ impl App {
             audio: crate::audio::Devices::default(),
             calendar: crate::calendar::Calendar::default(),
             power: crate::widgets::battery::Power::default(),
+            smart_power,
+            power_cfg,
+            auto_power_state: crate::auto_power::AutoPower::default(),
             quick_actions: crate::widgets::quick_actions::load(),
             progress: Vec::new(),
             progress_marks: HashMap::new(),
@@ -1053,6 +1065,7 @@ fn preview(app: &mut App) {
     };
     app.radios = crate::radio::Radios::preview();
     crate::widgets::battery::preview(&mut app.power);
+    app.smart_power = crate::widgets::battery::preview_auto_power();
     app.network = Network::Wifi {
         id: "abyss-5g".to_owned(),
         strength: 82,
@@ -2201,7 +2214,10 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
                 // The Bluetooth daemon's picture (`radio`) is the bluetooth
                 // source now; the status service's summary is not shown.
                 Update::Bluetooth(_) => {}
-                Update::Battery(battery) => app.battery = battery,
+                Update::Battery(battery) => {
+                    app.battery = battery;
+                    auto_power_step(app);
+                }
             }
             return reflow(app);
         }
@@ -2295,6 +2311,8 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             // options reach the next open.
             let (launcher_menu, hints) = app.conn.menu_config();
             app.launcher_menu = launcher_menu;
+            (app.smart_power, app.power_cfg) = app.conn.power_config();
+            auto_power_step(app);
             moved = Task::batch([moved, set_key_hints(app, hints)]);
             let air = app.conn.air().filter(|air| *air != app.air);
             let edge_moved = app.bar.position != app.edge;
@@ -2442,10 +2460,19 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             }
             return Task::none();
         }
+        Message::SmartPowerSet(on) => {
+            app.smart_power = on;
+            if !fixture_or_preview(app) {
+                app.conn.set_config_bool("power.smart", on);
+            }
+            auto_power_step(app);
+            return Task::none();
+        }
         // A fixture's or a preview's power reading is the thing being screenshotted.
         Message::Power(_) if app.fixture.is_some() || app.preview.is_some() => return Task::none(),
         Message::Power(event) => {
             app.power.apply(event);
+            auto_power_step(app);
             return reflow(app);
         }
         // Debug fixtures own the list, as they own the readings above.
@@ -3455,6 +3482,42 @@ fn advance(cfg: &BarConfig, fold: &mut FoldState, now: std::time::Instant) {
     }
 }
 
+/// Run smart power management against the current window list, battery and
+/// power reading, and send the profile it asks for through the usual request
+/// path. Secret windows are never looked at. Does nothing without a ready
+/// power service, or in a fixture or preview.
+fn auto_power_step(app: &mut App) {
+    use ec_services::power_profiles::PowerState;
+    if fixture_or_preview(app) {
+        return;
+    }
+    let Some(PowerState::Ready(snap)) = app.power.reading.as_ref() else {
+        return;
+    };
+    let game_open = app
+        .snapshot
+        .windows
+        .iter()
+        .any(|w| w.trust != crate::model::Trust::Secret && crate::auto_power::is_game(&w.app_id));
+    let battery = app.battery.map(|b| crate::auto_power::BatteryReading {
+        percent: b.percent,
+        discharging: b.state == ec_services::status::Charge::Discharging,
+    });
+    let inputs = crate::auto_power::Inputs {
+        smart: app.smart_power,
+        cfg: app.power_cfg,
+        game_open,
+        active: app.power.shown(snap.active),
+        profiles: &snap.profiles,
+        degraded: snap.degraded.is_some(),
+        battery,
+    };
+    if let Some(profile) = app.auto_power_state.update(inputs) {
+        app.power.ask(profile);
+        crate::services::set_profile(profile);
+    }
+}
+
 /// Re-read the three lists and re-resolve any icon we have not seen.
 fn refetch(app: &mut App) {
     if fixture_pinned() || app.fixture.is_some() {
@@ -3463,6 +3526,7 @@ fn refetch(app: &mut App) {
     app.snapshot = app.conn.snapshot();
     app.icons.warm(&app.snapshot.windows);
     app.programs.fill(&mut app.snapshot.windows);
+    auto_power_step(app);
     app.grid = if app.mode == crate::model::Mode::De {
         app.conn.desktop_grid()
     } else {
