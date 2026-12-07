@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 use ec_layout::{Kind, Layout, Tile};
 use ec_theme::{Rgba, Seeds};
 
+/// The sessions the greeter may start, from root-owned desktop files only (ADR 0126).
+pub mod sessions;
+
 /// The machine's choices. Root-owned; `greeter` only reads it (D-01 §4.1).
 pub const STATE_DIR: &str = "/var/lib/eclipse/greeter";
 pub const SETTINGS_FILE: &str = "settings.toml";

@@ -85,6 +85,7 @@ package_eclipseos-abyss() {
   install=eclipseos.install
 
   for b in ec-abyss ec-ctl; do _bin "$b"; done
+  install -Dm0755 "$srcdir/$_src/packaging/abyss-session-previous" "$pkgdir/usr/bin/abyss-session-previous"
   install -Dm0755 "$srcdir/$_src/packaging/abyss-session" "$pkgdir/usr/bin/abyss-session"
   install -Dm0644 "$srcdir/$_src/packaging/abyss.desktop" \
     "$pkgdir/usr/share/wayland-sessions/abyss.desktop"

@@ -50,6 +50,25 @@ Mapping to the code vocabulary: a magnitude is `big_value`, a history is
 primitive yet — it gets **added to `shell/crates/ec-ui/src/widget/parts.rs`**,
 never inlined in an app's `view.rs`.
 
+## The login and lock builders
+
+The login and lock editors are a spatial canvas: the screen's own tiles, drawn to scale,
+on a grid. They are not a separate design language; each tile is the real screen's plan
+(`ec_glance`), so a preview that drifts from the screen is a bug (the drift tests enforce
+it). Two rules follow from the hero rule above:
+
+- A tile's look is chosen on the tile (a look-word pill that cycles), not in a panel
+  beside the canvas. The pill appears on hover or while the tile is held, so the canvas
+  stays the hero at rest.
+- Previews show every look from the same plans as the screen: the default and each
+  amendment look (`docs/decisions/0126-glance-greeter.md`, 2026-12-04).
+- The Users tile's remove control is live only with one account. With two or more it is
+  drawn dimmed, takes no press, and says why on hover; the picker is required then, so
+  nothing on the canvas offers to remove it.
+
+The one live yellow on the lock is the password field's caret and typed dots; the
+builder mirrors it and nothing else on the canvas is accented.
+
 ## Rhythm
 
 - **Consecutive blocks must not share a silhouette.** Two `inset_list`s in a

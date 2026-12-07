@@ -14,6 +14,8 @@
 //! `PREVIEW_TILES="clock 0 0 12 6/battery 12 0 6 4"` sets an exact layout (tiles
 //! `kind x y w h` split by `/`; keep Users and Password in it), `PREVIEW_BAT`
 //! (`none|one|several`) and `PREVIEW_LINK` (`none|strong|weak`) the Glance data,
+//! `PREVIEW_SESSIONS` (`1` two fake sessions, `2` one) the session picker's
+//! list, with `PREVIEW_MENU=session` to open it, and
 //! `PREVIEW_CLOCK` (`24h|12h|24h-date|12h-date`) the clock preset, and
 //! `PREVIEW_LIGHT=1` the light palette. These are for comparing against the
 //! layout builder's preview.
@@ -96,9 +98,18 @@ fn glances() -> Snapshot {
 
 fn main() -> iced::Result {
     let mut settings = Settings::parse("").unwrap_or_default();
+    // `PREVIEW_MENU=users|power` opens that tile's menu at start (a screenshot
+    // of the open state; the screen never opens one by itself).
+    let menu = match std::env::var("PREVIEW_MENU").as_deref() {
+        Ok("users") => Some(ec_greeter_ui::Menu::Users),
+        Ok("power") => Some(ec_greeter_ui::Menu::Power),
+        Ok("session") => Some(ec_greeter_ui::Menu::Session),
+        _ => None,
+    };
     let mut options = Options {
         shipped_wallpaper: wallpaper(),
         glance: None,
+        menu,
     };
     if std::env::var("PREVIEW_LAYOUT").as_deref() == Ok("glances") {
         settings.layout = Some(glances_layout());
@@ -114,7 +125,15 @@ fn main() -> iced::Result {
                 let mut it = t.split_whitespace();
                 let kind = Kind::from_name(it.next()?)?;
                 let mut n = || it.next()?.parse::<i32>().ok();
-                Some(Tile::new(kind, Rect::new(n()?, n()?, n()?, n()?)))
+                let rect = Rect::new(n()?, n()?, n()?, n()?);
+                // An optional look word after the numbers (`users dropdown`).
+                match it.next() {
+                    None => Some(Tile::new(kind, rect)),
+                    Some(look) => {
+                        let v = ec_layout::Variant::from_name(kind, look)?;
+                        Some(Tile::with_variant(kind, rect, v))
+                    }
+                }
             })
             .collect();
         settings.layout = Some(Layout { tiles });
@@ -171,11 +190,32 @@ fn main() -> iced::Result {
             accent_text: 0x7a5c00,
         });
     }
-    let users = ["robin", "sam", "ada"];
+    // `PREVIEW_USERS=1` offers only the first account (the sole-account case).
+    let all = ["robin", "sam", "ada"];
+    let n = std::env::var("PREVIEW_USERS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(all.len())
+        .min(all.len());
+    let users = &all[..n];
+    // `PREVIEW_SESSIONS=1` offers two fake sessions for the picker (the first is
+    // the default); `2` offers the one installed session only, which hides it.
+    let sessions: &[(&str, &str)] = match std::env::var("PREVIEW_SESSIONS").as_deref() {
+        Ok("1") => &[
+            ("abyss.desktop", "Abyss"),
+            ("abyss-previous.desktop", "Abyss (previous)"),
+        ],
+        Ok("2") => &[("abyss.desktop", "Abyss")],
+        _ => &[],
+    };
     if std::env::var_os("PREVIEW_PROMPT").is_some() {
-        let mut auth = FakeAuth::with_answer(&users, Duration::ZERO);
+        let mut auth = FakeAuth::with_answer(users, Duration::ZERO).with_sessions(sessions);
         auth.begin("robin");
         return run_with(settings, Box::new(auth), options);
     }
-    run_with(settings, Box::new(FakeAuth::new(&users)), options)
+    run_with(
+        settings,
+        Box::new(FakeAuth::new(users).with_sessions(sessions)),
+        options,
+    )
 }

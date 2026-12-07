@@ -86,12 +86,22 @@ pub const POWER_FULL_W: f32 = 300.0;
 // ---- words ---------------------------------------------------------------------
 
 pub const ACCOUNTS_HEAD: &str = "ACCOUNTS";
+/// The session picker's heading, when it has room for one.
+pub const SESSION_HEAD: &str = "SESSION";
+/// The session picker's trigger when the default session is not in the list
+/// (nothing installed names the built-in command): what the next sign-in starts.
+pub const SESSION_DEFAULT: &str = "Default session";
 pub const NO_ACCOUNTS: &str = "No accounts";
 pub const PLACEHOLDER: &str = "Password";
 /// The greeter's button beside the field.
 pub const SIGN_IN: &str = "Sign in";
 /// The note under the field before an account is chosen: how the screen starts.
 pub const NOTE_IDLE: &str = "Choose an account to sign in";
+/// The account the Dropdown and Account looks show before one is chosen.
+pub const CHOOSE_ACCOUNT: &str = "Choose account";
+/// The one button of the Power menu look, and the menu's way out.
+pub const POWER_MENU: &str = "Power";
+pub const MENU_CANCEL: &str = "Cancel";
 /// The power pills, `(full label, short label)`, in order: suspend, restart,
 /// power off. The short ones are for a tile too narrow for three full ones.
 pub const POWER: [(&str, &str); 3] = [("Suspend", "Sleep"), ("Restart", "Restart"), ("Power off", "Off")];
@@ -251,6 +261,40 @@ pub fn session_dropdown(inner: Inner) -> DropdownPlan {
     dropdown(inner, false)
 }
 
+/// The session list when the picker is open (`SessionVariant::Dropdown`): one
+/// row per session, in the tile's own box. The heading is kept only when two
+/// rows still fit under it; a shorter tile drops it, so every row it can hold
+/// is a session. A row never gets shorter than [`SESSION_ROW_MIN`] while a
+/// session is left out: those become "+N more" instead.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SessionListPlan {
+    pub head: bool,
+    pub shown: usize,
+    pub more: usize,
+    pub row_h: f32,
+}
+
+/// The shortest a session row is drawn: the body line and its padding.
+pub const SESSION_ROW_MIN: f32 = 28.0;
+
+/// The session list for `n` sessions in `inner`. Never taller than the box.
+pub fn session_list(inner: Inner, n: usize) -> SessionListPlan {
+    let h = inner.h.max(0.0);
+    let head = h >= HEAD_H + LINE_GAP + 2.0 * SESSION_ROW_MIN + ROW_GAP;
+    let avail = if head { h - HEAD_H - LINE_GAP } else { h };
+    let fit = ((avail + ROW_GAP) / (SESSION_ROW_MIN + ROW_GAP)).floor().max(1.0) as usize;
+    let shown = if n > fit { fit.saturating_sub(1).max(1) } else { n };
+    let more = n.saturating_sub(shown);
+    let total = (shown + usize::from(more > 0)).max(1) as f32;
+    let row_h = ((avail - ROW_GAP * (total - 1.0)) / total).clamp(0.0, ROW_MAX);
+    SessionListPlan {
+        head,
+        shown,
+        more,
+        row_h,
+    }
+}
+
 /// Users as a row of avatar discs, no names (`UsersVariant::Avatars`). `shown`
 /// discs, then "+N" when `more > 0` in the last slot.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -305,6 +349,33 @@ pub const ACCOUNT_GAP: f32 = 6.0;
 /// The shortest box a stacked account keeps its name in: a minimum disc, the gap
 /// and one line of the smallest name. Shorter, it shows the avatar alone.
 pub const ACCOUNT_STACK_MIN_H: f32 = AVATAR_MIN + ACCOUNT_GAP + LINE * ACCOUNT_NAME_MIN;
+
+/// The account's parts for `name` in look `v`, fitted by width as well as by
+/// height: the name is never wider than the room beside (or under) the disc.
+/// A name that would need less than the smallest size is hidden, not shrunk
+/// under the floor, as every other text here is. Use this where the name is
+/// known; [`account`] alone sizes the name by height only.
+pub fn account_named(v: AccountVariant, inner: Inner, name: &str) -> AccountPlan {
+    let mut plan = account(v, inner);
+    let Some(px) = plan.name_px else {
+        return plan;
+    };
+    let chars = name.chars().count().max(1) as f32;
+    let avail = if plan.below {
+        inner.w.max(0.0)
+    } else {
+        (inner.w.max(0.0) - plan.disc - ACCOUNT_GAP).max(0.0)
+    };
+    let by_w = avail / (chars * crate::tile::TEXT_EM);
+    let fitted = px.min(by_w);
+    if fitted < ACCOUNT_NAME_MIN {
+        plan.name_px = None;
+        plan.below = false;
+    } else {
+        plan.name_px = Some(fitted);
+    }
+    plan
+}
 
 /// The account's parts for look `v` in `inner`.
 pub fn account(v: AccountVariant, inner: Inner) -> AccountPlan {
@@ -803,5 +874,94 @@ mod tests {
     fn the_radius_is_clamped_to_half_the_short_side() {
         assert_eq!(radius(PILL_RADIUS, 40.0), 20.0);
         assert_eq!(radius(CARD_RADIUS, 500.0), CARD_RADIUS);
+    }
+}
+
+#[cfg(test)]
+mod account_name_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_name_is_fitted_into_the_width_beside_the_disc() {
+        let inner = Inner { w: 200.0, h: 120.0 };
+        let short = account_named(AccountVariant::Inline, inner, "ada");
+        let long = account_named(AccountVariant::Inline, inner, &"x".repeat(40));
+        let (sn, ln) = (short.name_px.unwrap_or(0.0), long.name_px);
+        assert!(
+            ln.is_none() || ln.unwrap_or(0.0) < sn,
+            "a long name is smaller or hidden"
+        );
+        if let Some(px) = ln {
+            let room = inner.w - long.disc - ACCOUNT_GAP;
+            assert!(40.0 * crate::tile::TEXT_EM * px <= room + 0.01, "fits the width");
+        }
+    }
+
+    #[test]
+    fn a_name_under_the_floor_is_hidden_not_shrunk() {
+        let inner = Inner { w: 40.0, h: 120.0 };
+        let p = account_named(AccountVariant::Stacked, inner, &"m".repeat(60));
+        assert_eq!(p.name_px, None);
+        assert!(!p.below);
+    }
+
+    #[test]
+    fn a_short_name_keeps_the_height_fit() {
+        let inner = Inner { w: 300.0, h: 160.0 };
+        let base = account(AccountVariant::Stacked, inner);
+        let p = account_named(AccountVariant::Stacked, inner, "ada");
+        assert_eq!(p.name_px, base.name_px);
+        assert!(p.below);
+    }
+}
+
+#[cfg(test)]
+mod session_list_tests {
+    use super::*;
+
+    #[test]
+    fn two_sessions_fit_a_two_row_tile_without_a_heading() {
+        // A two-row picker tile's inner box is about 70 px tall.
+        let p = session_list(Inner { w: 300.0, h: 70.0 }, 2);
+        assert!(!p.head);
+        assert_eq!((p.shown, p.more), (2, 0));
+        assert!(p.row_h >= SESSION_ROW_MIN, "a row is never under the floor");
+    }
+
+    #[test]
+    fn a_tall_tile_keeps_the_heading() {
+        let p = session_list(Inner { w: 300.0, h: 200.0 }, 3);
+        assert!(p.head);
+        assert_eq!((p.shown, p.more), (3, 0));
+    }
+
+    #[test]
+    fn a_tile_with_room_for_one_row_says_how_many_more() {
+        let p = session_list(Inner { w: 300.0, h: 40.0 }, 2);
+        assert_eq!((p.shown, p.more), (1, 1));
+    }
+
+    #[test]
+    fn no_list_exceeds_its_box() {
+        let mut boxes = Vec::new();
+        for w in [0.0, 80.0, 300.0] {
+            for h in [0.0, 10.0, 40.0, 70.0, 110.0, 400.0, f32::NAN] {
+                boxes.push(Inner { w, h });
+            }
+        }
+        for inner in boxes {
+            for n in [0usize, 1, 2, 5, 40] {
+                let p = session_list(inner, n);
+                let used = if p.head { HEAD_H + LINE_GAP } else { 0.0 };
+                let rows = (p.shown + usize::from(p.more > 0)) as f32;
+                let total = used + rows * p.row_h + (rows - 1.0).max(0.0) * ROW_GAP;
+                // Under one row's height nothing fits: the tile clips, as the account list does.
+                if inner.h >= SESSION_ROW_MIN {
+                    assert!(total <= inner.h + 0.01, "{inner:?} {n}");
+                }
+                assert!(p.row_h.is_finite() && p.row_h >= 0.0);
+                assert_eq!(p.shown + p.more, n);
+            }
+        }
     }
 }

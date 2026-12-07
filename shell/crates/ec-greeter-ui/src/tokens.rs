@@ -173,6 +173,28 @@ pub mod gauge {
     pub const LOW_PERCENT: u8 = 20;
 }
 
+/// The icon-only looks' glyphs (`looks.rs`), in shares of the glyph's side, and
+/// the fidelity of their curves.
+pub mod looks {
+    /// The stroke of a power symbol, an arrow or a restart ring.
+    pub const STROKE_FRAC: f32 = 0.09;
+    /// Straight segments per arc: enough for a glyph this size.
+    pub const ARC_STEPS: usize = 24;
+    /// Samples around the sleep crescent's circles.
+    pub const CRESCENT_STEPS: usize = 48;
+    /// The gap a power symbol leaves at the top, radians.
+    pub const POWER_GAP: f32 = 0.7;
+    /// The gap a restart ring leaves, radians.
+    pub const RESTART_GAP: f32 = 0.6;
+    /// The restart arrowhead's wing length, and the angle between its wings.
+    pub const HEAD_FRAC: f32 = 0.2;
+    pub const HEAD_ANGLE: f32 = 0.8;
+    /// A glyph inside its button, as a share of the button's side.
+    pub const BUTTON_GLYPH_FRAC: f32 = 0.6;
+    /// The sign-in arrow in the password bar, as a share of the bar's height.
+    pub const BAR_ARROW_FRAC: f32 = 0.42;
+}
+
 /// Motion. A pane springs to its place and rises in when the screen appears.
 pub mod motion {
     /// Spring stiffness (1/s²) and damping (1/s). The period is about a third

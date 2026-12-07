@@ -16,9 +16,13 @@
 //! between the cells it would land on, and a dropped, resized, added or reset
 //! tile settles on a bouncy spring (`ec_ui::motion`).
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use ec_layout::{Kind, Layout, Rect, COLS, ROWS};
+use ec_layout::{
+    AccountVariant, ClockVariant, Kind, Layout, PasswordVariant, PowerVariant, Rect, UsersVariant, Variant,
+    COLS, ROWS,
+};
 use iced::advanced::graphics::geometry;
 use iced::advanced::image::Renderer as _;
 use iced::advanced::layout::{self, Layout as NodeLayout};
@@ -90,7 +94,7 @@ pub fn editor<'a, Message>(
     Editor {
         layout,
         skin,
-        screen: Screen::Login,
+        screen: Screen::Login(2),
         on_change: Box::new(on_change),
         bar: None,
     }
@@ -439,6 +443,8 @@ enum Hit {
     Grip(Kind, Handle),
     Badge(Kind),
     Chip(Kind),
+    /// A tile's look pill: a click cycles the tile to its next look.
+    Look(Kind),
     Revert,
     Apply,
 }
@@ -447,7 +453,7 @@ impl Hit {
     fn kind(self) -> Option<Kind> {
         match self {
             Hit::Nothing | Hit::Revert | Hit::Apply => None,
-            Hit::Tile(k) | Hit::Grip(k, _) | Hit::Badge(k) | Hit::Chip(k) => Some(k),
+            Hit::Tile(k) | Hit::Grip(k, _) | Hit::Badge(k) | Hit::Chip(k) | Hit::Look(k) => Some(k),
         }
     }
 }
@@ -668,6 +674,13 @@ impl State {
 // -------------------------------------------------------------- the widget
 
 impl<M> Editor<'_, M> {
+    /// The look word a tile's pill shows: the look it has now (the default when
+    /// unset), for a kind with more than one look.
+    fn look_word(&self, kind: Kind) -> Option<&'static str> {
+        let looks = kind.variants();
+        (looks.len() > 1).then(|| self.layout.variant(kind).unwrap_or(looks[0]).name())
+    }
+
     fn hit(&self, g: &Geo, p: Point) -> Hit {
         if let (Some(bg), Some(bar)) = (&g.bar, &self.bar) {
             if bar.summary.is_some() {
@@ -683,6 +696,14 @@ impl<M> Editor<'_, M> {
             let r = g.rect_px(tile.rect);
             if layout_edit::removable(self.screen, tile.kind) && badge_rect(r).contains(p) {
                 return Hit::Badge(tile.kind);
+            }
+        }
+        for tile in &self.layout.tiles {
+            let r = g.rect_px(tile.rect);
+            if let Some(pill) = self.look_word(tile.kind).and_then(|w| look_rect(r, w)) {
+                if pill.contains(p) {
+                    return Hit::Look(tile.kind);
+                }
             }
         }
         for tile in &self.layout.tiles {
@@ -951,7 +972,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for Editor<'_, M> {
             Some(Hit::Grip(_, Handle::NorthEast | Handle::SouthWest)) => {
                 mouse::Interaction::ResizingDiagonallyUp
             }
-            Some(Hit::Badge(_) | Hit::Revert | Hit::Apply) => mouse::Interaction::Pointer,
+            Some(Hit::Badge(_) | Hit::Look(_) | Hit::Revert | Hit::Apply) => mouse::Interaction::Pointer,
             Some(Hit::Chip(_)) if held => mouse::Interaction::Grabbing,
             Some(Hit::Chip(_)) => mouse::Interaction::Pointer,
             Some(Hit::Tile(_)) if held => mouse::Interaction::Grabbing,
@@ -1098,6 +1119,25 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for Editor<'_, M> {
                         alpha,
                         st.hover == Some(Hit::Badge(s.kind)),
                     );
+                } else if s.kind == Kind::Users && layout_edit::users_reason(self.screen).is_some() {
+                    // Two or more accounts: the picker stays, its remove control
+                    // is dimmed and takes no press. Hovering it says why.
+                    let dim = badge_rect(rect);
+                    badge(r, dim, sk, 0.0, alpha * cells::DISABLED, false);
+                    if st.hover == Some(Hit::Badge(s.kind)) {
+                        if let Some(why) = layout_edit::users_reason(self.screen) {
+                            let at = reason_rect(rect, dim, why);
+                            look_pill(r, at, why, sk, alpha, false);
+                        }
+                    }
+                }
+                // The look pill shows while the pointer is over its tile (and
+                // while the tile is held), so a resting tile stays clear.
+                let over_tile = st.hover.and_then(Hit::kind) == Some(s.kind);
+                if let Some(word) = self.look_word(s.kind).filter(|_| over_tile || lifted) {
+                    if let Some(pill) = look_rect(base, word) {
+                        look_pill(r, pill, word, sk, alpha, st.hover == Some(Hit::Look(s.kind)));
+                    }
                 }
             });
         }
@@ -1538,6 +1578,67 @@ fn grip_marks(r: &mut iced::Renderer, tile: Rectangle, ink: Color, alpha: f32, h
     }
 }
 
+/// The look pill's rectangle on a tile, or `None` when the tile is too small
+/// to hold it: bottom centre, clear of the south grip.
+fn look_rect(tile: Rectangle, word: &str) -> Option<Rectangle> {
+    if tile.width < t::LOOK_MIN_W || tile.height < t::LOOK_MIN_H {
+        return None;
+    }
+    let w = measure(word, t::LOOK_TEXT, font::UI_MEDIUM) + 2.0 * t::LOOK_PAD_X;
+    let y = tile.y + tile.height - t::HIT_EDGE - t::LOOK_GAP - t::LOOK_H;
+    Some(Rectangle::new(
+        Point::new(tile.x + (tile.width - w) / 2.0, y),
+        Size::new(w, t::LOOK_H),
+    ))
+}
+
+/// Where the reason for a dimmed control sits: under its badge, right-aligned
+/// to the tile, as wide as the words.
+fn reason_rect(tile: Rectangle, badge: Rectangle, why: &str) -> Rectangle {
+    let w = measure(why, t::LOOK_TEXT, font::UI_MEDIUM) + 2.0 * t::LOOK_PAD_X;
+    Rectangle::new(
+        Point::new(
+            tile.x + tile.width - w - t::LOOK_GAP,
+            badge.y + badge.height + t::LOOK_GAP,
+        ),
+        Size::new(w, t::LOOK_H),
+    )
+}
+
+/// The look pill: a small glass capsule with the look's word, brighter when
+/// the pointer is on it (as the remove badge brightens).
+fn look_pill(r: &mut iced::Renderer, b: Rectangle, word: &str, sk: &Skin, alpha: f32, over: bool) {
+    let a = alpha * if over { 1.0 } else { t::BADGE_ALPHA };
+    let rest = sk.base.scale_alpha(t::BADGE_FILL);
+    let fillc = if over {
+        mix(rest, sk.ink.scale_alpha(0.30), 0.6)
+    } else {
+        rest
+    };
+    fill(
+        r,
+        b,
+        b.height / 2.0,
+        fillc.scale_alpha(a),
+        Some((
+            sk.ink
+                .scale_alpha(if over { t::BADGE_RIM_HOT } else { t::BADGE_RIM } * a),
+            space::HAIRLINE,
+        )),
+    );
+    put(
+        r,
+        word,
+        b,
+        t::LOOK_TEXT,
+        font::UI_MEDIUM,
+        sk.ink.scale_alpha(a),
+        text::Alignment::Center,
+        alignment::Vertical::Center,
+        b,
+    );
+}
+
 fn badge(r: &mut iced::Renderer, b: Rectangle, sk: &Skin, hot: f32, alpha: f32, over: bool) {
     let a = alpha * if over { 1.0 } else { lerp(t::BADGE_ALPHA, 1.0, hot) };
     let rest = sk.base.scale_alpha(t::BADGE_FILL);
@@ -1666,6 +1767,11 @@ impl<M: Clone> Editor<'_, M> {
                     }
                 }
             }
+            Hit::Look(k) => {
+                if !grab.dragging && self.hit(g, rel) == grab.hit {
+                    next = layout_edit::next_look(self.screen, self.layout, k);
+                }
+            }
             Hit::Chip(k) => {
                 let at = if grab.dragging {
                     grab.target.map(|_| {
@@ -1744,11 +1850,13 @@ impl<M: Clone> Editor<'_, M> {
         pv_w: f32,
     ) {
         let sk = &self.skin;
+        let look = self.layout.variant(kind);
         if self.screen == Screen::Lock {
-            return super::lock_mock::tile(r, kind, b, full, hot, alpha, lifted, pv_w, sk);
+            return super::lock_mock::tile(r, kind, b, full, hot, alpha, lifted, pv_w, sk, look);
         }
         let ink = color::to_iced(sk.pal.text);
         let hot = if lifted { 1.0 } else { hot };
+        let k = pv_w / t::REAL_W;
         // A battery pane is content-sized: the pane the greeter draws is as big
         // as its gauges (`ec_layout::intrinsic`), anchored at its footprint's
         // top-left, so that is the pane drawn here, not the whole footprint.
@@ -1778,7 +1886,9 @@ impl<M: Clone> Editor<'_, M> {
             radius,
             ink.scale_alpha(lerp(cells::CARD.0, t::TILE_FILL_HOT, hot) * alpha),
             Some((
-                ink.scale_alpha(lerp(cells::CARD.1, t::TILE_RIM_HOT, hot) * alpha),
+                // The rim's alpha follows the preview's scale, so a small tile's
+                // hairline is as faint as the real one is at its size.
+                ink.scale_alpha(lerp(cells::CARD.1, t::TILE_RIM_HOT, hot) * alpha * k),
                 space::HAIRLINE,
             )),
         );
@@ -1787,11 +1897,10 @@ impl<M: Clone> Editor<'_, M> {
             Point::new(c.x - full.width / 2.0, c.y - full.height / 2.0),
             full.size(),
         );
-        let k = pv_w / t::REAL_W;
         if let Some((_, n, scale)) = gauges {
             return gauge_mock(r, b, n, scale, sk, alpha, k);
         }
-        mock(r, kind, full, b, sk, alpha, k);
+        mock(r, kind, full, b, sk, alpha, k, look);
     }
 
     /// The battery pane the greeter draws for the sample's devices: its
@@ -2163,7 +2272,17 @@ impl Pen<'_> {
 
 /// What the greeter draws in `tile_px` (the tile's preview rectangle), for
 /// every kind. See [`Pen`].
-fn mock(r: &mut iced::Renderer, kind: Kind, tile_px: Rectangle, clip: Rectangle, sk: &Skin, a: f32, k: f32) {
+#[allow(clippy::too_many_arguments)]
+fn mock(
+    r: &mut iced::Renderer,
+    kind: Kind,
+    tile_px: Rectangle,
+    clip: Rectangle,
+    sk: &Skin,
+    a: f32,
+    k: f32,
+    look: Option<Variant>,
+) {
     if k <= 0.0 {
         return;
     }
@@ -2185,25 +2304,56 @@ fn mock(r: &mut iced::Renderer, kind: Kind, tile_px: Rectangle, clip: Rectangle,
         lock: false,
     };
     let at = Rectangle::new(Point::new(ox, oy), Size::new(iw, ih));
-    match kind {
-        Kind::Clock => clock_mock(&mut pen, inner, at, sk),
-        Kind::Battery => battery_mock(&mut pen, inner, at, sk),
-        Kind::Wifi => wifi_mock(&mut pen, inner, at, sk),
-        Kind::Greeting => greeting_mock(&mut pen, inner, at, sk),
-        Kind::Users => users_mock(&mut pen, inner, at),
-        Kind::Password => password_mock(&mut pen, inner, at),
-        Kind::Power => power_mock(&mut pen, inner, at),
-        // Never placed: it needs a session, and the picker and the account are
-        // not offered by the editor yet.
-        Kind::NowPlaying | Kind::Session | Kind::Account => {}
+    // Each look draws from the same shared plan as the real screen does
+    // (`ec_glance::cells`, `ec_glance::tile`); an unset look is the default.
+    match (kind, look) {
+        (Kind::Clock, Some(Variant::Clock(ClockVariant::Line))) => clock_line_mock(&mut pen, inner, at, sk),
+        (Kind::Clock, Some(Variant::Clock(ClockVariant::TimeOnly))) => {
+            clock_mock(&mut pen, inner, at, sk, true)
+        }
+        (Kind::Clock, _) => clock_mock(&mut pen, inner, at, sk, false),
+        (Kind::Battery, _) => battery_mock(&mut pen, inner, at, sk),
+        (Kind::Wifi, _) => wifi_mock(&mut pen, inner, at, sk),
+        (Kind::Greeting, _) => greeting_mock(&mut pen, inner, at, sk),
+        (Kind::Users, Some(Variant::Users(UsersVariant::Dropdown))) => dropdown_mock(
+            &mut pen,
+            cells::users_dropdown(inner),
+            at,
+            Some(t::MOCK_NAMES[0]),
+            cells::ACCOUNTS_HEAD,
+        ),
+        (Kind::Users, Some(Variant::Users(UsersVariant::Avatars))) => users_avatars_mock(&mut pen, inner, at),
+        (Kind::Users, _) => users_mock(&mut pen, inner, at),
+        (Kind::Session, _) => dropdown_mock(
+            &mut pen,
+            cells::session_dropdown(inner),
+            at,
+            Some(mock_session()),
+            cells::SESSION_HEAD,
+        ),
+        (Kind::Password, Some(Variant::Password(PasswordVariant::Bar))) => {
+            password_bar_mock(&mut pen, inner, at)
+        }
+        (Kind::Password, _) => password_mock(&mut pen, inner, at),
+        (Kind::Account, Some(Variant::Account(v))) => account_mock(&mut pen, v, inner, at),
+        (Kind::Account, _) => account_mock(&mut pen, AccountVariant::Stacked, inner, at),
+        (Kind::Power, Some(Variant::Power(PowerVariant::Icons))) => power_icons_mock(&mut pen, inner, at),
+        (Kind::Power, Some(Variant::Power(PowerVariant::Menu))) => power_menu_mock(&mut pen, inner, at),
+        (Kind::Power, _) => power_mock(&mut pen, inner, at),
+        // Never placed on the login screen: the lock has its own tiles.
+        (Kind::NowPlaying, _) => {}
     }
 }
 
-pub(super) fn clock_mock(p: &mut Pen<'_>, inner: tile::Inner, at: Rectangle, sk: &Skin) {
+pub(super) fn clock_mock(p: &mut Pen<'_>, inner: tile::Inner, at: Rectangle, sk: &Skin, time_only: bool) {
     let k = p.k;
     let c = &sk.clock;
     let pal = p.pal;
-    let plan = tile::clock(inner, c.twelve, c.has_date);
+    let plan = if time_only {
+        tile::clock_time_only(inner, c.twelve)
+    } else {
+        tile::clock(inner, c.twelve, c.has_date)
+    };
     let (tw, dw) = (
         measure(c.time, plan.numeral * k, font::UI_MEDIUM),
         plan.date.map_or(0.0, |d| measure(c.date, d * k, font::UI)),
@@ -2616,6 +2766,317 @@ fn power_mock(p: &mut Pen<'_>, inner: tile::Inner, at: Rectangle) {
             font::UI_MEDIUM,
             pal.text,
             text::Alignment::Center,
+        );
+    }
+}
+
+/// The session's name in the mock picker: the one a sign-in starts by default, as
+/// the greeter names it (ADR 0126). Read once from the same root-owned files the
+/// greeter reads; with none installed, the greeter's own words for the default.
+fn mock_session() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        ec_greeter::sessions::discover()
+            .into_iter()
+            .find(|s| s.exec == ec_greeter_ui::greetd::SESSION_CMD)
+            .map(|s| s.name)
+            .unwrap_or_else(|| cells::SESSION_DEFAULT.to_owned())
+    })
+}
+
+/// The disclosure mark of a dropdown: a V (`s` wide, `s / 2` deep) drawn as a
+/// row of five dots down the two arms, so it reads as a line, not as dots.
+fn chevron_mark(p: &mut Pen<'_>, x: f32, y: f32, s: f32, c: Color) {
+    let k = p.k;
+    let step = (s * k) / t::CHEVRON_STEPS;
+    let dot = (step * t::CHEVRON_DOT).max(1.0);
+    for i in 0..=4 {
+        let arm = (2 - (i - 2i32).abs()) as f32;
+        let b = Rectangle::new(
+            Point::new(x + i as f32 * step, y + arm * step),
+            Size::new(dot, dot),
+        );
+        fill(p.r, b, dot / 2.0, c, None);
+    }
+}
+
+/// A closed dropdown: the trigger row (an optional avatar, the name and the
+/// disclosure mark), the "ACCOUNTS" head when there is room. `name` is `None`
+/// when the trigger shows no choice yet.
+fn dropdown_mock(p: &mut Pen<'_>, plan: cells::DropdownPlan, at: Rectangle, name: Option<&str>, head: &str) {
+    let k = p.k;
+    let pal = p.pal;
+    let micro = ec_ui::tokens::size::MICRO;
+    let body = ec_ui::tokens::size::BODY;
+    let mut y = at.y;
+    if plan.head {
+        p.text(
+            head,
+            at.x,
+            at.y,
+            at.width,
+            micro,
+            font::DATA_MEDIUM,
+            pal.text_tertiary,
+            text::Alignment::Left,
+        );
+        y += (tile::line(micro) + cells::LINE_GAP) * k;
+    }
+    let th = plan.trigger_h * k;
+    let trig = Rectangle::new(Point::new(at.x, y), Size::new(at.width, th));
+    p.ground(trig, cells::CELL_RADIUS, 1.0);
+    let mut x = trig.x + cells::ROW_PAD_X * k;
+    if let (Some(name), true) = (name, plan.avatar > 0.0) {
+        let d = plan.avatar * k;
+        let av = Rectangle::new(Point::new(x, trig.y + (th - d) / 2.0), Size::new(d, d));
+        let lift = p.colour(pal.lift);
+        fill(p.r, av, d / 2.0, lift, None);
+        let initial: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+        let ipx = plan.avatar * cells::INITIAL_FRAC;
+        p.text(
+            &initial,
+            av.x,
+            av.y + (d - tile::line(ipx) * k) / 2.0,
+            d,
+            ipx,
+            font::UI_MEDIUM,
+            pal.text,
+            text::Alignment::Center,
+        );
+        x += d + cells::LINE_GAP * k;
+    }
+    let chev = plan.chevron * k;
+    let text_w = (trig.x + trig.width - cells::ROW_PAD_X * k - chev - cells::LINE_GAP * k - x).max(0.0);
+    if let Some(name) = name {
+        p.text(
+            name,
+            x,
+            trig.y + (th - tile::line(body) * k) / 2.0,
+            text_w,
+            body,
+            font::UI_MEDIUM,
+            pal.text,
+            text::Alignment::Left,
+        );
+    }
+    let cx = trig.x + trig.width - cells::ROW_PAD_X * k - chev;
+    let cy = trig.y + (th - chev) / 2.0;
+    chevron_mark(p, cx, cy, chev, p.colour(pal.text_secondary));
+}
+
+/// Users as a row of avatar discs, no names: as many as the width holds, the
+/// last slot "+N" when some do not fit.
+fn users_avatars_mock(p: &mut Pen<'_>, inner: tile::Inner, at: Rectangle) {
+    let k = p.k;
+    let pal = p.pal;
+    let plan = cells::users_avatars(inner, t::MOCK_NAMES.len());
+    let d = plan.disc * k;
+    let gap = plan.gap * k;
+    let y = at.y + (at.height - d) / 2.0;
+    let lift = p.colour(pal.lift);
+    for (i, name) in t::MOCK_NAMES.iter().take(plan.shown).enumerate() {
+        let av = Rectangle::new(Point::new(at.x + i as f32 * (d + gap), y), Size::new(d, d));
+        fill(p.r, av, d / 2.0, lift, None);
+        let initial: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+        let ipx = plan.disc * cells::INITIAL_FRAC;
+        p.text(
+            &initial,
+            av.x,
+            av.y + (d - tile::line(ipx) * k) / 2.0,
+            d,
+            ipx,
+            font::UI_MEDIUM,
+            pal.text,
+            text::Alignment::Center,
+        );
+    }
+    if plan.more > 0 {
+        let i = plan.shown;
+        let more = Rectangle::new(Point::new(at.x + i as f32 * (d + gap), y), Size::new(d, d));
+        p.ground(more, cells::PILL_RADIUS, 1.0);
+        p.text(
+            &cells::more_label(plan.more),
+            more.x,
+            more.y + (d - tile::line(ipx_of(plan.disc)) * k) / 2.0,
+            d,
+            ipx_of(plan.disc),
+            font::DATA,
+            pal.text_tertiary,
+            text::Alignment::Center,
+        );
+    }
+}
+
+/// The initials' size for a disc of `disc` preview px (as the greeter sizes it).
+fn ipx_of(disc: f32) -> f32 {
+    disc * cells::INITIAL_FRAC
+}
+
+/// The selected account: its avatar, the name under it (`Stacked`), beside it
+/// (`Inline`) or none (`AvatarOnly`). The sample is the first mock name.
+fn account_mock(p: &mut Pen<'_>, v: AccountVariant, inner: tile::Inner, at: Rectangle) {
+    let k = p.k;
+    let pal = p.pal;
+    let name = t::MOCK_NAMES[0];
+    let plan = cells::account_named(v, inner, name);
+    let initial: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+    let d = plan.disc * k;
+    let name_px = plan.name_px;
+    let block_h = match (plan.below, name_px) {
+        (true, Some(n)) => d + cells::ACCOUNT_GAP * k + tile::line(n) * k,
+        _ => d,
+    };
+    let top = at.y + (at.height - block_h) / 2.0;
+    let (ax, ay) = if plan.below {
+        (at.x + (at.width - d) / 2.0, top)
+    } else if name_px.is_some() {
+        (at.x, at.y + (at.height - d) / 2.0)
+    } else {
+        (at.x + (at.width - d) / 2.0, at.y + (at.height - d) / 2.0)
+    };
+    let av = Rectangle::new(Point::new(ax, ay), Size::new(d, d));
+    fill(p.r, av, d / 2.0, p.colour(pal.lift), None);
+    p.text(
+        &initial,
+        av.x,
+        av.y + (d - tile::line(plan.initial_px) * k) / 2.0,
+        d,
+        plan.initial_px,
+        font::UI_MEDIUM,
+        pal.text,
+        text::Alignment::Center,
+    );
+    if let Some(n) = name_px {
+        let (nx, ny, nw, ax_) = if plan.below {
+            (
+                at.x,
+                top + d + cells::ACCOUNT_GAP * k,
+                at.width,
+                text::Alignment::Center,
+            )
+        } else {
+            (
+                av.x + d + cells::ACCOUNT_GAP * k,
+                at.y + (at.height - tile::line(n) * k) / 2.0,
+                at.x + at.width - (av.x + d + cells::ACCOUNT_GAP * k),
+                text::Alignment::Left,
+            )
+        };
+        p.text(name, nx, ny, nw, n, font::UI_MEDIUM, pal.text, ax_);
+    }
+}
+
+/// The minimal password bar: the field alone, dimmed like the field screen's
+/// (no account chosen, not focused, no caret). Enter still submits.
+pub(super) fn password_bar_mock(p: &mut Pen<'_>, inner: tile::Inner, at: Rectangle) {
+    let k = p.k;
+    let pal = p.pal;
+    let plan = cells::password_bar(inner);
+    let body = ec_ui::tokens::size::BODY;
+    let dim = cells::DISABLED;
+    let ink_dim = ec_greeter_ui::tokens::disabled_ink(pal.scheme);
+    let bh = plan.bar_h * k;
+    let field = Rectangle::new(
+        Point::new(at.x, at.y + (at.height - bh) / 2.0),
+        Size::new(at.width, bh),
+    );
+    p.ground(field, cells::CELL_RADIUS, dim);
+    p.text(
+        cells::PLACEHOLDER,
+        field.x + cells::ROW_PAD_X * k,
+        field.y + (bh - tile::line(body) * k) / 2.0,
+        field.width - 2.0 * cells::ROW_PAD_X * k,
+        body,
+        font::UI,
+        pal.text_tertiary.with_alpha(pal.text_tertiary.0[3] * ink_dim),
+        text::Alignment::Left,
+    );
+}
+
+/// The three power actions as round icon buttons, one initial each (the
+/// greeter draws its glyphs; the mock keeps the button and its place).
+fn power_icons_mock(p: &mut Pen<'_>, inner: tile::Inner, at: Rectangle) {
+    let k = p.k;
+    let pal = p.pal;
+    let plan = cells::power_icons(inner);
+    let d = plan.icon * k;
+    let gap = plan.gap * k;
+    let total = 3.0 * d + 2.0 * gap;
+    let x0 = at.x + (at.width - total) / 2.0;
+    let y = at.y + (at.height - d) / 2.0;
+    for (i, (full, _)) in cells::POWER.iter().enumerate() {
+        let b = Rectangle::new(Point::new(x0 + i as f32 * (d + gap), y), Size::new(d, d));
+        p.ground(b, d / 2.0 / k, 1.0);
+        let initial: String = full.chars().take(1).collect();
+        let ipx = plan.icon * cells::INITIAL_FRAC;
+        p.text(
+            &initial,
+            b.x,
+            b.y + (d - tile::line(ipx) * k) / 2.0,
+            d,
+            ipx,
+            font::UI_MEDIUM,
+            pal.text,
+            text::Alignment::Center,
+        );
+    }
+}
+
+/// The power actions behind one button (closed): the button says "Power" and
+/// carries the disclosure mark.
+fn power_menu_mock(p: &mut Pen<'_>, inner: tile::Inner, at: Rectangle) {
+    let k = p.k;
+    let pal = p.pal;
+    let plan = cells::power_menu(inner);
+    let small = ec_ui::tokens::size::BODY_SMALL;
+    let bh = plan.button_h * k;
+    let b = Rectangle::new(
+        Point::new(at.x, at.y + (at.height - bh) / 2.0),
+        Size::new(at.width, bh),
+    );
+    p.ground(b, cells::PILL_RADIUS, 1.0);
+    p.text(
+        cells::POWER_MENU,
+        b.x,
+        b.y + (bh - tile::line(small) * k) / 2.0,
+        b.width,
+        small,
+        font::UI_MEDIUM,
+        pal.text,
+        text::Alignment::Center,
+    );
+}
+
+/// The compact clock: the time with its date beside it when the width holds
+/// both (`tile::clock_line`), else the time alone.
+pub(super) fn clock_line_mock(p: &mut Pen<'_>, inner: tile::Inner, at: Rectangle, sk: &Skin) {
+    let k = p.k;
+    let c = &sk.clock;
+    let pal = p.pal;
+    let plan = tile::clock_line(inner, c.twelve, c.has_date);
+    let tw = measure(c.time, plan.text * k, font::UI_MEDIUM);
+    let h = tile::line(plan.text) * k;
+    let y = at.y + (at.height - h) / 2.0;
+    p.text(
+        c.time,
+        at.x,
+        y,
+        at.width,
+        plan.text,
+        font::UI_MEDIUM,
+        pal.text,
+        text::Alignment::Left,
+    );
+    if let Some(d) = plan.date {
+        p.text(
+            c.date,
+            at.x + tw + tile::GROUP_GAP * k,
+            at.y + (at.height - tile::line(d) * k) / 2.0,
+            at.width - tw - tile::GROUP_GAP * k,
+            d,
+            font::UI,
+            pal.text_secondary,
+            text::Alignment::Left,
         );
     }
 }

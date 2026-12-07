@@ -129,13 +129,32 @@ first of each list is the default):
 Each look has its own minimum and default size in `ec_layout` (`Variant::min_size`,
 `Variant::default_size`); `validate` holds a tile to its own look's minimum. `Greeting`,
 `Battery`, `Wifi`, `NowPlaying` have no looks. `Session` and `Account` are not in the
-default layout and are not offered by the settings builder yet. The greeter draws neither
-yet and leaves their pane empty.
+default layout. The settings builder offers both (`+ Session`, `+ Account`, from the
+tray). The greeter draws the account (`Account`: the chosen account's disc and name, or a
+bare `?` disc with no name while nothing is chosen) and leaves `Session` empty: there is no
+session list to draw until the auth backend has one, so a session pane is a gap, not a
+feature.
 
 **Lock.** The lock's layout may hold the Clock and Password looks, and only kinds the lock
 draws (`LOCK_KINDS`). `ec_layout::validate_lock` refuses anything else (Users, Power,
 Session, Account, NowPlaying) whole. The lock's own reader still reads such a file and
 ignores those tiles, as the rule above says; switching it to refuse is a separate decision.
+
+**Builder.** The login builder (Settings > Desktop > Login screen) and the lock builder
+(Settings > Desktop > Lock screen) both edit this grammar. The Users remove control is
+live only with one account; with two or more it is drawn dimmed and its reason shows on
+hover, and `layout_edit::Screen::Login(accounts)` carries the count the rules use. A tile
+with more than one look shows its look word as a pill; a click cycles to the next look,
+and the pill is only drawn on hover or while the tile is held, so a resting tile stays
+clear. The lock builder edits the same grammar, per gesture, into the user's own
+`lock-layout` file (no Apply bar, as before). The lock draws the Clock `line` and
+`time_only` looks and the Password `bar`: the same field with no Unlock pill, no note and
+no hints; Enter still submits, through the same path as the field.
+
+**Account name.** An account's name is fitted by width as well as by height
+(`ec_glance::cells::account_named`): it is never wider than the room beside or under its
+disc. A name that would need less than the smallest size is hidden, not shrunk under the
+text floor.
 
 **Plans.** Each look has a pure plan in `ec_glance::cells` (`users_dropdown`,
 `session_dropdown`, `users_avatars`, `account`, `password_bar`, `power_icons`,
@@ -148,3 +167,43 @@ names, which is the only dependency it gained.
   alone. Two accounts: the picker is required again, whatever the file says.
 - Settings files gain an optional look word; old readers reject a file that names one, so a
   look-carrying file is written only once every reader on the machine has this amendment.
+
+## Amendment 2026-12-04: the session picker
+
+The `Session` tile is drawn now. The sentence above that leaves it empty is superseded.
+
+**Where a session's command comes from.** Only from a desktop file in
+`/usr/share/wayland-sessions` that root owns and that group and others cannot write
+(`ec_greeter::sessions`). Nothing else supplies one: not the layout file, not the
+settings, not the screen, not the environment. The file is opened without following
+links, read at most 4 KiB, and parsed strictly: `[Desktop Entry]`, `Type=Application`,
+`Name`, `Exec`, no `Hidden=true` or `NoDisplay=true`, no repeated key, no stray line,
+no control character. `Exec` is one absolute path with no arguments, no field codes
+(`%x`), no shell metacharacters and no `.` or `..` part, and it must name an existing
+regular file that root owns, that group and others cannot write, and that is
+executable. The directory must pass the same owner and write rule. Anything that fails
+drops that one entry. At most 16 sessions are offered. A name is text from the file: it
+goes through `ec_glance::clean` and is capped at 32 characters.
+
+**What the screen gets.** `Auth::sessions()` returns `(id, name, default)`. The id is the
+file name. The command never leaves the backend. `Auth::choose_session(id)` takes an id
+that must match a listed entry, and is ignored otherwise.
+
+**Default and choice.** With nothing chosen the greeter starts `SESSION_CMD`
+(`/usr/bin/abyss-session`), as before, byte for byte. A choice is remembered in memory for
+this run only. The command is fixed when a sign-in begins, so a choice is taken only while
+the backend is `Idle`: once an account is chosen, the picker is inert.
+
+**Showing it.** The tile is drawn only with two or more valid sessions. It is a closed
+dropdown (`cells::session_dropdown`) that opens its list in its own tile. Escape closes an
+open list before it cancels a sign-in. With one or no valid session the tile is not drawn
+and the built-in session starts.
+
+**Settings builder.** The builder's mock names the session the greeter starts by default,
+read from the same directory; with none installed it shows `cells::SESSION_DEFAULT`.
+
+**Consequences.** A session entry is a root-written file, so only root can add one. A
+session whose command takes arguments (`abyss-previous.desktop` as shipped runs
+`abyss-session --previous`) is refused until its command is a plain path, such as a
+wrapper with no arguments. That is deliberate: the rule keeps the command out of the
+argument grammar. `SESSION_CMD` need not be among the entries.

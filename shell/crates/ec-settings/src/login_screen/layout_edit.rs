@@ -8,8 +8,8 @@
 //! [`ec_layout::resize`]; nothing here does its own overlap arithmetic.
 
 use ec_layout::{
-    place_with, resize_anchored_with, validate, validate_with, Content, Kind, Layout, Rect, LOCK_KINDS,
-    LOCK_REQUIRED, REQUIRED,
+    place_with, resize_anchored_with, validate_for, validate_with, Content, Kind, Layout, Rect, LOCK_KINDS,
+    LOCK_REQUIRED,
 };
 
 /// What a content-sized tile is measured for in the editor: a laptop, a mouse
@@ -21,7 +21,7 @@ pub const CONTENT: Content = Content::PREVIEW;
 /// needs, so the editor can read a tile's rectangle straight off the layout.
 /// The stored size is never read by the greeter; this only keeps it honest.
 pub fn normalized(l: Layout) -> Layout {
-    normalized_for(Screen::Login, l)
+    normalized_for(Screen::Login(2), l)
 }
 
 /// [`normalized`] for `screen`'s content.
@@ -35,19 +35,26 @@ pub fn normalized_for(screen: Screen, mut l: Layout) -> Layout {
 /// The tiles a person may add or remove, in the order the tray offers them.
 /// Users and Password are required and never appear here; NowPlaying needs a
 /// session, which the login screen does not have, so it is never offered.
-pub const OPTIONAL: [Kind; 5] = [
+pub const OPTIONAL: [Kind; 8] = [
+    Kind::Users,
     Kind::Power,
     Kind::Battery,
     Kind::Wifi,
     Kind::Clock,
     Kind::Greeting,
+    Kind::Session,
+    Kind::Account,
 ];
 
 /// Which screen's layout is being edited. The two share the engine and the
 /// widget; they differ in what they offer, what they require, and what they draw.
+///
+/// `Login` carries the machine's account count: whether the Users picker may
+/// be absent is `ec_layout`'s rule on that count (ADR 0126, amendment
+/// 2026-12-04), so every rule that reads what is required takes it from here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Screen {
-    Login,
+    Login(usize),
     Lock,
 }
 
@@ -55,7 +62,7 @@ impl Screen {
     /// The tiles a person may add or remove, in tray order.
     pub fn optional(self) -> &'static [Kind] {
         match self {
-            Screen::Login => &OPTIONAL,
+            Screen::Login(_) => &OPTIONAL,
             // Password is required; everything else the lock draws is optional.
             Screen::Lock => &[Kind::Battery, Kind::Wifi, Kind::Clock, Kind::Greeting],
         }
@@ -66,14 +73,14 @@ impl Screen {
     /// gauge's footprint (what its reader normalises a stored size to).
     pub fn content(self) -> Content {
         match self {
-            Screen::Login => CONTENT,
+            Screen::Login(_) => CONTENT,
             Screen::Lock => Content::MIN,
         }
     }
 
     pub fn required(self) -> &'static [Kind] {
         match self {
-            Screen::Login => &REQUIRED,
+            Screen::Login(accounts) => ec_layout::required_for(accounts),
             Screen::Lock => &LOCK_REQUIRED,
         }
     }
@@ -82,7 +89,7 @@ impl Screen {
     /// kinds the lock draws (the lock itself would ignore the rest).
     pub fn accepts(self, l: &Layout) -> bool {
         match self {
-            Screen::Login => validate(l).is_ok(),
+            Screen::Login(accounts) => validate_for(l, accounts).is_ok(),
             Screen::Lock => {
                 validate_with(l, &LOCK_REQUIRED).is_ok()
                     && l.tiles.iter().all(|t| LOCK_KINDS.contains(&t.kind))
@@ -165,7 +172,8 @@ pub fn default_size(screen: Screen, kind: Kind) -> (i32, i32) {
         Kind::Users => (8, 4),
         Kind::Password => (8, 2),
         Kind::NowPlaying => (8, 3),
-        Kind::Session => (6, 1),
+        // Two rows: the open list shows two sessions without a "+N more".
+        Kind::Session => (6, 2),
         Kind::Account => (4, 3),
     };
     let (mw, mh) = kind.min_size();
@@ -322,8 +330,42 @@ pub fn remove(screen: Screen, l: &Layout, kind: Kind) -> Option<Layout> {
         return None;
     }
     let mut m = l.clone();
-    m.remove(kind).then_some(m)
+    // Login checks the removal against the account count (the Users picker
+    // is only optional with one account); the lock's rule is the strict one.
+    let gone = match screen {
+        Screen::Login(accounts) => m.remove_for(kind, accounts),
+        Screen::Lock => m.remove(kind),
+    };
+    gone.then_some(m)
 }
+
+/// Whether the screen's rules leave a Users tile optional, and why not when
+/// they do not: the editor shows the reason beside the disabled control.
+pub fn users_reason(screen: Screen) -> Option<&'static str> {
+    match screen {
+        Screen::Login(accounts) if accounts >= 2 => Some(USERS_NEEDED),
+        _ => None,
+    }
+}
+
+/// The next look of `kind` on the screen, cycling through its looks (the
+/// default first). `None` when it has one look, or the change is not one the
+/// screen accepts.
+pub fn next_look(screen: Screen, l: &Layout, kind: Kind) -> Option<Layout> {
+    let looks = kind.variants();
+    if looks.len() < 2 {
+        return None;
+    }
+    let at = l
+        .variant(kind)
+        .and_then(|c| looks.iter().position(|v| *v == c))
+        .unwrap_or(0);
+    let m = ec_layout::with_variant(l, kind, looks[(at + 1) % looks.len()])?;
+    screen.accepts(&m).then_some(m)
+}
+
+/// Why the Users picker stays: two or more accounts need a way to choose one.
+pub const USERS_NEEDED: &str = "Two or more accounts need the account picker";
 
 #[cfg(test)]
 mod tests {
@@ -331,16 +373,16 @@ mod tests {
     use ec_layout::{COLS, ROWS};
 
     fn ok(l: &Layout) {
-        assert_eq!(validate(l), Ok(()), "{l:?}");
+        assert_eq!(validate_for(l, 2), Ok(()), "{l:?}");
     }
 
     #[test]
     fn required_tiles_cannot_be_removed_and_are_never_offered() {
         let l = Layout::default();
-        for k in REQUIRED {
-            assert!(!removable(Screen::Login, k));
-            assert_eq!(remove(Screen::Login, &l, k), None);
-            assert!(!OPTIONAL.contains(&k));
+        for k in ec_layout::REQUIRED {
+            assert!(!removable(Screen::Login(2), k));
+            assert_eq!(remove(Screen::Login(2), &l, k), None);
+            assert!(!offered(Screen::Login(2), &l).contains(&k));
         }
     }
 
@@ -348,33 +390,37 @@ mod tests {
     fn now_playing_is_never_addable_or_offered() {
         let l = Layout { tiles: vec![] };
         assert!(!OPTIONAL.contains(&Kind::NowPlaying));
-        assert_eq!(add(Screen::Login, &l, Kind::NowPlaying, None), None);
-        assert!(!offered(Screen::Login, &Layout::default()).contains(&Kind::NowPlaying));
-        assert!(!removable(Screen::Login, Kind::NowPlaying));
+        assert_eq!(add(Screen::Login(2), &l, Kind::NowPlaying, None), None);
+        assert!(!offered(Screen::Login(2), &Layout::default()).contains(&Kind::NowPlaying));
+        assert!(!removable(Screen::Login(2), Kind::NowPlaying));
     }
 
     #[test]
     fn the_default_offers_what_it_lacks() {
         assert_eq!(
-            offered(Screen::Login, &Layout::default()),
-            vec![Kind::Battery, Kind::Wifi]
+            offered(Screen::Login(2), &Layout::default()),
+            vec![Kind::Battery, Kind::Wifi, Kind::Session, Kind::Account]
         );
     }
 
     #[test]
     fn add_lands_valid_and_home_when_free() {
         let l = Layout::default();
-        let m = add(Screen::Login, &l, Kind::Battery, None).unwrap();
+        let m = add(Screen::Login(2), &l, Kind::Battery, None).unwrap();
         ok(&m);
-        let (w, h) = default_size(Screen::Login, Kind::Battery);
+        let (w, h) = default_size(Screen::Login(2), Kind::Battery);
         assert_eq!(m.get(Kind::Battery), Some(Rect::new(17, 1, w, h)));
-        assert_eq!(add(Screen::Login, &m, Kind::Battery, None), None, "no duplicates");
+        assert_eq!(
+            add(Screen::Login(2), &m, Kind::Battery, None),
+            None,
+            "no duplicates"
+        );
     }
 
     #[test]
     fn add_at_a_busy_cell_goes_to_the_nearest_free_one() {
         let l = Layout::default();
-        let m = add(Screen::Login, &l, Kind::Wifi, Some((9, 6))).unwrap(); // on top of Users
+        let m = add(Screen::Login(2), &l, Kind::Wifi, Some((9, 6))).unwrap(); // on top of Users
         ok(&m);
         assert!(m.get(Kind::Wifi).unwrap().in_grid());
     }
@@ -385,17 +431,17 @@ mod tests {
         l.set(Kind::Users, Rect::new(0, 0, COLS, 7));
         l.set(Kind::Password, Rect::new(0, 7, COLS, 7));
         ok(&l);
-        assert_eq!(add(Screen::Login, &l, Kind::Clock, None), None);
+        assert_eq!(add(Screen::Login(2), &l, Kind::Clock, None), None);
     }
 
     #[test]
     fn remove_then_add_round_trips_to_the_default() {
         let l = Layout::default();
-        let m = remove(Screen::Login, &l, Kind::Power).unwrap();
+        let m = remove(Screen::Login(2), &l, Kind::Power).unwrap();
         ok(&m);
-        assert_eq!(offered(Screen::Login, &m)[0], Kind::Power);
-        assert_eq!(remove(Screen::Login, &m, Kind::Power), None);
-        let back = add(Screen::Login, &m, Kind::Power, None).unwrap();
+        assert_eq!(offered(Screen::Login(2), &m)[0], Kind::Power);
+        assert_eq!(remove(Screen::Login(2), &m, Kind::Power), None);
+        let back = add(Screen::Login(2), &m, Kind::Power, None).unwrap();
         assert_eq!(back.get(Kind::Power), l.get(Kind::Power));
     }
 
@@ -411,8 +457,8 @@ mod tests {
         ] {
             for x in -3..COLS + 3 {
                 for y in -3..ROWS + 3 {
-                    if let Some(r) = drag_to(Screen::Login, &l, kind, x, y) {
-                        ok(&commit(Screen::Login, &l, kind, r).expect("place returned a valid spot"));
+                    if let Some(r) = drag_to(Screen::Login(2), &l, kind, x, y) {
+                        ok(&commit(Screen::Login(2), &l, kind, r).expect("place returned a valid spot"));
                     }
                 }
             }
@@ -422,15 +468,15 @@ mod tests {
     #[test]
     fn a_drag_onto_a_neighbour_is_pushed_clear() {
         let l = Layout::default();
-        let r = drag_to(Screen::Login, &l, Kind::Clock, 8, 6).unwrap();
-        ok(&commit(Screen::Login, &l, Kind::Clock, r).unwrap());
+        let r = drag_to(Screen::Login(2), &l, Kind::Clock, 8, 6).unwrap();
+        ok(&commit(Screen::Login(2), &l, Kind::Clock, r).unwrap());
     }
 
     #[test]
     fn a_drag_keeps_the_size() {
         let l = Layout::default();
         let cur = l.get(Kind::Users).unwrap();
-        let r = drag_to(Screen::Login, &l, Kind::Users, 0, 0).unwrap();
+        let r = drag_to(Screen::Login(2), &l, Kind::Users, 0, 0).unwrap();
         assert_eq!((r.w, r.h), (cur.w, cur.h));
     }
 
@@ -438,20 +484,28 @@ mod tests {
     fn resize_keeps_the_opposite_edge_and_the_axes_the_handle_does_not_own() {
         let l = Layout::default();
         let cur = l.get(Kind::Power).unwrap();
-        let r = resize_to(Screen::Login, &l, Kind::Power, Handle::East, cur.x + 3, cur.y + 9).unwrap();
+        let r = resize_to(
+            Screen::Login(2),
+            &l,
+            Kind::Power,
+            Handle::East,
+            cur.x + 3,
+            cur.y + 9,
+        )
+        .unwrap();
         assert_eq!((r.x, r.y, r.h), (cur.x, cur.y, cur.h));
-        let r = resize_to(Screen::Login, &l, Kind::Clock, Handle::South, 99, 3).unwrap();
+        let r = resize_to(Screen::Login(2), &l, Kind::Clock, Handle::South, 99, 3).unwrap();
         assert_eq!(r.w, l.get(Kind::Clock).unwrap().w);
         // West and north drags keep the east and south edges.
         let u = l.get(Kind::Users).unwrap();
-        let r = resize_to(Screen::Login, &l, Kind::Users, Handle::West, u.x - 3, 0).unwrap();
+        let r = resize_to(Screen::Login(2), &l, Kind::Users, Handle::West, u.x - 3, 0).unwrap();
         assert_eq!((r.x + r.w, r.y, r.h), (u.x + u.w, u.y, u.h));
         assert!(r.x < u.x);
-        let r = resize_to(Screen::Login, &l, Kind::Password, Handle::North, 0, 8).unwrap();
+        let r = resize_to(Screen::Login(2), &l, Kind::Password, Handle::North, 0, 8).unwrap();
         let pw = l.get(Kind::Password).unwrap();
         assert_eq!((r.y + r.h, r.x, r.w), (pw.y + pw.h, pw.x, pw.w));
         let r = resize_to(
-            Screen::Login,
+            Screen::Login(2),
             &l,
             Kind::Users,
             Handle::NorthWest,
@@ -476,8 +530,8 @@ mod tests {
             for h in Handle::ALL {
                 for px in -3..COLS + 4 {
                     for py in -3..ROWS + 4 {
-                        if let Some(r) = resize_to(Screen::Login, &l, kind, h, px, py) {
-                            ok(&commit(Screen::Login, &l, kind, r)
+                        if let Some(r) = resize_to(Screen::Login(2), &l, kind, h, px, py) {
+                            ok(&commit(Screen::Login(2), &l, kind, r)
                                 .unwrap_or_else(|| panic!("{kind:?} {h:?} {px},{py} {r:?}")));
                             assert!(r.w >= mw && r.h >= mh, "{kind:?} {h:?} {r:?}");
                             assert!(r.in_grid());
@@ -501,7 +555,7 @@ mod tests {
             let cur = l.get(kind).unwrap();
             for h in [Handle::North, Handle::South, Handle::East, Handle::West] {
                 for p in -3..COLS + 4 {
-                    let r = resize_to(Screen::Login, &l, kind, h, p, p).unwrap_or(cur);
+                    let r = resize_to(Screen::Login(2), &l, kind, h, p, p).unwrap_or(cur);
                     if matches!(h, Handle::North | Handle::South) {
                         assert_eq!((r.x, r.w), (cur.x, cur.w), "{kind:?} {h:?} {p}");
                     } else {
@@ -517,10 +571,10 @@ mod tests {
         let l = Layout::default();
         let u = l.get(Kind::Users).unwrap();
         let (mw, _) = Kind::Users.min_size();
-        let r = resize_to(Screen::Login, &l, Kind::Users, Handle::West, u.x + u.w + 5, 0).unwrap();
+        let r = resize_to(Screen::Login(2), &l, Kind::Users, Handle::West, u.x + u.w + 5, 0).unwrap();
         assert_eq!(r.w, mw);
         assert_eq!(r.x + r.w, u.x + u.w, "the east edge held");
-        let r = resize_to(Screen::Login, &l, Kind::Users, Handle::East, u.x - 5, 0).unwrap();
+        let r = resize_to(Screen::Login(2), &l, Kind::Users, Handle::East, u.x - 5, 0).unwrap();
         assert_eq!((r.x, r.w), (u.x, mw));
     }
 
@@ -528,7 +582,7 @@ mod tests {
     fn resize_is_clamped_by_neighbours() {
         // Pulling Clock's south edge into Users stops short of it.
         let l = Layout::default();
-        let r = resize_to(Screen::Login, &l, Kind::Clock, Handle::South, 0, 12).unwrap();
+        let r = resize_to(Screen::Login(2), &l, Kind::Clock, Handle::South, 0, 12).unwrap();
         let users = l.get(Kind::Users).unwrap();
         assert!(r.y + r.h <= users.y);
     }
@@ -536,19 +590,22 @@ mod tests {
     #[test]
     fn nothing_moves_a_tile_that_is_not_there() {
         let l = Layout::default();
-        assert_eq!(drag_to(Screen::Login, &l, Kind::Wifi, 0, 0), None);
+        assert_eq!(drag_to(Screen::Login(2), &l, Kind::Wifi, 0, 0), None);
         assert_eq!(
-            resize_to(Screen::Login, &l, Kind::Wifi, Handle::SouthEast, 5, 5),
+            resize_to(Screen::Login(2), &l, Kind::Wifi, Handle::SouthEast, 5, 5),
             None
         );
-        assert_eq!(commit(Screen::Login, &l, Kind::Wifi, Rect::new(0, 0, 4, 3)), None);
+        assert_eq!(
+            commit(Screen::Login(2), &l, Kind::Wifi, Rect::new(0, 0, 4, 3)),
+            None
+        );
     }
 
     #[test]
     fn commit_refuses_an_overlap() {
         let l = Layout::default();
         assert_eq!(
-            commit(Screen::Login, &l, Kind::Clock, Rect::new(8, 5, 8, 3)),
+            commit(Screen::Login(2), &l, Kind::Clock, Rect::new(8, 5, 8, 3)),
             None
         );
     }
@@ -556,7 +613,7 @@ mod tests {
     #[test]
     fn every_default_size_meets_its_minimum() {
         for k in ec_layout::ALL {
-            let (w, h) = default_size(Screen::Login, k);
+            let (w, h) = default_size(Screen::Login(2), k);
             let (mw, mh) = k.min_size();
             assert!(w >= mw && h >= mh, "{k:?}");
         }
@@ -564,7 +621,7 @@ mod tests {
 
     #[test]
     fn a_content_tile_is_added_at_its_intrinsic_size_and_cannot_be_resized() {
-        let m = add(Screen::Login, &Layout::default(), Kind::Battery, None).unwrap();
+        let m = add(Screen::Login(2), &Layout::default(), Kind::Battery, None).unwrap();
         let (w, h) = Kind::Battery.intrinsic_size(CONTENT).unwrap();
         let r = m.get(Kind::Battery).unwrap();
         assert_eq!((r.w, r.h), (w, h));
@@ -572,7 +629,7 @@ mod tests {
             for px in -2..COLS + 3 {
                 for py in -2..ROWS + 3 {
                     assert_eq!(
-                        resize_to(Screen::Login, &m, Kind::Battery, hd, px, py),
+                        resize_to(Screen::Login(2), &m, Kind::Battery, hd, px, py),
                         None,
                         "{hd:?}"
                     );
@@ -583,26 +640,26 @@ mod tests {
 
     #[test]
     fn dragging_a_content_tile_keeps_its_size_and_never_overlaps() {
-        let m = add(Screen::Login, &Layout::default(), Kind::Battery, None).unwrap();
+        let m = add(Screen::Login(2), &Layout::default(), Kind::Battery, None).unwrap();
         let (w, h) = Kind::Battery.intrinsic_size(CONTENT).unwrap();
         for x in -3..COLS + 3 {
             for y in -3..ROWS + 3 {
-                let r = drag_to(Screen::Login, &m, Kind::Battery, x, y).expect("there is room");
+                let r = drag_to(Screen::Login(2), &m, Kind::Battery, x, y).expect("there is room");
                 assert_eq!((r.w, r.h), (w, h));
-                let c = commit(Screen::Login, &m, Kind::Battery, r).expect("a placed spot commits");
+                let c = commit(Screen::Login(2), &m, Kind::Battery, r).expect("a placed spot commits");
                 ok(&c);
-                assert!(previews_clear(Screen::Login, &c));
+                assert!(previews_clear(Screen::Login(2), &c));
             }
         }
     }
 
     #[test]
     fn other_tiles_keep_clear_of_the_previewed_size_not_the_stored_one() {
-        let m = add(Screen::Login, &Layout::default(), Kind::Battery, None).unwrap();
+        let m = add(Screen::Login(2), &Layout::default(), Kind::Battery, None).unwrap();
         let b = m.get(Kind::Battery).unwrap();
         for x in 0..COLS {
             for y in 0..ROWS {
-                if let Some(r) = drag_to(Screen::Login, &m, Kind::Clock, x, y) {
+                if let Some(r) = drag_to(Screen::Login(2), &m, Kind::Clock, x, y) {
                     assert!(!r.overlaps(b), "{r:?} on {b:?}");
                 }
             }
@@ -611,14 +668,14 @@ mod tests {
 
     #[test]
     fn a_hand_made_commit_that_would_overlap_the_preview_is_refused() {
-        let m = add(Screen::Login, &Layout::default(), Kind::Battery, None).unwrap();
+        let m = add(Screen::Login(2), &Layout::default(), Kind::Battery, None).unwrap();
         // Clock is 8..16 wide; a battery at 14 spans 14..18, over it.
         assert_eq!(
-            commit(Screen::Login, &m, Kind::Battery, Rect::new(14, 1, 4, 2)),
+            commit(Screen::Login(2), &m, Kind::Battery, Rect::new(14, 1, 4, 2)),
             None
         );
         // At 16 it touches and fits, and a stored size of 9x9 is replaced.
-        let c = commit(Screen::Login, &m, Kind::Battery, Rect::new(16, 1, 9, 9)).unwrap();
+        let c = commit(Screen::Login(2), &m, Kind::Battery, Rect::new(16, 1, 9, 9)).unwrap();
         assert_eq!(c.get(Kind::Battery), Some(Rect::new(16, 1, 4, 2)));
     }
 
@@ -665,5 +722,60 @@ mod tests {
                 "{k:?} is drawn by the lock but not editable"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod accounts_tests {
+    use super::*;
+
+    #[test]
+    fn the_users_picker_goes_only_with_one_account() {
+        let l = Layout::default();
+        let one = Screen::Login(1);
+        let two = Screen::Login(2);
+        assert!(removable(one, Kind::Users));
+        assert!(!removable(two, Kind::Users));
+        assert!(users_reason(one).is_none());
+        assert_eq!(users_reason(two), Some(USERS_NEEDED));
+        let gone = remove(one, &l, Kind::Users).expect("one account may drop the picker");
+        assert!(gone.get(Kind::Users).is_none());
+        assert!(one.accepts(&gone));
+        assert!(remove(two, &l, Kind::Users).is_none());
+    }
+
+    #[test]
+    fn session_and_account_are_offered_when_absent() {
+        let l = Layout::default();
+        let offer = offered(Screen::Login(2), &l);
+        assert!(offer.contains(&Kind::Session));
+        assert!(offer.contains(&Kind::Account));
+        assert!(
+            !offer.contains(&Kind::Users),
+            "a picker that stays is not offered"
+        );
+    }
+
+    #[test]
+    fn a_look_cycles_through_the_kinds_looks_and_back() {
+        let l = Layout::default();
+        assert!(l.get(Kind::Clock).is_some(), "the default layout has a clock");
+        let s = Screen::Login(2);
+        let mut cur = l;
+        let mut seen = Vec::new();
+        for _ in 0..Kind::Clock.variants().len() {
+            cur = next_look(s, &cur, Kind::Clock).expect("a clock has more looks");
+            seen.push(cur.variant(Kind::Clock).expect("the look is set"));
+        }
+        // Every look of the clock is reached, and the cycle returns to the first.
+        for v in Kind::Clock.variants() {
+            assert!(seen.contains(v), "{v:?} is reached");
+        }
+        assert_eq!(seen.last(), Some(&Kind::Clock.variants()[0]));
+    }
+
+    #[test]
+    fn a_kind_with_one_look_does_not_cycle() {
+        assert!(next_look(Screen::Login(2), &Layout::default(), Kind::Session).is_none());
     }
 }

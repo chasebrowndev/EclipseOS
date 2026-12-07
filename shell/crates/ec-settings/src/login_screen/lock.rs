@@ -29,6 +29,13 @@ use ec_ui::widget::{glass_panel as panel, micro_label, pick_pill, pill_group};
 use super::layout_edit::{normalized_for, Screen};
 use super::{layout_view, mono_tertiary, sample, sample_label_w, small};
 use crate::app::{App, Message};
+use crate::conn::Conn;
+use iced::widget::image::Handle;
+
+pub mod picture;
+mod picture_view;
+
+use picture::Held;
 
 /// The page's state: what is on screen, what the file holds, and the last
 /// thing that went wrong.
@@ -44,6 +51,8 @@ pub struct LockScreen {
     pub error: Option<String>,
     /// The page's own words for what just happened.
     pub saved: bool,
+    /// The lock's own picture (`wallpaper.lock-path`), as the compositor holds it.
+    pub picture: picture::Picture,
 }
 
 impl Default for LockScreen {
@@ -55,6 +64,7 @@ impl Default for LockScreen {
             sample_link: sample::Link::default(),
             error: None,
             saved: false,
+            picture: picture::Picture::default(),
         }
     }
 }
@@ -67,6 +77,18 @@ pub enum Msg {
     Reset,
     SampleBatteries(sample::Batteries),
     SampleLink(sample::Link),
+    /// "Choose...": open the file chooser for the lock's picture.
+    PictureBrowse,
+    /// The chooser answered: a path, a cancel, or why it could not open.
+    PictureBrowsed(Result<Option<PathBuf>, String>),
+    /// A chosen file was checked and decoded (or was not): its path, then its thumbnail.
+    PictureChosen(String, Result<Handle, String>),
+    /// The thumbnail of the picture the lock already shows, decoded (or not).
+    PictureThumb(String, Result<Handle, String>),
+    /// "Reset": the lock shows the desktop picture again.
+    PictureReset,
+    /// A decode thread ended without an answer.
+    PictureLost,
 }
 
 fn msg(m: Msg) -> Message {
@@ -156,11 +178,85 @@ pub fn load(app: &mut App) {
         .ok()
         .and_then(|t| Settings::parse(&t).ok())
         .and_then(|s| s.clock);
+    let picture_read = read_picture(&mut app.conn);
+    #[cfg(debug_assertions)]
+    let picture_read = preview_read(picture_read);
     let p = &mut app.lock;
     p.layout = path().map_or_else(Layout::lock_default, |f| read(&f));
     p.clock = clock;
     p.error = None;
     p.saved = false;
+    p.picture.read = picture_read;
+    p.picture.error = None;
+    // A thumbnail is kept only for the picture it was decoded from.
+    if p.picture.thumb.as_ref().map(|(t, _)| t.as_str()) != p.picture.path() {
+        p.picture.thumb = None;
+    }
+}
+
+/// `load`, then the thumbnail of the picture the lock shows, decoded off the
+/// UI thread. For a page the app is opening or has just re-read.
+pub fn reload(app: &mut App) -> iced::Task<Message> {
+    load(app);
+    thumb_task(&app.lock)
+}
+
+/// The compositor's answer for the lock's picture. A refusal that says the key
+/// is unknown is an older compositor; no answer at all is unreachable.
+fn read_picture(conn: &mut Conn) -> Held {
+    match conn.call_coded("get_config", picture::get_params()) {
+        Ok(reply) => picture::read_reply(&reply),
+        Err((code, problem)) => {
+            // The detail is the compositor's own words, never the picture.
+            eprintln!("ec-settings: lock picture: {}", problem.headline());
+            picture::classify(code, &problem)
+        }
+    }
+}
+
+/// Debug builds only: `SETTINGS_PREVIEW_LOCK_PICTURE` shows the page in one
+/// picture state without a compositor that has the key: `unset`,
+/// `unsupported`, `unreachable`, or a path (a picture set).
+#[cfg(debug_assertions)]
+fn preview_read(read: Held) -> Held {
+    match std::env::var("SETTINGS_PREVIEW_LOCK_PICTURE").ok().as_deref() {
+        Some("unset") => Held::Value(None),
+        Some("unsupported") => Held::Unsupported,
+        Some("unreachable") => Held::Unreachable,
+        Some(p) if !p.is_empty() => Held::Value(Some(p.to_owned())),
+        _ => read,
+    }
+}
+
+/// The thumbnail task for the lock's picture, if it has none yet.
+fn thumb_task(p: &LockScreen) -> iced::Task<Message> {
+    let Some(path) = p.picture.path().map(str::to_owned) else {
+        return iced::Task::none();
+    };
+    if p.picture.thumb.as_ref().is_some_and(|(t, _)| *t == path) {
+        return iced::Task::none();
+    }
+    let file = PathBuf::from(&path);
+    off_thread(
+        move || picture::decode(&file),
+        move |r| msg(Msg::PictureThumb(path.clone(), r)),
+    )
+}
+
+/// Run `f` on its own thread and map its answer to a message. A thread that
+/// ends without one is [`Msg::PictureLost`].
+fn off_thread<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+    to: impl Fn(T) -> Message + Send + 'static,
+) -> iced::Task<Message> {
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    iced::Task::perform(async move { rx.await.ok() }, move |r| match r {
+        Some(v) => to(v),
+        None => msg(Msg::PictureLost),
+    })
 }
 
 // ------------------------------------------------------------------ update
@@ -168,6 +264,12 @@ pub fn load(app: &mut App) {
 pub fn update(app: &mut App, m: Msg) -> iced::Task<Message> {
     let p = &mut app.lock;
     match m {
+        other @ (Msg::PictureBrowse
+        | Msg::PictureBrowsed(_)
+        | Msg::PictureChosen(..)
+        | Msg::PictureThumb(..)
+        | Msg::PictureReset
+        | Msg::PictureLost) => return picture_update(app, other),
         Msg::SetLayout(l) => {
             if Screen::Lock.accepts(&l) && l != p.layout {
                 apply(p, l);
@@ -199,6 +301,103 @@ fn apply(p: &mut LockScreen, l: Layout) {
             p.error = Some("Could not save the layout. It is back to what is stored.".into());
             p.saved = false;
         }
+    }
+}
+
+/// The picture's messages. A chosen file is checked here, decoded off the UI
+/// thread, and written only once it decodes: a file that will not decode leaves
+/// the value that was set as it was, and says so.
+fn picture_update(app: &mut App, m: Msg) -> iced::Task<Message> {
+    match m {
+        Msg::PictureBrowse => {
+            return iced::Task::perform(crate::portal::pick_image(), |r| msg(Msg::PictureBrowsed(r)));
+        }
+        Msg::PictureBrowsed(Ok(Some(path))) => return choose(app, path),
+        Msg::PictureBrowsed(Ok(None)) => {}
+        Msg::PictureBrowsed(Err(e)) => {
+            eprintln!("ec-settings: file chooser: {e}");
+            app.lock.picture.error =
+                Some("No file chooser is available. The lock picture is unchanged.".into());
+        }
+        Msg::PictureChosen(path, result) => {
+            if app.lock.picture.pending.as_deref() != Some(path.as_str()) {
+                // An old answer: the page has moved on from this choice.
+                return iced::Task::none();
+            }
+            app.lock.picture.pending = None;
+            match result {
+                Ok(handle) => write_picture(app, Some(path), Some(handle)),
+                Err(e) => app.lock.picture.error = Some(e),
+            }
+        }
+        Msg::PictureThumb(path, result) => {
+            // Only the thumbnail of the picture still set is kept.
+            if app.lock.picture.path() == Some(path.as_str()) {
+                match result {
+                    Ok(handle) => app.lock.picture.thumb = Some((path, handle)),
+                    Err(_) => {
+                        app.lock.picture.thumb = None;
+                        app.lock.picture.error = Some(
+                            "The lock picture cannot be decoded. The lock falls back to the desktop picture."
+                                .into(),
+                        );
+                    }
+                }
+            }
+        }
+        Msg::PictureReset => write_picture(app, None, None),
+        Msg::PictureLost => {
+            app.lock.picture.pending = None;
+            app.lock.picture.error =
+                Some("The picture could not be read. The lock picture is unchanged.".into());
+        }
+        // `update` routes only the picture messages here.
+        _ => {}
+    }
+    iced::Task::none()
+}
+
+/// Check a file the chooser returned, then decode it off the UI thread.
+fn choose(app: &mut App, path: PathBuf) -> iced::Task<Message> {
+    let p = &mut app.lock.picture;
+    if let Err(e) = picture::check_file(&path) {
+        p.error = Some(e);
+        return iced::Task::none();
+    }
+    let Some(text) = path.to_str().map(str::to_owned) else {
+        p.error = Some("That file's name is not text, so it cannot be kept.".into());
+        return iced::Task::none();
+    };
+    p.error = None;
+    p.pending = Some(text.clone());
+    off_thread(
+        move || picture::decode(&path),
+        move |r| msg(Msg::PictureChosen(text.clone(), r)),
+    )
+}
+
+/// One write, live: the compositor takes the value or says why not. On
+/// success the page shows the value and its thumbnail; on a refusal it keeps
+/// what it showed before.
+fn write_picture(app: &mut App, value: Option<String>, handle: Option<Handle>) {
+    let sent = app
+        .conn
+        .call_coded("set_config_value", picture::set_params(value.as_deref()));
+    let p = &mut app.lock.picture;
+    match sent {
+        Ok(reply) => match picture::applied(&reply) {
+            Ok(()) => {
+                p.read = Held::Value(value.clone());
+                p.thumb = value.zip(handle);
+                p.error = None;
+            }
+            Err(why) => p.error = Some(why),
+        },
+        // No code: the socket went away, so the page cannot reach the key.
+        Err((None, _)) => p.read = Held::Unreachable,
+        // A refusal, with the compositor's own words. An older compositor was
+        // already told apart by the read, so a refusal here is the value's.
+        Err((Some(_), problem)) => p.error = Some(problem.detail().to_owned()),
     }
 }
 
@@ -301,7 +500,12 @@ pub fn blocks(app: &App) -> Vec<Element<'_, Message, Theme>> {
     if let Some(e) = &p.error {
         col = col.push(small(e.clone()).style(theme::text_danger));
     }
-    vec![panel(app.glass_radius, app.hairline_cards, col)]
+    // The picture card is a status row above the builder: the builder's canvas
+    // stays the page's hero, and the two blocks do not share a silhouette.
+    vec![
+        picture_view::card(app.glass_radius, app.hairline_cards, &p.picture),
+        panel(app.glass_radius, app.hairline_cards, col),
+    ]
 }
 
 /// What the preview's Glances pretend the machine has. Display only.
