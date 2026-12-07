@@ -32,8 +32,8 @@ root=$(CDPATH= cd -- "$here/.." && pwd)
 
 BINS='ec-abyss ec-hyperion-bar ec-toasts ec-wallpaper ec-desktop ec-launcher
       ec-settings ec-policy-viewer ec-console ec-cheatsheet ec-ctl ec-screensaver ec-secret-prompt
-      ec-pairing ec-polkit-agent ec-portal ec-lock ec-lock-trigger'
-UNITS='ec-hyperion-bar.service ec-toasts.service ec-screensaver.service ec-pairing.service ec-polkit-agent.service ec-lock-trigger.service'
+      ec-pairing ec-bluetoothd ec-polkit-agent ec-portal ec-lock ec-lock-trigger'
+UNITS='ec-hyperion-bar.service ec-toasts.service ec-screensaver.service ec-pairing.service ec-bluetoothd.service ec-polkit-agent.service ec-lock-trigger.service'
 # Installed but never enabled: abyss starts ec-desktop only under mode "de" (no
 # [Install]); abyss draws the wallpaper itself (ADR 0104), ec-wallpaper stays for
 # other hosts.
@@ -183,7 +183,7 @@ sudo install -Dm 0644 "$here/abyss.desktop" /usr/share/wayland-sessions/abyss.de
 #    shipped pointing at /usr/bin, which is where step 1 put the binaries.
 sudo install -Dm 0644 -t /usr/lib/systemd/user \
     "$here/abyss-session.target" "$here/ec-hyperion-bar.service" "$here/ec-toasts.service" \
-    "$here/ec-wallpaper.service" "$here/ec-desktop.service" "$here/ec-screensaver.service" "$here/ec-pairing.service" \
+    "$here/ec-wallpaper.service" "$here/ec-desktop.service" "$here/ec-screensaver.service" "$here/ec-pairing.service" "$here/ec-bluetoothd.service" \
     "$here/ec-polkit-agent.service" "$here/ec-portal.service" "$here/ec-lock-trigger.service"
 
 # 4a. The colour-scheme portal backend (ADR 0084). Bus-activated, not enabled.

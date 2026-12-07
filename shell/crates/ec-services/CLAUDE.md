@@ -20,7 +20,11 @@ ADR 0065 (taskbar widgets: `media`, `audio`, `usage`, `custom`).
   `org.freedesktop.ScreenSaver` and forwards inhibits to the compositor
   (`packaging/ec-screensaver.service`); `src/bin/ec-pairing.rs` is the
   session's one BlueZ pairing agent and serves `org.eclipse.Services.Pairing`
-  (`packaging/ec-pairing.service`, ADR 0066); `src/bin/ec-polkit-agent.rs` is
+  (`packaging/ec-pairing.service`, ADR 0066); `src/bin/ec-bluetoothd.rs` keeps trusted
+  devices connected and heals a stalled profile or wedged radio (`bluetooth/`: a pure ladder in
+  `heal.rs` over a `BlueZ` trait, so every rung is tested with a fake), and serves
+  `org.eclipse.Services.Bluetooth` to the bar and Settings; it never holds a PIN, and logs no
+  device name or address (`packaging/ec-bluetoothd.service`, ADR 0135); `src/bin/ec-polkit-agent.rs` is
   the session's polkit agent, **TCB**, holds no secret (`packaging/ec-polkit-agent.service`,
   ADR 0088); `src/bin/ec-portal.rs` is the
   xdg-desktop-portal backend: Settings (`org.freedesktop.appearance` from the

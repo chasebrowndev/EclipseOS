@@ -186,6 +186,11 @@ package_eclipseos-desktop() {
   # from PATH for pairing PINs and wifi passphrases (ADR 0053). Here, not in the
   # taskbar's package, so pairing works with no taskbar (ADR 0066).
   _bin ec-pairing
+  # The Bluetooth healer (ADR 0135): keeps trusted devices connected and repairs
+  # a stalled profile or a wedged radio. Beside the agent for the same reason.
+  _bin ec-bluetoothd
+  _unit ec-bluetoothd.service
+  _want ec-bluetoothd.service
   # The polkit agent: relays to the compositor's password prompt (ADR 0088).
   _bin ec-polkit-agent
   _bin ec-secret-prompt

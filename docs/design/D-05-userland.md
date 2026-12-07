@@ -158,6 +158,7 @@ stays closed in `ipc/gate.rs`, which is why the viewer reads the file itself.
 |---|---|---|
 | hyperion (add-on) | `ec-hyperion-bar.service` | ordinary client |
 | ec-pairing | `ec-pairing.service` | ordinary client |
+| ec-bluetoothd | `ec-bluetoothd.service` | no Wayland client |
 | ec-polkit-agent | `ec-polkit-agent.service` | no Wayland client |
 | ec-toasts | `ec-toasts.service` | ordinary client |
 | ec-screensaver | `ec-screensaver.service` | ordinary client |

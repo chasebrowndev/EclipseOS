@@ -12,6 +12,7 @@
 pub mod app_scope;
 pub mod apps;
 pub mod audio;
+pub mod bluetooth;
 pub mod calendar;
 pub mod custom;
 pub mod filechooser;
