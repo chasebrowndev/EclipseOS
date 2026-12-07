@@ -1777,6 +1777,33 @@ pub fn drawer_figure<'a, Message: 'a>(figure: &str) -> Element<'a, Message, Them
         .into()
 }
 
+/// The verb a pickable row will do, drawn as the hero's pill but inert.
+///
+/// A widget, not a styled container at the call site, because a [`drawer_choice`]
+/// is itself the button: a second button inside it would swallow the press.
+/// This is the same glass pill as [`drawer_current`]'s verb, minus the press,
+/// so a row that pairs or connects says so before it is tapped; the row's own
+/// lift is the hover.
+pub fn drawer_verb<'a, Message: 'a>(label: &str) -> Element<'a, Message, Theme> {
+    container(
+        text(label.to_string())
+            .font(font::UI_MEDIUM)
+            .size(size::BODY_SMALL)
+            .color(color::text_secondary()),
+    )
+    .padding([space::ROW_Y / 2.0, drawer::ROW_X])
+    .style(|_t: &Theme| container::Style {
+        background: Some(iced::Background::Color(color::cell())),
+        border: iced::Border {
+            color: color::cell_focus_rim(),
+            width: space::HAIRLINE,
+            radius: radius::PILL.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
 /// A quick action's tile: its mark, its label and, under the label, a mono
 /// note when it needs one ("needs approval").
 ///
@@ -2854,6 +2881,21 @@ pub fn inset_list<'a, Message: 'a>(
         col = col.push(r);
     }
     glass_inset(col)
+}
+
+/// A row that reports the pointer entering and leaving it, so the row's own
+/// secondary control (a "More" pill) can show only while it is hovered. A
+/// `mouse_area` and not a styled container: a container never hears the
+/// pointer, and the row must.
+pub fn hover_area<'a, Message: Clone + 'a>(
+    content: impl Into<Element<'a, Message, Theme>>,
+    on_enter: Message,
+    on_exit: Message,
+) -> Element<'a, Message, Theme> {
+    iced::widget::mouse_area(content)
+        .on_enter(on_enter)
+        .on_exit(on_exit)
+        .into()
 }
 
 /// A pill button. `selected` is the accent state; a group of these is a

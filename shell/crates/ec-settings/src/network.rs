@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The Network pane: the current wifi link in full, and the two things the
-//! taskbar's drawers cannot do — forget a saved network, forget a device.
+//! The Network pane: the current wifi link in full, and the one thing the
+//! taskbar's drawer cannot do — forget a saved network. Paired devices live on
+//! the Bluetooth page (`crate::bluetooth`).
 //!
 //! Not schema keys. The readings come from the status service's action handle
 //! (`ec_services::status`), on a thread that exists only while this pane
 //! is showing; nothing here touches `abyss.kdl`.
 //!
 //! Shape: header (status chip) → hero (magnitude: the signal, then the link's
-//! readings as a grid) → one row of two inset lists. The hero is a number and
-//! a meter over a grid; the lists are hairlined rows side by side — no two
-//! adjacent blocks share a silhouette.
+//! readings as a grid) → one inset list of saved networks. The hero is a number
+//! and a meter over a grid; the list is hairlined rows beneath it.
 //!
 //! Accent ledger: the one yellow is the signal percentage. The meter is the
 //! same reading drawn, so it shares the accent rather than spending a second
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use iced::widget::{column, container, row, text, Column, Row, Space};
 use iced::{Alignment, Element, Length, Subscription, Theme};
 
-use ec_services::status::{self, Actions, BtDevice, Event, PairingAgent, Security, WifiDetail};
+use ec_services::status::{self, Actions, Event, PairingAgent, Security, WifiDetail};
 use ec_ui::theme;
 use ec_ui::tokens::{color, font, size, space};
 use ec_ui::widget::{
@@ -59,7 +59,6 @@ pub struct Net {
     /// answered.
     detail: Option<Option<WifiDetail>>,
     saved: Option<Vec<String>>,
-    devices: Option<Vec<BtDevice>>,
     /// Why there is no service at all (no system bus).
     down: Option<String>,
     /// The last action that failed, in words.
@@ -81,7 +80,6 @@ impl Net {
         match event {
             Event::WifiDetail(d) => self.detail = Some(d),
             Event::WifiSaved(s) => self.saved = Some(s),
-            Event::BtDevices(d) => self.devices = Some(d),
             Event::Failed { action, reason } => self.failure = Some(format!("{action}: {reason}")),
             _ => {}
         }
@@ -96,15 +94,6 @@ impl Net {
         }
         self.failure = None;
         a.wifi_forget(ssid);
-    }
-
-    pub fn forget_device(&mut self, addr: String) {
-        let Some(a) = &self.actions else { return };
-        if let Some(d) = self.devices.as_mut() {
-            d.retain(|x| x.addr != addr);
-        }
-        self.failure = None;
-        a.bt_forget(addr);
     }
 
     /// The header chip: link state over interface and speed.
@@ -147,7 +136,6 @@ pub fn feed() -> Subscription<Message> {
                 let mut lists_at = Instant::now();
                 actions.wifi_detail();
                 actions.wifi_saved();
-                actions.bt_devices();
                 loop {
                     let alive = match events.recv_timeout(TICK) {
                         Some(ev) => send(&mut sender, Message::Net(ev)),
@@ -163,7 +151,6 @@ pub fn feed() -> Subscription<Message> {
                     if lists_at.elapsed() >= LISTS_EVERY {
                         lists_at = Instant::now();
                         actions.wifi_saved();
-                        actions.bt_devices();
                     }
                 }
             });
@@ -339,38 +326,8 @@ fn saved_list(net: &Net) -> Element<'_, Message, Theme> {
     inset_list("saved networks", rows)
 }
 
-fn device_list(net: &Net) -> Element<'_, Message, Theme> {
-    let paired: Vec<&BtDevice> = net.devices.iter().flatten().filter(|d| d.paired).collect();
-    let rows: Vec<Element<'_, Message, Theme>> = match &net.devices {
-        None => vec![list_row("reading", tertiary("…"))],
-        Some(_) if paired.is_empty() => vec![list_row("none paired", tertiary("—"))],
-        Some(_) => paired
-            .into_iter()
-            .map(|d| {
-                let name = if d.name.is_empty() { &d.addr } else { &d.name };
-                list_row(
-                    name,
-                    row![
-                        tertiary(if d.connected { "connected" } else { "paired" }),
-                        pill("Forget", false, Message::ForgetDevice(d.addr.clone())),
-                    ]
-                    .spacing(space::CONTROL_GAP)
-                    .align_y(Alignment::Center),
-                )
-            })
-            .collect(),
-    };
-    inset_list("bluetooth devices", rows)
-}
-
 pub fn blocks(net: &Net, radius: f32, hairline_cards: bool) -> Vec<Element<'_, Message, Theme>> {
-    let mut out = vec![
-        hero(net, radius, hairline_cards),
-        row![saved_list(net), device_list(net)]
-            .spacing(space::BLOCK)
-            .align_y(Alignment::Start)
-            .into(),
-    ];
+    let mut out = vec![hero(net, radius, hairline_cards), saved_list(net)];
     if let Some(f) = &net.failure {
         out.push(
             text(f.clone())
