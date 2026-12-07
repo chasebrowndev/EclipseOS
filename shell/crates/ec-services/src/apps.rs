@@ -589,12 +589,15 @@ pub fn launch_with(entry: &Entry, term: Option<&str>, choice: GpuChoice) -> std:
     if std::env::var_os("DISPLAY").is_none() {
         env.extend(session_display());
     }
-    if let Some(offload) = offload_env_for(entry, choice) {
-        env.extend(offload.into_iter().map(|(k, v)| (k.to_owned(), v)));
-    }
+    let offloading = match offload_env_for(entry, choice) {
+        Some(offload) => {
+            env.extend(offload.into_iter().map(|(k, v)| (k.to_owned(), v)));
+            true
+        }
+        None => false,
+    };
     let spawn = |argv: &[String]| {
-        let mut cmd = std::process::Command::new(&argv[0]);
-        cmd.args(&argv[1..]).envs(env.iter().map(|(k, v)| (k, v)));
+        let mut cmd = command(argv, &env, offloading);
         use std::os::unix::process::CommandExt;
         // The child must not inherit our controlling terminal or process group,
         // so the launcher exiting doesn't take the application with it.
@@ -789,6 +792,44 @@ fn wants_offload(choice: GpuChoice, mode: Mode, entry_prefers: bool, in_list: bo
     choice == GpuChoice::Discrete || mode == Mode::Dedicated || entry_prefers || in_list
 }
 
+/// Vulkan loader variables that restrict which drivers load. Dropped from an
+/// offloaded launch; the loader then enumerates every installed ICD.
+const VULKAN_DRIVER_PINS: [&str; 3] = ["VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_LOADER_DRIVERS_SELECT"];
+
+/// Desktop-entry ids of game launchers. Everything they start (Proton and
+/// Wine included) inherits the environment, so offloading the launcher is the
+/// only way a game reaches the discrete GPU without per-game launch options.
+const GAME_LAUNCHERS: [&str; 6] = [
+    "steam",
+    "com.valvesoftware.Steam",
+    "net.lutris.Lutris",
+    "com.heroicgameslauncher.hgl",
+    "com.usebottles.bottles",
+    "org.prismlauncher.PrismLauncher",
+];
+
+/// `argv` with `env` added. `WGPU_POWER_PREF` is a setting of the panes
+/// (their units set it to keep them on the iGPU) and never reaches an app. An
+/// offloaded launch also drops any Vulkan driver pin inherited from the
+/// session: it hides the discrete GPU from the loader, so no offload variable
+/// could reach it.
+fn command(argv: &[String], env: &[(String, String)], offloading: bool) -> std::process::Command {
+    let mut cmd = std::process::Command::new(&argv[0]);
+    cmd.args(&argv[1..]).envs(env.iter().map(|(k, v)| (k, v)));
+    cmd.env_remove("WGPU_POWER_PREF");
+    if offloading {
+        for var in VULKAN_DRIVER_PINS {
+            cmd.env_remove(var);
+        }
+    }
+    cmd
+}
+
+fn is_game_launcher(id: &str) -> bool {
+    let id = id.strip_suffix(".desktop").unwrap_or(id);
+    GAME_LAUNCHERS.iter().any(|l| l.eq_ignore_ascii_case(id))
+}
+
 /// The environment that sends a client to the discrete GPU.
 fn offload_env(vendor: GpuVendor, pci: &str) -> Vec<(&'static str, String)> {
     match vendor {
@@ -845,7 +886,7 @@ fn offload_env_for(entry: &Entry, choice: GpuChoice) -> Option<Vec<(&'static str
     wants_offload(
         choice,
         mode,
-        entry.prefers_discrete_gpu,
+        entry.prefers_discrete_gpu || is_game_launcher(&entry.id),
         listed(&entry.id, &apps),
         true,
     )
@@ -929,6 +970,48 @@ mod tests {
         assert!(!wants_offload(Discrete, Integrated, true, true, true));
         // No discrete GPU: nothing to offload to.
         assert!(!wants_offload(Discrete, Dedicated, true, true, false));
+    }
+
+    #[test]
+    fn game_launchers_are_known_by_desktop_id() {
+        assert!(is_game_launcher("steam.desktop"));
+        assert!(is_game_launcher("steam"));
+        assert!(is_game_launcher("com.valvesoftware.Steam.desktop"));
+        assert!(is_game_launcher("net.lutris.Lutris"));
+        assert!(!is_game_launcher("steam-glass.desktop"));
+        assert!(!is_game_launcher("firefox.desktop"));
+        // A launcher asks to offload, but integrated mode still never does.
+        assert!(wants_offload(GpuChoice::Auto, Mode::Hybrid, true, false, true));
+        assert!(!wants_offload(
+            GpuChoice::Auto,
+            Mode::Integrated,
+            true,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn an_offloaded_launch_drops_vulkan_driver_pins() {
+        let argv = vec!["steam".to_owned()];
+        let env = vec![("__NV_PRIME_RENDER_OFFLOAD".to_owned(), "1".to_owned())];
+        let removed = |cmd: &std::process::Command| {
+            cmd.get_envs()
+                .filter(|(_, v)| v.is_none())
+                .map(|(k, _)| k.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let off = command(&argv, &env, true);
+        assert!(removed(&off).contains(&"WGPU_POWER_PREF".to_owned()));
+        for v in VULKAN_DRIVER_PINS {
+            assert!(removed(&off).contains(&v.to_owned()), "{v} kept");
+        }
+        // The offload variable itself is passed on.
+        assert!(off
+            .get_envs()
+            .any(|(k, v)| k == "__NV_PRIME_RENDER_OFFLOAD" && v.is_some()));
+        // A launch that stays on the iGPU keeps the session's driver choice.
+        assert_eq!(removed(&command(&argv, &env, false)), ["WGPU_POWER_PREF"]);
     }
 
     #[test]

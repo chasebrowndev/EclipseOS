@@ -17,6 +17,9 @@ Requires=abyss-session.target
 [Service]
 Type=simple
 ExecStart=/usr/bin/ec-desktop
+# Keep the pane on the iGPU of a hybrid laptop by power preference (ADR 0104), not
+# by pinning the Vulkan driver, which every app this unit launches would inherit.
+Environment=WGPU_POWER_PREF=low
 Restart=on-failure
 RestartSec=2
 Slice=session.slice
