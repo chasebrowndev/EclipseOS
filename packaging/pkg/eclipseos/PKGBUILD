@@ -473,6 +473,19 @@ package_eclipseos-meta() {
   install -Dm0644 "$srcdir/$_src/packaging/etc/foot.ini"   "$pkgdir/etc/eclipse/xdg/foot/foot.ini"
   install -Dm0644 "$srcdir/$_src/packaging/etc/policy.kdl" "$pkgdir/etc/eclipse/policy.kdl"
 
+  # Bluetooth that just works (ADR 0135). bluez owns its conf files, so a hook
+  # sets our options in place; the udev rules keep a USB adapter awake and give
+  # apps hidraw on Sony controllers; the polkit rule lets ec-bluetoothd restart
+  # bluetooth.service and nothing else.
+  install -Dm0755 "$srcdir/$_src/packaging/bluetooth/ec-bluetooth-tune" \
+    "$pkgdir/usr/lib/eclipse/ec-bluetooth-tune"
+  install -Dm0644 "$srcdir/$_src/packaging/bluetooth/eclipseos-bluetooth.hook" \
+    "$pkgdir/usr/share/libalpm/hooks/eclipseos-bluetooth.hook"
+  install -Dm0644 "$srcdir/$_src/packaging/bluetooth/71-eclipseos-bluetooth.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/71-eclipseos-bluetooth.rules"
+  install -Dm0644 "$srcdir/$_src/packaging/bluetooth/50-eclipseos-bluetooth.rules" \
+    "$pkgdir/usr/share/polkit-1/rules.d/50-eclipseos-bluetooth.rules"
+
   # Pacman drop-in for the EclipseOS repo (D-02). /etc/pacman.conf must have
   # `Include = /etc/pacman.d/eclipseos.conf`; the ISO's airootfs ships that.
   install -Dm0644 "$srcdir/$_src/packaging/pacman/eclipseos.conf" \

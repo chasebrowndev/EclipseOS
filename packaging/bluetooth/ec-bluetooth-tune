@@ -1,0 +1,50 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Install to: /usr/lib/eclipse/ec-bluetooth-tune
+#
+# ADR 0135: set the BlueZ options a seamless desktop needs. main.conf and
+# input.conf belong to the bluez package and BlueZ 5.88 reads no drop-in
+# directory, so the options are set in place, idempotently, and re-set by
+# eclipseos-bluetooth.hook whenever bluez replaces an unmodified file.
+#
+#   FastConnectable    page-scan fast, so a headset opened from its case
+#                      connects in a moment rather than seconds.
+#   JustWorksRepairing a device that lost its bond can pair again without the
+#                      human first removing the stale one.
+#
+# ClassicBondedOnly is left at BlueZ's default (true) on purpose: false lets a
+# device that never paired open an HID connection, which is a keyboard-injection
+# hole. If a controller proves to need it, that is an owner decision (ADR 0135).
+#
+# UserspaceHID, AutoEnable and ReconnectAttempts are already the right
+# defaults; they are pinned so a changed upstream default cannot undo them.
+# Usage: ec-bluetooth-tune [CONFDIR]   (CONFDIR defaults to /etc/bluetooth)
+set -eu
+
+dir=${1:-/etc/bluetooth}
+
+# set_opt FILE SECTION KEY VALUE: replace "KEY=..." or "#KEY=..." inside
+# [SECTION]; add it under the header if absent. No-op when already set.
+set_opt() {
+  file=$1 section=$2 key=$3 value=$4
+  [ -f "$file" ] || return 0
+  awk -v section="$section" -v key="$key" -v value="$value" '
+    function flush() { if (in_sec && !done) { print key " = " value; done = 1 } }
+    /^\[/ { flush(); in_sec = ($0 == "[" section "]") }
+    in_sec && !done && $0 ~ "^#?[ \t]*" key "[ \t]*=" { print key " = " value; done = 1; next }
+    in_sec && done && $0 ~ "^[ \t]*" key "[ \t]*=" { next }
+    { print }
+    END { flush() }
+  ' "$file" >"$file.ec-tmp"
+  if cmp -s "$file" "$file.ec-tmp"; then
+    rm -f "$file.ec-tmp"
+  else
+    cat "$file.ec-tmp" >"$file" && rm -f "$file.ec-tmp"
+  fi
+}
+
+set_opt "$dir/main.conf" General FastConnectable true
+set_opt "$dir/main.conf" General JustWorksRepairing always
+set_opt "$dir/main.conf" Policy AutoEnable true
+set_opt "$dir/main.conf" Policy ReconnectAttempts 7
+set_opt "$dir/input.conf" General UserspaceHID true
