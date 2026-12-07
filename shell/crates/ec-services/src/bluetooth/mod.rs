@@ -66,8 +66,10 @@
 //!
 //! - [`watch`] returns a [`Watch`]. Its thread reads the current picture, then
 //!   follows `StateChanged`. Call [`Watch::try_recv`] from a tick; it yields an
-//!   [`Update::State`] each time the picture changes. A service that restarts
-//!   is reconnected to on its own.
+//!   [`Update::State`] each time the picture changes, and an
+//!   [`Update::Unavailable`] when the service stops or is not running (the last
+//!   picture is then stale). A service that restarts is reconnected to on its
+//!   own and sends a fresh `State`.
 //! - [`Client`] sends [`Command`]s. A `StartDiscovery` lease lasts as long as
 //!   the `Client`'s connection does, so keep it alive while scanning.
 //!
@@ -106,4 +108,8 @@ pub const INTERFACE: &str = "org.eclipse.Services.Bluetooth";
 pub enum Update {
     /// The whole picture, as of this change.
     State(State),
+    /// The service is not running, or has stopped. The last picture is stale;
+    /// show a calm "starting" state, not an error. A later `State` means it is
+    /// back.
+    Unavailable,
 }

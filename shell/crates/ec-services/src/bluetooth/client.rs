@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
-use zbus::blocking::{Connection, Proxy};
+use zbus::blocking::{fdo::DBusProxy, Connection, Proxy};
 
 use super::state::{Command, State};
 use super::Update;
@@ -63,9 +63,21 @@ fn follow_once(tx: &Sender<Update>) -> bool {
     let Ok(signals) = proxy.receive_signal("StateChanged") else {
         return true;
     };
-    if let Ok(json) = proxy.get_property::<String>("State") {
-        if !send(tx, &json) {
-            return false;
+    // The signal stream stays open when the service dies, so a stopped service
+    // is only seen as its name losing its owner.
+    if !watch_owner(tx.clone()) {
+        return true;
+    }
+    match proxy.get_property::<String>("State") {
+        Ok(json) => {
+            if !send(tx, &json) {
+                return false;
+            }
+        }
+        Err(_) => {
+            if tx.send(Update::Unavailable).is_err() {
+                return false;
+            }
         }
     }
     for message in signals {
@@ -77,6 +89,48 @@ fn follow_once(tx: &Sender<Update>) -> bool {
         }
     }
     true
+}
+
+/// Tell the GUI when the service's name loses its owner, and hand it the
+/// picture again when an owner returns. The thread ends with its connection,
+/// or at the next change after the GUI has gone.
+fn watch_owner(tx: Sender<Update>) -> bool {
+    let Ok(connection) = Connection::session() else {
+        return false;
+    };
+    let Ok(bus) = DBusProxy::new(&connection) else {
+        return false;
+    };
+    let Ok(changes) = bus.receive_name_owner_changed() else {
+        return false;
+    };
+    thread::Builder::new()
+        .name("eclipse-bt-owner".into())
+        .spawn(move || {
+            for change in changes {
+                let Ok(args) = change.args() else { continue };
+                if args.name().as_str() != BUS_NAME {
+                    continue;
+                }
+                let update = if args.new_owner().is_none() {
+                    Some(Update::Unavailable)
+                } else {
+                    read(&connection).map(Update::State)
+                };
+                if let Some(update) = update {
+                    if tx.send(update).is_err() {
+                        break;
+                    }
+                }
+            }
+        })
+        .is_ok()
+}
+
+/// The service's current picture, if it is there and the picture parses.
+fn read(connection: &Connection) -> Option<State> {
+    let proxy = Proxy::new(connection, BUS_NAME, OBJECT_PATH, INTERFACE).ok()?;
+    State::from_json(&proxy.get_property::<String>("State").ok()?)
 }
 
 fn send(tx: &Sender<Update>, json: &str) -> bool {
