@@ -217,11 +217,31 @@ pub fn compose(img: &Image, out: (u32, u32), mode: Mode, scale: f64, color: [u8;
     buf
 }
 
+/// Which picture an output shows, as `(picture, fallback)`.
+///
+/// Unlocked: the desktop picture, no fallback. Locked with a lock picture
+/// configured: the lock picture, and the desktop picture as its fallback, so a
+/// lock picture that will not decode shows the normal wallpaper and never the
+/// colour alone while the desktop has one (ADR 0129 amendment). Locked with no
+/// lock picture: the desktop picture. Pure: no state, no I/O.
+pub fn choose(
+    locked: bool,
+    desktop: Option<PathBuf>,
+    lock: Option<PathBuf>,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    match (locked, lock) {
+        (true, Some(lock)) if desktop.as_ref() != Some(&lock) => (Some(lock), desktop),
+        _ => (desktop, None),
+    }
+}
+
 /// What one output's wallpaper was built from. A new key is a new build.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Key {
     /// `None` is the colour alone.
     pub path: Option<PathBuf>,
+    /// Tried when `path` will not decode (see [`choose`]). `None` for none.
+    pub fallback: Option<PathBuf>,
     pub mode: Mode,
     pub color: [u8; 3],
     /// The output in physical pixels.
@@ -371,6 +391,33 @@ mod tests {
             height: h,
             rgba: px.iter().copied().cycle().take((w * h * 4) as usize).collect(),
         }
+    }
+
+    #[test]
+    fn unlocked_shows_the_desktop_picture_whatever_the_lock_picture_is() {
+        let d = Some(PathBuf::from("/d.png"));
+        let l = Some(PathBuf::from("/l.png"));
+        assert_eq!(choose(false, d.clone(), None), (d.clone(), None));
+        assert_eq!(choose(false, d.clone(), l.clone()), (d.clone(), None));
+        assert_eq!(choose(false, None, l), (None, None));
+    }
+
+    #[test]
+    fn locked_shows_the_lock_picture_with_the_desktop_as_fallback() {
+        let d = Some(PathBuf::from("/d.png"));
+        let l = Some(PathBuf::from("/l.png"));
+        assert_eq!(choose(true, d.clone(), l.clone()), (l.clone(), d.clone()));
+        // No desktop picture: the lock picture's own failure is the colour.
+        assert_eq!(choose(true, None, l.clone()), (l, None));
+    }
+
+    #[test]
+    fn locked_without_a_lock_picture_or_the_same_file_is_the_desktop_one() {
+        let d = Some(PathBuf::from("/d.png"));
+        assert_eq!(choose(true, d.clone(), None), (d.clone(), None));
+        assert_eq!(choose(true, None, None), (None, None));
+        // Same file as the desktop: one build, no pointless fallback.
+        assert_eq!(choose(true, d.clone(), d.clone()), (d, None));
     }
 
     #[test]

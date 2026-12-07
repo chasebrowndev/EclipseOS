@@ -10,6 +10,10 @@
 //! draws as the bottom-most element. Until it lands, and if the file will not
 //! decode, the output shows its colour alone.
 //!
+//! While the session is locked and `wallpaper.lock-path` is set, the same
+//! element shows that picture instead (ADR 0129 amendment); [`choose`] makes
+//! the choice and the desktop picture is its fallback. Nothing else changes.
+//!
 //! Classification: the wallpaper is compositor chrome with no client behind
 //! it, so it is `public`. `render/capture.rs` builds its own pass and never
 //! calls `collect_elements`; it takes the wallpaper through [`capture_element`],
@@ -23,7 +27,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ec_abyss_render::wallpaper::{compose, Image, Key, Mode};
+use ec_abyss_render::wallpaper::{choose, compose, Image, Key, Mode};
 use smithay::{
     output::Output,
     reexports::calloop::channel::{self, Event},
@@ -35,6 +39,11 @@ use crate::state::AbyssState;
 
 /// A picture larger than this many pixels is refused rather than decoded.
 const MAX_PIXELS: u64 = 160_000_000;
+
+/// A file larger than this many bytes is refused rather than read. Far above
+/// any PNG or JPEG a desktop keeps; a path that is not a picture (a log, a
+/// device) cannot make the worker read without end.
+const MAX_FILE_BYTES: u64 = 96 * 1024 * 1024;
 
 /// What the worker tells the loop.
 pub enum Msg {
@@ -115,6 +124,8 @@ pub fn tick(state: &mut AbyssState) {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     epoch.hash(&mut h);
     theme_base.map(f32::to_bits).hash(&mut h);
+    // The lock picture is drawn only while locked: the lock state is an input.
+    state.lock.locked.hash(&mut h);
     for o in &outs {
         o.name().hash(&mut h);
         o.current_scale().fractional_scale().to_bits().hash(&mut h);
@@ -123,7 +134,7 @@ pub fn tick(state: &mut AbyssState) {
         }
     }
     let w = &state.config.wallpaper;
-    (&w.path, &w.mode, w.color.map(f32::to_bits)).hash(&mut h);
+    (&w.path, &w.lock_path, &w.mode, w.color.map(f32::to_bits)).hash(&mut h);
     for o in &w.outputs {
         (&o.name, &o.path, &o.mode, o.color.map(|c| c.map(f32::to_bits))).hash(&mut h);
     }
@@ -133,6 +144,7 @@ pub fn tick(state: &mut AbyssState) {
     }
 
     state.borders.wallpaper.retain(&outs);
+    let lock = lock_picture(&state.config.wallpaper);
     let mut todo: Vec<(Output, Key)> = Vec::new();
     for o in &outs {
         let Some(geo) = state.space.output_geometry(o) else {
@@ -144,10 +156,12 @@ pub fn tick(state: &mut AbyssState) {
             .to_f64()
             .to_physical(Scale::from(scale))
             .to_i32_round::<i32>();
-        let (path, mode, color) = resolve(&state.config.wallpaper, &o.name(), theme_base);
+        let (desktop, mode, color) = resolve(&state.config.wallpaper, &o.name(), theme_base);
+        let (path, fallback) = choose(state.lock.locked, desktop, lock.clone());
         state.borders.wallpaper.want(o, geo.size, color);
         let key = Key {
             path,
+            fallback,
             mode,
             color: [byte(color[0]), byte(color[1]), byte(color[2])],
             size: (phys.w.max(0) as u32, phys.h.max(0) as u32),
@@ -171,6 +185,12 @@ pub fn tick(state: &mut AbyssState) {
     if state.wallpaper.busy {
         // Picked up on a later frame once the running batch reports Done.
         return;
+    }
+    if state.lock.locked && lock.is_some() {
+        tracing::info!(
+            outputs = todo.len(),
+            "wallpaper: the lock screen picture is in use"
+        );
     }
     spawn(state, todo);
     state.wallpaper.sig = Some(sig);
@@ -197,6 +217,7 @@ fn spawn(state: &mut AbyssState, todo: Vec<(Output, Key)>) {
         .iter()
         .map(|(_, k)| Job {
             path: k.path.clone().unwrap_or_default(),
+            fallback: k.fallback.clone(),
             mode: k.mode,
             color: k.color,
             size: k.size,
@@ -217,6 +238,8 @@ fn spawn(state: &mut AbyssState, todo: Vec<(Output, Key)>) {
 
 struct Job {
     path: PathBuf,
+    /// Tried when `path` will not decode.
+    fallback: Option<PathBuf>,
     mode: Mode,
     color: [u8; 3],
     size: (u32, u32),
@@ -236,18 +259,9 @@ fn work(jobs: Vec<Job>, tx: channel::Sender<Msg>) {
     let finish = Finish(tx);
     // Each distinct picture is decoded once per batch, however many outputs
     // show it, and dropped with the batch.
-    let mut decoded: HashMap<PathBuf, Option<Arc<Image>>> = HashMap::new();
+    let mut decoded: Decoded = HashMap::new();
     for (index, job) in jobs.iter().enumerate() {
-        let img = decoded
-            .entry(job.path.clone())
-            .or_insert_with(|| match decode(&job.path) {
-                Ok(img) => Some(Arc::new(img)),
-                Err(e) => {
-                    tracing::warn!(path = %job.path.display(), error = %e, "wallpaper: not drawn, colour only");
-                    None
-                }
-            })
-            .clone();
+        let img = pick(&job.path, job.fallback.as_deref(), &mut decoded);
         let pixels = img.map(|img| {
             let bytes = compose(&img, job.size, job.mode, job.scale, job.color);
             let hash = *blake3::hash(&bytes).as_bytes();
@@ -279,9 +293,72 @@ fn arrived(state: &mut AbyssState, msg: Msg) {
     }
 }
 
+/// The pictures one batch has decoded (or failed to), by path.
+type Decoded = HashMap<PathBuf, Option<Arc<Image>>>;
+
+/// The lock screen's picture, as a path, or `None` when unset (an empty
+/// string is unset). `expand` gives it the same `~` rule as the desktop's.
+pub fn lock_picture(w: &Wallpaper) -> Option<PathBuf> {
+    w.lock_path
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+        .map(expand)
+}
+
+/// `path`'s picture, else `fallback`'s. A picture that will not read or decode
+/// is logged once per batch and the fallback is tried; `None` only when both
+/// fail, which leaves the colour alone.
+fn pick(path: &Path, fallback: Option<&Path>, decoded: &mut Decoded) -> Option<Arc<Image>> {
+    if let Some(img) = load(path, decoded) {
+        return Some(img);
+    }
+    let img = fallback.and_then(|f| load(f, decoded));
+    if img.is_some() {
+        tracing::info!("wallpaper: showing the desktop picture in place of the lock picture");
+    }
+    img
+}
+
+fn load(path: &Path, decoded: &mut Decoded) -> Option<Arc<Image>> {
+    decoded
+        .entry(path.to_path_buf())
+        .or_insert_with(|| match decode(path) {
+            Ok(img) => Some(Arc::new(img)),
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "wallpaper: picture not drawn, falling back to the next one");
+                None
+            }
+        })
+        .clone()
+}
+
+/// The file's bytes, at most `cap`. Opened `O_NONBLOCK` so a FIFO cannot hold
+/// the worker (and the batch's `Done`) up; a symlink is followed, as the
+/// desktop path always was. Anything that is not a regular file is refused.
+fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("not a regular file".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(cap + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > cap {
+        return Err("file too large".into());
+    }
+    Ok(bytes)
+}
+
 /// Read and decode a PNG or JPEG into RGBA8.
 pub fn decode(path: &Path) -> Result<Image, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = read_capped(path, MAX_FILE_BYTES)?;
     if bytes.starts_with(b"\x89PNG") {
         decode_png(&bytes)
     } else if bytes.starts_with(&[0xff, 0xd8]) {
@@ -407,6 +484,61 @@ mod tests {
         let img = decode_png(&out).unwrap();
         assert_eq!((img.width, img.height), (2, 1));
         assert_eq!(img.rgba, [1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("abyss-lockwall-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    fn write_png(path: &Path, px: [u8; 3]) {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, 1, 1);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&px).unwrap();
+        std::fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn a_lock_picture_that_will_not_read_falls_back_to_the_desktop_one() {
+        let desktop = tmp("desk.png");
+        let junk = tmp("junk.png");
+        write_png(&desktop, [9, 8, 7]);
+        std::fs::write(&junk, b"not a picture at all").unwrap();
+        let mut decoded = Decoded::new();
+        let img = pick(&junk, Some(&desktop), &mut decoded).expect("the desktop picture");
+        assert_eq!(img.rgba, [9, 8, 7, 255]);
+        // Missing file, same fallback.
+        let gone = tmp("gone.png");
+        let _ = std::fs::remove_file(&gone);
+        assert!(pick(&gone, Some(&desktop), &mut decoded).is_some());
+        // Both fail: no picture, so the colour alone.
+        assert!(pick(&gone, Some(&junk), &mut Decoded::new()).is_none());
+        assert!(pick(&gone, None, &mut Decoded::new()).is_none());
+    }
+
+    #[test]
+    fn a_file_over_the_cap_or_not_a_regular_file_is_refused() {
+        let big = tmp("big.png");
+        std::fs::write(&big, vec![0u8; 64]).unwrap();
+        assert!(read_capped(&big, 63).is_err());
+        assert_eq!(read_capped(&big, 64).unwrap().len(), 64);
+        let dir = big.parent().unwrap().to_path_buf();
+        assert!(read_capped(&dir, 1 << 20).is_err());
+        assert!(read_capped(&dir.join("absent.png"), 1 << 20).is_err());
+    }
+
+    #[test]
+    fn lock_picture_is_unset_when_absent_or_empty_and_tilde_is_home() {
+        let mut w = Wallpaper::default();
+        assert_eq!(lock_picture(&w), None);
+        w.lock_path = Some("  ".into());
+        assert_eq!(lock_picture(&w), None);
+        w.lock_path = Some("~/lock.png".into());
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        assert_eq!(lock_picture(&w), Some(home.join("lock.png")));
     }
 
     #[test]

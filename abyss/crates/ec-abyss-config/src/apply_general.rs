@@ -780,11 +780,28 @@ impl Config {
                 self.apply_wallpaper_output(n);
                 continue;
             }
+            if n.name().value() == "lock-path" {
+                self.apply_wallpaper_lock_path(n);
+                continue;
+            }
             match self.wallpaper_key(n, "wallpaper") {
                 Some(WallpaperKey::Path(p)) => self.wallpaper.path = Some(p),
                 Some(WallpaperKey::Mode(m)) => self.wallpaper.mode = m,
                 Some(WallpaperKey::Color(c)) => self.wallpaper.color = c,
                 None => {}
+            }
+        }
+    }
+
+    /// `wallpaper { lock-path "<file>" }`: the lock screen's picture. A string,
+    /// empty meaning unset; anything else is refused and the value kept.
+    pub(crate) fn apply_wallpaper_lock_path(&mut self, n: &KdlNode) {
+        match arg(n).and_then(KdlValue::as_string) {
+            Some(p) if p.trim().is_empty() => self.wallpaper.lock_path = None,
+            Some(p) => self.wallpaper.lock_path = Some(p.to_owned()),
+            None => {
+                let got = arg(n).map_or_else(|| "nothing".to_owned(), |v| v.to_string());
+                self.reject(n, format!("wallpaper.lock-path needs a string, got {got}"));
             }
         }
     }

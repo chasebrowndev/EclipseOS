@@ -51,6 +51,7 @@ prompt (ADR 0067); see `widget` below and the `review_widget` method.
 | setting | type | default | reload | what it does |
 | --- | --- | --- | --- | --- |
 | `wallpaper.path` | string | _unset_ | live | PNG or JPEG file the compositor draws behind all windows, on every output. Unset, unreadable or not a PNG/JPEG falls back to color; while it loads the output shows the color. |
+| `wallpaper.lock-path` | string | _unset_ | live | PNG or JPEG file drawn behind the lock screen while the session is locked, on every output, in place of `wallpaper.path`. Unset (or empty) keeps the desktop picture. Its `mode` and `color` are the desktop's. Only the picture changes: the lock's glass blurs it and nothing else. A file that is missing, unreadable or not a PNG/JPEG falls back to the desktop picture, and to the colour if that fails too. |
 | `wallpaper.mode` | fill \| fit \| center | `"fill"` | live | How the image is sized: `fill` covers the output and crops, `fit` letterboxes, `center` draws it at native size. |
 | `wallpaper.color` | colour `#rrggbb[aa]` | `#0b0906ff` | live | Solid background, and letterbox fill. |
 
