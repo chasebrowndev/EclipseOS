@@ -974,6 +974,10 @@ impl App {
         let _ = apply_mode(&mut app);
         if app.fixture.is_none() {
             crate::services::configure(&app.widget_cfg);
+            // The power drawer's rows are answered before its first open, so
+            // it opens formed. The probe runs on a thread; its answers come
+            // back through the services' drain.
+            crate::services::probe_session();
         }
         if app.mode == crate::model::Mode::De && app.fixture.is_none() && !fixture_pinned() {
             app.grid = app.conn.desktop_grid();

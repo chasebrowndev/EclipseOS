@@ -326,8 +326,12 @@ fn session_sender() -> Sender<SessionFeed> {
 /// Ask logind what the power drawer may offer, on a thread: a `Can*` query can
 /// wait on polkit. The answers come back through [`drain`]. With no system bus
 /// every action is refused, which is the fail-closed reading.
+///
+/// Called once at start, so the drawer's rows are already answered when the
+/// human first opens it, and again on every open, quietly, to refresh them. A
+/// refresh replaces the answers when they arrive and never clears them.
 pub fn probe_session() {
-    if previewing() {
+    if cfg!(test) || previewing() {
         return;
     }
     let tx = session_sender();
