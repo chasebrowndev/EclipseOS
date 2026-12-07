@@ -29,6 +29,7 @@ pub enum Section {
     Launcher,
     Display,
     Network,
+    Bluetooth,
     Input,
     Session,
     System,
@@ -76,6 +77,7 @@ pub enum Page {
     // Single pages
     Display,
     Network,
+    Bluetooth,
     // Input
     Keyboard,
     Pointer,
@@ -181,6 +183,7 @@ impl Section {
         Section::Display,
         Section::Input,
         Section::Network,
+        Section::Bluetooth,
         // System
         Section::Session,
         Section::System,
@@ -203,6 +206,7 @@ impl Section {
             Section::Launcher => "Launcher",
             Section::Display => "Display",
             Section::Network => "Network",
+            Section::Bluetooth => "Bluetooth",
             Section::Input => "Input",
             Section::Session => "Session",
             Section::System => "System",
@@ -250,6 +254,7 @@ impl Section {
             ],
             Section::Display => &[Page::Display],
             Section::Network => &[Page::Network],
+            Section::Bluetooth => &[Page::Bluetooth],
             Section::Input => &[Page::Keyboard, Page::Pointer, Page::Touchpad],
             Section::Session => &[Page::Session],
             Section::System => &[Page::Rendering, Page::Xwayland, Page::Setup, Page::General],
@@ -268,7 +273,7 @@ impl Section {
             Section::Windows | Section::Effects | Section::Desktop | Section::Taskbar | Section::Launcher => {
                 Some(Group::Look)
             }
-            Section::Display | Section::Input | Section::Network => Some(Group::Devices),
+            Section::Display | Section::Input | Section::Network | Section::Bluetooth => Some(Group::Devices),
             Section::Session | Section::System => Some(Group::System),
             Section::Privacy | Section::Accounts => Some(Group::Privacy),
             Section::Terminal | Section::Addons | Section::OracleEyes => Some(Group::Apps),
@@ -290,6 +295,7 @@ impl Section {
             Section::Launcher => Glyph::Search,
             Section::Display => Glyph::Monitor,
             Section::Network => Glyph::Wifi,
+            Section::Bluetooth => Glyph::Bluetooth,
             Section::Input => Glyph::Keycap,
             Section::Session => Glyph::Power,
             Section::System => Glyph::Chip,
@@ -312,7 +318,8 @@ impl Section {
             Section::Launcher => "How apps are found and opened",
             Section::Display => "Monitors, modes and scale",
             Section::Input => "Keyboard, pointer and touchpad",
-            Section::Network => "Wifi and paired devices",
+            Section::Network => "Wifi and saved networks",
+            Section::Bluetooth => "Headphones, controllers and keyboards",
             Section::Session => "Idle, lock and power",
             Section::System => "Rendering, X11 apps and defaults",
             Section::Privacy => "What apps may capture or inject",
@@ -369,6 +376,7 @@ impl Page {
             | Page::LauncherKeybinds => Section::Launcher,
             Page::Display => Section::Display,
             Page::Network => Section::Network,
+            Page::Bluetooth => Section::Bluetooth,
             Page::Keyboard | Page::Pointer | Page::Touchpad => Section::Input,
             Page::Session => Section::Session,
             Page::Rendering | Page::Xwayland | Page::Setup | Page::General => Section::System,
@@ -473,7 +481,8 @@ impl Page {
             Page::LauncherSearch => "What the launcher finds as you type.",
             Page::LauncherKeybinds => "The keys that open the launcher. \"none\" leaves one unbound.",
             Page::Display => "Outputs, modes and overscan calibration.",
-            Page::Network => "The wifi link, saved networks and paired devices.",
+            Page::Network => "The wifi link, and the networks this computer remembers.",
+            Page::Bluetooth => "Devices it pairs with, what is connected now, and what is nearby.",
             Page::Keyboard => "Layout, variant and key repeat.",
             Page::Pointer => "How the pointer accelerates.",
             Page::Touchpad => "Tapping, scrolling and clicking on a touchpad.",
@@ -566,6 +575,7 @@ impl Page {
             Page::Overview
                 | Page::Display
                 | Page::Network
+                | Page::Bluetooth
                 | Page::Addons
                 | Page::BarWidgets
                 | Page::BarTray
@@ -826,7 +836,7 @@ mod tests {
             assert_eq!(owners, 1, "{page:?}");
             assert!(page.section().pages().contains(&page));
         }
-        assert_eq!(Page::all().count(), 51);
+        assert_eq!(Page::all().count(), 52);
     }
 
     #[test]

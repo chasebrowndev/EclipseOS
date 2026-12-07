@@ -20,7 +20,7 @@ use iced_layershell::actions::IcedNewPopupSettings;
 use iced_layershell::reexport::PopupGravity;
 use iced_layershell::to_layer_message;
 
-use ec_services::status::{Battery, Bluetooth, Charge, Network, Update};
+use ec_services::status::{Battery, Charge, Network, Update};
 use ec_ui::tokens::{self, bar, drawer, menu};
 
 use crate::conn::{BarConfig, BarPosition, Conn, LauncherStyle};
@@ -267,8 +267,6 @@ pub enum Message {
     WifiDisconnect,
     /// The bluetooth drawer's switch.
     BtPower(bool),
-    /// Start or stop discovery.
-    BtScan,
     /// A device row was clicked: connect a paired device, pair a new one.
     BtConnect(String),
     BtDisconnect(String),
@@ -384,7 +382,6 @@ pub struct App {
     pub conn: Conn,
     pub snapshot: Snapshot,
     pub network: Network,
-    pub bluetooth: Bluetooth,
     /// `None` on a machine with no battery, and before the first reading. The
     /// bar draws nothing in both cases rather than inventing a 0%.
     pub battery: Option<Battery>,
@@ -917,7 +914,6 @@ impl App {
             conn,
             snapshot,
             network: Network::default(),
-            bluetooth: Bluetooth::default(),
             battery: None,
             icons: Icons::new(),
             programs: Programs::new(),
@@ -1060,10 +1056,6 @@ fn preview(app: &mut App) {
     app.network = Network::Wifi {
         id: "abyss-5g".to_owned(),
         strength: 82,
-    };
-    app.bluetooth = Bluetooth {
-        powered: true,
-        connected: 1,
     };
     app.progress = crate::preview::preview_progress(if which == "progress" { "several" } else { "none" });
     crate::widgets::progress::track(&app.progress, &mut app.progress_marks, Instant::now());
@@ -1566,6 +1558,7 @@ fn with_bar<R>(app: &mut App, id: Id, f: impl FnOnce(&App, &mut Bar) -> R) -> Op
 /// unconditional pass is simpler than knowing which messages move a cell.
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
     let task = step(app, message, None);
+    sync_bt_lease(app);
     relayout_all(app, Instant::now());
     if let Some(cmd) = viewing_change(app) {
         crate::services::history_act(cmd);
@@ -2183,7 +2176,6 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
         // outranks a layer surface (a trusted prompt, the lock).
         Message::Unfocused(id) => {
             let now = Instant::now();
-            end_bt_scan(app);
             return with_bar(app, id, |_, bar| {
                 let start = if bar.menu.open {
                     close_start(bar, now)
@@ -2206,7 +2198,9 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
         Message::Status(update) => {
             match update {
                 Update::Network(network) => app.network = network,
-                Update::Bluetooth(bluetooth) => app.bluetooth = bluetooth,
+                // The Bluetooth daemon's picture (`radio`) is the bluetooth
+                // source now; the status service's summary is not shown.
+                Update::Bluetooth(_) => {}
                 Update::Battery(battery) => app.battery = battery,
             }
             return reflow(app);
@@ -2387,11 +2381,12 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             return Task::none();
         }
         Message::BtPower(on) => {
-            app.bluetooth.powered = on;
-            if !on {
-                app.radios.scanning = false;
+            // The switch is drawn flipped at once; the daemon's next picture
+            // corrects it if it disagrees.
+            if let Some(picture) = app.radios.bluetooth.as_mut() {
+                picture.adapter.powered = on;
             }
-            crate::radio::actions::set_bt_powered(on);
+            crate::radio::bt(ec_services::bluetooth::Command::SetPowered(on));
             return reflow(app);
         }
         // The power drawer. A fixture or a preview is the thing on screen: it
@@ -2486,22 +2481,25 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             }
             return closed;
         }
-        Message::BtScan => {
-            app.radios.scanning = !app.radios.scanning;
-            crate::radio::actions::discover(app.radios.scanning);
-            return reflow(app);
-        }
+        // One tap: a paired device connects; a nearby one is paired first. The
+        // daemon's next picture shows the result, healing included.
         Message::BtConnect(addr) => {
-            let paired = app.radios.devices.iter().any(|d| d.addr == addr && d.paired);
-            if paired {
-                crate::radio::actions::bt_connect(&addr);
+            use ec_services::bluetooth::Command;
+            let paired = app
+                .radios
+                .bluetooth
+                .as_ref()
+                .is_some_and(|s| s.devices.iter().any(|d| d.addr == addr && d.paired));
+            let command = if paired {
+                Command::Connect(addr)
             } else {
-                crate::radio::actions::pair(&addr);
-            }
+                Command::Pair(addr)
+            };
+            crate::radio::bt(command);
             return Task::none();
         }
         Message::BtDisconnect(addr) => {
-            crate::radio::actions::bt_disconnect(&addr);
+            crate::radio::bt(ec_services::bluetooth::Command::Disconnect(addr));
             return Task::none();
         }
         Message::OpenSettings(pane) => {
@@ -3135,18 +3133,15 @@ fn cal_step(app: &mut App, f: impl FnOnce(&mut crate::calendar::Calendar)) {
     }
 }
 
-/// A bluetooth drawer that goes away takes its discovery with it: a scan
-/// nobody can see must not keep the radio searching, nor leave a spinner for
-/// the next time the drawer opens.
-fn end_bt_scan(app: &mut App) {
-    let out = app
+/// The bluetooth drawer holds discovery while it is open, and gives it up the
+/// moment it shuts. Run after every message, so a drawer that closes by any
+/// route (a click, a dismiss, the keyboard going) releases the lease.
+fn sync_bt_lease(app: &App) {
+    let open = app
         .bars
         .values()
         .any(|b| b.drawer.is_open(crate::drawer::DrawerKind::Bluetooth));
-    if out && app.radios.scanning {
-        app.radios.scanning = false;
-        crate::radio::actions::discover(false);
-    }
+    crate::radio::bt_lease(open);
 }
 
 /// Start the drawer's slide back into the pill and give the keyboard back.
@@ -3164,7 +3159,6 @@ fn close_drawer(bar: &mut Bar, now: Instant) -> Task<Message> {
 fn toggle_drawer(app: &mut App, id: Id, drawer: Drawer, kind: crate::drawer::DrawerKind) -> Task<Message> {
     let now = Instant::now();
     if app.bars.get(&id).is_some_and(|b| b.drawer.is_open(kind)) {
-        end_bt_scan(app);
         if kind == crate::drawer::DrawerKind::Power {
             app.power_menu.reset();
         }
@@ -3826,7 +3820,6 @@ fn dismiss_with(app: &mut App, drawers: bool) -> Task<Message> {
     // Whatever the human does next, a hover card is no longer wanted.
     let call = app.hover.dismiss();
     hover_call(app, call);
-    end_bt_scan(app);
     // Only a power drawer that is out closes here; resetting unconditionally
     // would wipe a menu state that is about to be drawn as it opens.
     if app
@@ -4410,8 +4403,7 @@ fn radio(app: &mut App, feed: crate::radio::Feed) -> Task<Message> {
     match feed {
         Feed::WifiEnabled(_) | Feed::Joined(_) | Feed::JoinFailed { .. } => {}
         Feed::Networks(networks) => app.radios.networks = networks,
-        Feed::Devices(devices) => app.radios.devices = devices,
-        Feed::Scanning(on) => app.radios.scanning = on,
+        Feed::Bluetooth(picture) => app.radios.bluetooth = picture,
         // A preview's fixture tray is the thing being screenshotted: the
         // session's live items would replace it on their first update.
         Feed::Tray(_) if cfg!(debug_assertions) && std::env::var_os("HYPERION_PREVIEW").is_some() => {}
