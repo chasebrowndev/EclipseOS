@@ -139,6 +139,7 @@ writing a new ADR that says so.
 | 0126 | [An iced greeter, a tile layout and Glances](0126-glance-greeter.md) (amends 0089) | proposed |
 | 0133 | [Remote shell add-on: a phone terminal over Tailscale](0133-remote-shell-addon.md) | proposed |
 | 0134 | [The `remote-shell` hook and its trusted indicator](0134-remote-shell-hook-and-indicator.md) | proposed |
+| 0135 | [Game launchers run on the discrete GPU in hybrid mode; panes stay on the iGPU by power preference](0135-game-launchers-offload-in-hybrid.md) | proposed |
 
 Numbers 0001–0015 are the seeded list from F-08 §"Seeded ADRs"; the ones marked
 "not yet written up" are decided in the spec and reserved here so numbering

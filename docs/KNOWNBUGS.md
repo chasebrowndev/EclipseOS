@@ -771,6 +771,26 @@ from a normal output's, where it also blurs the window glass behind it.
 **Verified:** headless pixel checks at normal, 90, 180 and 270 (normal output identical to
 before; the pane covers the same area on 90 and 270). Not watched on a real rotated monitor.
 
+## GPU-07 — games stayed on the iGPU in `hybrid` (fixed by ADR 0135, unverified on the laptop)
+
+**Seen:** alayna-laptop-2, 2026-12-04 to 07. Fallout 4 under Proton ran on the Intel iGPU
+(`Found device: Intel`, then `Skipping: Device filter`) and used 12.7 GB of the 15 GB of RAM.
+`__NV_PRIME_RENDER_OFFLOAD` and the other offload variables changed nothing.
+
+**Cause:** nothing offloaded Steam (no `PrefersNonDefaultGPU`, empty `misc.discrete-gpu-apps`),
+and four hand-made drop-ins (`ec-{hyperion-bar,desktop,wallpaper,toasts}.service.d/intel-vulkan.conf`)
+set `VK_DRIVER_FILES` to the Intel ICD. The taskbar launches Steam, so the pin reached every
+game and the Vulkan loader never offered the RTX. `vulkaninfo` in Steam's runtime listed only
+Intel with the pin and the RTX without it.
+
+**Fix:** ADR 0135. Game launchers offload in `hybrid`, offloaded launches drop the Vulkan pins,
+and the pane units set `WGPU_POWER_PREF=low`. Owed: confirm on the laptop after the drop-ins are
+deleted that DXVK reports the NVIDIA device.
+
+**Also seen the same days, not caused by gpu-mode:** the USB-C hub's DisplayPort connector stopped
+negotiating alt-mode (`typec` partner with no alternate modes), and on one boot the NVIDIA card
+reported `connected=[]` for its HDMI port (compare GPU-05).
+
 ## DRAG-01 — dragging a window across displays was not live (fixed in 0.4.2)
 
 **Was:** ownership of a dragged window (output and workspace) changed only on release,
