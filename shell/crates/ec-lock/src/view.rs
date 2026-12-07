@@ -197,8 +197,9 @@ fn tile<'a>(s: Scene<'a>, kind: Kind, w: f32, h: f32, appeared: f32) -> Option<E
         Kind::Battery => (battery(&cx), tokens::PANE_RADIUS),
         Kind::Wifi => (wifi(&cx), tokens::PANE_RADIUS),
         // Not drawn on the lock: one account, no power menu, and a session
-        // bus is not for a locked screen.
-        Kind::Users | Kind::Power | Kind::NowPlaying => return None,
+        // bus is not for a locked screen. The session picker and the account
+        // are the greeter's too.
+        Kind::Users | Kind::Power | Kind::NowPlaying | Kind::Session | Kind::Account => return None,
     };
     let radius = radius.min(w.min(h) / 2.0);
     let body = container(content)

@@ -525,6 +525,47 @@ pub fn clock(inner: Inner, twelve: bool, date: bool) -> ClockPlan {
     }
 }
 
+// ---- the compact clock ---------------------------------------------------------
+
+/// The compact clock (`ClockVariant::Line`): the time on one line at most half
+/// the tile's height, the date beside it when both fit across.
+pub const CLOCK_LINE_H: f32 = 0.5;
+pub const CLOCK_LINE_MIN: f32 = 18.0;
+pub const CLOCK_LINE_MAX: f32 = 56.0;
+
+/// What a compact clock draws. `date` is beside the time, never under it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClockLinePlan {
+    pub text: f32,
+    pub date: Option<f32>,
+}
+
+/// Plan a compact clock for a preset in `inner`. Sized against the widest time
+/// of the preset, as [`clock`] is.
+pub fn clock_line(inner: Inner, twelve: bool, date: bool) -> ClockLinePlan {
+    let (w, h) = (inner.w.max(0.0), inner.h.max(0.0));
+    let chars = time_chars(twelve) as f32;
+    let by_w = w / (chars * DIGIT_EM);
+    let text = fit_in((h * CLOCK_LINE_H).min(by_w), CLOCK_LINE_MIN, CLOCK_LINE_MAX);
+    let time_w = chars * DIGIT_EM * text;
+    let date = if date {
+        let d = (text * DATE_OF_CLOCK)
+            .clamp(DATE_MIN, DATE_MAX)
+            .min(w / (DATE_CHARS_MAX as f32 * TEXT_EM));
+        let beside = time_w + GROUP_GAP + DATE_CHARS_MAX as f32 * TEXT_EM * d <= w;
+        (beside && d >= DATE_HIDE_BELOW && line(d) <= h).then_some(d)
+    } else {
+        None
+    };
+    ClockLinePlan { text, date }
+}
+
+/// The clock with no date line whatever the preset (`ClockVariant::TimeOnly`):
+/// the numeral alone, sized as [`clock`] sizes it without a date.
+pub fn clock_time_only(inner: Inner, twelve: bool) -> ClockPlan {
+    clock(inner, twelve, false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

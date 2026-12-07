@@ -1021,6 +1021,7 @@ dependencies = [
 name = "ec-glance"
 version = "0.2.2"
 dependencies = [
+ "ec-layout",
  "ec-style-tokens",
 ]
 

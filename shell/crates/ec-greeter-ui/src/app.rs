@@ -173,9 +173,11 @@ fn load_backdrop(stored: bool, shipped: &Path) -> Option<Backdrop> {
 }
 
 /// The layout the screen draws: the operator's when it is usable, else the
-/// shipped default. Usable means it validates and holds no session-only tile.
-fn usable(l: &Layout) -> bool {
-    ec_layout::validate(l).is_ok() && l.tiles.iter().all(|t| !t.kind.needs_session())
+/// shipped default. Usable means it validates for `accounts` accounts (the
+/// greeter's own list, never the file's word) and holds no session-only tile.
+/// One account may have no account picker; two or more must have one.
+fn usable(l: &Layout, accounts: usize) -> bool {
+    ec_layout::validate_for(l, accounts).is_ok() && l.tiles.iter().all(|t| !t.kind.needs_session())
 }
 
 /// The scheme in force, asked of the compositor's control socket (`get_theme`,
@@ -224,7 +226,12 @@ fn now_secs() -> i64 {
 
 impl App {
     fn new(settings: Settings, auth: Box<dyn Auth>) -> Self {
-        let layout = settings.layout.filter(usable).unwrap_or_default();
+        // Read once: the same list decides the layout's account picker and the screen.
+        let users = auth.users();
+        let layout = settings
+            .layout
+            .filter(|l| usable(l, users.len()))
+            .unwrap_or_default();
         let greeting = settings
             .greeting
             .map(|g| g.trim().to_owned())
@@ -235,6 +242,7 @@ impl App {
             settings.theme.as_ref(),
             clock::format_of(settings.clock),
             greeting,
+            users,
             auth,
         )
     }
@@ -242,12 +250,15 @@ impl App {
     /// The screen when the settings could not be had at all: shipped layout
     /// and palette, and a backend that grants nothing.
     fn fallback() -> Self {
+        let auth = FakeAuth::new(&[]);
+        let users = auth.users();
         Self::assemble(
             Layout::default(),
             None,
             clock::format_of(None),
             DEFAULT_GREETING.to_owned(),
-            Box::new(FakeAuth::new(&[])),
+            users,
+            Box::new(auth),
         )
     }
 
@@ -256,10 +267,10 @@ impl App {
         theme: Option<&GreeterTheme>,
         format: Format,
         greeting: String,
+        users: Vec<String>,
         auth: Box<dyn Auth>,
     ) -> Self {
         let now = Instant::now();
-        let users = auth.users();
         let mut app = App {
             pal: tokens::palette(&seeds(theme, Scheme::Dark), Scheme::Dark),
             stage: Stage::new(
@@ -453,13 +464,67 @@ mod tests {
     use super::*;
 
     fn app(users: &[&str]) -> App {
+        let auth = FakeAuth::new(users);
+        let list = auth.users();
         App::assemble(
             Layout::default(),
             None,
             clock::format_of(None),
             DEFAULT_GREETING.to_owned(),
-            Box::new(FakeAuth::new(users)),
+            list,
+            Box::new(auth),
         )
+    }
+
+    /// The default layout without its account picker.
+    fn no_picker() -> Layout {
+        let mut l = Layout::default();
+        assert!(l.remove_for(ec_layout::Kind::Users, 1));
+        l
+    }
+
+    #[test]
+    fn the_account_picker_may_go_only_with_one_account() {
+        assert!(usable(&no_picker(), 1), "one account: the picker is optional");
+        assert!(
+            !usable(&no_picker(), 2),
+            "two accounts: the way in must stay visible"
+        );
+        assert!(!usable(&no_picker(), 0));
+        assert!(usable(&Layout::default(), 2));
+        assert!(usable(&Layout::default(), 1), "a picker is always allowed");
+    }
+
+    #[test]
+    fn a_sole_account_opens_without_a_picker_tile() {
+        let mut a = App::assemble(
+            no_picker(),
+            None,
+            clock::format_of(None),
+            DEFAULT_GREETING.to_owned(),
+            vec!["robin".to_owned()],
+            Box::new(FakeAuth::new(&["robin"])),
+        );
+        let _ = a.update(Msg::Tick);
+        assert_eq!(a.selected.as_deref(), Some("robin"));
+    }
+
+    #[test]
+    fn a_layout_the_account_count_refuses_falls_back_whole() {
+        // Two accounts and no picker: the operator's layout is refused, not trimmed.
+        let settings = Settings {
+            layout: Some(no_picker()),
+            ..Settings::default()
+        };
+        let a = App::new(settings, Box::new(FakeAuth::new(&["robin", "sam"])));
+        assert_eq!(a.stage.layout(), &Layout::default());
+        // One account: the same layout is what the screen draws.
+        let settings = Settings {
+            layout: Some(no_picker()),
+            ..Settings::default()
+        };
+        let a = App::new(settings, Box::new(FakeAuth::new(&["robin"])));
+        assert_eq!(a.stage.layout(), &no_picker());
     }
 
     #[test]

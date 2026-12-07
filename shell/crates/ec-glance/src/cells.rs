@@ -13,7 +13,8 @@
 //! Plans never exceed the box they are given (a size is a hint; a tile never
 //! gets a size it cannot hold), for any input including zero and NaN.
 
-use crate::tile::{fit_in, Inner};
+use crate::tile::{fit_in, line, Inner, LINE};
+use ec_layout::AccountVariant;
 
 // ---- shapes ----------------------------------------------------------------
 
@@ -189,6 +190,361 @@ pub fn power(inner: Inner) -> PowerPlan {
     }
 }
 
+// ---- the other looks -------------------------------------------------------------
+//
+// One plan per look (ADR 0126, amendment 2026-12-04). The plans above are each
+// kind's default look; these are the rest. A caller asks the plan that matches
+// the tile's `ec_layout::Variant`: `users_dropdown` for `UsersVariant::Dropdown`,
+// `account(AccountVariant::Inline, ..)` for `Inline`, and so on. Every plan is
+// pure, takes the tile's inner box and never returns a size that exceeds it.
+
+/// Users as a dropdown: one closed trigger showing the chosen account, the list
+/// opening over it. `head` is the "ACCOUNTS" line, shown when the tile has room.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DropdownPlan {
+    pub head: bool,
+    /// The trigger's height; its width fills the tile.
+    pub trigger_h: f32,
+    /// The chosen account's disc, or `0` where the trigger shows no avatar.
+    pub avatar: f32,
+    /// The disclosure mark's size.
+    pub chevron: f32,
+}
+
+/// The trigger is the field's height range: a short row, never a field.
+pub const DROPDOWN_MIN: f32 = 36.0;
+pub const DROPDOWN_MAX: f32 = 56.0;
+pub const DROPDOWN_AVATAR_FRAC: f32 = 0.6;
+pub const DROPDOWN_CHEVRON_FRAC: f32 = 0.3;
+pub const CHEVRON_MIN: f32 = 8.0;
+pub const CHEVRON_MAX: f32 = 14.0;
+
+fn dropdown(inner: Inner, avatar: bool) -> DropdownPlan {
+    let head = inner.h >= HEAD_H + LINE_GAP + DROPDOWN_MIN;
+    let avail = if head {
+        inner.h - HEAD_H - LINE_GAP
+    } else {
+        inner.h
+    };
+    let trigger_h = fit_in(avail, DROPDOWN_MIN, DROPDOWN_MAX);
+    let avatar = if avatar {
+        fit_in(trigger_h * DROPDOWN_AVATAR_FRAC, AVATAR_MIN, AVATAR_MAX).min(trigger_h)
+    } else {
+        0.0
+    };
+    let chevron = fit_in(trigger_h * DROPDOWN_CHEVRON_FRAC, CHEVRON_MIN, CHEVRON_MAX).min(trigger_h);
+    DropdownPlan {
+        head,
+        trigger_h,
+        avatar,
+        chevron,
+    }
+}
+
+/// Users as a dropdown (`UsersVariant::Dropdown`).
+pub fn users_dropdown(inner: Inner) -> DropdownPlan {
+    dropdown(inner, true)
+}
+
+/// The session picker as a dropdown (`SessionVariant::Dropdown`): no avatar.
+pub fn session_dropdown(inner: Inner) -> DropdownPlan {
+    dropdown(inner, false)
+}
+
+/// Users as a row of avatar discs, no names (`UsersVariant::Avatars`). `shown`
+/// discs, then "+N" when `more > 0` in the last slot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AvatarsPlan {
+    pub disc: f32,
+    pub gap: f32,
+    pub shown: usize,
+    pub more: usize,
+}
+
+pub const AVATARS_FRAC: f32 = 0.9;
+pub const AVATAR_GAP: f32 = 10.0;
+
+/// The avatar row for `n` accounts: as many discs as the width holds, the last
+/// slot given to "+N" when some do not fit.
+pub fn users_avatars(inner: Inner, n: usize) -> AvatarsPlan {
+    let (w, h) = (inner.w.max(0.0), inner.h.max(0.0));
+    let disc = fit_in(h * AVATARS_FRAC, AVATAR_MIN, AVATAR_MAX).min(h).min(w);
+    // `as usize` takes a NaN or a negative to 0, which is the right answer for a
+    // box with no width.
+    let cols = ((w + AVATAR_GAP) / (disc + AVATAR_GAP)).floor() as usize;
+    let (shown, more) = if n <= cols {
+        (n, 0)
+    } else {
+        let s = cols.saturating_sub(1);
+        (s, n - s)
+    };
+    AvatarsPlan {
+        disc,
+        gap: AVATAR_GAP,
+        shown,
+        more,
+    }
+}
+
+/// The selected account (`Kind::Account`): its avatar, and its name beside or
+/// under it. `name_px` is `None` for the avatar alone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AccountPlan {
+    pub disc: f32,
+    pub initial_px: f32,
+    pub name_px: Option<f32>,
+    /// The name sits under the avatar (`Stacked`) rather than beside it.
+    pub below: bool,
+}
+
+pub const ACCOUNT_NAME_FRAC: f32 = 0.22;
+pub const ACCOUNT_NAME_MIN: f32 = 14.0;
+pub const ACCOUNT_NAME_MAX: f32 = 28.0;
+pub const ACCOUNT_INLINE_NAME_FRAC: f32 = 0.5;
+pub const ACCOUNT_GAP: f32 = 6.0;
+/// The shortest box a stacked account keeps its name in: a minimum disc, the gap
+/// and one line of the smallest name. Shorter, it shows the avatar alone.
+pub const ACCOUNT_STACK_MIN_H: f32 = AVATAR_MIN + ACCOUNT_GAP + LINE * ACCOUNT_NAME_MIN;
+
+/// The account's parts for look `v` in `inner`.
+pub fn account(v: AccountVariant, inner: Inner) -> AccountPlan {
+    let (w, h) = (inner.w.max(0.0), inner.h.max(0.0));
+    let (disc, name_px, below) = match v {
+        AccountVariant::Stacked if h >= ACCOUNT_STACK_MIN_H => {
+            let name = fit_in(h * ACCOUNT_NAME_FRAC, ACCOUNT_NAME_MIN, ACCOUNT_NAME_MAX);
+            let disc = fit_in(h - line(name) - ACCOUNT_GAP, AVATAR_MIN, AVATAR_MAX).min(w);
+            (disc, Some(name), true)
+        }
+        AccountVariant::Stacked | AccountVariant::AvatarOnly => {
+            (fit_in(w.min(h), AVATAR_MIN, AVATAR_MAX), None, false)
+        }
+        AccountVariant::Inline => {
+            let disc = fit_in(h, AVATAR_MIN, AVATAR_MAX).min(w);
+            let name = fit_in(
+                disc * ACCOUNT_INLINE_NAME_FRAC,
+                ACCOUNT_NAME_MIN,
+                ACCOUNT_NAME_MAX,
+            );
+            (disc, Some(name), false)
+        }
+    };
+    AccountPlan {
+        disc,
+        initial_px: disc * INITIAL_FRAC,
+        name_px,
+        below,
+    }
+}
+
+/// The minimal password bar (`PasswordVariant::Bar`): the field alone, its
+/// caret, no pill and no note. Enter submits. The lock uses it in its own frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BarPlan {
+    pub bar_h: f32,
+    pub caret_h: f32,
+}
+
+pub const BAR_CARET_FRAC: f32 = 0.5;
+
+pub fn password_bar(inner: Inner) -> BarPlan {
+    let bar_h = fit_in(inner.h, FIELD_MIN, FIELD_MAX);
+    BarPlan {
+        bar_h,
+        caret_h: (bar_h * BAR_CARET_FRAC).min(CARET_H),
+    }
+}
+
+/// The power actions as three icon buttons in a row (`PowerVariant::Icons`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IconsPlan {
+    /// The button's side; the three sit centred with `gap` between.
+    pub icon: f32,
+    pub gap: f32,
+}
+
+pub const ICON_MIN: f32 = 22.0;
+pub const ICON_MAX: f32 = 44.0;
+pub const ICON_GAP: f32 = 10.0;
+
+pub fn power_icons(inner: Inner) -> IconsPlan {
+    let (w, h) = (inner.w.max(0.0), inner.h.max(0.0));
+    let by_w = (w - 2.0 * ICON_GAP) / 3.0;
+    IconsPlan {
+        icon: fit_in(h.min(by_w), ICON_MIN, ICON_MAX),
+        gap: ICON_GAP,
+    }
+}
+
+/// The power actions behind one button that opens a menu (`PowerVariant::Menu`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MenuPlan {
+    pub button_h: f32,
+    /// The button can say "Power off" in full, not "Off".
+    pub full: bool,
+}
+
+pub fn power_menu(inner: Inner) -> MenuPlan {
+    MenuPlan {
+        button_h: fit_in(inner.h, DROPDOWN_MIN, DROPDOWN_MAX),
+        full: inner.w >= POWER_FULL_W,
+    }
+}
+
+#[cfg(test)]
+mod looks_tests {
+    use super::*;
+    use crate::tile::{clock_line, clock_time_only};
+    use ec_layout::{AccountVariant, Variant};
+
+    fn boxes() -> Vec<Inner> {
+        let mut v = Vec::new();
+        for w in [0.0, 10.0, 60.0, 120.0, 200.0, 301.0, 640.0, 1900.0] {
+            for h in [0.0, 10.0, 22.0, 40.0, 50.0, 90.0, 170.0, 400.0] {
+                v.push(Inner { w, h });
+            }
+        }
+        v.push(Inner {
+            w: f32::NAN,
+            h: f32::NAN,
+        });
+        v
+    }
+
+    #[test]
+    fn no_look_plan_exceeds_its_box() {
+        let eps = 0.01;
+        // NaN has no box to exceed: it must only not panic (`nan_never_panics`).
+        for b in boxes().into_iter().filter(|b| b.w.is_finite() && b.h.is_finite()) {
+            let d = users_dropdown(b);
+            let used = d.trigger_h + if d.head { HEAD_H + LINE_GAP } else { 0.0 };
+            assert!(used <= b.h + eps, "{b:?}");
+            assert!(d.avatar <= d.trigger_h + eps && d.chevron <= d.trigger_h + eps);
+            let s = session_dropdown(b);
+            assert!(s.trigger_h <= b.h + eps && s.avatar == 0.0);
+            for n in [0usize, 1, 3, 9] {
+                let a = users_avatars(b, n);
+                assert!(a.disc <= b.h + eps && a.disc <= b.w + eps, "{b:?} {n}");
+                assert_eq!(a.shown + a.more, n);
+            }
+            for v in [
+                AccountVariant::Stacked,
+                AccountVariant::Inline,
+                AccountVariant::AvatarOnly,
+            ] {
+                let p = account(v, b);
+                assert!(p.disc <= b.w + eps && p.disc <= b.h + eps, "{b:?} {v:?}");
+                if p.below {
+                    let name = p.name_px.unwrap();
+                    assert!(p.disc + ACCOUNT_GAP + LINE * name <= b.h + eps, "{b:?}");
+                }
+            }
+            let bar = password_bar(b);
+            assert!(bar.bar_h <= b.h + eps && bar.caret_h <= bar.bar_h + eps);
+            let i = power_icons(b);
+            assert!(i.icon <= b.h + eps && 3.0 * i.icon + 2.0 * i.gap <= b.w + eps || i.icon == 0.0);
+            assert!(power_menu(b).button_h <= b.h + eps);
+            let c = clock_line(b, true, true);
+            assert!(LINE * c.text <= b.h + eps || c.text == 0.0);
+            if let Some(d) = c.date {
+                assert!(LINE * d <= b.h + eps);
+            }
+        }
+    }
+
+    #[test]
+    fn a_dropdown_is_short_and_the_list_is_not() {
+        let inner = Inner { w: 300.0, h: 120.0 };
+        let d = users_dropdown(inner);
+        assert!(d.head && (DROPDOWN_MIN..=DROPDOWN_MAX).contains(&d.trigger_h));
+        let list = users(inner, 4);
+        let d_used = d.trigger_h + HEAD_H + LINE_GAP;
+        assert!(
+            d_used < list.used_h(),
+            "the closed dropdown takes less height than the list"
+        );
+        // No room for the head: the trigger takes the whole box.
+        let tight = users_dropdown(Inner { w: 300.0, h: 40.0 });
+        assert!(!tight.head);
+    }
+
+    #[test]
+    fn avatars_fit_the_width_and_keep_a_slot_for_more() {
+        let a = users_avatars(Inner { w: 200.0, h: 60.0 }, 2);
+        assert_eq!((a.shown, a.more), (2, 0));
+        let a = users_avatars(Inner { w: 200.0, h: 60.0 }, 20);
+        assert!(a.more > 0 && a.shown < 20);
+        assert_eq!(a.shown + a.more, 20);
+        // The discs and the "+N" slot together fit the width.
+        let slots = (a.shown + 1) as f32;
+        assert!(slots * a.disc + (slots - 1.0) * a.gap <= 200.0 + 0.01);
+        let none = users_avatars(Inner { w: 0.0, h: 60.0 }, 3);
+        assert_eq!((none.shown, none.more), (0, 3));
+    }
+
+    #[test]
+    fn a_stacked_account_keeps_its_name_above_the_minimum_height() {
+        let tall = account(AccountVariant::Stacked, Inner { w: 200.0, h: 150.0 });
+        assert!(tall.below && tall.name_px.is_some());
+        let short = account(AccountVariant::Stacked, Inner { w: 200.0, h: 30.0 });
+        assert!(!short.below && short.name_px.is_none(), "shows the avatar alone");
+        let inline = account(AccountVariant::Inline, Inner { w: 300.0, h: 60.0 });
+        assert!(!inline.below && inline.name_px.is_some());
+        let only = account(AccountVariant::AvatarOnly, Inner { w: 300.0, h: 60.0 });
+        assert!(only.name_px.is_none());
+        assert_eq!(only.disc, inline.disc, "the same disc beside a name");
+    }
+
+    #[test]
+    fn the_bar_is_the_field_height_and_the_menu_is_one_button() {
+        let bar = password_bar(Inner { w: 300.0, h: 60.0 });
+        // A 60 px box is taller than a field can be: the bar takes the field's maximum.
+        assert_eq!(bar.bar_h, 60.0_f32.clamp(FIELD_MIN, FIELD_MAX));
+        assert!(bar.caret_h > 0.0);
+        let m = power_menu(Inner { w: 100.0, h: 50.0 });
+        assert!(
+            !m.full
+                && power_menu(Inner {
+                    w: POWER_FULL_W,
+                    h: 50.0
+                })
+                .full
+        );
+    }
+
+    #[test]
+    fn icons_are_three_in_a_row_and_never_wider_than_the_box() {
+        let i = power_icons(Inner { w: 400.0, h: 200.0 });
+        assert_eq!(i.icon, ICON_MAX, "capped, not stretched");
+        let i = power_icons(Inner { w: 120.0, h: 200.0 });
+        assert!(3.0 * i.icon + 2.0 * i.gap <= 120.0 + 0.01);
+    }
+
+    #[test]
+    fn every_look_has_a_plan_and_its_default_is_today_s() {
+        // The default look's plan is the plan that already drew the tile.
+        let inner = Inner { w: 300.0, h: 200.0 };
+        assert_eq!(users(inner, 3).shown, 3);
+        assert_eq!(clock_time_only(inner, true).date, None);
+        for k in ec_layout::ALL {
+            for v in k.variants() {
+                assert_eq!(v.kind(), k);
+                assert_eq!(Variant::from_name(k, v.name()), Some(*v));
+            }
+        }
+    }
+
+    #[test]
+    fn clock_line_puts_the_date_beside_only_with_room() {
+        let wide = clock_line(Inner { w: 600.0, h: 80.0 }, false, true);
+        assert!(wide.date.is_some(), "date beside the time");
+        let narrow = clock_line(Inner { w: 120.0, h: 80.0 }, false, true);
+        assert!(narrow.date.is_none());
+        assert!(clock_line(Inner { w: 600.0, h: 80.0 }, false, false)
+            .date
+            .is_none());
+    }
+}
+
 // ---- the lock screen ------------------------------------------------------------
 //
 // The lock draws the same layout engine's tiles but not the greeter's panes:
@@ -311,6 +667,10 @@ const _: () = {
     assert!(ROW_MIN < ROW_MAX);
     assert!(SUBMIT_MIN < SUBMIT_MAX);
     assert!(AVATAR_MIN < AVATAR_MAX);
+    assert!(DROPDOWN_MIN < DROPDOWN_MAX);
+    assert!(CHEVRON_MIN < CHEVRON_MAX);
+    assert!(ICON_MIN < ICON_MAX);
+    assert!(ACCOUNT_NAME_MIN < ACCOUNT_NAME_MAX);
     assert!(lock::FIELD_MIN < lock::FIELD_MAX);
     assert!(lock::AVATAR_MIN < lock::AVATAR_MAX);
 };

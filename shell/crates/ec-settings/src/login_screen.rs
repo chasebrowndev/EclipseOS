@@ -1198,10 +1198,10 @@ pub fn preview_env(p: &mut LoginScreen) {
                         let mut it = t.split_whitespace();
                         let kind = ec_layout::Kind::from_name(it.next()?)?;
                         let mut n = || it.next()?.parse::<i32>().ok();
-                        Some(ec_layout::Tile {
+                        Some(ec_layout::Tile::new(
                             kind,
-                            rect: ec_layout::Rect::new(n()?, n()?, n()?, n()?),
-                        })
+                            ec_layout::Rect::new(n()?, n()?, n()?, n()?),
+                        ))
                     })
                     .collect();
                 let l = Layout { tiles };
@@ -1463,9 +1463,15 @@ mod tests {
         let s = p.pending();
         assert_eq!(s.layout.as_ref(), Some(&p.layout));
         assert!(p.can_apply());
-        // The frame the helper re-validates parses back to the same layout.
+        // The frame the helper re-validates parses back to the same layout. A
+        // content-sized tile's stored size is not read (the greeter measures it),
+        // so both sides are compared in the form the file reader gives them.
         let input = ec_greeter::Input::parse(p.frame()).unwrap();
-        assert_eq!(input.settings.layout, s.layout);
+        let want = s
+            .layout
+            .as_ref()
+            .map(|l| Layout::from_lines(&l.to_lines()).unwrap());
+        assert_eq!(input.settings.layout, want);
         // Back to the default: nothing to send again.
         p.layout = Layout::default();
         assert!(!p.can_apply());

@@ -22,7 +22,8 @@ to get the same treatment, then the desktop.
 **Layout.** `ec-layout` is a pure crate (no UI toolkit, no I/O): a 24x14 grid that scales
 to any output, tiles that never overlap or leave the grid, per-kind minimum sizes, and
 `validate`, `place`, `resize`. `Users` and `Password` are required, so no layout can
-hide the way in. A bad layout is rejected whole and the greeter draws the built-in one.
+hide the way in (amended 2026-12-04: with exactly one account `Users` is optional, see
+below). A bad layout is rejected whole and the greeter draws the built-in one.
 
 **Settings.** Same file, same strict hand parser (0089). A tile is
 `tile.<kind> = "x y w h"`, four plain decimal cells. No `tile.*` line means the default
@@ -92,3 +93,58 @@ tile to the footprint of one gauge, so a stored layout fits whatever devices app
 time `ec_layout::fit` shows as many devices as fit at the place, giving one up at a time
 when the footprint would overlap a neighbour or leave the grid, and nothing when there are
 none. Resizing such a tile is refused. The settings editor previews three devices.
+
+## Amendment 2026-12-04: an optional account picker, and tile looks
+Two rules change; everything else in this ADR stands. The grid, the file format's
+`tile.<kind> = "x y w h"` and the all-or-nothing reader are unchanged, and a file written
+before this amendment reads and renders exactly as it did.
+
+**The account picker (`Users`) is optional with exactly one account.** `ec_layout::required_for(accounts)`
+gives the kinds a layout must hold: `[Password]` when the machine has one account, and
+`[Users, Password]` for zero or two or more. `validate_for(layout, accounts)` checks it,
+`Layout::remove_for(kind, accounts)` removes by it. The plain `validate` and `Layout::remove`
+keep the strict rule (Users required), so a caller that does not know the count fails closed.
+The count is the greeter's own account list, read once at start (`auth.users()`); a layout
+file never states it. The file is read with `validate_shape` (everything but the Users
+requirement), so a one-account layout without a picker is a valid file; the greeter then
+checks it with `validate_for` and, with two or more accounts and no picker, draws the
+built-in layout. With one account the greeter opens that account itself, as it always has.
+`Password` is required with any count.
+
+**Looks.** A tile may carry one look of its kind, named after the `tile.<kind> = "x y w h"`
+numbers: `tile.users = "8 5 8 2 dropdown"`. A look left out is the kind's default, which is
+today's: a tile with no look name writes and reads exactly as before. An unknown look, or
+another kind's look, fails the whole file. The looks (`ec_layout::{UsersVariant, ...}`, the
+first of each list is the default):
+
+| Kind | Looks |
+|---|---|
+| `users` | `list` (today), `dropdown`, `avatars` |
+| `session` (new, optional) | `dropdown` |
+| `password` | `field` (today), `bar` |
+| `account` (new, optional; the selected account) | `stacked`, `inline`, `avatar_only` |
+| `power` | `pills` (today), `icons`, `menu` |
+| `clock` | `numeral` (today), `line`, `time_only` |
+
+Each look has its own minimum and default size in `ec_layout` (`Variant::min_size`,
+`Variant::default_size`); `validate` holds a tile to its own look's minimum. `Greeting`,
+`Battery`, `Wifi`, `NowPlaying` have no looks. `Session` and `Account` are not in the
+default layout and are not offered by the settings builder yet. The greeter draws neither
+yet and leaves their pane empty.
+
+**Lock.** The lock's layout may hold the Clock and Password looks, and only kinds the lock
+draws (`LOCK_KINDS`). `ec_layout::validate_lock` refuses anything else (Users, Power,
+Session, Account, NowPlaying) whole. The lock's own reader still reads such a file and
+ignores those tiles, as the rule above says; switching it to refuse is a separate decision.
+
+**Plans.** Each look has a pure plan in `ec_glance::cells` (`users_dropdown`,
+`session_dropdown`, `users_avatars`, `account`, `password_bar`, `power_icons`,
+`power_menu`) or `ec_glance::tile` (`clock_line`, `clock_time_only`). The default look's
+plans are the ones that already existed. `ec_glance` depends on `ec_layout` for the look
+names, which is the only dependency it gained.
+
+## Consequences (amendment)
+- One account, no picker: one fewer pane on the login screen, and the way in is the password
+  alone. Two accounts: the picker is required again, whatever the file says.
+- Settings files gain an optional look word; old readers reject a file that names one, so a
+  look-carrying file is written only once every reader on the machine has this amendment.

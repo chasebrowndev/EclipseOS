@@ -23,8 +23,9 @@ next to the login path, so it is reviewed as if it were.
 - The secret is moved into `Auth::submit` and never copied out. Its buffer is
   allocated once and wiped on clear, take and drop.
 - Keys reach the field only while `AuthState::takes_keys()`.
-- A layout that fails `ec_layout::validate`, or holds a session-only tile
-  (`NowPlaying`), falls back to `Layout::default()`. Nothing else is trusted.
+- A layout that fails `ec_layout::validate_for(layout, accounts)`, or holds a session-only tile
+  (`NowPlaying`), falls back to `Layout::default()`. `accounts` is `auth.users().len()`, read once
+  at start. One account may have no account picker; two or more must have one. Nothing else is trusted.
 - View code is panic-free: sizes go through `fit_in`, which never exceeds the
   space it is given; indexes are checked. `clamp` is used only with token
   bounds, and `tokens.rs` checks every such pair is ordered at compile time.

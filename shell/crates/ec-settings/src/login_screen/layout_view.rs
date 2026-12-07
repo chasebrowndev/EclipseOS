@@ -156,6 +156,8 @@ fn kind_label(kind: Kind) -> &'static str {
         Kind::Battery => "Battery",
         Kind::Wifi => "Wi-Fi",
         Kind::NowPlaying => "Now playing",
+        Kind::Session => "Session",
+        Kind::Account => "Account",
     }
 }
 
@@ -1958,6 +1960,8 @@ fn glyph(r: &mut iced::Renderer, kind: Kind, b: Rectangle, c: Color) {
             let body = rc(cx - d * 0.4, cy - d * 0.08, d * 0.8, d * 0.58);
             fill(r, body, d * 0.14, c, None);
         }
+        // The picker and the account are not offered in the builder yet: no glyph.
+        Kind::Session | Kind::Account => {}
         Kind::Greeting | Kind::NowPlaying => {
             let body = rc(cx - d * 0.5, cy - d * 0.34, d, d * 0.68);
             fill(r, body, d * 0.2, Color::TRANSPARENT, Some((c, w)));
@@ -2189,8 +2193,9 @@ fn mock(r: &mut iced::Renderer, kind: Kind, tile_px: Rectangle, clip: Rectangle,
         Kind::Users => users_mock(&mut pen, inner, at),
         Kind::Password => password_mock(&mut pen, inner, at),
         Kind::Power => power_mock(&mut pen, inner, at),
-        // Never placed: it needs a session, so the editor does not offer it.
-        Kind::NowPlaying => {}
+        // Never placed: it needs a session, and the picker and the account are
+        // not offered by the editor yet.
+        Kind::NowPlaying | Kind::Session | Kind::Account => {}
     }
 }
 
