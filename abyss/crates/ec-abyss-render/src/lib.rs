@@ -347,7 +347,9 @@ struct PaneRequest {
     crop: Option<Rectangle<i32, Physical>>,
     /// A window's panes go directly above that window's own backdrop and bezel
     /// (same splice index, inserted after them), as do a shaped layer's above
-    /// its sheet; an unshaped layer's replace its glass.
+    /// its sheet; an unshaped layer's replace its glass. `false` when there is
+    /// no backdrop at the index (the window's panes replaced it, see
+    /// [`glass_source`]): then they sample from the index down.
     over: bool,
     /// The window's own glass fills what the panes sample (it has a backdrop
     /// that is not an opaque window's ring): they sample it too and take the
@@ -453,6 +455,32 @@ impl PaneRequest {
 /// is not just the ring of an opaque window (`bezel_opaque`).
 fn panes_stacked(bezel_opaque: Option<bool>) -> bool {
     bezel_opaque != Some(true)
+}
+
+/// Where a window's glass comes from once its `eclipse_glass_v1` panes are
+/// judged (see [`glass_source`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GlassSource {
+    /// The window keeps its own backdrop and bezel, as it did before panes.
+    Window,
+    /// The panes carry the glass: the window's whole-body backdrop and its
+    /// bezel are not drawn, so only the tiles are glass.
+    Panes,
+}
+
+/// Whether a window's own glass gives way to its panes. `panes_drawn`: its
+/// root surface's panes draw this frame (see [`window_takes_panes`], a
+/// committed set, and the glass program ready). `had_glass`: the window would
+/// have drawn a backdrop (and bezel) of its own anyway. Panes replace glass
+/// only where there was glass to replace. A window with no panes, or whose
+/// panes cannot draw, keeps its backdrop and bezel exactly as before, and so
+/// does an opaque window with panes, which never had glass to give up.
+fn glass_source(panes_drawn: bool, had_glass: bool) -> GlassSource {
+    if panes_drawn && had_glass {
+        GlassSource::Panes
+    } else {
+        GlassSource::Window
+    }
 }
 
 /// Whether a window with a backdrop draws its `eclipse_glass_v1` panes: only
@@ -3189,6 +3217,23 @@ fn window_elements(
         // A `translucent-region` rule asks for glass behind the strip, so a
         // toolkit's empty blur region (GTK declares one) does not veto it.
         let explicit = explicit.filter(|a| strip.is_none() || *a != blur::BlurArea::Nothing);
+        // `eclipse_glass_v1` on a window: the root surface's committed panes,
+        // and whether they draw this frame. Only a glass-mode window that
+        // nothing else claims takes them (`window_takes_panes`).
+        let pane_set = window_takes_panes(
+            mode,
+            keyed.is_some() && !shaded,
+            strip.is_some(),
+            fills_area(&window),
+            effects::pane_fb_map(output).is_some(),
+        )
+        .then(|| smithay::wayland::seat::WaylandFocus::wl_surface(&window))
+        .flatten()
+        .and_then(|surface| {
+            let set = committed_panes(&surface)?;
+            Some((surface, set))
+        });
+        let panes_drawn = pane_set.is_some() && ensure_glass(renderer, store);
         let backdrop = geo
             .filter(|_| mode != BlurMode::Off)
             .and_then(|geo| {
@@ -3260,6 +3305,11 @@ fn window_elements(
                 });
                 (region, radius, bezel, shape)
             });
+        // Panes that draw take the whole-body glass with them: a window whose
+        // surface is transparent would otherwise be one backdrop and bezel
+        // under its tiles. The titlebar below still gets its own glass.
+        let panes_replace = glass_source(panes_drawn, backdrop.is_some()) == GlassSource::Panes;
+        let backdrop = if panes_replace { None } else { backdrop };
         // The titlebar is glass whatever the client under it is: an opaque
         // window gets a backdrop over just the bar, and a client that asked
         // for glass on its content only (a plain box) has that box grown to
@@ -3332,21 +3382,22 @@ fn window_elements(
         // the raw surface list and used only when every element of the tree
         // was pushed as is (no crop dropped one, a single band, no keyed
         // strip). Anything else leaves the subsurface without glass.
-        let sub_panes: Vec<SubPanes> = (bands.len() == 1 && keyed_on.is_none() && backdrop.is_some())
-            .then(|| {
-                window_takes_panes(
-                    mode,
-                    false,
-                    strip.is_some(),
-                    fills_area(&window),
-                    effects::pane_fb_map(output).is_some(),
-                )
-                .then(|| smithay::wayland::seat::WaylandFocus::wl_surface(&window))
+        let sub_panes: Vec<SubPanes> =
+            (bands.len() == 1 && keyed_on.is_none() && (backdrop.is_some() || panes_replace))
+                .then(|| {
+                    window_takes_panes(
+                        mode,
+                        false,
+                        strip.is_some(),
+                        fills_area(&window),
+                        effects::pane_fb_map(output).is_some(),
+                    )
+                    .then(|| smithay::wayland::seat::WaylandFocus::wl_surface(&window))
+                    .flatten()
+                    .map(|root| subsurface_panes(&root, &bands[0].0, scale))
+                })
                 .flatten()
-                .map(|root| subsurface_panes(&root, &bands[0].0, scale))
-            })
-            .flatten()
-            .unwrap_or_default();
+                .unwrap_or_default();
         let pushed_from = out.len();
         let pushed_expected = popups.len() + bands.iter().map(|(s, _)| s.len()).sum::<usize>();
         let surface_count: usize = bands.iter().map(|(s, _)| s.len()).sum();
@@ -3641,73 +3692,63 @@ fn window_elements(
         // window's own border and shadow, so neither is smeared into it; it
         // covers the window rect only, which the ring does not overlap — or,
         // for a bezel, the bordered rect, which the shadow does not overlap.
-        if let Some((region, radius, bezel, shape)) = backdrop {
-            // `eclipse_glass_v1` on a window: glass under each pane, directly
-            // above the backdrop and bezel just below. Only where the window
-            // is glass already (it has a backdrop, in glass mode); a keyed,
-            // strip or fullscreen window is left as it was. The panes ride the
-            // window's animation: its scale about the pivot and its alpha.
-            let panes = window_takes_panes(
-                mode,
-                keyed_on.is_some(),
-                strip.is_some(),
-                fills_area(&window),
-                effects::pane_fb_map(output).is_some(),
-            )
-            .then(|| smithay::wayland::seat::WaylandFocus::wl_surface(&window))
-            .flatten()
-            .and_then(|surface| {
-                let set = committed_panes(&surface)?;
-                ensure_glass(renderer, store).then_some(())?;
-                Some((surface, set))
-            });
-            let stacked = panes_stacked(bezel.as_ref().map(|b| b.opaque));
-            if let Some(base) =
-                surfaces_base.filter(|_| !sub_panes.is_empty() && ensure_glass(renderer, store))
-            {
-                for sub in sub_panes {
-                    pane_requests.push(PaneRequest {
-                        key: blur::BlurKey::SubPanes(window.clone(), sub.surface),
-                        index: sub_index(base, sub.at),
-                        set: sub.set,
-                        size: sub.size,
-                        loc: sub.loc,
-                        crop: deco_crop,
-                        // Ties with the window's backdrop go above it.
-                        over: true,
-                        stacked,
-                        sub: true,
-                        scaled,
-                        alpha: t.alpha,
-                    });
-                }
-            }
-            if let Some((surface, set)) = panes {
-                use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
-                let size = with_states(&surface, |states| {
-                    states
-                        .data_map
-                        .get::<RendererSurfaceStateUserData>()
-                        .and_then(|d| d.lock().unwrap().surface_size())
-                })
-                .unwrap_or_else(|| window.bbox().size);
+        // `eclipse_glass_v1` on a window: glass under each pane, directly above
+        // the backdrop and bezel just below. Only where the window is glass
+        // already (it has a backdrop, or its panes replaced one); a keyed, strip
+        // or fullscreen window is left as it was. The panes ride the window's
+        // animation: its scale about the pivot and its alpha.
+        //
+        // With no backdrop left (`panes_replace`) there is nothing at `out.len()`
+        // for them to sample over: they are `over: false` and not stacked, so
+        // they sample everything below the window.
+        let stacked =
+            !panes_replace && panes_stacked(backdrop.as_ref().and_then(|b| b.2.as_ref()).map(|b| b.opaque));
+        let panes = pane_set.filter(|_| panes_drawn && (backdrop.is_some() || panes_replace));
+        if let Some(base) = surfaces_base.filter(|_| !sub_panes.is_empty() && ensure_glass(renderer, store)) {
+            for sub in sub_panes {
                 pane_requests.push(PaneRequest {
-                    key: blur::BlurKey::Panes(window.clone()),
-                    index: out.len(),
-                    set,
-                    size,
-                    // The root surface's origin: `render_loc` already carries
-                    // the window position, its animation offset and the xdg
-                    // window-geometry offset.
-                    loc: phys(render_loc, scale),
+                    key: blur::BlurKey::SubPanes(window.clone(), sub.surface),
+                    index: sub_index(base, sub.at),
+                    set: sub.set,
+                    size: sub.size,
+                    loc: sub.loc,
                     crop: deco_crop,
+                    // Ties with the window's backdrop go above it.
                     over: true,
                     stacked,
-                    sub: false,
+                    sub: true,
                     scaled,
                     alpha: t.alpha,
                 });
             }
+        }
+        if let Some((surface, set)) = panes {
+            use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
+            let size = with_states(&surface, |states| {
+                states
+                    .data_map
+                    .get::<RendererSurfaceStateUserData>()
+                    .and_then(|d| d.lock().unwrap().surface_size())
+            })
+            .unwrap_or_else(|| window.bbox().size);
+            pane_requests.push(PaneRequest {
+                key: blur::BlurKey::Panes(window.clone()),
+                index: out.len(),
+                set,
+                size,
+                // The root surface's origin: `render_loc` already carries
+                // the window position, its animation offset and the xdg
+                // window-geometry offset.
+                loc: phys(render_loc, scale),
+                crop: deco_crop,
+                over: backdrop.is_some(),
+                stacked,
+                sub: false,
+                scaled,
+                alpha: t.alpha,
+            });
+        }
+        if let Some((region, radius, bezel, shape)) = backdrop {
             if let Some(lens) = keyed_lens_req.take() {
                 lenses.push(lens);
             }
@@ -4744,6 +4785,49 @@ mod tests {
         assert!(!window_takes_panes(BlurMode::Glass, false, true, false, true));
         assert!(!window_takes_panes(BlurMode::Glass, false, false, true, true));
         assert!(!window_takes_panes(BlurMode::Glass, false, false, false, false));
+    }
+
+    /// A transparent surface (the greeter) had a whole-window backdrop and
+    /// bezel; its panes take them over. An opaque surface had none, so its
+    /// panes change nothing, as before.
+    #[test]
+    fn a_transparent_window_gives_its_glass_to_its_panes() {
+        let body = Rectangle::new((0, 0).into(), (1920, 1080).into());
+        let panes = window_takes_panes(BlurMode::Glass, false, false, false, true);
+        let had = wants_backdrop(BlurMode::Glass, 1.0, body, 0, vec![]);
+        assert!(had);
+        assert_eq!(glass_source(panes, had), GlassSource::Panes);
+        let opaque = wants_backdrop(BlurMode::Glass, 1.0, body, 0, vec![body]);
+        assert!(!opaque);
+        assert_eq!(glass_source(panes, opaque), GlassSource::Window);
+    }
+
+    /// The panes take over only when they draw and there is glass to replace;
+    /// every other combination keeps the window's own backdrop and bezel.
+    #[test]
+    fn panes_replace_a_window_backdrop_only_when_they_draw() {
+        assert_eq!(glass_source(true, true), GlassSource::Panes);
+        assert_eq!(
+            glass_source(false, true),
+            GlassSource::Window,
+            "no panes, or they cannot draw"
+        );
+        assert_eq!(
+            glass_source(true, false),
+            GlassSource::Window,
+            "nothing to give up"
+        );
+        assert_eq!(glass_source(false, false), GlassSource::Window);
+    }
+
+    /// Panes that replaced a window's backdrop have none at their splice index
+    /// (`over: false`), so they sample from that index: everything below the
+    /// window, not the element just under it skipped.
+    #[test]
+    fn panes_with_no_backdrop_sample_from_their_index() {
+        let bare = window_request(3, false, (0, 0).into(), None);
+        assert_eq!(bare.behind_start(), 3);
+        assert!(bare.before(2), "still goes in before anything further back");
     }
 
     fn config(rounding: i32, border: i32, range: i32) -> Config {
