@@ -210,6 +210,7 @@ fn describe(action: &Action) -> Option<(Group, String)> {
         Action::Calibrate(_)
         | Action::RegionSelect(_)
         | Action::Prompt(_)
+        | Action::Hardware(_)
         | Action::WindowMenu(_)
         | Action::Overlay(_, _) => None,
     }
@@ -297,6 +298,7 @@ mod tests {
     #[test]
     fn a_synthesised_action_has_no_line() {
         assert_eq!(describe(&Action::Prompt(Keysym::Escape)), None);
+        assert_eq!(describe(&Action::Hardware("wpctl")), None);
     }
 
     #[test]
