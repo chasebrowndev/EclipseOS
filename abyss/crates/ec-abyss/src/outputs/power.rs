@@ -165,8 +165,10 @@ impl Default for LidState {
 const STARTUP_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// How long "no other output" must persist before a removal suspends; output
-/// ids churn for a few seconds around resume and replug.
-const REMOVAL_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(3);
+/// ids churn for a few seconds around resume and replug, and a hand reseating
+/// a cable or a hub renegotiating its link takes longer than that. Too short
+/// and a flaky external link sleeps the machine under the human.
+const REMOVAL_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Pure: is `since_anchor` (time since startup or last activation) inside the
 /// grace window.

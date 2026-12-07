@@ -60,6 +60,12 @@ follows:
   (a crashed session or a bare TTY), closing the lid does nothing. The owner
   accepted that: a bare TTY is never the intended userspace.
 - The live medium keeps its own `do-not-suspend.conf`.
+- The wait before a removed last output suspends was 3 s and is 15 s
+  (`REMOVAL_DEBOUNCE`, 2026-12-07). On alayna-laptop-2 a USB-C hub's
+  DisplayPort link dropped and returned while she reseated cables, with the
+  lid closed, and abyss slept the laptop twice within three minutes. The cost
+  is a closed lid with every external screen gone stays awake 12 s longer
+  before sleeping.
 - Owed: the COMP-16 M6 hardware gate, a real lid and suspend cycle docked and
   undocked, which has never been run.
 
