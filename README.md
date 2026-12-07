@@ -13,9 +13,9 @@
   <a href="https://github.com/chasebrowndev/EclipseOS/releases/latest"><b>Download the latest ISO</b></a> &nbsp;·&nbsp; <a href="#install">Install guide</a> &nbsp;·&nbsp; <a href="CHANGELOG.md">Patch notes</a>
 </p>
 
-> Hello, and welcome; to EclipseOS.  
-> My gift to the world; my labor of love.  
-> I have been working on EclipseOS since 8/28/2026; almost non-stop.  
+> Hello, and welcome to EclipseOS.  
+> My gift to the world, my labor of love.  
+> I have been working on EclipseOS since 8/28/2026, almost non-stop.  
 > The goal of EclipseOS is not recognition, nor is it a quest to surpass others.  
 > It is merely my attempt at making something other humans will like.  
 > I truly hope you enjoy.
