@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Install to: /usr/lib/eclipse/ec-bluetooth-tune
 #
-# ADR 0135: set the BlueZ options a seamless desktop needs. main.conf and
+# ADR 0136: set the BlueZ options a seamless desktop needs. main.conf and
 # input.conf belong to the bluez package and BlueZ 5.88 reads no drop-in
 # directory, so the options are set in place, idempotently, and re-set by
 # eclipseos-bluetooth.hook whenever bluez replaces an unmodified file.
@@ -14,7 +14,7 @@
 #
 # ClassicBondedOnly is left at BlueZ's default (true) on purpose: false lets a
 # device that never paired open an HID connection, which is a keyboard-injection
-# hole. If a controller proves to need it, that is an owner decision (ADR 0135).
+# hole. If a controller proves to need it, that is an owner decision (ADR 0136).
 #
 # UserspaceHID, AutoEnable and ReconnectAttempts are already the right
 # defaults; they are pinned so a changed upstream default cannot undo them.

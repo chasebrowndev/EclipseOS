@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Install to: /usr/share/polkit-1/rules.d/50-eclipseos-bluetooth.rules
 //
-// ADR 0135: ec-bluetoothd, running as the human, may restart bluetooth.service
+// ADR 0136: ec-bluetoothd, running as the human, may restart bluetooth.service
 // when BlueZ stops answering. Exactly that one verb on that one unit, for the
 // active local session only: no stop/disable/mask, no other unit.
 polkit.addRule(function(action, subject) {

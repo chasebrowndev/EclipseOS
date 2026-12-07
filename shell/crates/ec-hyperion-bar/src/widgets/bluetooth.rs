@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Bluetooth: the rune as the core, the device drawer behind it.
 //!
-//! The picture is the Bluetooth daemon's (`ec_services::bluetooth`, ADR 0135),
+//! The picture is the Bluetooth daemon's (`ec_services::bluetooth`, ADR 0136),
 //! held in `app.radios.bluetooth` and folded in by `radio`. This widget only
 //! draws it and sends commands through `radio::bt`; it never talks to BlueZ.
 //!

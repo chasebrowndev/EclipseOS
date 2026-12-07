@@ -2,7 +2,7 @@
 //! The radio and tray models the drawers draw, and the actions they send.
 //!
 //! Both halves are `ec_services` (ADR 0053): `status::Actions` for wifi,
-//! `bluetooth` for the Bluetooth daemon's picture and commands (ADR 0135), and
+//! `bluetooth` for the Bluetooth daemon's picture and commands (ADR 0136), and
 //! `tray` for StatusNotifierItems. They are started once per
 //! bar process, on first use, and report back on their own channels, which the
 //! compositor thread drains and converts into [`Feed`]s — so the icon lookups

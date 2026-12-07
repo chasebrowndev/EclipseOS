@@ -2,7 +2,7 @@
 //! The Bluetooth page: the radio's switch, and one list of the devices it knows.
 //!
 //! Not BlueZ, and not a schema key. The picture is `ec_services::bluetooth`'s
-//! (ADR 0135): every read is its `watch`, every change is a `Command` sent
+//! (ADR 0136): every read is its `watch`, every change is a `Command` sent
 //! through its `Client`, and a failure reaches this page only as the daemon's
 //! own sentence. The daemon heals what it can; the page says so in one quiet
 //! line and offers the one action a human can take.

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Install to: /usr/lib/udev/rules.d/71-eclipseos-bluetooth.rules
 #
-# ADR 0135.
+# ADR 0136.
 # A USB Bluetooth adapter that autosuspends can come back from sleep deaf: the
 # HCI device is there, BlueZ says it is powered, and nothing connects. Keep the
 # adapter awake. (Built-in M.2 and USB cards are USB devices too.)

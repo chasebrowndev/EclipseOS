@@ -24,7 +24,7 @@ ADR 0065 (taskbar widgets: `media`, `audio`, `usage`, `custom`).
   devices connected and heals a stalled profile or wedged radio (`bluetooth/`: a pure ladder in
   `heal.rs` over a `BlueZ` trait, so every rung is tested with a fake), and serves
   `org.eclipse.Services.Bluetooth` to the bar and Settings; it never holds a PIN, and logs no
-  device name or address (`packaging/ec-bluetoothd.service`, ADR 0135); `src/bin/ec-polkit-agent.rs` is
+  device name or address (`packaging/ec-bluetoothd.service`, ADR 0136); `src/bin/ec-polkit-agent.rs` is
   the session's polkit agent, **TCB**, holds no secret (`packaging/ec-polkit-agent.service`,
   ADR 0088); `src/bin/ec-portal.rs` is the
   xdg-desktop-portal backend: Settings (`org.freedesktop.appearance` from the

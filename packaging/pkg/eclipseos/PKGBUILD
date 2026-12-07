@@ -186,7 +186,7 @@ package_eclipseos-desktop() {
   # from PATH for pairing PINs and wifi passphrases (ADR 0053). Here, not in the
   # taskbar's package, so pairing works with no taskbar (ADR 0066).
   _bin ec-pairing
-  # The Bluetooth healer (ADR 0135): keeps trusted devices connected and repairs
+  # The Bluetooth healer (ADR 0136): keeps trusted devices connected and repairs
   # a stalled profile or a wedged radio. Beside the agent for the same reason.
   _bin ec-bluetoothd
   _unit ec-bluetoothd.service
@@ -478,7 +478,7 @@ package_eclipseos-meta() {
   install -Dm0644 "$srcdir/$_src/packaging/etc/foot.ini"   "$pkgdir/etc/eclipse/xdg/foot/foot.ini"
   install -Dm0644 "$srcdir/$_src/packaging/etc/policy.kdl" "$pkgdir/etc/eclipse/policy.kdl"
 
-  # Bluetooth that just works (ADR 0135). bluez owns its conf files, so a hook
+  # Bluetooth that just works (ADR 0136). bluez owns its conf files, so a hook
   # sets our options in place; the udev rules keep a USB adapter awake and give
   # apps hidraw on Sony controllers; the polkit rule lets ec-bluetoothd restart
   # bluetooth.service and nothing else.

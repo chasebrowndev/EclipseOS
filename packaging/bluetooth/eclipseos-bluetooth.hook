@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Install to: /usr/share/libalpm/hooks/eclipseos-bluetooth.hook
 #
-# ADR 0135: bluez owns /etc/bluetooth/{main,input}.conf and BlueZ reads no
+# ADR 0136: bluez owns /etc/bluetooth/{main,input}.conf and BlueZ reads no
 # drop-in directory, so set the options we need in place, and set them again
 # whenever bluez (or this package) is installed or upgraded. pacman keeps a
 # modified conf (backup=) and replaces an untouched one; either way the tune
