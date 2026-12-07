@@ -1192,11 +1192,11 @@ const float LINE_BR = 0.035;
 const float EDGE_DARK = 0.26;
 const float EDGE_DARK_L = 0.12;
 const float LINE_IN = 0.34;
-const float RIM_SAT = 1.5;          // rim colour: saturation of the sharp backdrop
+const float RIM_SAT = 0.0;          // rim colour: saturation of the sharp backdrop. 0: a neutral rim (its brightness follows the backdrop, its hue never does; glassy, not glowy)
 const float RIM_GAIN = 1.7;         // and its brightening, then clamped
 const float RIM_SHARP = 1.05;       // weight (before the light lobes) in the dark scheme: soft, subtle
 const float RIM_SHARP_L = 1.0;      // and in the light one: a crisp edge
-const float RIM_WHITE_L = 0.45;     // light scheme: share of white mixed into the rim colour
+const float RIM_WHITE_L = 0.45;     // light scheme: share of white mixed into the rim colour (the neutral band)
 const float OUT_BLUR_IN = 4.0;      // a displaced sample this deep inside the edge starts to go blurred, physical px
 const float OUT_BLUR_OUT = 2.0;     // and is fully blurred this far outside it
 const float RIM_CRISP_PX = 3.0;     // light scheme: width of the crisp edge, physical px
@@ -1204,12 +1204,10 @@ const float RIM_CRISP_PX = 3.0;     // light scheme: width of the crisp edge, ph
 // depth cues and rim. See the branch in `main`.
 const vec3 CELL_BASE_D = vec3(1.0);
 const vec3 CELL_BASE_L = vec3(0.16, 0.13, 0.09);
-const float CELL_GRAD = 0.7;        // the gradient's share of the fill alpha at `shade` 1
 const float CELL_EDGE_DARK = 0.30;  // Fresnel edge darkening
 const float CELL_EDGE_A = 0.9;      // and the fill's thickening at the rim
 const float CELL_RIM_GAIN = 3.0;
-const float CELL_GRAD_L = 0.25;
-const float CELL_RIM_GAIN_L = 0.45;
+const float CELL_RIM_GAIN_L = 1.4;  // the light hairline's gain, raised so it clears the compositor's light floor (glass.rs CELL_FILL_L)
 const float CELL_EDGE_A_L = 0.25;    // a cell's hairline is crisper than a pane's
 const float CELL_INNER = 0.10;      // the faint inner highlight
 // SHADE_CONSTS
@@ -1322,7 +1320,7 @@ void main() {
 #if defined(GLASS_LENS) && !defined(SHAPED) && !defined(JOINED)
     // A CELL (a control nested in a card pane): a fill on what is already drawn,
     // no backdrop sample at all. `opaque` is 2 for a cell (never on a pane
-    // otherwise), `lift` its fill alpha, `shade` its gradient strength, `rim`
+    // otherwise), `lift` its fill alpha (flat: `shade` is 0 for a cell), `rim`
     // and `rim_color` the hairline, `inner` the contact shadow's reach (px) and
     // `bar` its alpha. Premultiplied output.
     if (opaque > 1.5) {
@@ -1345,9 +1343,7 @@ void main() {
         if (d < 0.5) {
             vec3 base = mix(CELL_BASE_D, CELL_BASE_L, scheme_light);
             float a = lift;
-            // 1: a vertical gradient, the top clearer in dark and fainter in light.
-            float gs = (0.5 - clamp((p.y + half_size.y) / max(2.0 * half_size.y, 1.0), 0.0, 1.0)) * 2.0;
-            a *= 1.0 + mix(CELL_GRAD, CELL_GRAD_L, scheme_light) * shade * gs * mix(1.0, -1.0, scheme_light);
+            // 1: a flat fill (no vertical ramp: a nested cell is the bar cell's glass).
             float u = 1.0 - clamp(edge / bw, 0.0, 1.0);
             // 2: Fresnel-style: the fill darkens and thickens toward the rim.
             base = mix(base, vec3(0.0), CELL_EDGE_DARK * u * u * mix(1.0, 0.1, scheme_light));

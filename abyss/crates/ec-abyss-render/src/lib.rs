@@ -2105,7 +2105,8 @@ fn insert_panes(
                         &tuned,
                         rim,
                         cell.fill,
-                        cell.grad,
+                        // `shade` is the ink ramp of a rest pane; a cell is flat.
+                        0.0,
                         1.0,
                         light,
                         0.0,
