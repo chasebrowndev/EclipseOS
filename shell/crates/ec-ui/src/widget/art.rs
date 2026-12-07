@@ -90,6 +90,10 @@ pub enum Glyph {
     Headphones,
     /// A game controller.
     Gamepad,
+    /// A keyboard: a body with its rows of keys and a space bar.
+    Keyboard,
+    /// A handset: an upright body with a speaker slit and a home dot.
+    Phone,
 }
 
 impl Glyph {
@@ -123,6 +127,8 @@ impl Glyph {
         Glyph::Bluetooth,
         Glyph::Headphones,
         Glyph::Gamepad,
+        Glyph::Keyboard,
+        Glyph::Phone,
     ];
 }
 
@@ -432,6 +438,18 @@ pub fn parts(glyph: Glyph, side: f32) -> Vec<Part> {
             b.dot(0.68, 0.47, 0.04);
             b.dot(0.76, 0.57, 0.04);
         }
+        Glyph::Keyboard => {
+            b.rect(0.06, 0.24, 0.88, 0.52, 0.1);
+            b.line(&[(0.2, 0.4), (0.26, 0.4)]);
+            b.line(&[(0.42, 0.4), (0.48, 0.4)]);
+            b.line(&[(0.64, 0.4), (0.7, 0.4)]);
+            b.line(&[(0.3, 0.6), (0.7, 0.6)]);
+        }
+        Glyph::Phone => {
+            b.rect(0.28, 0.08, 0.44, 0.84, 0.12);
+            b.line(&[(0.44, 0.2), (0.56, 0.2)]);
+            b.dot(0.5, 0.78, 0.035);
+        }
     }
     b.parts
 }
@@ -684,6 +702,6 @@ mod tests {
     fn glyphs_are_distinct_pictures() {
         let shape = |g: Glyph| parts(g, 64.0).len();
         assert!(Glyph::ALL.iter().any(|g| shape(*g) != shape(Glyph::Overview)));
-        assert_eq!(Glyph::ALL.len(), 29);
+        assert_eq!(Glyph::ALL.len(), 31);
     }
 }

@@ -81,6 +81,58 @@ pub struct DeviceState {
     pub action: String,
 }
 
+/// What a device looks like, for the one glyph a row draws. The wire carries
+/// only [`BtKind`] (BlueZ's `Icon` hint, already folded), so the finer split
+/// of `Input` into keyboard, mouse and controller reads the device's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceIcon {
+    Headphones,
+    Gamepad,
+    Keyboard,
+    Mouse,
+    Phone,
+    Other,
+}
+
+impl DeviceState {
+    /// The glyph this device draws. An `Input` with no telling name is a
+    /// keyboard, the commonest bluetooth input.
+    pub fn icon(&self) -> DeviceIcon {
+        let name = self.name.to_ascii_lowercase();
+        let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
+        match self.kind {
+            BtKind::Audio => DeviceIcon::Headphones,
+            BtKind::Phone => DeviceIcon::Phone,
+            BtKind::Other => DeviceIcon::Other,
+            BtKind::Input => {
+                if has(&[
+                    "controller",
+                    "dualsense",
+                    "dualshock",
+                    "gamepad",
+                    "xbox",
+                    "joy-con",
+                ]) {
+                    DeviceIcon::Gamepad
+                } else if has(&[
+                    "mouse",
+                    "mx master",
+                    "mx anywhere",
+                    "mx ergo",
+                    "trackball",
+                    "trackpad",
+                    "pebble",
+                    "lift",
+                ]) {
+                    DeviceIcon::Mouse
+                } else {
+                    DeviceIcon::Keyboard
+                }
+            }
+        }
+    }
+}
+
 /// A request from the bar, the settings pane or a script. Each maps to one
 /// method on the service of the same name, in PascalCase.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,6 +280,26 @@ fn words(value: &Value, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_devices_split_by_name() {
+        let named = |kind, name: &str| {
+            let mut d = sample().devices.remove(0);
+            d.kind = kind;
+            d.name = name.into();
+            d.icon()
+        };
+        assert_eq!(named(BtKind::Input, "MX Keys"), DeviceIcon::Keyboard);
+        assert_eq!(named(BtKind::Input, "Keychron K2"), DeviceIcon::Keyboard);
+        assert_eq!(named(BtKind::Input, "MX Master 3S"), DeviceIcon::Mouse);
+        assert_eq!(
+            named(BtKind::Input, "DualSense Wireless Controller"),
+            DeviceIcon::Gamepad
+        );
+        assert_eq!(named(BtKind::Audio, "MX Master"), DeviceIcon::Headphones);
+        assert_eq!(named(BtKind::Phone, "Pixel 9"), DeviceIcon::Phone);
+        assert_eq!(named(BtKind::Other, "Tab"), DeviceIcon::Other);
+    }
 
     fn sample() -> State {
         State {

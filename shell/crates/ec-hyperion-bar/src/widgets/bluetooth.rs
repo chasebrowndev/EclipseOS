@@ -13,8 +13,7 @@
 
 use iced::{Color, Element, Theme};
 
-use ec_services::bluetooth::{DeviceState, Health, State};
-use ec_services::status::BtKind;
+use ec_services::bluetooth::{DeviceIcon, DeviceState, Health, State};
 use ec_ui::tokens::{bar, color, drawer};
 use ec_ui::widget::{self as parts, ShellFrame};
 
@@ -64,12 +63,14 @@ pub(crate) fn bluetooth_mark(mood: BtMood, side: f32, alpha: f32) -> Element<'st
 }
 
 /// A bluetooth device's mark, by what the device is.
-fn device_mark(kind: BtKind, side: f32, tint: Color) -> Element<'static, Message, Theme> {
-    let name = match kind {
-        BtKind::Audio => "audio-headphones",
-        BtKind::Input => "input-mouse",
-        BtKind::Phone => "phone",
-        BtKind::Other => "bluetooth-active",
+fn device_mark(d: &DeviceState, side: f32, tint: Color) -> Element<'static, Message, Theme> {
+    let name = match d.icon() {
+        DeviceIcon::Headphones => "audio-headphones",
+        DeviceIcon::Gamepad => "input-gaming",
+        DeviceIcon::Keyboard => "input-keyboard",
+        DeviceIcon::Mouse => "input-mouse",
+        DeviceIcon::Phone => "phone",
+        DeviceIcon::Other => "bluetooth-active",
     };
     parts::mark(crate::icons::symbolic(name), side, tint)
 }
@@ -140,10 +141,10 @@ fn device_rows(s: &mut Sheet, state: &State, phase: f32) {
         .collect();
     for d in &connected {
         s.current(parts::drawer_current(
-            device_mark(d.kind, drawer::CURRENT_MARK, color::text_secondary()),
+            device_mark(d, drawer::CURRENT_MARK, color::text_secondary()),
             &elide(&d.name, DRAWER_CHARS),
             &device_line(d, true),
-            color::connected(),
+            color::text_secondary(),
             Some(("Disconnect", Message::BtDisconnect(d.addr.clone()))),
         ));
     }
@@ -151,7 +152,7 @@ fn device_rows(s: &mut Sheet, state: &State, phase: f32) {
         s.rule();
     }
     for d in &paired {
-        let mark = device_mark(d.kind, drawer::MARK, color::text_tertiary());
+        let mark = device_mark(d, drawer::MARK, color::text_tertiary());
         let name = elide(&d.name, DRAWER_CHARS);
         match d.health {
             Health::Healing | Health::Connecting => {
@@ -180,9 +181,9 @@ fn device_rows(s: &mut Sheet, state: &State, phase: f32) {
     }
     for d in &nearby {
         s.row(parts::drawer_choice(
-            device_mark(d.kind, drawer::MARK, color::text_tertiary()),
+            device_mark(d, drawer::MARK, color::text_tertiary()),
             &elide(&d.name, DRAWER_CHARS),
-            None,
+            Some(parts::drawer_verb("Pair")),
             Some(Message::BtConnect(d.addr.clone())),
         ));
     }

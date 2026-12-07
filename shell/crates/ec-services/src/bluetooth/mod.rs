@@ -96,7 +96,7 @@ pub use client::{watch, Client, Watch};
 pub use explain::{explain, Explanation};
 pub use heal::Class;
 pub use service::{spawn, Service};
-pub use state::{AdapterState, Command, DeviceState, Health, State};
+pub use state::{AdapterState, Command, DeviceIcon, DeviceState, Health, State};
 
 /// The bus name, object path and interface of the session service.
 pub const BUS_NAME: &str = "org.eclipse.Services.Bluetooth";

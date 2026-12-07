@@ -1777,6 +1777,33 @@ pub fn drawer_figure<'a, Message: 'a>(figure: &str) -> Element<'a, Message, Them
         .into()
 }
 
+/// The verb a pickable row will do, drawn as the hero's pill but inert.
+///
+/// A widget, not a styled container at the call site, because a [`drawer_choice`]
+/// is itself the button: a second button inside it would swallow the press.
+/// This is the same glass pill as [`drawer_current`]'s verb, minus the press,
+/// so a row that pairs or connects says so before it is tapped; the row's own
+/// lift is the hover.
+pub fn drawer_verb<'a, Message: 'a>(label: &str) -> Element<'a, Message, Theme> {
+    container(
+        text(label.to_string())
+            .font(font::UI_MEDIUM)
+            .size(size::BODY_SMALL)
+            .color(color::text_secondary()),
+    )
+    .padding([space::ROW_Y / 2.0, drawer::ROW_X])
+    .style(|_t: &Theme| container::Style {
+        background: Some(iced::Background::Color(color::cell())),
+        border: iced::Border {
+            color: color::cell_focus_rim(),
+            width: space::HAIRLINE,
+            radius: radius::PILL.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
 /// A quick action's tile: its mark, its label and, under the label, a mono
 /// note when it needs one ("needs approval").
 ///

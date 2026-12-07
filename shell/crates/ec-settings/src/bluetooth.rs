@@ -27,9 +27,8 @@
 use std::time::{Duration, Instant};
 
 use ec_services::bluetooth::{
-    self, AdapterState, Client, Command, DeviceState, Health, State, Update, Watch,
+    self, AdapterState, Client, Command, DeviceIcon, DeviceState, Health, State, Update, Watch,
 };
-use ec_services::status::BtKind;
 use iced::widget::{column, container, row, text, Column, Row};
 use iced::{Alignment, Element, Length, Subscription, Theme};
 
@@ -266,28 +265,16 @@ fn status_line(d: &DeviceState, nearby: bool) -> String {
     }
 }
 
-/// The glyph a device's kind draws, with controllers named apart from keyboards.
+/// The glyph a device draws: what it is, from the service's own reading.
 fn glyph(d: &DeviceState) -> Glyph {
-    match d.kind {
-        BtKind::Audio => Glyph::Headphones,
-        BtKind::Input
-            if named(
-                &d.name,
-                &["controller", "dualsense", "dualshock", "gamepad", "xbox"],
-            ) =>
-        {
-            Glyph::Gamepad
-        }
-        BtKind::Input => Glyph::Keycap,
-        BtKind::Phone => Glyph::Panes,
-        BtKind::Other => Glyph::Cube,
+    match d.icon() {
+        DeviceIcon::Headphones => Glyph::Headphones,
+        DeviceIcon::Gamepad => Glyph::Gamepad,
+        DeviceIcon::Keyboard => Glyph::Keyboard,
+        DeviceIcon::Mouse => Glyph::Mouse,
+        DeviceIcon::Phone => Glyph::Phone,
+        DeviceIcon::Other => Glyph::Cube,
     }
-}
-
-/// ASCII case-insensitive: does `name` contain any of `words`.
-fn named(name: &str, words: &[&str]) -> bool {
-    let lower = name.to_ascii_lowercase();
-    words.iter().any(|w| lower.contains(w))
 }
 
 fn tertiary(s: &str) -> Element<'static, Message, Theme> {
@@ -520,7 +507,7 @@ fn device_row(bt: &Bt, d: &DeviceState, nearby: bool) -> Element<'static, Messag
 
 /// The one pill a row offers the human next: pair a nearby device, connect a
 /// paired one, or the daemon's fix when it has stopped and wants a human.
-/// A connected or healing device offers none; its status line is the news.
+/// A connected device offers Disconnect; a healing one none, its status line is the news.
 fn primary(d: &DeviceState, nearby: bool) -> Option<Element<'static, Message, Theme>> {
     let addr = d.addr.clone();
     if nearby {
@@ -531,7 +518,13 @@ fn primary(d: &DeviceState, nearby: bool) -> Option<Element<'static, Message, Th
             fix(&d.action, &addr).map(|cmd| pill(&d.action, false, Message::Bt(Msg::Send(cmd))))
         }
         Health::Connecting | Health::Healing => None,
-        Health::Ok if d.connected => None,
+        // A connected row names its verb. It is the one thing a human does to
+        // it, and a row with nothing on it reads as a label, not a device.
+        Health::Ok if d.connected => Some(pill(
+            "Disconnect",
+            false,
+            Message::Bt(Msg::Send(Command::Disconnect(addr))),
+        )),
         Health::Ok => Some(pill(
             "Connect",
             false,
@@ -545,13 +538,6 @@ fn primary(d: &DeviceState, nearby: bool) -> Option<Element<'static, Message, Th
 fn overflow(d: &DeviceState) -> Element<'static, Message, Theme> {
     let addr = d.addr.clone();
     let mut r = Row::new().spacing(space::CONTROL_GAP).align_y(Alignment::Center);
-    if d.connected {
-        r = r.push(pill(
-            "Disconnect",
-            false,
-            Message::Bt(Msg::Send(Command::Disconnect(addr.clone()))),
-        ));
-    }
     let fixed_here = d.health == Health::NeedsYou && d.action == "Pair again";
     if d.paired && !fixed_here {
         r = r.push(pill(
@@ -589,6 +575,7 @@ fn fixture_picture() -> Option<State> {
 #[cfg(debug_assertions)]
 mod fixture {
     use super::*;
+    use ec_services::status::BtKind;
 
     fn base(addr: &str, name: &str, kind: BtKind) -> DeviceState {
         DeviceState {
@@ -718,6 +705,7 @@ mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ec_services::status::BtKind;
 
     fn bt_with(picture: Option<State>) -> Bt {
         Bt {
