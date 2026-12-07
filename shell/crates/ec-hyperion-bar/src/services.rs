@@ -314,7 +314,7 @@ pub fn calendar_actions() -> Option<calendar::Actions> {
 
 /// A debug preview's fixture stands in for the services. Nothing that reaches
 /// logind, pkexec or pacman starts or acts while one is on screen.
-fn previewing() -> bool {
+pub(crate) fn previewing() -> bool {
     cfg!(debug_assertions) && std::env::var_os("HYPERION_PREVIEW").is_some()
 }
 

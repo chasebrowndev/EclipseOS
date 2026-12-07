@@ -2856,6 +2856,21 @@ pub fn inset_list<'a, Message: 'a>(
     glass_inset(col)
 }
 
+/// A row that reports the pointer entering and leaving it, so the row's own
+/// secondary control (a "More" pill) can show only while it is hovered. A
+/// `mouse_area` and not a styled container: a container never hears the
+/// pointer, and the row must.
+pub fn hover_area<'a, Message: Clone + 'a>(
+    content: impl Into<Element<'a, Message, Theme>>,
+    on_enter: Message,
+    on_exit: Message,
+) -> Element<'a, Message, Theme> {
+    iced::widget::mouse_area(content)
+        .on_enter(on_enter)
+        .on_exit(on_exit)
+        .into()
+}
+
 /// A pill button. `selected` is the accent state; a group of these is a
 /// segmented choice, and only one of them may be selected.
 pub fn pill<'a, Message: Clone + 'a>(

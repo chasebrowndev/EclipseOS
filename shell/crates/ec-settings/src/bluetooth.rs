@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The Bluetooth page: the radio, the devices it knows, and the ones nearby.
+//! The Bluetooth page: the radio's switch, and one list of the devices it knows.
 //!
 //! Not BlueZ, and not a schema key. The picture is `ec_services::bluetooth`'s
 //! (ADR 0135): every read is its `watch`, every change is a `Command` sent
 //! through its `Client`, and a failure reaches this page only as the daemon's
-//! own sentence. The daemon heals what it can. This page says so quietly and
-//! offers the one action a human can take.
+//! own sentence. The daemon heals what it can; the page says so in one quiet
+//! line and offers the one action a human can take.
 //!
-//! Shape: header (the radio's switch, the status chip) → hero (a status grid:
-//! the radio's reading, then each device that is connected or needs a look) →
-//! "My devices" (an inset list) → "Nearby" (a glass card, because it is the
-//! list still being filled in). No two neighbours share a silhouette.
+//! Shape: header (title, subtitle, the radio's switch) → one inset list.
+//! Connected devices come first, then paired ones, then nearby ones while
+//! discovery has found some. A row is glyph, name, one status line (battery
+//! inline) and one primary pill; everything else sits behind its "More", which
+//! shows only while the row is hovered. The pairing hints show only when the
+//! list is empty. Nothing is said twice.
 //!
-//! Accent ledger: the one live yellow is the device the daemon is working on
-//! right now (connecting, reconnecting, or stopped and waiting for the human).
-//! It is the lit cell in the hero, and nothing else on the page is accented.
+//! Accent ledger: the one live yellow is the radio switch when it is on. No
+//! row is accented; a device that needs a human says so in words.
 //!
 //! Discovery is a lease, not a button. The feed subscription holds a
 //! connection for as long as this page is shown and asks for discovery on it;
@@ -29,17 +30,14 @@ use ec_services::bluetooth::{
     self, AdapterState, Client, Command, DeviceState, Health, State, Update, Watch,
 };
 use ec_services::status::BtKind;
-use iced::widget::{column, container, row, text, Column, Row, Space};
+use iced::widget::{column, container, row, text, Column, Row};
 use iced::{Alignment, Element, Length, Subscription, Theme};
 
 use ec_ui::theme;
 use ec_ui::tokens::art::TILE;
 use ec_ui::tokens::{font, size, space};
 use ec_ui::widget::art::{self, Glyph, Hue};
-use ec_ui::widget::{
-    big_value, glass_panel as panel, hairline, inset_list, list_row, micro_label, pick_pill, pill,
-    status_cell, status_grid, Toggle,
-};
+use ec_ui::widget::{glass_inset, glass_panel as panel, hover_area, list_row, micro_label, pill, Toggle};
 
 use crate::app::Message;
 
@@ -53,8 +51,6 @@ const UNDO: Duration = Duration::from_secs(6);
 const POWER_HOLD: Duration = Duration::from_secs(4);
 /// How often the feed wakes: to flush an undo, and to notice the page closed.
 const TICK: Duration = Duration::from_millis(400);
-/// At most this many devices in the hero. The list below has them all.
-const GRID_MAX: usize = 4;
 
 /// What the page knows: the daemon's last picture, and what the page is
 /// doing about it.
@@ -70,7 +66,9 @@ pub struct Bt {
     asked: Option<Instant>,
     /// The radio the human asked for, shown until the hold runs out.
     power: Option<(bool, Instant)>,
-    /// The device whose overflow row is open.
+    /// The device under the pointer: its "More" shows.
+    hovered: Option<String>,
+    /// The device whose "More" is open.
     overflow: Option<String>,
     /// A device taken off the list, waiting on the undo.
     forgotten: Option<Forgotten>,
@@ -91,7 +89,9 @@ pub enum Msg {
     Send(Command),
     /// The radio switch, live.
     Power(bool),
-    /// Open or close a device's overflow row.
+    /// The pointer entered a row (`Some`) or left it (`None`).
+    Hover(Option<String>),
+    /// Open or close a device's "More".
     Overflow(String),
     /// Take a device off the list, with an undo.
     Forget { addr: String, name: String },
@@ -103,19 +103,28 @@ impl Default for Bt {
     fn default() -> Self {
         let picture = fixture_picture();
         Self {
-            watch: None,
             fixed: picture.is_some(),
             picture,
-            lost: false,
-            asked: None,
-            power: None,
-            overflow: None,
-            forgotten: None,
+            ..Self::empty()
         }
     }
 }
 
 impl Bt {
+    fn empty() -> Self {
+        Self {
+            watch: None,
+            fixed: true,
+            picture: None,
+            lost: false,
+            asked: None,
+            power: None,
+            hovered: None,
+            overflow: None,
+            forgotten: None,
+        }
+    }
+
     pub fn apply(&mut self, msg: Msg) {
         match msg {
             Msg::Tick => self.tick(Instant::now()),
@@ -124,6 +133,7 @@ impl Bt {
                 self.power = Some((on, Instant::now()));
                 send(Command::SetPowered(on));
             }
+            Msg::Hover(addr) => self.hovered = addr,
             Msg::Overflow(addr) => {
                 let open = self.overflow.as_deref() != Some(addr.as_str());
                 self.overflow = open.then_some(addr);
@@ -191,13 +201,7 @@ impl Bt {
         self.picture.as_ref().map(|s| &s.adapter)
     }
 
-    /// A radio is there and switched on: the device lists have something to say.
-    fn is_on(&self) -> bool {
-        self.adapter().is_some_and(|a| a.present) && self.powered()
-    }
-
-    /// The devices the page lists, in the daemon's order (connected first),
-    /// less one held for its undo.
+    /// The devices the page lists, less one held for its undo.
     fn devices(&self) -> impl Iterator<Item = &DeviceState> + '_ {
         let hidden = self.forgotten.as_ref().map(|f| f.addr.as_str());
         self.picture
@@ -206,82 +210,17 @@ impl Bt {
             .filter(move |d| Some(d.addr.as_str()) != hidden)
     }
 
-    /// The first device the daemon is working on, or has stopped on.
-    fn lit_addr(&self) -> Option<String> {
-        self.devices()
-            .find(|d| d.health != Health::Ok)
-            .map(|d| d.addr.clone())
-    }
-
-    /// The header chip: the radio's state, and the measure that goes with it.
-    pub fn status(&self) -> (String, String) {
+    /// The one sentence the page says instead of a list, when there is no
+    /// list to show. `None` when the list is the whole story.
+    fn note(&self) -> Option<String> {
         let starting = self.asked.is_none_or(|a| a.elapsed() < STARTING);
         match &self.picture {
-            None if starting || self.lost => ("starting".into(), "—".into()),
-            None => ("unavailable".into(), "not running".into()),
-            Some(s) if !s.adapter.present => ("no adapter".into(), "—".into()),
-            Some(_) if !self.powered() => ("off".into(), "—".into()),
-            Some(s) => {
-                let state = match s.adapter.health {
-                    Health::NeedsYou => "needs you",
-                    Health::Healing => "reconnecting",
-                    Health::Ok | Health::Connecting => "on",
-                };
-                (state.into(), connected_words(self.connected_count()))
-            }
+            None if starting || self.lost => Some("Bluetooth is starting\u{2026}".into()),
+            None => Some("Bluetooth is not running on this computer.".into()),
+            Some(s) if !s.adapter.present => Some("No Bluetooth adapter found.".into()),
+            Some(_) if !self.powered() => Some("Turn it on to connect headphones and controllers.".into()),
+            Some(_) => None,
         }
-    }
-
-    fn connected_count(&self) -> usize {
-        self.devices().filter(|d| d.connected).count()
-    }
-
-    /// The hero's magnitude, its unit, and the sentence under it. The daemon's
-    /// own sentence wins when the radio itself is the thing that stopped.
-    fn hero_words(&self) -> (String, String, String) {
-        let starting = self.asked.is_none_or(|a| a.elapsed() < STARTING);
-        match &self.picture {
-            None if starting => ("—".into(), "starting".into(), "Bluetooth is starting…".into()),
-            None => (
-                "—".into(),
-                "unavailable".into(),
-                "Bluetooth is not running on this computer. It will show here when it starts.".into(),
-            ),
-            Some(s) if !s.adapter.present => (
-                "—".into(),
-                "no adapter".into(),
-                "No Bluetooth adapter found. Plug one in, or turn on the wireless switch on the computer."
-                    .into(),
-            ),
-            Some(_) if !self.powered() => (
-                "off".into(),
-                String::new(),
-                "Turn Bluetooth on to connect headphones, controllers and keyboards.".into(),
-            ),
-            Some(s) => {
-                let sentence = match s.adapter.health {
-                    Health::Ok if s.adapter.reason.is_empty() => {
-                        "Devices reconnect on their own when they are back in range.".to_owned()
-                    }
-                    Health::Ok => s.adapter.reason.clone(),
-                    Health::Connecting | Health::Healing => {
-                        "Bluetooth is reconnecting on its own.".to_owned()
-                    }
-                    Health::NeedsYou if s.adapter.reason.is_empty() => "Bluetooth needs a look.".to_owned(),
-                    Health::NeedsYou => s.adapter.reason.clone(),
-                };
-                (self.connected_count().to_string(), "connected".into(), sentence)
-            }
-        }
-    }
-}
-
-/// The picture as the page reads it. Pure, so the chip and the hero agree.
-fn connected_words(n: usize) -> String {
-    match n {
-        0 => "no devices connected".into(),
-        1 => "1 connected".into(),
-        n => format!("{n} connected"),
     }
 }
 
@@ -306,27 +245,24 @@ fn name_of(d: &DeviceState) -> String {
     }
 }
 
-/// The one-line status under a device's name.
-fn line_for(d: &DeviceState) -> String {
+/// The one status line under a device's name. Battery rides inline. A device
+/// that needs a human says why, in the daemon's words, in place of this line.
+fn status_line(d: &DeviceState, nearby: bool) -> String {
+    if nearby {
+        return "Not paired".into();
+    }
     match d.health {
-        Health::Connecting => "Connecting…".into(),
-        Health::Healing => "Reconnecting…".into(),
+        Health::Connecting => "Connecting\u{2026}".into(),
+        Health::Healing => "Reconnecting\u{2026}".into(),
         Health::NeedsYou if d.reason.is_empty() => "Needs a look".into(),
         Health::NeedsYou => d.reason.clone(),
-        Health::Ok if d.connected => "Connected".into(),
-        Health::Ok if d.paired => "Paired".into(),
-        Health::Ok => "Not paired".into(),
-    }
-}
-
-/// The short state for a hero cell, where a sentence would not fit.
-fn short_state(d: &DeviceState) -> &'static str {
-    match d.health {
-        Health::Connecting => "connecting",
-        Health::Healing => "reconnecting",
-        Health::NeedsYou => "needs you",
-        Health::Ok if d.connected => "connected",
-        Health::Ok => "paired",
+        Health::Ok => {
+            let state = if d.connected { "Connected" } else { "Paired" };
+            match d.battery {
+                Some(level) => format!("{state} \u{b7} {level}%"),
+                None => state.into(),
+            }
+        }
     }
 }
 
@@ -352,11 +288,6 @@ fn glyph(d: &DeviceState) -> Glyph {
 fn named(name: &str, words: &[&str]) -> bool {
     let lower = name.to_ascii_lowercase();
     words.iter().any(|w| lower.contains(w))
-}
-
-fn battery_words(d: &DeviceState) -> String {
-    d.battery
-        .map_or_else(String::new, |level| format!("battery {level}%"))
 }
 
 fn tertiary(s: &str) -> Element<'static, Message, Theme> {
@@ -423,122 +354,142 @@ pub fn switch(bt: &Bt) -> Element<'static, Message, Theme> {
     }
 }
 
-/// The page's body. `narrow` is the sidebar-as-a-list width, where the status
-/// grid is one column.
-pub fn blocks(
-    bt: &Bt,
-    radius: f32,
-    hairline_cards: bool,
-    narrow: bool,
-) -> Vec<Element<'static, Message, Theme>> {
-    let mut out = vec![hero(bt, radius, hairline_cards, narrow)];
-    if bt.is_on() {
-        out.push(my_devices(bt));
-        out.push(nearby(bt, radius, hairline_cards));
+/// The page's body: one sentence where there is no list, otherwise the list
+/// (and the adapter's own word if the radio itself needs one).
+pub fn blocks(bt: &Bt, radius: f32, hairline_cards: bool) -> Vec<Element<'static, Message, Theme>> {
+    if let Some(sentence) = bt.note() {
+        let body: Element<'static, Message, Theme> = if bt.adapter().is_some_and(|a| !a.present) {
+            // No adapter is a fact about the machine, so it gets its picture.
+            row![
+                art::tile(Glyph::Bluetooth, Hue::Devices, TILE, false),
+                text(sentence)
+                    .font(font::UI)
+                    .size(size::BODY)
+                    .style(theme::text_secondary)
+                    .width(Length::Fill),
+            ]
+            .spacing(space::CARD)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            tertiary(&sentence)
+        };
+        return vec![panel(radius, hairline_cards, body)];
+    }
+    let mut out = Vec::new();
+    if let Some(a) = bt.adapter().filter(|a| a.health != Health::Ok) {
+        out.push(adapter_card(a, radius, hairline_cards));
+    }
+    if bt.devices().next().is_none() && bt.forgotten.is_none() {
+        out.push(hints(bt, radius, hairline_cards));
+    } else {
+        out.push(list(bt));
     }
     out
 }
 
-fn hero(bt: &Bt, radius: f32, hairline_cards: bool, narrow: bool) -> Element<'static, Message, Theme> {
-    let (number, unit, sentence) = bt.hero_words();
-    let mut line = Row::new().spacing(space::CONTROL_GAP).align_y(Alignment::Center);
-    line = line.push(
+/// The radio itself needs a word: its reason, and the one fix it offers.
+fn adapter_card(a: &AdapterState, radius: f32, hairline_cards: bool) -> Element<'static, Message, Theme> {
+    let sentence = if !a.reason.is_empty() {
+        a.reason.clone()
+    } else if a.health == Health::Healing {
+        "Bluetooth is reconnecting on its own.".to_owned()
+    } else {
+        "Bluetooth needs a look.".to_owned()
+    };
+    let mut r = Row::new().spacing(space::CONTROL_GAP).align_y(Alignment::Center);
+    r = r.push(
         text(sentence)
             .font(font::UI)
             .size(size::BODY_SMALL)
-            .style(theme::text_tertiary)
+            .style(theme::text_secondary)
             .width(Length::Fill),
     );
-    // The adapter's own fix, if the radio is what stopped.
-    if let Some(a) = bt.adapter().filter(|a| a.health != Health::Ok) {
-        if let Some(cmd) = fix(&a.action, "") {
-            line = line.push(pill(&a.action, false, Message::Bt(Msg::Send(cmd))));
-        }
+    if a.action == "Turn Bluetooth on" {
+        r = r.push(pill(
+            &a.action,
+            false,
+            Message::Bt(Msg::Send(Command::SetPowered(true))),
+        ));
     }
-    let head = column![micro_label("radio"), big_value(&number, &unit, false), line,].spacing(space::ROW_Y);
-
-    let lit = bt.lit_addr();
-    let cells: Vec<Element<'static, Message, Theme>> = bt
-        .devices()
-        .filter(|d| d.connected || d.health != Health::Ok)
-        .take(GRID_MAX)
-        .map(|d| {
-            let measure = battery_words(d);
-            status_cell(
-                &name_of(d),
-                short_state(d),
-                &measure,
-                lit.as_deref() == Some(d.addr.as_str()),
-            )
-        })
-        .collect();
-    if cells.is_empty() {
-        return panel(radius, hairline_cards, head);
-    }
-    panel(
-        radius,
-        hairline_cards,
-        column![head, status_grid(cells, if narrow { 1 } else { 2 })].spacing(space::ROW_Y),
-    )
+    panel(radius, hairline_cards, r)
 }
 
-fn my_devices(bt: &Bt) -> Element<'static, Message, Theme> {
-    let mut rows: Vec<Element<'static, Message, Theme>> = Vec::new();
+/// The first-run card: how to put a device in pairing mode. Shown only while
+/// the list is empty; once a device is here, the list is the page.
+fn hints(bt: &Bt, radius: f32, hairline_cards: bool) -> Element<'static, Message, Theme> {
+    let discovering = bt.adapter().is_some_and(|a| a.discovering);
+    let mut col = Column::new().spacing(space::ROW_Y);
+    if discovering {
+        col = col.push(tertiary("Searching\u{2026}"));
+    }
+    col = col.push(tertiary(
+        "Earbuds: open the case and hold the button on its back.",
+    ));
+    col = col.push(tertiary(
+        "Controllers: hold PS and Create until the light flashes.",
+    ));
+    panel(radius, hairline_cards, col)
+}
+
+/// The one list: connected devices first, then paired ones, then the nearby
+/// ones. A caption names each section only when two of them are showing.
+fn list(bt: &Bt) -> Element<'static, Message, Theme> {
+    let mut paired: Vec<&DeviceState> = bt.devices().filter(|d| d.paired).collect();
+    paired.sort_by_key(|d| !d.connected);
+    let nearby: Vec<&DeviceState> = bt.devices().filter(|d| !d.paired).collect();
+    let both = !paired.is_empty() && !nearby.is_empty();
+
+    let mut body = Column::new().spacing(space::ROW_Y);
     if let Some(f) = &bt.forgotten {
-        rows.push(list_row(
+        body = body.push(list_row(
             &format!("Forgot {}", f.name),
             pill("Undo", false, Message::Bt(Msg::Undo)),
         ));
     }
-    for d in bt.devices().filter(|d| d.paired) {
-        let open = bt.overflow.as_deref() == Some(d.addr.as_str());
-        rows.push(device_row(d, open, false));
+    if both {
+        body = body.push(caption("My devices"));
     }
-    if rows.is_empty() {
-        rows.push(list_row("none paired", tertiary("pair one from Nearby")));
+    for d in &paired {
+        body = body.push(device_row(bt, d, false));
     }
-    inset_list("my devices", rows)
+    if both {
+        body = body.push(caption("Nearby"));
+    }
+    for d in &nearby {
+        body = body.push(device_row(bt, d, true));
+    }
+    glass_inset(body)
 }
 
-fn nearby(bt: &Bt, radius: f32, hairline_cards: bool) -> Element<'static, Message, Theme> {
-    let discovering = bt.adapter().is_some_and(|a| a.discovering);
-    let found: Vec<Element<'static, Message, Theme>> = bt
-        .devices()
-        .filter(|d| !d.paired)
-        .map(|d| device_row(d, false, true))
-        .collect();
-    let mut body = Column::new().spacing(space::ROW_Y);
-    body = body.push(micro_label("nearby"));
-    if found.is_empty() {
-        body = body.push(tertiary(if discovering {
-            "Searching…"
-        } else {
-            "Nothing nearby yet."
-        }));
-    }
-    for r in found {
-        body = body.push(r);
-    }
-    body = body.push(hairline());
-    body = body.push(tertiary(
-        "Earbuds: open the case and hold the button on its back.",
-    ));
-    body = body.push(tertiary(
-        "Controllers: hold PS and Create until the light flashes.",
-    ));
-    panel(radius, hairline_cards, body)
+fn caption(label: &str) -> Element<'static, Message, Theme> {
+    container(micro_label(label))
+        .padding([space::ROW_Y, space::CARD])
+        .width(Length::Fill)
+        .into()
 }
 
-/// One device: its glyph, name, status, battery, and its one primary pill.
-/// A paired device also has a "More" for re-pairing and Forget.
-fn device_row(d: &DeviceState, open: bool, nearby: bool) -> Element<'static, Message, Theme> {
-    let name = name_of(d);
+/// One device: glyph, name, status line, and the one primary pill. A paired
+/// device also has a "More", shown while the row is hovered or open.
+fn device_row(bt: &Bt, d: &DeviceState, nearby: bool) -> Element<'static, Message, Theme> {
+    let addr = d.addr.clone();
+    let open = !nearby && bt.overflow.as_deref() == Some(addr.as_str());
+    let hovered = bt.hovered.as_deref() == Some(addr.as_str());
+
+    let mut right = Row::new().spacing(space::CONTROL_GAP).align_y(Alignment::Center);
+    if let Some(primary) = primary(d, nearby) {
+        right = right.push(primary);
+    }
+    if !nearby && (hovered || open) {
+        right = right.push(pill("More", open, Message::Bt(Msg::Overflow(addr.clone()))));
+    }
+
     let details = column![
-        text(name)
+        text(name_of(d))
             .font(font::UI_MEDIUM)
             .size(size::BODY)
             .style(theme::text_primary),
-        text(line_for(d))
+        text(status_line(d, nearby))
             .font(font::UI)
             .size(size::BODY_SMALL)
             .style(theme::text_secondary),
@@ -546,74 +497,78 @@ fn device_row(d: &DeviceState, open: bool, nearby: bool) -> Element<'static, Mes
     .spacing(space::LINE_GAP)
     .width(Length::Fill);
 
-    let mut right = Row::new().spacing(space::CONTROL_GAP).align_y(Alignment::Center);
-    if let Some(level) = d.battery {
-        right = right.push(
-            text(format!("{level}%"))
-                .font(font::DATA)
-                .size(size::MONO)
-                .style(theme::text_tertiary),
-        );
-    }
-    right = right.push(primary(d, nearby));
-    if !nearby {
-        right = right.push(pill("More", open, Message::Bt(Msg::Overflow(d.addr.clone()))));
-    }
-
-    let main = row![art::tile(glyph(d), Hue::Devices, TILE, false), details, right,]
+    let main = row![art::tile(glyph(d), Hue::Devices, TILE, false), details, right]
         .spacing(space::CARD)
         .align_y(Alignment::Center);
-
     let mut body = column![main].spacing(space::ROW_Y);
-    if open && !nearby {
-        body = body.push(
-            row![
-                pill(
-                    "Pair again",
-                    false,
-                    Message::Bt(Msg::Send(Command::Pair(d.addr.clone()))),
-                ),
-                pill(
-                    "Forget",
-                    false,
-                    Message::Bt(Msg::Forget {
-                        addr: d.addr.clone(),
-                        name: name_of(d),
-                    }),
-                ),
-            ]
-            .spacing(space::CONTROL_GAP)
-            .align_y(Alignment::Center),
-        );
+    if open {
+        body = body.push(overflow(d));
     }
-    container(body)
+    let card = container(body)
         .padding([space::ROW_Y, space::CARD])
-        .width(Length::Fill)
-        .into()
+        .width(Length::Fill);
+    if nearby {
+        card.into()
+    } else {
+        hover_area(
+            card,
+            Message::Bt(Msg::Hover(Some(addr))),
+            Message::Bt(Msg::Hover(None)),
+        )
+    }
 }
 
-/// The one primary pill for a row: pair it, or connect, disconnect, or the
-/// daemon's own fix when it has stopped and wants a human.
-fn primary(d: &DeviceState, nearby: bool) -> Element<'static, Message, Theme> {
+/// The one pill a row offers the human next: pair a nearby device, connect a
+/// paired one, or the daemon's fix when it has stopped and wants a human.
+/// A connected or healing device offers none; its status line is the news.
+fn primary(d: &DeviceState, nearby: bool) -> Option<Element<'static, Message, Theme>> {
     let addr = d.addr.clone();
     if nearby {
-        return pill("Pair", false, Message::Bt(Msg::Send(Command::Pair(addr))));
+        return Some(pill("Pair", false, Message::Bt(Msg::Send(Command::Pair(addr)))));
     }
     match d.health {
-        Health::NeedsYou => match fix(&d.action, &addr) {
-            Some(cmd) => pill(&d.action, false, Message::Bt(Msg::Send(cmd))),
-            None => Space::new().into(),
-        },
-        Health::Connecting => pick_pill("Connecting…", false, None),
-        Health::Ok | Health::Healing if d.connected => pill(
+        Health::NeedsYou => {
+            fix(&d.action, &addr).map(|cmd| pill(&d.action, false, Message::Bt(Msg::Send(cmd))))
+        }
+        Health::Connecting | Health::Healing => None,
+        Health::Ok if d.connected => None,
+        Health::Ok => Some(pill(
+            "Connect",
+            false,
+            Message::Bt(Msg::Send(Command::Connect(addr))),
+        )),
+    }
+}
+
+/// The "More" of a paired device: what it can do besides its one pill. The
+/// fix is never repeated here.
+fn overflow(d: &DeviceState) -> Element<'static, Message, Theme> {
+    let addr = d.addr.clone();
+    let mut r = Row::new().spacing(space::CONTROL_GAP).align_y(Alignment::Center);
+    if d.connected {
+        r = r.push(pill(
             "Disconnect",
             false,
-            Message::Bt(Msg::Send(Command::Disconnect(addr))),
-        ),
-        Health::Ok | Health::Healing => {
-            pill("Connect", false, Message::Bt(Msg::Send(Command::Connect(addr))))
-        }
+            Message::Bt(Msg::Send(Command::Disconnect(addr.clone()))),
+        ));
     }
+    let fixed_here = d.health == Health::NeedsYou && d.action == "Pair again";
+    if d.paired && !fixed_here {
+        r = r.push(pill(
+            "Pair again",
+            false,
+            Message::Bt(Msg::Send(Command::Pair(addr.clone()))),
+        ));
+    }
+    r = r.push(pill(
+        "Forget",
+        false,
+        Message::Bt(Msg::Forget {
+            addr,
+            name: name_of(d),
+        }),
+    ));
+    r.into()
 }
 
 /// A fixture picture, standing in for the daemon, when a debug build is told
@@ -711,12 +666,7 @@ mod fixture {
                 ],
             },
             "healing" => State {
-                adapter: AdapterState {
-                    health: Health::Healing,
-                    reason: "Bluetooth is not answering.".into(),
-                    action: "Wait a moment".into(),
-                    ..adapter(true, true)
-                },
+                adapter: adapter(true, true),
                 devices: vec![
                     keys,
                     DeviceState {
@@ -769,6 +719,28 @@ mod fixture {
 mod tests {
     use super::*;
 
+    fn bt_with(picture: Option<State>) -> Bt {
+        Bt {
+            picture,
+            ..Bt::empty()
+        }
+    }
+
+    fn device(addr: &str) -> DeviceState {
+        DeviceState {
+            addr: addr.into(),
+            name: "Device".into(),
+            kind: BtKind::Other,
+            paired: false,
+            trusted: false,
+            connected: false,
+            battery: None,
+            health: Health::Ok,
+            reason: String::new(),
+            action: String::new(),
+        }
+    }
+
     #[test]
     fn the_daemon_actions_map_to_the_humans_verbs_only() {
         assert_eq!(
@@ -785,18 +757,9 @@ mod tests {
     }
 
     #[test]
-    fn the_chip_says_what_the_radio_is_in_plain_words() {
-        let mut bt = Bt {
-            watch: None,
-            fixed: true,
-            picture: None,
-            lost: false,
-            asked: None,
-            power: None,
-            overflow: None,
-            forgotten: None,
-        };
-        assert_eq!(bt.status().0, "starting");
+    fn the_page_says_one_plain_sentence_when_there_is_no_list() {
+        let mut bt = bt_with(None);
+        assert_eq!(bt.note().as_deref(), Some("Bluetooth is starting\u{2026}"));
         bt.picture = Some(State {
             adapter: AdapterState {
                 present: false,
@@ -804,7 +767,7 @@ mod tests {
             },
             devices: Vec::new(),
         });
-        assert_eq!(bt.status().0, "no adapter");
+        assert_eq!(bt.note().as_deref(), Some("No Bluetooth adapter found."));
         bt.picture = Some(State {
             adapter: AdapterState {
                 present: true,
@@ -813,22 +776,48 @@ mod tests {
             },
             devices: Vec::new(),
         });
-        assert_eq!(bt.status().0, "off");
+        assert!(bt.note().is_some_and(|s| s.starts_with("Turn it on")));
+        bt.picture = Some(State {
+            adapter: AdapterState {
+                present: true,
+                powered: true,
+                ..AdapterState::default()
+            },
+            devices: Vec::new(),
+        });
+        assert_eq!(bt.note(), None);
+    }
+
+    #[test]
+    fn a_connected_device_says_so_with_its_battery_inline() {
+        let d = DeviceState {
+            connected: true,
+            battery: Some(84),
+            paired: true,
+            ..device("AA:00:00:00:00:01")
+        };
+        assert_eq!(status_line(&d, false), "Connected \u{b7} 84%");
+        let healing = DeviceState {
+            health: Health::Healing,
+            ..d.clone()
+        };
+        assert_eq!(status_line(&healing, false), "Reconnecting\u{2026}");
+    }
+
+    #[test]
+    fn a_device_that_needs_a_human_says_the_daemons_reason() {
+        let d = DeviceState {
+            health: Health::NeedsYou,
+            reason: "The saved pairing no longer works.".into(),
+            ..device("AA:00:00:00:00:01")
+        };
+        assert_eq!(status_line(&d, false), "The saved pairing no longer works.");
     }
 
     #[cfg(debug_assertions)]
     #[test]
     fn a_forgotten_device_is_hidden_until_its_undo_lapses() {
-        let mut bt = Bt {
-            watch: None,
-            fixed: true,
-            picture: Some(fixture::named("connected")),
-            lost: false,
-            asked: None,
-            power: None,
-            overflow: None,
-            forgotten: None,
-        };
+        let mut bt = bt_with(Some(fixture::named("connected")));
         let before = bt.devices().count();
         bt.apply(Msg::Forget {
             addr: "AA:00:00:00:00:02".into(),
@@ -837,12 +826,5 @@ mod tests {
         assert_eq!(bt.devices().count(), before - 1);
         bt.apply(Msg::Undo);
         assert_eq!(bt.devices().count(), before);
-    }
-
-    #[test]
-    fn connected_devices_are_counted_in_words() {
-        assert_eq!(connected_words(0), "no devices connected");
-        assert_eq!(connected_words(1), "1 connected");
-        assert_eq!(connected_words(3), "3 connected");
     }
 }

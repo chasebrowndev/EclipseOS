@@ -128,7 +128,8 @@ pub(crate) fn sheet(app: &App) -> Sheet {
 }
 
 /// The device rows of a radio that is on: the connected, then the paired ones
-/// to connect, then (while the drawer's discovery lease runs) the nearby ones.
+/// to connect, then the nearby ones the discovery lease has found. One row a
+/// device, one pill a row.
 fn device_rows(s: &mut Sheet, state: &State, phase: f32) {
     let devices = &state.devices;
     let connected: Vec<&DeviceState> = devices.iter().filter(|d| d.connected).collect();
@@ -167,28 +168,25 @@ fn device_rows(s: &mut Sheet, state: &State, phase: f32) {
             )),
         }
     }
+    // Nearby appears only once discovery has found something: no "searching"
+    // line while it looks, and no empty section.
     let nearby: Vec<&DeviceState> = devices
         .iter()
         .filter(|d| !d.paired)
         .take(drawer::MAX_ROWS)
         .collect();
-    if state.adapter.discovering {
-        if !nearby.is_empty() {
-            s.rule();
-        }
-        for d in &nearby {
-            s.row(parts::drawer_choice(
-                device_mark(d.kind, drawer::MARK, color::text_tertiary()),
-                &elide(&d.name, DRAWER_CHARS),
-                None,
-                Some(Message::BtConnect(d.addr.clone())),
-            ));
-        }
-        if nearby.is_empty() && connected.is_empty() && paired.is_empty() {
-            s.row(parts::drawer_note("searching\u{2026}"));
-        }
+    if !nearby.is_empty() {
+        s.rule();
     }
-    if connected.is_empty() && paired.is_empty() && !state.adapter.discovering {
+    for d in &nearby {
+        s.row(parts::drawer_choice(
+            device_mark(d.kind, drawer::MARK, color::text_tertiary()),
+            &elide(&d.name, DRAWER_CHARS),
+            None,
+            Some(Message::BtConnect(d.addr.clone())),
+        ));
+    }
+    if connected.is_empty() && paired.is_empty() && nearby.is_empty() {
         s.row(parts::drawer_note("no devices yet"));
     }
 }

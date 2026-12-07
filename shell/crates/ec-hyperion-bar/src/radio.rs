@@ -416,8 +416,13 @@ fn start() -> Services {
         actions.wifi_networks();
     }
     // The daemon reconnects on its own; a watch that finds nothing is an
-    // absent radio, which the drawer says plainly.
-    let bluetooth = Some(ec_services::bluetooth::watch());
+    // absent radio, which the drawer says plainly. A preview's fixture is the
+    // only picture on screen, so no watch reads the host's bus over it.
+    let bluetooth = if crate::services::previewing() {
+        None
+    } else {
+        Some(ec_services::bluetooth::watch())
+    };
     Services {
         actions,
         tray,

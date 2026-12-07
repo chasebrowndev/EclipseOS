@@ -1875,11 +1875,8 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
             let (state, measure) = app.net.chip();
             controls.push(status_chip(&state, &measure));
         }
-        Section::Bluetooth => {
-            controls.push(bluetooth::switch(&app.bt));
-            let (state, measure) = app.bt.status();
-            controls.push(status_chip(&state, &measure));
-        }
+        // The header is the title and the radio's switch: the list says the rest.
+        Section::Bluetooth => controls.push(bluetooth::switch(&app.bt)),
         Section::Display => {
             let (state, measure) = display::status(app);
             controls.push(status_chip(&state, &measure));
@@ -1943,12 +1940,7 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
         Page::Overview => blocks.extend(crate::overview::blocks(app)),
         Page::Display => blocks.extend(display::blocks(app)),
         Page::Network => blocks.extend(network::blocks(&app.net, app.glass_radius, app.hairline_cards)),
-        Page::Bluetooth => blocks.extend(bluetooth::blocks(
-            &app.bt,
-            app.glass_radius,
-            app.hairline_cards,
-            narrow,
-        )),
+        Page::Bluetooth => blocks.extend(bluetooth::blocks(&app.bt, app.glass_radius, app.hairline_cards)),
         Page::Addons => blocks.extend(crate::addons::blocks(app)),
         // A status grid, then the rows: two silhouettes, not two panels of rows.
         Page::OeGeneral => {
