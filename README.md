@@ -19,7 +19,7 @@
 > The goal of EclipseOS is not recognition, nor is it a quest to surpass others.  
 > It is merely my attempt at making something other humans will like.  
 > I truly hope you enjoy.
-> - Chase Brown
+> -- Chase Brown
 
 <table>
   <tr>
