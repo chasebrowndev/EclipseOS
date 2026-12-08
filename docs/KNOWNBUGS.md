@@ -119,20 +119,19 @@ corner.
 **Proposed:** pass the window's rounding into the pane draw as a second SDF
 and take the min.
 
-## GLASS-04: the bar does not repaint when the capability flips
+## GLASS-04: ec-greeter-ui does not repaint when the capability flips
 
-Changing `decoration.blur.mode` between `glass` and anything else makes abyss
-send `capability` at once (`update_capabilities` after config apply).
-ec-hyperion-bar only picks the new value up on its next redraw, so until
-something on the bar changes, it shows either no ground at all (going
-glass → frost) or a client ground under glass panes (going the other way).
-**Wake in tree (ec-hyperion-bar only, not yet watched at runtime):**
-`ec_ui::glass::capability_changes` yields a message per actual flip, read off
-the shared socket, so layershell redraws every bar. Still to do: the other
-glass clients (ec-toasts, ec-launcher, ec-lock, ec-settings,
-ec-policy-viewer, …) each need the same subscription and a no-op arm, and
-winit windows need a check that a message redraws them. The subscription
-hands its receiver to the first stream started, so it must stay always on.
+Fixed everywhere else: `ec_ui::glass::capability_changes` wakes the app on a
+real flip, and ec-hyperion-bar, ec-launcher, ec-toasts, ec-cheatsheet,
+ec-settings, ec-secret-prompt and ec-lock subscribe to it. Watched in the
+headless session on the bar and the launcher (glass → off → glass redrew with
+no other input); the other five rely on reading iced_winit, iced_layershell
+and iced_sessionlock, where any message redraws every window.
+
+**Open:** `ec-greeter-ui` carries its own copy of the glass client (it may not
+depend on `ec-ui`) and binds the manager with a plain `Dispatch`, so it has no
+wake. It is a fresh process per login and the blur mode cannot change while it
+is on screen, so this is likely never reached. Port only if that changes.
 
 ## GLASS-05: a toast's pane pops at the end of its fade
 

@@ -72,6 +72,10 @@ pub enum Message {
     /// The compositor's theme moved and the palette was re-applied (ADR 0084);
     /// nothing to do but let the views rebuild.
     ThemeChanged,
+    /// The glass capability flipped (`decoration.blur.mode`). Nothing to do:
+    /// the message itself redraws the window so it picks up the new ground
+    /// (GLASS-04).
+    GlassCapability,
     /// A section's head in the sidebar: fold it if it is the open one,
     /// otherwise open it on its first page.
     Section(Section),
@@ -975,6 +979,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
             return Task::none();
         }
+        Message::GlassCapability => return Task::none(),
         Message::Section(s) => {
             if app.open == Some(s) && s.expands() {
                 // Folding leaves the page where it is: closing a list is
@@ -1555,6 +1560,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([
         subscription_inner(app),
         ec_ui::ipc::theme_subscription(|| Message::ThemeChanged),
+        ec_ui::glass::capability_changes(|| Message::GlassCapability),
     ])
 }
 

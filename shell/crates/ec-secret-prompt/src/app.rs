@@ -52,6 +52,10 @@ pub enum Message {
     /// The compositor's theme moved and the palette was re-applied (ADR 0084);
     /// nothing to do but let the views rebuild.
     ThemeChanged,
+    /// The glass capability flipped (`decoration.blur.mode`). Nothing to do:
+    /// the message itself redraws the window so it picks up the new ground
+    /// (GLASS-04).
+    GlassCapability,
     /// The field's whole new value. Never `Debug`-printed: see the impl.
     Typed(String),
     Submit,
@@ -81,6 +85,7 @@ impl fmt::Debug for Message {
             Message::Cancel => f.write_str("Cancel"),
             Message::Close => f.write_str("Close"),
             Message::ThemeChanged => f.write_str("ThemeChanged"),
+            Message::GlassCapability => f.write_str("GlassCapability"),
             Message::Details => f.write_str("Details"),
             Message::More => f.write_str("More"),
             Message::Measured(s) => write!(f, "Measured({s:?})"),
@@ -264,7 +269,7 @@ fn preview_shot(path: String) -> Task<Message> {
 
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
     match message {
-        Message::ThemeChanged => return Task::none(),
+        Message::ThemeChanged | Message::GlassCapability => return Task::none(),
         Message::Details => {
             app.details = !app.details;
             app.unfold.set_target(amount(app.details), Instant::now());
@@ -893,6 +898,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         subscription_inner(app),
         // Keep the palette on the compositor's theme (ADR 0084).
         ec_ui::ipc::theme_subscription(|| Message::ThemeChanged),
+        ec_ui::glass::capability_changes(|| Message::GlassCapability),
         ec_ui::glass::xdg_window().map(Message::GlassWindow),
         if moving {
             iced::window::frames().map(Message::Frame)
