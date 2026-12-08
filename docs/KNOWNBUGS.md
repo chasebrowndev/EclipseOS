@@ -809,12 +809,16 @@ entry. What remains:
   breaker keys and the `egress_upload_*` pair. The spec names no enforcing
   component; by its text the compositor owns the order (COMP-08 §10) and the
   egress proxy the byte caps (S-09), so the work is compositor-side, per key.
-- **`irreversible`, `dedupe_exclude`, `trusted_endpoint` and `profile` nodes
-  are parsed and ignored.** The irreversible matcher is blocked on F-03
-  defect 13. `RequestCtx.profile` is hard-coded `""` (`enforce.rs`), so a
-  `principal_profile` rule never matches. Without `trusted_endpoint` the
-  issue-time check "read capability plus `net.egress` to an unlisted host" is
-  not built.
+- **`irreversible`, `dedupe_exclude` and `profile` nodes are parsed and
+  ignored.** The irreversible matcher is blocked on F-03 defect 13.
+  `RequestCtx.profile` is hard-coded `""` (`enforce.rs`), so a
+  `principal_profile` rule never matches.
+- **`trusted_endpoint` is enforced at install only (ADR 0137 §1).** An install
+  with a private read (`scene.tree`, `scene.text`, `capture.*`, `fs.read`) and
+  `net.egress` to a host outside the list is refused. Not yet done: a
+  re-check at preview/create when the table's list shrinks after install; the
+  `grant{outcome:rejected}` audit record (the refusal is only a `Refused`
+  reply); the `channel.read:*` and `secret.use` warn rows.
 - **Owner policy does not bound issuance beyond the intersection**
   (`dispatch.rs`, "no grant ceilings (S-02)"). The spec defines no ceiling
   syntax, so this is a spec gap, not only a code gap.
