@@ -782,10 +782,33 @@ is unmediated and a copied password is delivered like any other text.
 
 ## SEC-06: enforcement the table promises and the compositor does not do
 
-Rate and quota are not counted (`policy/enforce.rs`), most `defaults` keys are
-parsed and not enforced (`ec-policyd/src/policy.rs`), owner policy does not
-bound issuance (`ec-policyd/src/dispatch.rs`), and revocation is not pushed
-from `policyd`, so a revoked grant lives until expiry.
+Checked against the specs on 2026-12-08. Rate counting (COMP-08 §10 step 5,
+`enforce.rs` `charge`) and revocation push on task close, human Revoke and
+Terminate (`lifecycle.rs`, `link.rs`) are done and were removed from this
+entry. What remains:
+
+- **`quota="…"` on a capability is parsed (`grant.rs`) and never counted.** The
+  spec gives only the example `quota="fps:2"`; it states no unit or reset
+  rule. `quota_exceeded` is returned today only for the dedupe, wait, batch
+  and compat-lock caps. Needs a spec decision before code.
+- **Most `defaults` keys are parsed and reported `not_enforced`**
+  (`ec-policyd/src/policy.rs`): `app_trust`, `prompt_timeout`, `defer_timeout`,
+  `dedupe_window`, `downgrade_grace`, `provenance_max_links`, the per-hour
+  breaker keys and the `egress_upload_*` pair. The spec names no enforcing
+  component; by its text the compositor owns the order (COMP-08 §10) and the
+  egress proxy the byte caps (S-09), so the work is compositor-side, per key.
+- **`irreversible`, `dedupe_exclude`, `trusted_endpoint` and `profile` nodes
+  are parsed and ignored.** The irreversible matcher is blocked on F-03
+  defect 13. `RequestCtx.profile` is hard-coded `""` (`enforce.rs`), so a
+  `principal_profile` rule never matches. Without `trusted_endpoint` the
+  issue-time check "read capability plus `net.egress` to an unlisted host" is
+  not built.
+- **Owner policy does not bound issuance beyond the intersection**
+  (`dispatch.rs`, "no grant ceilings (S-02)"). The spec defines no ceiling
+  syntax, so this is a spec gap, not only a code gap.
+- **Not confirmed:** revocation reaching the sandbox builder, egress and
+  brokerd. Human Revoke/Terminate replies to the asker only; the compositor
+  drops its own copy first.
 
 ## SEC-07: the policyd issuer key is readable by any same-uid process
 
