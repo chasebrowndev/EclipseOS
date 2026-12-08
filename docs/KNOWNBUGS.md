@@ -351,6 +351,19 @@ request's own record. A wait is woken after every loop dispatch round
 each round with a wait pending evaluates it in full: there is no dirty flag
 for scene changes yet.
 
+**Blocked on decisions (spec sweep 2026-12-08), not on code.** The three
+semantic predicates and `command_finished` (a command block with `ext.ended`
+in the terminal toplevel's tree) must read the same filtered snapshot
+`get_tree` gives, so a secret node looks exactly like a missing one
+(`node_gone` true, `node` false). That needs the TCB hook `read_tree` wired
+with a capability check, which is owner-reviewed, not delegated. To settle
+first: (1) P-07 §5 makes every `node` field optional and combinable; COMP-08 §3
+reads as one of state/role/name; (2) the gate for a tree read is `scene.wait`
+alone, or `scene.tree`/`scene.tree.secret` (VOL1 §2.1), while `read_tree`'s
+comment says `scene.read`; (3) `get_tree` is not in the `eclipse_agent_v1` XML
+yet (SEM-01); (4) which node id `waited` returns for `text_contains` and
+`command_finished`; (5) whether `waited` is audited.
+
 ---
 
 # Semantic protocol — found landing M22, 2026-10-06
