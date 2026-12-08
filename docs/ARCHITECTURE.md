@@ -38,6 +38,7 @@ abyss/          compositor + system daemons (AGPL; protocol crates Apache-2.0)
   crates/ec-claude-agent/ ec-ref-agent/      agents
   crates/ec-term-pub/         terminal grid publisher (P-04; was ec-cataclysm-pub, ADR 0114)
   crates/ec-abyss-wlcs/       WLCS conformance shim
+  crates/ec-assetgen/         offline font-atlas and wallpaper generator (dev tool, publish = false)
   bench/ ci/                  frame-time harness; wlcs skip list, doc-refs, claude-code-spike (GUI-coverage exceptions are in shell/ci/)
 shell/crates/   DE panes and services (iced via ec-ui; TCB only where stated: ec-greeter and the ec-polkit-agent bin in ec-services)
   ec-ui                       shared theme, tokens, widgets

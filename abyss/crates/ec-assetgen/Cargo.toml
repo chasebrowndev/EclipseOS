@@ -1,0 +1,22 @@
+[package]
+name = "ec-assetgen"
+description = "Offline generator for the checked-in font atlases and the default wallpapers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Dev tool, never published. Its output is compiled into the compositor (the
+# trusted UI's fonts) or checked in as art, so the FreeType calls and the
+# rasterisation must keep matching the generators they replaced.
+publish = false
+
+[[bin]]
+name = "ec-assetgen"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+# The system libfreetype, found through pkg-config, as the C generators linked it.
+freetype-rs = "0.38"
+png = "0.18"

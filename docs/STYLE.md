@@ -201,8 +201,8 @@ privacy, storage, keybinds, autostart, accounts.
 ## Wallpaper
 The default wallpaper is an eclipse ring: a corona ring arcing across the top of the screen over a deep
 indigo ground with broad gold, blue and pink glows, so glass laid over it has rich colour to bend. It is
-generated, not drawn: `packaging/backgrounds/gen-eclipse.py` writes
-`eclipse-{dark,light}-{3840x2160,1920x1080}.png` beside itself (numpy + ffmpeg, deterministic); every length is a
+generated, not drawn: `ec-assetgen wallpapers` (abyss/crates/ec-assetgen) writes
+`eclipse-{dark,light}-{3840x2160,1920x1080}.png` into `packaging/backgrounds/` (deterministic); every length is a
 fraction of the screen height, so every size is the same picture. `--all` also writes the variants (`fill`,
 `totality`, `crescent`, `twin`, `orbit`, `horizon`, `tilt`) as `eclipse-<variant>-*`; they are not packaged.
 The package installs the default as `/usr/share/backgrounds/eclipseos/eclipse-{dark,light}.png` (and `-1080p`);

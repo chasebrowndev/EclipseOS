@@ -62,7 +62,7 @@ pub fn cell(ch: u8, medium: bool, scale: usize) -> Option<&'static [u8]> {
 ///
 /// The exact-grid guarantee holds here too: every advance is a whole number of
 /// logical pixels, the same at every scale, and a glyph's cell at scale `s` is
-/// the 1x cell's width times `s` (`assets/fonts/trusted/gen_sans.c`, format
+/// the 1x cell's width times `s` (`assets/fonts/trusted/gen_sans.sh`, which runs `ec-assetgen trusted-sans`; format
 /// `TSN1`). Layout is integer sums of advances, so it is the same at 1x, 2x
 /// and 3x. Onest, Copyright 2021 The Onest Project Authors, SIL OFL 1.1
 /// (`assets/fonts/OFL-Onest.txt`).

@@ -4,7 +4,7 @@
 //!
 //! The compositor carries no font engine and must not grow one at runtime
 //! (ADR 0009), so the face is rasterised offline by
-//! `assets/fonts/hud/gen_atlas.c` (run `assets/fonts/hud/gen_hud.sh`) into
+//! `ec-assetgen hud-atlas` (run `assets/fonts/hud/gen_hud.sh`) into
 //! 8-bit coverage atlases and compiled in here. Three faces -- title, body,
 //! readout -- each at 1x and 2x. A fractional output scale takes the nearer of
 //! the two, and the GPU scales that last fraction; there is no third atlas and
@@ -58,7 +58,7 @@ const HEADER: usize = 8;
 pub const SUBPX: usize = 64;
 
 /// Codepoints of cells [`BASE`].. in file order, ascending. Must match the
-/// `EXTENDED` table in `assets/fonts/hud/gen_atlas.c` exactly; the atlas
+/// cell order in `assets/fonts/hud/charset.txt` exactly; the atlas
 /// length assert below catches a count mismatch at build time. The last
 /// eleven are the composed cells of [`COMPOSED`].
 pub const EXTENDED: &[u32] = &[
@@ -92,8 +92,7 @@ pub const EXTENDED: &[u32] = &[
 
 /// Composed cells: a base letter, the combining mark it takes, and the
 /// private-use codepoint drawn for the pair. The triples mirror the
-/// `COMPOSED` table in `assets/fonts/hud/gen_atlas.c` in the same order; the
-/// test below checks each one against that file. Only `text.rs` folds a
+/// `=` lines of `assets/fonts/hud/charset.txt` in the same order. Only `text.rs` folds a
 /// sequence into one of these; no caller can name one.
 pub const COMPOSED: &[(char, char, char)] = &[
     ('p', '\u{302}', '\u{e000}'),
