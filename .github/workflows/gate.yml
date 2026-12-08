@@ -93,6 +93,7 @@ jobs:
       # llvmpipe (mesa-vulkan-drivers pulls the GL software rasteriser) is
       # what makes the headless backend work on a GPU-free runner — ADR 0035.
       # boost + gtest are wlcs's own build deps.
+      # libfreetype-dev: ec-assetgen links the system FreeType (pkg-config).
       - name: system deps
         run: |
           sudo apt-get update
@@ -101,7 +102,8 @@ jobs:
             libdisplay-info-dev libpixman-1-dev libdrm-dev libinput-dev \
             libseat-dev libudev-dev libgbm-dev pkg-config cmake g++ \
             libboost-dev libgtest-dev libgmock-dev libwayland-egl-backend-dev \
-            wayland-protocols libepoxy-dev mesa-utils libgl1-mesa-dri
+            wayland-protocols libepoxy-dev mesa-utils libgl1-mesa-dri \
+            libfreetype-dev
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
