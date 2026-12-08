@@ -23,7 +23,8 @@ while empty.
 TRAY-01 was fixed on 2026-10-06 and removed: the Settings pane remembers
 the tray ids it has listed this session.
 GLASS-03 (ADR 0127 `set_clip` v2), PROT-01 (COMP-19 TCB hooks wired, e6510f86),
-IND-01 (touch and stylus on a lock pill are the compositor's), GPU-01, GPU-02 (94bf0d86) and SEC-04 (full-path exe match, d2e1597a) were found
+SEC-01 (bind allowlist d2e1597a; password fields skip the IME, ADR 0136; not yet
+tried with a real IME), IND-01 (touch and stylus on a lock pill are the compositor's), GPU-01, GPU-02 (94bf0d86) and SEC-04 (full-path exe match, d2e1597a) were found
 fixed in the 2026-12-08 staleness sweep and removed.
 BLUR-01's fix (opaque sheets, because clients could not tell whether blur was on)
 is superseded on 2026-09-29 (C-14): panes read `decoration.blur.mode` and only tint.
@@ -766,16 +767,6 @@ the frame centre is an implementation choice the spec text does not cover.
 **Still open:** `select.rs` and `annotation.rs` use the unrotated mode size on a portrait
 output; screencopy sizes use the physical mode size; each `CpuCopy` output does a full
 read-back per frame and every output is dirtied per pointer motion.
-
-## SEC-01: the input-method global admits any client
-
-`state.rs` creates `InputMethodManagerState` with the filter `|_| true`, so any
-Wayland client may bind `zwp_input_method_manager_v2` and become the IME — the
-component every committed keystroke passes through. Nothing withholds text
-entered into a `password`-purpose text input from it. Not confirmed at runtime
-with a hostile client. Contradicts "no ambient authority" and "`password`-role
-values are never delivered". **Proposed:** an allowlist bind filter on the
-verified client identity (SEC-04), and no IME activation on password-purpose inputs.
 
 ## SEC-03: `ext_foreign_toplevel_list` publishes every title, `secret` included
 

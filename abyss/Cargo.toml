@@ -51,7 +51,8 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
-# ADR 0079: smithay 0.7.0 plus one change (32-bit frame windows for ARGB X11
-# clients). Same version as the pin; drop when upstream has it.
+# ADR 0079, 0136: smithay 0.7.0 plus two changes (32-bit frame windows for ARGB
+# X11 clients; no input method for password fields). Same version as the pin;
+# drop when upstream has them.
 [patch.crates-io]
 smithay = { path = "vendor/smithay" }
