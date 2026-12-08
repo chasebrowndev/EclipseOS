@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Native versus wasm (ADR 0133): every golden fixture of `apoth-testkit` is replayed through
-//! the native `Term` and through the `apoth-web` wasm module under `node`, in several
-//! chunkings, and the plain-data observations are compared cell for cell.
+//! the native `Term` and through the `apoth-web` wasm module, run in-process by `wasmi` (a
+//! pure-Rust interpreter, a dev-dependency only), in several chunkings, and the plain-data
+//! observations are compared cell for cell.
 //!
 //! What runs:
 //! * `term`: the fixture's steps on a standalone probe pane (the wasm build's `probe`
@@ -15,14 +16,14 @@
 //! * `keys`: key, text, paste and mouse encodings in several modes against the native build
 //!   of the same encoders; the record encoders byte for byte.
 //!
-//! Skips (with a message): no `node`, or no wasm32-unknown-unknown standard library. Set
+//! Skips (with a message): no wasm32-unknown-unknown standard library. Set
 //! `APOTH_WEB_REQUIRE=1` (CI) to make a skip a failure. `APOTH_WEB_WASM=<file>` uses a
 //! prebuilt module (it must have been built with `--features probe`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use apoth_input::InputModes;
@@ -35,6 +36,7 @@ use apoth_testkit::snapshot::{CellInfo, Snapshot};
 use apoth_testkit::{fixtures_dir, load_fixtures};
 use apoth_web::{Session, keys};
 use serde_json::{Value, json};
+use wasmi::{Engine, Instance, Linker, Memory, Module, Store, WasmParams, WasmResults};
 
 fn skip(why: &str) -> bool {
     assert!(
@@ -60,18 +62,10 @@ fn unhex(s: &str) -> Vec<u8> {
         .collect()
 }
 
-/// `node` and the wasm module, or why not.
-fn setup() -> Result<(PathBuf, PathBuf), String> {
-    let node = Command::new("node")
-        .arg("--version")
-        .output()
-        .map_err(|e| format!("node is not available ({e})"))?;
-    if !node.status.success() {
-        return Err("node is not usable".into());
-    }
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differential.js");
+/// The wasm module to test: a prebuilt one, or a fresh build of `apoth-web` for wasm32.
+fn setup() -> Result<PathBuf, String> {
     if let Some(p) = std::env::var_os("APOTH_WEB_WASM") {
-        return Ok((script, PathBuf::from(p)));
+        return Ok(PathBuf::from(p));
     }
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let sysroot = Command::new("rustc")
@@ -111,13 +105,10 @@ fn setup() -> Result<(PathBuf, PathBuf), String> {
         .status()
         .map_err(|e| format!("cargo is not available ({e})"))?;
     assert!(st.success(), "building apoth-web for wasm32 failed");
-    Ok((
-        script,
-        target_dir.join("wasm32-unknown-unknown/debug/apoth_web.wasm"),
-    ))
+    Ok(target_dir.join("wasm32-unknown-unknown/debug/apoth_web.wasm"))
 }
 
-// ---- canonical forms (must equal differential.js) -------------------------------------
+// ---- canonical forms (the same as `Api::read_out` builds from the module) ----------------
 
 fn canon(c: &CellInfo) -> String {
     let link = c.link.as_ref().map_or(String::new(), |u| format!("L{u}"));
@@ -180,7 +171,7 @@ fn version_of(fx: &Fixture) -> (u32, u32, u32) {
     }
 }
 
-/// The steps of `execute`, as ops for the node driver.
+/// The steps of `execute`, as ops for the wasm driver (`run_term`).
 fn term_run(fx: &Fixture, ch: Chunking, id: &str) -> Value {
     let mut ops = Vec::new();
     let mut clock = 0u64;
@@ -658,7 +649,7 @@ fn native_case(c: &Value) -> Vec<u8> {
 
 // ---- the test ---------------------------------------------------------------------------
 
-/// Fixtures per node process: the mux streams carry whole page images, so the plan for the
+/// Fixtures per replay: the mux streams carry whole page images, so the plan for the
 /// full suite would not fit on a small disk. Streams live in files that go after the batch.
 const BATCH: usize = 40;
 
@@ -673,23 +664,562 @@ fn mux_chunks(i: usize) -> Vec<usize> {
     }
 }
 
-/// Run `runs` through node; results by run id.
-fn node(script: &Path, wasm: &Path, runs: &[Value], tag: &str) -> BTreeMap<String, Value> {
-    let plan_path =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("apoth-web-plan-{tag}.json"));
-    std::fs::write(&plan_path, json!({"runs": runs}).to_string()).expect("write plan");
-    let out = Command::new("node")
-        .arg("--max-old-space-size=4096")
-        .arg(script)
-        .arg(wasm)
-        .arg(&plan_path)
-        .stderr(Stdio::inherit())
-        .output()
-        .expect("run node");
-    let _ = std::fs::remove_file(&plan_path);
-    assert!(out.status.success(), "node failed");
-    let results: Vec<Value> = serde_json::from_slice(&out.stdout).expect("node output is JSON");
-    results
+// ---- the wasm driver --------------------------------------------------------------------
+//
+// The page's loader, in-process. The C ABI of `apoth-web`'s `src/abi.rs` is driven through
+// wasmi, a pure-Rust interpreter: every value crosses as a `u32`, `i32` or `f64`; buffers are
+// copied in with `apw_alloc` and released with `apw_free`; results are read back through
+// `apw_result_ptr` and `apw_words_ptr`. Each run gets its own instance, so no state carries
+// from one run to the next.
+
+type Res<T> = Result<T, String>;
+
+const HDR: usize = 12;
+const PAL: usize = 256;
+const CW: usize = 5;
+const NAMES: [&str; 8] = [
+    "bold",
+    "faint",
+    "italic",
+    "blink",
+    "inverse",
+    "invisible",
+    "strike",
+    "overline",
+];
+const UL: [&str; 6] = ["none", "single", "double", "curly", "dotted", "dashed"];
+const WIDE: [&str; 4] = ["narrow", "wide", "tail", "head"];
+
+/// The compiled module. Instances are made from it, one per run.
+struct Wasm {
+    engine: Engine,
+    module: Module,
+}
+
+impl Wasm {
+    fn load(path: &Path) -> Res<Self> {
+        let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let engine = Engine::default();
+        let module = Module::new(&engine, &bytes).map_err(|e| format!("compile: {e}"))?;
+        Ok(Self { engine, module })
+    }
+}
+
+/// One instance of the module and its pane-1 session handle.
+struct Api {
+    store: Store<()>,
+    instance: Instance,
+    memory: Memory,
+    h: u32,
+}
+
+/// The scrolled read-outs: (back, [(absolute row, text)]).
+type HistSamples = Vec<(i64, Vec<(i64, String)>)>;
+
+/// One render read-out (src/render.rs layout), cells already in canonical form.
+struct Read {
+    rows: usize,
+    cols: usize,
+    cells: Vec<String>,
+    text: Vec<String>,
+    cursor: Value,
+    alt: bool,
+    hold: bool,
+    hist: u32,
+}
+
+impl Api {
+    fn new(wasm: &Wasm) -> Res<Self> {
+        let mut store = Store::new(&wasm.engine, ());
+        let instance = Linker::new(&wasm.engine)
+            .instantiate_and_start(&mut store, &wasm.module)
+            .map_err(|e| format!("instantiate: {e}"))?;
+        let memory = instance
+            .get_memory(&store, "memory")
+            .ok_or("no memory export")?;
+        let mut a = Self {
+            store,
+            instance,
+            memory,
+            h: 0,
+        };
+        a.h = a.call("apw_session_new", ())?;
+        Ok(a)
+    }
+
+    fn call<P: WasmParams, R: WasmResults>(&mut self, name: &str, params: P) -> Res<R> {
+        let f = self
+            .instance
+            .get_typed_func::<P, R>(&self.store, name)
+            .map_err(|e| format!("{name}: {e}"))?;
+        f.call(&mut self.store, params)
+            .map_err(|e| format!("{name}: {e}"))
+    }
+
+    fn mem(&self, ptr: u32, len: usize) -> Res<Vec<u8>> {
+        let mut buf = vec![0; len];
+        self.memory
+            .read(&self.store, ptr as usize, &mut buf)
+            .map_err(|e| e.to_string())?;
+        Ok(buf)
+    }
+
+    /// `withBytes`: copy `bytes` into module memory, call `f(ptr, len)`, then release it.
+    fn with_bytes<T>(
+        &mut self,
+        bytes: &[u8],
+        f: impl FnOnce(&mut Self, u32, u32) -> Res<T>,
+    ) -> Res<T> {
+        let p: u32 = self.call("apw_alloc", (bytes.len() as u32,))?;
+        self.memory
+            .write(&mut self.store, p as usize, bytes)
+            .map_err(|e| e.to_string())?;
+        let r = f(self, p, bytes.len() as u32);
+        let freed: Res<()> = self.call("apw_free", (p,));
+        let v = r?;
+        freed?;
+        Ok(v)
+    }
+
+    /// `result(n)`: the first `n` bytes of the result buffer.
+    fn result(&mut self, n: u32) -> Res<Vec<u8>> {
+        let p: u32 = self.call("apw_result_ptr", ())?;
+        self.mem(p, n as usize)
+    }
+
+    /// `words(n)`: the first `n` u32 words of the render buffer.
+    fn words(&mut self, n: u32) -> Res<Vec<u32>> {
+        let p: u32 = self.call("apw_words_ptr", ())?;
+        let b = self.mem(p, n as usize * 4)?;
+        Ok(b.chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect())
+    }
+
+    fn take_replies(&mut self, pane: u32) -> Res<String> {
+        let h = self.h;
+        let n: u32 = self.call("apw_pane_take_replies", (h, pane))?;
+        Ok(hex(&self.result(n)?))
+    }
+
+    fn take_events(&mut self, pane: u32) -> Res<Vec<String>> {
+        let h = self.h;
+        let n: u32 = self.call("apw_pane_take_events", (h, pane))?;
+        let bytes = self.result(n)?;
+        lp_list(&bytes)
+    }
+
+    /// `feed`: bytes into a pane at clock `at` (milliseconds).
+    fn feed(&mut self, pane: u32, bytes: &[u8], at: f64) -> Res<()> {
+        let h = self.h;
+        self.with_bytes(bytes, |a, p, n| {
+            a.call::<(u32, u32, u32, u32, f64), u32>("apw_pane_feed", (h, pane, p, n, at))
+                .map(drop)
+        })
+    }
+
+    /// `readOut`: one render read-out at scrollback offset `back`; `None` for an empty one.
+    fn read_out(&mut self, pane: u32, back: u32) -> Res<Option<Read>> {
+        let h = self.h;
+        let n: u32 = self.call("apw_render", (h, pane, back))?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let w = self.words(n)?;
+        let (rows, cols) = (w[0] as usize, w[1] as usize);
+        let cell_base = HDR + PAL;
+        let cluster_base = cell_base + rows * cols * CW;
+        let mut cells = Vec::with_capacity(rows);
+        let mut text = Vec::with_capacity(rows);
+        for y in 0..rows {
+            let mut cs: Vec<String> = Vec::with_capacity(cols);
+            let mut tx = String::new();
+            for x in 0..cols {
+                let o = cell_base + (y * cols + x) * CW;
+                let fl = w[o + 4];
+                let wide = ((fl >> 19) & 3) as usize;
+                let ch = cell_text(&w, o, cluster_base);
+                if wide < 2 {
+                    tx.push_str(if ch.is_empty() { " " } else { &ch });
+                }
+                if w[o] == 0 && w[o + 1] == 0 && w[o + 2] == 0 && w[o + 3] == 0 && fl == 0 {
+                    cs.push(String::new());
+                    continue;
+                }
+                let mut attrs: Vec<&str> = NAMES
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| fl & (1u32 << i) != 0)
+                    .map(|(_, name)| *name)
+                    .collect();
+                attrs.sort_unstable();
+                let link = if fl & (1 << 21) != 0 {
+                    let n: u32 = self.call("apw_link", (h, pane, back, y as u32, x as u32))?;
+                    format!("L{}", lossy(&self.result(n)?))
+                } else {
+                    String::new()
+                };
+                let ul = UL.get(((fl >> 16) & 7) as usize).copied().unwrap_or("");
+                let fields = [
+                    ch,
+                    WIDE[wide].to_string(),
+                    colour(w[o + 1]),
+                    colour(w[o + 2]),
+                    colour(w[o + 3]),
+                    ul.to_string(),
+                    attrs.join(","),
+                    link,
+                ];
+                cs.push(fields.join("\x1f"));
+            }
+            cells.push(cs.join("\x1e"));
+            text.push(tx.trim_end_matches(' ').to_string());
+        }
+        let c = w[4];
+        let shape = ((c >> 4) & 3) * 2 + if (c >> 8) & 1 != 0 { 1 } else { 2 };
+        let cursor = json!({
+            "row": w[2], "col": w[3], "visible": (c & 1) != 0, "shape": shape,
+        });
+        Ok(Some(Read {
+            rows,
+            cols,
+            cells,
+            text,
+            cursor,
+            alt: (w[5] & 1) != 0,
+            hold: (w[5] & 2) != 0,
+            hist: w[6],
+        }))
+    }
+
+    /// `histSamples`: the scrolled read-out at a sample of offsets, as (back, [(row, text)]).
+    fn hist_samples(&mut self, pane: u32, r: &Read) -> Res<HistSamples> {
+        if r.alt || r.hist == 0 {
+            return Ok(Vec::new());
+        }
+        let hist = i64::from(r.hist);
+        let mut backs = BTreeSet::from([hist, 1, hist >> 1]);
+        let step = (hist / 10).max(1);
+        let mut b = hist;
+        while b >= 1 {
+            backs.insert(b);
+            b -= step;
+        }
+        let mut out = Vec::new();
+        for back in backs.into_iter().filter(|&b| (1..=hist).contains(&b)) {
+            let scrolled = self
+                .read_out(pane, back as u32)?
+                .ok_or("empty scrolled read-out")?;
+            let mut rows_out = Vec::new();
+            for (y, text) in scrolled.text.iter().enumerate() {
+                let abs = hist - back + y as i64;
+                if abs < hist {
+                    rows_out.push((abs, text.clone()));
+                }
+            }
+            out.push((back, rows_out));
+        }
+        Ok(out)
+    }
+
+    /// `observe`: everything the native `observe` reports at one checkpoint.
+    fn observe(&mut self, pane: u32, op: &Value, at: f64) -> Res<Value> {
+        let r = self.read_out(pane, 0)?.ok_or("empty read-out")?;
+        let h = self.h;
+        // scrollback: the primary screen's history even while the alternate screen shows
+        let mut scrollback = Vec::new();
+        for i in 0u32.. {
+            let m: i32 = self.call("apw_pane_history_row", (h, pane, i))?;
+            if m < 0 {
+                break;
+            }
+            scrollback.push(lossy(&self.result(m as u32)?));
+        }
+        // the scrolled read-out must agree with the direct history read
+        let hs = self.hist_samples(pane, &r)?;
+        let mut mismatch = None;
+        for (_, rows_out) in &hs {
+            for (abs, tx) in rows_out {
+                if usize::try_from(*abs).ok().and_then(|i| scrollback.get(i)) != Some(tx) {
+                    mismatch = Some(*abs);
+                    break;
+                }
+            }
+        }
+        let placements: u32 = self.call("apw_pane_placements", (h, pane))?;
+        let images = lp_list(&self.result(placements)?)?;
+        let replies = self.take_replies(pane)?;
+        let events = self.take_events(pane)?;
+        let mut modes = Vec::new();
+        for q in strings(&op["modes"]) {
+            self.feed(pane, &unhex(&q), at)?;
+            modes.push(self.take_replies(pane)?);
+            self.take_events(pane)?;
+        }
+        let mut o = json!({
+            "name": s(&op["name"]), "rows": r.rows, "cols": r.cols, "cells": r.cells,
+            "cursor": r.cursor, "alt": r.alt, "hold": r.hold,
+            "scrollback": scrollback, "histSamples": hs, "images": images,
+            "replies": replies, "events": events, "modes": modes,
+        });
+        if let Some(abs) = mismatch {
+            o["readoutHistoryMismatch"] = json!(abs);
+        }
+        Ok(o)
+    }
+}
+
+/// A cell's text: a cluster from the cluster table, one code point, or nothing. A view of the
+/// buffer clamps its ends (as `subarray` does), so a short buffer gives less text, not a panic.
+fn cell_text(w: &[u32], o: usize, cluster_base: usize) -> String {
+    let g = w[o];
+    if g & 0x8000_0000 != 0 {
+        let at = cluster_base + (g & 0x7fff_ffff) as usize;
+        let Some(&len) = w.get(at) else {
+            return String::new();
+        };
+        let start = (at + 1).min(w.len());
+        let end = (at + 1 + len as usize).min(w.len()).max(start);
+        code_points(&w[start..end])
+    } else if g != 0 {
+        code_points(&[g])
+    } else {
+        String::new()
+    }
+}
+
+/// Code points to a string, skipping values that are not scalar values (surrogates, > U+10FFFF).
+fn code_points(cps: &[u32]) -> String {
+    cps.iter().filter_map(|&c| char::from_u32(c)).collect()
+}
+
+/// UTF-8 decoding as a `TextDecoder` does it: invalid bytes become U+FFFD, and a leading byte
+/// order mark is consumed.
+fn lossy(b: &[u8]) -> String {
+    let s = String::from_utf8_lossy(b);
+    s.strip_prefix('\u{feff}').unwrap_or(&s).to_string()
+}
+
+/// `colour`: a packed colour word (tag in the top byte) as the canonical string.
+fn colour(w: u32) -> String {
+    match w >> 24 {
+        0 => "default".into(),
+        1 => format!("p{}", w & 0xff),
+        _ => format!("#{:06x}", w & 0xff_ffff),
+    }
+}
+
+/// `lpList`: u32 little-endian length-prefixed UTF-8 strings.
+fn lp_list(bytes: &[u8]) -> Res<Vec<String>> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let len_bytes = bytes
+            .get(i..i + 4)
+            .ok_or("lpList: truncated length prefix")?;
+        let l =
+            u32::from_le_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as usize;
+        i += 4;
+        let start = i.min(bytes.len());
+        let end = (i + l).min(bytes.len()).max(start);
+        out.push(lossy(&bytes[start..end]));
+        i += l;
+    }
+    Ok(out)
+}
+
+fn num(v: &Value) -> u32 {
+    v.as_u64().unwrap_or(0) as u32
+}
+
+/// `runTerm`: the fixture's steps on a standalone probe pane.
+fn run_term(wasm: &Wasm, run: &Value) -> Res<Vec<Value>> {
+    let mut a = Api::new(wasm)?;
+    let (h, pane) = (a.h, 1u32);
+    let v = &run["version"];
+    a.call::<(u32, u32, u32, u32, u32, u32, u32), ()>(
+        "apw_pane_open",
+        (
+            h,
+            pane,
+            num(&run["rows"]),
+            num(&run["cols"]),
+            num(&v[0]),
+            num(&v[1]),
+            num(&v[2]),
+        ),
+    )?;
+    let mut obs = Vec::new();
+    let mut clock = 0.0_f64;
+    for op in run["ops"].as_array().into_iter().flatten() {
+        match s(&op["t"]) {
+            "feed" => {
+                clock = op["at"].as_f64().unwrap_or(0.0);
+                a.feed(pane, &unhex(s(&op["hex"])), clock)?;
+            }
+            "resize" => a.call::<(u32, u32, u32, u32), ()>(
+                "apw_pane_resize",
+                (h, pane, num(&op["rows"]), num(&op["cols"])),
+            )?,
+            "discard" => {
+                a.take_replies(pane)?;
+                a.take_events(pane)?;
+            }
+            "obs" => obs.push(a.observe(pane, op, clock)?),
+            t => return Err(format!("bad op {t}")),
+        }
+    }
+    Ok(obs)
+}
+
+/// `runMux`: a recorded server stream, delivered in `chunk`-byte pieces through `apw_feed_mux`.
+fn run_mux(wasm: &Wasm, run: &Value) -> Res<Value> {
+    let mut a = Api::new(wasm)?;
+    let h = a.h;
+    let stream = std::fs::read(s(&run["file"])).map_err(|e| e.to_string())?;
+    let chunk = num(&run["chunk"]) as usize;
+    let step = if chunk == 0 { stream.len() } else { chunk };
+    let mut st: i32 = 0;
+    let mut i = 0usize;
+    while i < stream.len() {
+        let piece = &stream[i..(i + step).min(stream.len())];
+        let ret = a.with_bytes(piece, |x, p, n| {
+            x.call::<(u32, u32, u32, f64), u32>("apw_feed_mux", (h, p, n, 5.0))
+        })?;
+        st |= ret as i32;
+        i += step;
+    }
+    let count: u32 = a.call("apw_pane_count", (h,))?;
+    let mut panes = Vec::new();
+    for i in 0..count {
+        panes.push(a.call::<(u32, u32), u32>("apw_pane_id", (h, i))?);
+    }
+    let mut out = json!({"status": st, "panes": panes});
+    if let Some(r) = a.read_out(1, 0)? {
+        let hs = a.hist_samples(1, &r)?;
+        out["rows"] = json!(r.rows);
+        out["cols"] = json!(r.cols);
+        out["cells"] = json!(r.cells);
+        out["cursor"] = r.cursor;
+        out["alt"] = json!(r.alt);
+        out["hold"] = json!(r.hold);
+        out["histSamples"] = json!(hs);
+    }
+    Ok(out)
+}
+
+/// `runKeys`: key, text, paste and mouse encodings after each setup, then a reset.
+fn run_keys(wasm: &Wasm, run: &Value) -> Res<Vec<String>> {
+    let mut a = Api::new(wasm)?;
+    let (h, pane) = (a.h, 1u32);
+    a.call::<(u32, u32, u32, u32, u32, u32, u32), ()>("apw_pane_open", (h, pane, 24, 80, 0, 0, 0))?;
+    let mut out = Vec::new();
+    for c in run["cases"].as_array().into_iter().flatten() {
+        a.feed(pane, &unhex(s(&c["setup"])), 0.0)?;
+        let n = match s(&c["t"]) {
+            "key" => a.with_bytes(s(&c["text"]).as_bytes(), |x, p, l| {
+                x.call::<(u32, u32, u32, u32, u32, u32, u32, u32, u32), u32>(
+                    "apw_key",
+                    (
+                        h,
+                        pane,
+                        num(&c["code"]),
+                        num(&c["mods"]),
+                        num(&c["kind"]),
+                        p,
+                        l,
+                        num(&c["shifted"]),
+                        num(&c["base"]),
+                    ),
+                )
+            })?,
+            "text" => a.with_bytes(s(&c["text"]).as_bytes(), |x, p, l| {
+                x.call::<(u32, u32, u32, u32), u32>("apw_text", (h, pane, p, l))
+            })?,
+            "paste" => a.with_bytes(&unhex(s(&c["hex"])), |x, p, l| {
+                x.call::<(u32, u32, u32, u32), u32>("apw_paste", (h, pane, p, l))
+            })?,
+            "mouse" => a.call::<(u32, u32, u32, u32, u32, u32, u32, u32, u32), u32>(
+                "apw_mouse",
+                (
+                    h,
+                    pane,
+                    num(&c["button"]),
+                    num(&c["kind"]),
+                    num(&c["mods"]),
+                    num(&c["col"]),
+                    num(&c["row"]),
+                    num(&c["px"]),
+                    num(&c["py"]),
+                ),
+            )?,
+            t => return Err(format!("bad case {t}")),
+        };
+        out.push(hex(&a.result(n)?));
+        a.feed(pane, &unhex(s(&c["reset"])), 0.0)?;
+        a.take_replies(pane)?;
+        a.take_events(pane)?;
+    }
+    Ok(out)
+}
+
+/// `runEncoders`: the record encoders, byte for byte.
+fn run_enc(wasm: &Wasm, run: &Value) -> Res<Value> {
+    let mut a = Api::new(wasm)?;
+    let pane = num(&run["pane"]);
+    let n = a.with_bytes(s(&run["client"]).as_bytes(), |x, p, l| {
+        x.call::<(u32, u32), u32>("apw_encode_hello", (p, l))
+    })?;
+    let hello = hex(&a.result(n)?);
+    let n: u32 = a.call("apw_encode_attach", ())?;
+    let attach = hex(&a.result(n)?);
+    let n: u32 = a.call("apw_encode_detach", ())?;
+    let detach = hex(&a.result(n)?);
+    let n: u32 = a.call("apw_encode_resync", (pane,))?;
+    let resync = hex(&a.result(n)?);
+    let n: u32 = a.call(
+        "apw_encode_resize",
+        (
+            pane,
+            num(&run["rows"]),
+            num(&run["cols"]),
+            num(&run["cw"]),
+            num(&run["ch"]),
+        ),
+    )?;
+    let resize = hex(&a.result(n)?);
+    let n = a.with_bytes(&unhex(s(&run["hex"])), |x, p, l| {
+        x.call::<(u32, u32, u32), u32>("apw_encode_input", (pane, p, l))
+    })?;
+    let input = hex(&a.result(n)?);
+    let abi: u32 = a.call("apw_abi_version", ())?;
+    Ok(json!({
+        "hello": hello, "attach": attach, "detach": detach, "resync": resync,
+        "resize": resize, "input": input, "abi": abi,
+    }))
+}
+
+/// Replay every run of the plan, in order. A run that fails becomes `{id, error}`; the others
+/// still run.
+fn run_plan(wasm: &Wasm, runs: &[Value]) -> Vec<Value> {
+    runs.iter()
+        .map(|run| {
+            let id = s(&run["id"]);
+            let r = match s(&run["kind"]) {
+                "term" => run_term(wasm, run).map(|obs| json!({"id": id, "obs": obs})),
+                "mux" => run_mux(wasm, run).map(|mux| json!({"id": id, "mux": mux})),
+                "keys" => run_keys(wasm, run).map(|keys| json!({"id": id, "keys": keys})),
+                "enc" => run_enc(wasm, run).map(|enc| json!({"id": id, "enc": enc})),
+                _ => Ok(json!({"id": id})),
+            };
+            r.unwrap_or_else(|e| json!({"id": id, "error": e}))
+        })
+        .collect()
+}
+
+/// Run `runs` through the wasm module; results by run id.
+fn replay(wasm: &Wasm, runs: &[Value]) -> BTreeMap<String, Value> {
+    run_plan(wasm, runs)
         .into_iter()
         .map(|r| (s(&r["id"]).to_string(), r))
         .collect()
@@ -704,8 +1234,7 @@ struct Tally {
 }
 
 fn run_batch(
-    script: &Path,
-    wasm: &Path,
+    wasm: &Wasm,
     fixtures: &[Fixture],
     range: std::ops::Range<usize>,
     tag: usize,
@@ -738,7 +1267,7 @@ fn run_batch(
             mux_meta.insert(id, i);
         }
     }
-    let by_id = node(script, wasm, &runs, &format!("b{tag}"));
+    let by_id = replay(wasm, &runs);
     let _ = std::fs::remove_dir_all(&tmp);
 
     let mut failed = std::collections::BTreeSet::new();
@@ -825,9 +1354,24 @@ fn run_batch(
     t.matched_fixtures += seen.len() - failed.len();
 }
 
+/// The interpreter's frames are large in an unoptimised build, and the test threads' default
+/// 2 MiB stack overflows on the first run; the test body gets this much instead.
+const STACK: usize = 256 << 20;
+
 #[test]
 fn wasm_matches_native_on_every_fixture() {
-    let (script, wasm) = match setup() {
+    let body = std::thread::Builder::new()
+        .name("apoth-web-differential".into())
+        .stack_size(STACK)
+        .spawn(differential)
+        .expect("spawn the differential thread");
+    if let Err(panic) = body.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn differential() {
+    let wasm = match setup().and_then(|p| Wasm::load(&p)) {
         Ok(x) => x,
         Err(why) => {
             skip(&why);
@@ -839,7 +1383,7 @@ fn wasm_matches_native_on_every_fixture() {
     let mut start = 0;
     while start < fixtures.len() {
         let end = (start + BATCH).min(fixtures.len());
-        run_batch(&script, &wasm, &fixtures, start..end, start / BATCH, &mut t);
+        run_batch(&wasm, &fixtures, start..end, start / BATCH, &mut t);
         start = end;
     }
     let Tally {
@@ -856,7 +1400,7 @@ fn wasm_matches_native_on_every_fixture() {
         json!({"id": "enc", "kind": "enc", "client": "apoth-web", "pane": 3, "rows": 50,
                "cols": 120, "cw": 9, "ch": 18, "hex": hex(b"ls -l\r")}),
     ];
-    let by_id = node(&script, &wasm, &runs, "keys");
+    let by_id = replay(&wasm, &runs);
     if let Some(k) = by_id.get("keys") {
         let got = strings(&k["keys"]);
         if got.len() != cases.len() {

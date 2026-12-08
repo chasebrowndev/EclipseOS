@@ -294,8 +294,8 @@ jobs:
       # The wasm module the package ships (ADR 0133), in its own profile.
       - run: cargo build --profile web --locked --target wasm32-unknown-unknown -p apoth-web
 
-      # APOTH_WEB_REQUIRE makes the native-vs-wasm terminal differential test (it needs node and
-      # the wasm target) fail rather than skip when either is missing.
+      # APOTH_WEB_REQUIRE makes the native-vs-wasm terminal differential test (it needs the wasm
+      # target; the module runs in-process under wasmi) fail rather than skip when it is missing.
       - run: cargo test --workspace
         env:
           APOTH_WEB_REQUIRE: "1"
