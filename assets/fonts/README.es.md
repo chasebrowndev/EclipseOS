@@ -17,17 +17,17 @@ El texto de la licencia se distribuye junto a ellas, que es todo lo que pide OFL
 en lugar de cargada (ADR 0009). Aquí no se
 distribuye ningún archivo de Spleen; el encabezado de la tabla explica cómo regenerarla a partir del BDF del upstream.
 
-`hud/{title,body,readout}-{1x,2x}.a8` son la tipografía del HUD de anotaciones: JetBrains
-Mono prerrasterizada en atlas de cobertura de 8 bits mediante `hud/gen_atlas.c`, compilados
-en `abyss/crates/ec-abyss-render/src/hud_font.rs` (ADR 0071). Cada archivo es un
-encabezado de 8 bytes (`HUD2`, ancho de celda, alto de celda, avance, margen izquierdo) y 430
-celdas: ASCII imprimible, luego U+00D7 y U+00B7, luego 333 puntos de código ascendentes
-(Latin-1, Latin Extended-A, griego, matemáticos y puntuación; la tabla `EXTENDED`
-en `gen_atlas.c`). Las últimas 11 son celdas compuestas en U+E000..U+E00A: una letra
-base con un circunflejo o macrón combinante encima (la tabla `COMPOSED`, enmienda de ADR
-0083). Solo para el HUD de anotaciones; la tipografía confiable sigue siendo solo ASCII.
-Regenera con el comando al principio de `gen_atlas.c`; lee las dos estáticas de
-JetBrains Mono indicadas arriba y falla ante cualquier punto de código que falte en una tipografía.
+`hud/{title,body,readout}-{1x,2x}.a8` son la tipografía del HUD de anotaciones: Onest
+proporcional, prerrasterizada en atlas de cobertura de 8 bits mediante `ec-assetgen hud-atlas`
+(`sh hud/gen_hud.sh`; el orden de celdas está en `hud/charset.txt`), compilados en
+`abyss/crates/ec-abyss-render/src/hud_font.rs` (ADR 0071). Cada archivo empieza por un
+encabezado `HUD3` de 8 bytes (ancho de celda, alto de celda, margen izquierdo, ascenso), una
+tabla de avances de 2 bytes por celda (1/64 px, medidos al tamaño nominal) y 435 celdas. Griego,
+matemáticas y flechas no están en Onest; esas celdas vienen de JetBrains Mono al mismo tamaño.
+Las últimas 11 son celdas compuestas en U+E000..U+E00A: una letra base con un signo combinante
+encima (ADR 0083). Solo para el HUD de anotaciones; la tipografía confiable sigue siendo solo ASCII.
+Regenera con `sh assets/fonts/hud/gen_hud.sh`; falla ante cualquier punto de código que falte
+en ambas tipografías.
 
 `trusted/jbm-{1,2,3}x.bin` son la tipografía de la interfaz confiable (avisos, el panel de
 emergencia, la tarjeta de la ranura de commit): JetBrains Mono Regular y luego Medium, ASCII

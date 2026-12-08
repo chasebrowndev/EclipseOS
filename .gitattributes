@@ -1,0 +1,4 @@
+# GitHub language stats (linguist): keep third-party and doc-only files out of the bar.
+abyss/vendor/** linguist-vendored
+shell/vendor/** linguist-vendored
+docs/** linguist-documentation

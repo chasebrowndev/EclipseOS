@@ -19,7 +19,7 @@ shipped here; the table header says how to regenerate it from upstream's BDF.
 
 `hud/{title,body,readout}-{1x,2x}.a8` are the compositor HUD's face (annotation
 HUD, titlebars, menus, select, overview, the redaction pill): Onest, proportional,
-pre-rasterised into 8-bit coverage atlases by `hud/gen_atlas.c` (run
+pre-rasterised into 8-bit coverage atlases by `ec-assetgen hud-atlas` (run
 `sh hud/gen_hud.sh`; the charset is `hud/charset.txt`), compiled into
 `abyss/crates/ec-abyss-render/src/hud_font.rs` (ADR 0071). The `HUD3` format
 carries a per-glyph advance table (1/64 px, measured at the nominal size) beside
@@ -37,7 +37,7 @@ with `python3 -I assets/fonts/trusted/gen_glyphs.py` (Pillow with FreeType).
 Onest Regular, Medium and SemiBold, printable ASCII, integer advances (identical
 at every scale) and cells `(advance + 4) * s` wide, so layout is the same sum of
 whole pixels at 1x, 2x and 3x. Never used for runtime text. Regenerate with
-`trusted/gen_sans.sh`; `trusted/verify_sans.py` checks the files.
+`trusted/gen_sans.sh` (which runs `ec-assetgen trusted-sans`); `trusted/verify_sans.py` checks the files.
 
 Static instances rather than the variable font on purpose: iced resolves a face
 by family and weight, and a variable font handed to it whole is one face at its

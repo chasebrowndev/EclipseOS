@@ -466,7 +466,7 @@ package_eclipseos-meta() {
   # pacman overwrites rather than leaving .pacnew, and the later atomic scheme
   # is a no-op migration.
   install -Dm0644 "$srcdir/$_src/packaging/etc/abyss.kdl"  "$pkgdir/etc/eclipse/abyss.kdl"
-  # The default wallpaper in both inks and both sizes (packaging/backgrounds/gen-eclipse.py).
+  # The default wallpaper in both inks and both sizes (made by `ec-assetgen wallpapers`).
   for ink in dark light; do
     install -Dm0644 "$srcdir/$_src/packaging/backgrounds/eclipse-$ink-3840x2160.png" \
       "$pkgdir/usr/share/backgrounds/eclipseos/eclipse-$ink.png"
