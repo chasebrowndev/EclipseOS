@@ -46,6 +46,7 @@ jobs:
 
       # Smithay/wayland build deps. Trim to what the workspaces actually
       # link; an over-broad list here hides a missing dep in packaging.
+      # libfreetype-dev is for abyss's ec-assetgen (system FreeType via pkg-config).
       - name: system deps
         run: |
           sudo apt-get update
@@ -53,7 +54,7 @@ jobs:
             libwayland-dev libseat-dev libinput-dev libxkbcommon-dev \
             libudev-dev libgbm-dev libegl-dev libgles2-mesa-dev \
             libdisplay-info-dev libpixman-1-dev libdrm-dev \
-            libpam0g-dev pkg-config
+            libpam0g-dev pkg-config libfreetype-dev
 
       # Toolchain comes from each workspace's rust-toolchain.toml. CI and dev
       # must not drift, same rule as the Smithay pin in CLAUDE.md.
@@ -93,7 +94,6 @@ jobs:
       # llvmpipe (mesa-vulkan-drivers pulls the GL software rasteriser) is
       # what makes the headless backend work on a GPU-free runner — ADR 0035.
       # boost + gtest are wlcs's own build deps.
-      # libfreetype-dev: ec-assetgen links the system FreeType (pkg-config).
       - name: system deps
         run: |
           sudo apt-get update
@@ -102,8 +102,7 @@ jobs:
             libdisplay-info-dev libpixman-1-dev libdrm-dev libinput-dev \
             libseat-dev libudev-dev libgbm-dev pkg-config cmake g++ \
             libboost-dev libgtest-dev libgmock-dev libwayland-egl-backend-dev \
-            wayland-protocols libepoxy-dev mesa-utils libgl1-mesa-dri \
-            libfreetype-dev
+            wayland-protocols libepoxy-dev mesa-utils libgl1-mesa-dri
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
