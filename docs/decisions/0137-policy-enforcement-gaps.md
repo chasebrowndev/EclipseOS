@@ -1,5 +1,5 @@
 # 0137 — Closing the policy table's unenforced promises
-Status: proposed
+Status: accepted
 Date: 2026-12-08
 Deciders: chase (owner), Claude (advisory)
 
