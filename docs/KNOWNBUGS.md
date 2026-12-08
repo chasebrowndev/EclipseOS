@@ -22,6 +22,9 @@ transparent layer, which the compositor blurred; the stack now has no surface
 while empty.
 TRAY-01 was fixed on 2026-10-06 and removed: the Settings pane remembers
 the tray ids it has listed this session.
+GLASS-03 (ADR 0127 `set_clip` v2), PROT-01 (COMP-19 TCB hooks wired, e6510f86),
+IND-01 (touch and stylus on a lock pill are the compositor's), GPU-01, GPU-02 (94bf0d86) and SEC-04 (full-path exe match, d2e1597a) were found
+fixed in the 2026-12-08 staleness sweep and removed.
 BLUR-01's fix (opaque sheets, because clients could not tell whether blur was on)
 is superseded on 2026-09-29 (C-14): panes read `decoration.blur.mode` and only tint.
 
@@ -114,15 +117,6 @@ card, a client with a large radius) shows square glass outside the rounded
 corner.
 **Proposed:** pass the window's rounding into the pane draw as a second SDF
 and take the min.
-
-## GLASS-03: scroll-clipped panes keep their rounded corners
-
-`ec_ui::glass::scroll_region` (`shell/crates/ec-ui/src/glass.rs`) clips a pane
-that is cut by the scroll edge to the viewport but keeps all four radii. The
-cut edge shows rounded corners where the content runs straight through.
-Nested scroll regions are not supported: only the innermost viewport is used.
-**Fixed by ADR 0127 (proposed):** protocol v2 `set_clip`; the cut edge is
-straight. A v1 compositor still shows the rounded cut.
 
 ## GLASS-04: the bar does not repaint when the capability flips
 
@@ -342,16 +336,6 @@ is delivered unpaired; an agent button pressed on a code the human already
 holds is released with the lock. Queued input is discarded, not delivered, if the
 human's focus has left the window by release.
 
-## IND-01: a touch or tablet contact on a trusted indicator reaches the client under it
-
-`trusted_ui/indicator.rs` takes pointer buttons pressed on the capture marker
-or a compat-lock pill (COMP-10 §3.3, §4): the press and its release reach no
-client, and the left button opens the emergency panel. Touch-down and tablet
-tip/button events are not checked against the indicator, so a finger or pen
-on it goes to the window beneath. Fix: test `indicator::at` in the touch-down
-and tablet tip/button paths in `input/mod.rs`, the same way, and open the
-panel on a tap.
-
 ## WAIT-01: wait_for has no semantic or terminal predicates
 
 `node`, `text_contains`, `node_gone` (COMP-09) and `command_finished` are
@@ -407,16 +391,6 @@ forward with Deny focused. A list view needs deferral first.
 ---
 
 # Protected surfaces — found landing B1 (console wave), 2026-10-06
-
-## PROT-01: COMP-19 plumbing is in, the TCB half is not
-
-The protocol, registry, input origin and Enter/slot-rectangle isolation are
-in `protocols/protected/` and `input/`. Nothing yet draws, arms or commits a
-slot, excludes a protected surface from capture, or from the agent scene, and
-the audit record for refused agent input is not emitted: each is a
-`TCB-HOOK` in `protocols/protected/hooks.rs`, or a call to
-`protocols::protected::is_protected`, for main to wire. Until then a protected
-surface is only input-protected.
 
 ## PROT-02: gaps against COMP-19
 
@@ -619,8 +593,12 @@ warnings show up in all pacman output.
 **Where:** not located. The file's mtime is 19:22 and the install ran at 21:43
 the same day, so it may have come from the ISO rather than the install. The one
 matching edit in `packaging/iso/` or the setup helper,
-`packaging/iso/airootfs/etc/pacman.d/hooks/uncomment-mirrors.hook:13`, has a
-valid `sed -E` expression and would not produce this as written.
+`packaging/iso/airootfs/etc/pacman.d/hooks/uncomment-mirrors.hook:16`, has a
+valid `sed -E` expression and would not produce this as written. Since
+1917f169 it runs inside `sh -c "…\\1…"`, so the `\1` survives only if libalpm's
+`Exec` word-splitting turns `\\` into `\` inside double quotes (believed, not
+tested). To settle it, run the hook through a real pacman transaction in a
+scratch root and `grep -c '^\\1'` the result.
 
 **Reproduce:** on the installed system, `grep -c '^\\1' /etc/pacman.d/mirrorlist`.
 Seen once.
@@ -698,37 +676,6 @@ is the part that would matter, and is not done. The spec has no section for it;
 the protocol is EWMH.
 
 # Hybrid GPU and rotated outputs on alayna-laptop-2, 2026-11-22
-
-## GPU-01 — a secondary output showed the top row repeated (fixed)
-
-**Seen:** the NVIDIA-driven HDMI output (`CpuCopy` route) showed vertical stripes:
-every scanline was a copy of row 0. Reproduced on Mesa (Intel as the secondary,
-NVIDIA primary) as well as NVIDIA, on driver 615.78 and 620.73.
-
-**Cause:** `render_secondary` uploaded the primary's read-back with
-`import_memory(.., flipped)`, `flipped` being `mapping.flipped()` (`true`). GLES draws
-a y-inverted `import_memory` texture as one repeated row, on any renderer. Sampling
-nine rows per stage showed the read-back and the uploaded texture intact and the
-secondary's scanout buffer collapsed; a control drawing the same bytes unflagged was
-correct, and the flagged texture collapsed on the primary renderer too. The pass renders
-into the dmabuf top-down, so the read-back is already upright.
-
-**Fix:** upload with `false`. `backend/drm.rs`, `render_secondary`.
-
-## GPU-02 — a rotated secondary output showed half a frame and flickered (fixed)
-
-**Seen:** with the HDMI output at `transform "90"`, the wallpaper covered only the
-first 1080 rows of the 1920-row portrait view, the rest was the clear colour, and
-the picture flickered between two buffers.
-
-**Cause:** the damage tracker reports damage in the unrotated render space (1080x1920
-for a 1080p panel at 90 degrees); the transfer buffer holds the rotated frame
-(1920x1080). `render_secondary` used the rectangles as buffer coordinates, so the
-secondary refreshed the wrong region.
-
-**Fix:** `gpu::damage_to_buffer` moves each rectangle through the output's render
-transform. Unit-tested for bounds, area and the swap of width and height; the rotation
-direction was confirmed on the laptop only.
 
 ## GPU-03 — `ImportScanout` is refused on this NVIDIA plane (open)
 
@@ -834,14 +781,6 @@ verified client identity (SEC-04), and no IME activation on password-purpose inp
 `foreign_toplevel.rs` applies no sensitivity class, so the title and app_id of
 a `secret` window reach any client that binds the global. **Proposed:** bind
 filter, and never publish `secret`-class toplevels.
-
-## SEC-04: capture and data-control identity is an executable basename
-
-`data_control.rs::client_name` returns the file name of `/proc/<pid>/exe`. The
-screencopy, image-copy-capture and data-control allowlists compare against it,
-so any binary named `grim` — in `/tmp`, in `$HOME` — is admitted. **Proposed:**
-match the full resolved path; a bare allowlist name means the root-owned
-`/usr/bin/<name>`.
 
 ## SEC-05: the clipboard has no sensitivity class and no read check
 

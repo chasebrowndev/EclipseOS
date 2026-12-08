@@ -91,6 +91,12 @@ pub struct Marks {
     /// Pointer buttons pressed on an indicator, one bit per evdev code from
     /// `BTN_MOUSE`, so their releases are swallowed too.
     pressed: u16,
+    /// Touch slots that went down on an indicator (slots 0..64), so their
+    /// motion and lift are swallowed too.
+    touched: u64,
+    /// Tablet buttons pressed on an indicator, one bit per code from
+    /// `BTN_MOUSE`; bit 63 is the tip.
+    stylus: u64,
     /// The uploaded pill per (renderer, device scale, agent), with what it
     /// shows. Each GPU draws its own outputs with its own textures (ADR 0084).
     art: BTreeMap<ArtKey, (Shown, TextureBuffer<GlesTexture>)>,
@@ -342,6 +348,73 @@ pub fn button(state: &mut AbyssState, button: u32, pressed: bool) -> bool {
     true
 }
 
+const STYLUS_TIP: u64 = 1 << 63;
+
+/// A human touch-down. True if it landed on an indicator: the finger is the
+/// compositor's until it lifts, and a tap opens the emergency panel, as the
+/// left button does. No client sees it (COMP-10 §3.3).
+pub fn touch_down(state: &mut AbyssState, slot: u32, pos: Point<f64, Logical>) -> bool {
+    if slot >= 64 || !at(state, pos) {
+        return false;
+    }
+    state.trusted_ui.marks.touched |= 1 << slot;
+    super::panel::open(state);
+    true
+}
+
+/// Motion or lift of a touch point that went down on an indicator. True if
+/// swallowed; a lift also frees the slot.
+pub fn touch_followup(state: &mut AbyssState, slot: u32, lift: bool) -> bool {
+    let marks = &mut state.trusted_ui.marks;
+    if slot >= 64 || marks.touched & (1 << slot) == 0 {
+        return false;
+    }
+    if lift {
+        marks.touched &= !(1 << slot);
+    }
+    true
+}
+
+/// The touch sequence was cancelled: every point is gone.
+pub fn touch_cancel(state: &mut AbyssState) {
+    state.trusted_ui.marks.touched = 0;
+}
+
+/// A human tablet tip. True if the stylus is on an indicator (press) or the
+/// tip went down on one (lift).
+pub fn stylus_tip(state: &mut AbyssState, down: bool) -> bool {
+    if !down {
+        let took = state.trusted_ui.marks.stylus & STYLUS_TIP != 0;
+        state.trusted_ui.marks.stylus &= !STYLUS_TIP;
+        return took;
+    }
+    if !at(state, state.pointer_location) {
+        return false;
+    }
+    state.trusted_ui.marks.stylus |= STYLUS_TIP;
+    super::panel::open(state);
+    true
+}
+
+/// A human tablet button. True if its press was on an indicator, or it is
+/// the release of one that was.
+pub fn stylus_button(state: &mut AbyssState, button: u32, pressed: bool) -> bool {
+    let bit = button
+        .checked_sub(BTN_MOUSE)
+        .filter(|b| *b < 63)
+        .map_or(0, |b| 1u64 << b);
+    if !pressed {
+        let took = state.trusted_ui.marks.stylus & bit != 0;
+        state.trusted_ui.marks.stylus &= !bit;
+        return took;
+    }
+    if !at(state, state.pointer_location) {
+        return false;
+    }
+    state.trusted_ui.marks.stylus |= bit;
+    true
+}
+
 /// How many locks are drawn, and the held count and outline of each.
 #[cfg(test)]
 pub(crate) fn drawn(state: &AbyssState) -> Vec<(usize, Option<Rectangle<i32, Logical>>)> {
@@ -440,6 +513,49 @@ mod tests {
             logical.w - EDGE_GAP,
             "right edge in the corner"
         );
+    }
+
+    /// A finger or pen on a lock pill is the compositor's: it opens the panel
+    /// and its follow-up never reaches a client (IND-01).
+    #[test]
+    fn touch_and_stylus_on_a_pill_are_taken() {
+        let mut h = crate::shell::focus::state_tests::harness();
+        let s = &mut h.state;
+        let out = s.space.outputs().next().unwrap().clone();
+        let geo = s.space.output_geometry(&out).unwrap();
+        let shown = Shown {
+            agent: 1,
+            name: "agent:a".into(),
+            window: None,
+            secs: 10,
+            held: 0,
+        };
+        let r = pill_rect(&shown, 0, super::super::logical_size(&out).unwrap());
+        s.trusted_ui.marks.shown.push(shown);
+        let on = (geo.loc + r.loc + Point::from((2, 2))).to_f64();
+        let off = geo.loc.to_f64() + Point::from((1.0, geo.size.h as f64 - 2.0));
+
+        assert!(!touch_down(s, 0, off), "off a pill is the client's");
+        assert!(!s.trusted_ui.is_open());
+        assert!(touch_down(s, 3, on));
+        assert!(s.trusted_ui.is_open(), "a tap opens the panel");
+        assert!(touch_followup(s, 3, false));
+        assert!(touch_followup(s, 3, true));
+        assert!(!touch_followup(s, 3, false), "the lift frees the slot");
+        assert!(touch_down(s, 4, on));
+        touch_cancel(s);
+        assert!(!touch_followup(s, 4, true));
+
+        s.pointer_location = off;
+        assert!(!stylus_tip(s, true));
+        assert!(!stylus_tip(s, false));
+        s.pointer_location = on;
+        assert!(stylus_button(s, 0x14b, true));
+        assert!(stylus_tip(s, true));
+        s.pointer_location = off;
+        assert!(stylus_tip(s, false), "the lift follows the press");
+        assert!(stylus_button(s, 0x14b, false));
+        assert!(!stylus_button(s, 0x14b, false));
     }
 
     #[test]
