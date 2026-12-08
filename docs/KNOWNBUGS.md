@@ -250,7 +250,7 @@ user data alive in `get_global_handler`), then drop the decoy and the leak.
 ## SEAT-02: xdg_activation from agent-launched clients is not checked
 
 COMP-04 §7 says an agent-launched client cannot steal human focus through
-`xdg_activation`. `protocols/standard/protocols/standard/activation.rs` has no notion of
+`xdg_activation`. `protocols/standard/activation.rs` has no notion of
 which client an agent launched (agents cannot launch yet), so the rule is not
 enforced. It becomes live with agent `launch` (COMP-08); fix it there.
 
@@ -294,8 +294,8 @@ else and everything under `agents.slice`. Two things remain:
   port means 443 only; `app:<id>` is a third binding form for `field_fill`
   into native apps; `materialize` does not consult `bound_to` (a sandbox env
   var has no host).
-- **No `ec-secret` CLI, no swap scan.** Entering secrets today is the wire
-  `add` request; the S-08 §8 swap scan on a synthetic run is not automated.
+- **No swap scan.** The S-08 §8 swap scan on a synthetic run is not
+  automated. (`ec-secret add` exists now.)
 
 
 # Agent batches, generations and locks — found landing M14, 2026-10-06
@@ -315,11 +315,12 @@ the spec does not say.
 
 ## GEN-01: generations track what a toplevel reports, not its tree
 
-COMP-09's semantic tree does not exist, so a toplevel's generation bumps on a
+COMP-09's semantic tree exists (`protocols/semantic/`) but is not wired into
+generations, so a toplevel's generation bumps on a
 change of app id, title, geometry, workspace, output or the
 maximized/fullscreen/floating/minimized bits (`generation.rs`). A change
 inside the client's content that moves none of those is not seen. Needs the
-COMP-09 tree (M22).
+semantic tree's commit counter folded into the hash.
 
 ## LOCK-01: a compat lock's routing is human-seat focus only, and queued input can be discarded
 
@@ -683,8 +684,9 @@ Every format fails the import compositor's test commit with `EINVAL`
 (`Mode-setting failed with buffer format .. modifier: Invalid`) on card1 at boot,
 so the route falls back to `CpuCopy` on every boot. The imported buffer is
 exported with an implicit modifier; the plane declares explicit block-linear
-modifiers and LINEAR. Not tried: exporting the Intel buffer with an explicit LINEAR
-modifier. KWin avoids importing NVIDIA-allocated buffers into other vendors for a
+modifiers and LINEAR. The explicit-LINEAR export
+(`gpu::linear_scanout_formats`, 16ea05ba) is already in the code, so the
+`EINVAL` is with it; the cause is open. KWin avoids importing NVIDIA-allocated buffers into other vendors for a
 driver hang; ours has no vendor check.
 
 ## GPU-04 — `secondary-compositing` (the `Own` route) showed stripes too (open, unmeasured)
