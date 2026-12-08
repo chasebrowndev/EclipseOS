@@ -163,6 +163,10 @@ pub enum Message {
     /// The compositor's theme moved and the palette was re-applied (ADR 0084);
     /// nothing to do but let the views rebuild.
     ThemeChanged,
+    /// The glass capability flipped (`decoration.blur.mode`). Nothing to do
+    /// here: the message itself makes every bar redraw and pick up the new
+    /// ground (GLASS-04).
+    GlassCapability,
     /// Something changed; re-read the compositor.
     Refresh,
     /// A workspace pill was clicked. 1-based wire index.
@@ -1619,7 +1623,7 @@ fn lone_chip(app: &App, handle: u64) -> bool {
 
 fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> {
     match message {
-        Message::ThemeChanged => return Task::none(),
+        Message::ThemeChanged | Message::GlassCapability => return Task::none(),
         Message::On(id, inner) => {
             let at = owner(app, id);
             return step(app, *inner, at);
@@ -4468,6 +4472,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([
         subscription_inner(app),
         ec_ui::ipc::theme_subscription(|| Message::ThemeChanged),
+        ec_ui::glass::capability_changes(|| Message::GlassCapability),
     ])
 }
 

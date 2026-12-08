@@ -126,8 +126,13 @@ send `capability` at once (`update_capabilities` after config apply).
 ec-hyperion-bar only picks the new value up on its next redraw, so until
 something on the bar changes, it shows either no ground at all (going
 glass → frost) or a client ground under glass panes (going the other way).
-**Proposed:** the capability listener emits a message that forces a redraw
-on every iced window.
+**Wake in tree (ec-hyperion-bar only, not yet watched at runtime):**
+`ec_ui::glass::capability_changes` yields a message per actual flip, read off
+the shared socket, so layershell redraws every bar. Still to do: the other
+glass clients (ec-toasts, ec-launcher, ec-lock, ec-settings,
+ec-policy-viewer, …) each need the same subscription and a no-op arm, and
+winit windows need a check that a message redraws them. The subscription
+hands its receiver to the first stream started, so it must stay always on.
 
 ## GLASS-05: a toast's pane pops at the end of its fade
 
