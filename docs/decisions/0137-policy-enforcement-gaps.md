@@ -46,8 +46,10 @@ grants are audited `grant{outcome:rejected, reason:untrusted_endpoint}`. The
 model-provider hosts are always in the list. No new syntax.
 
 ### 2. `quota="name:n"`
-`n` is units of `name` per second, a token bucket with burst `n`, counted next
-to the rate window in `policy::Agent`, per grant. A capability handler spends
+`n` is uses of the capability per second, counted in the same sliding window
+type as `rate` (so a refusal frees up within about 1.1 s, not at a fixed
+refill), in `policy::Agent`, per grant line. A quota that is not `name:n`
+refuses the grant (`Unenforceable`), as an uncountable `rate` does. A capability handler spends
 one unit per call unless it documents otherwise. Breach: `quota_exceeded` with
 `name` as detail, class `exhausted`, retryable after the refill. A breach is
 not audited per event (as with `rate_limited`); a breach count feeds the

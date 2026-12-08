@@ -799,10 +799,11 @@ Checked against the specs on 2026-12-08. Rate counting (COMP-08 §10 step 5,
 Terminate (`lifecycle.rs`, `link.rs`) are done and were removed from this
 entry. What remains:
 
-- **`quota="…"` on a capability is parsed (`grant.rs`) and never counted.** The
-  spec gives only the example `quota="fps:2"`; it states no unit or reset
-  rule. `quota_exceeded` is returned today only for the dedupe, wait, batch
-  and compat-lock caps. Needs a spec decision before code.
+- **`quota="name:n"` is counted per acting request** (`policy/mod.rs`
+  `quota_fits`, charged in `enforce.rs` step 5; ADR 0137 §2). It is a per-grant-line
+  ceiling on one capability. No shipped capability sets one yet, and the
+  other quotas (`channel.create` per task, the journal's per-window
+  counters) are separate and still open.
 - **Most `defaults` keys are parsed and reported `not_enforced`**
   (`ec-policyd/src/policy.rs`): `app_trust`, `prompt_timeout`, `defer_timeout`,
   `dedupe_window`, `downgrade_grace`, `provenance_max_links`, the per-hour
