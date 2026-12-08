@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "apoth"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "apoth-action",
  "apoth-config",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "apoth-a11y"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -135,14 +135,14 @@ dependencies = [
 
 [[package]]
 name = "apoth-action"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "apoth-config"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "apoth-action",
  "ec-config-schema",
@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "apoth-eclipse"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "ec-ipc",
  "ec-theme",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "apoth-font"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "fontconfig-parser",
  "harfrust",
@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "apoth-gateway"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "apoth-proto",
  "argon2",
@@ -187,11 +187,11 @@ dependencies = [
 
 [[package]]
 name = "apoth-grid"
-version = "0.1.0"
+version = "0.4.3"
 
 [[package]]
 name = "apoth-image"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "base64",
  "gif",
@@ -203,14 +203,14 @@ dependencies = [
 
 [[package]]
 name = "apoth-input"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "kbvm",
 ]
 
 [[package]]
 name = "apoth-media"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "apoth-image",
  "landlock",
@@ -230,14 +230,14 @@ dependencies = [
 
 [[package]]
 name = "apoth-mux"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "apoth-proto"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "apoth-action",
  "serde",
@@ -246,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "apoth-pty"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "libc",
  "rustix",
@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "apoth-render"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "apoth-font",
  "apoth-grid",
@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "apoth-term"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "apoth-grid",
  "apoth-image",
@@ -277,11 +277,11 @@ dependencies = [
 
 [[package]]
 name = "apoth-terminfo"
-version = "0.1.0"
+version = "0.4.3"
 
 [[package]]
 name = "apoth-testkit"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "alacritty_terminal",
  "apoth-config",
@@ -295,21 +295,21 @@ dependencies = [
 
 [[package]]
 name = "apoth-ui"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "ec-theme",
 ]
 
 [[package]]
 name = "apoth-unicode"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "unicode-segmentation",
 ]
 
 [[package]]
 name = "apoth-vt"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "memchr",
  "simdutf8",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "apoth-web"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "apoth-grid",
  "apoth-input",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "apoth-wl"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "calloop",
  "ec-protocols",
@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "apotheosis"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "apoth-a11y",
  "apoth-action",
@@ -901,11 +901,11 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "ec-config-schema"
-version = "0.2.2"
+version = "0.4.3"
 
 [[package]]
 name = "ec-ipc"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "libc",
  "serde_json",
@@ -913,7 +913,7 @@ dependencies = [
 
 [[package]]
 name = "ec-protocols"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "wayland-backend",
  "wayland-client",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "ec-theme"
-version = "0.2.2"
+version = "0.4.3"
 
 [[package]]
 name = "endi"
@@ -3268,7 +3268,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.4.3"
 
 [[package]]
 name = "yazi"

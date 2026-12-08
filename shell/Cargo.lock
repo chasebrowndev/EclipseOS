@@ -115,11 +115,11 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "apoth-action"
-version = "0.1.0"
+version = "0.4.3"
 
 [[package]]
 name = "apoth-config"
-version = "0.1.0"
+version = "0.4.3"
 dependencies = [
  "apoth-action",
  "ec-config-schema",
@@ -952,7 +952,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "ec-abyss-config"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "blake3",
  "ec-config-schema",
@@ -966,7 +966,7 @@ dependencies = [
 
 [[package]]
 name = "ec-cheatsheet"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-abyss-config",
  "ec-ui",
@@ -978,11 +978,11 @@ dependencies = [
 
 [[package]]
 name = "ec-config-schema"
-version = "0.2.2"
+version = "0.4.3"
 
 [[package]]
 name = "ec-console"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-console-client",
  "ec-ipc",
@@ -995,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "ec-console-client"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "serde_json",
  "wayland-backend",
@@ -1005,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "ec-desktop"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-ipc",
  "ec-services",
@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "ec-glance"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-layout",
  "ec-style-tokens",
@@ -1027,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "ec-glass-host"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-ipc",
  "serde_json",
@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "ec-greeter"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-glance",
  "ec-layout",
@@ -1046,7 +1046,7 @@ dependencies = [
 
 [[package]]
 name = "ec-greeter-ui"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-glance",
  "ec-greeter",
@@ -1066,7 +1066,7 @@ dependencies = [
 
 [[package]]
 name = "ec-hyperion-bar"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-abyss-config",
  "ec-ipc",
@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "ec-ipc"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "libc",
  "serde_json",
@@ -1090,7 +1090,7 @@ dependencies = [
 
 [[package]]
 name = "ec-launcher"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-ipc",
  "ec-services",
@@ -1102,11 +1102,11 @@ dependencies = [
 
 [[package]]
 name = "ec-layout"
-version = "0.2.2"
+version = "0.4.3"
 
 [[package]]
 name = "ec-lock"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-glance",
  "ec-greeter",
@@ -1123,7 +1123,7 @@ dependencies = [
 
 [[package]]
 name = "ec-policy-viewer"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-abyss-config",
  "ec-ipc",
@@ -1134,7 +1134,7 @@ dependencies = [
 
 [[package]]
 name = "ec-protocols"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "wayland-backend",
  "wayland-client",
@@ -1144,7 +1144,7 @@ dependencies = [
 
 [[package]]
 name = "ec-secret-prompt"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-services",
  "ec-ui",
@@ -1158,7 +1158,7 @@ dependencies = [
 
 [[package]]
 name = "ec-services"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-ipc",
  "libc",
@@ -1173,7 +1173,7 @@ dependencies = [
 
 [[package]]
 name = "ec-settings"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "apoth-action",
  "apoth-config",
@@ -1198,22 +1198,22 @@ dependencies = [
 
 [[package]]
 name = "ec-steam-glass"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "ec-style-tokens"
-version = "0.2.2"
+version = "0.4.3"
 
 [[package]]
 name = "ec-theme"
-version = "0.2.2"
+version = "0.4.3"
 
 [[package]]
 name = "ec-toasts"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-ipc",
  "ec-services",
@@ -1226,7 +1226,7 @@ dependencies = [
 
 [[package]]
 name = "ec-ui"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-ipc",
  "ec-protocols",
@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "ec-wallpaper"
-version = "0.2.2"
+version = "0.4.3"
 dependencies = [
  "ec-ipc",
  "ec-ui",
