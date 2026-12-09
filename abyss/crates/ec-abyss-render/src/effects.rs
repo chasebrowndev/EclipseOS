@@ -1011,6 +1011,7 @@ float shade;
 float smoke;
 float rim;
 float g_s_eff;    // the nearest member's effective size, harmonic mean of its sides
+float g_s_min;    // the smallest member's effective size: the shape's size class (see below)
 
 // `join_g` at one member's own fillet and corner radius.
 void join_member(inout vec3 a, inout vec2 ga, vec3 b, vec2 gb, float fillet_k, float radius_k) {
@@ -1034,6 +1035,7 @@ float shape_sdg(vec2 f, out vec2 g) {
     vec3 a = vec3(0.0);
     vec2 ga = vec2(0.0);
     float best = 1e9;
+    g_s_min = 1e9;
     vec4 sel_box = vec4(0.0);
     vec4 sel_dat = vec4(0.0);
     vec4 sel_look = vec4(0.0);
@@ -1050,6 +1052,7 @@ float shape_sdg(vec2 f, out vec2 g) {
         vec2 arc = min(max(f, b.xy + r), b.xy + b.zw - r);
         vec2 s = vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
         vec2 gi = ((q.x > 0.0 && q.y > 0.0) ? normalize(q) : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0))) * s;
+        g_s_min = min(g_s_min, 2.0 * b.z * b.w / max(b.z + b.w, 1.0));
         vec3 c = vec3(d, arc);
         if (i == 0) {
             a = c;
@@ -1175,6 +1178,7 @@ uniform float shade_ref;  // physical px of the reference control size (40 logic
 uniform float smoke;      // 0..1 weight of the smoke and adaptive tint; 1 normal, less on stacked glass
 #endif
 uniform vec4 body_tint;   // a trusted prompt's fixed palette tint (straight rgb, alpha = weight); 0 elsewhere
+uniform float rim_neutral; // 0..1 share of the backdrop-coloured rim band replaced by neutral white; 0 (unset) everywhere but a lens drop
 uniform float sharp_damp; // 0..1 share of the bevel's lightly blurred half held back; 0 (unset) everywhere but a trusted prompt
 
 const vec2 LIGHT = vec2(-0.70710678, -0.70710678); // top-left, y down
@@ -1527,7 +1531,10 @@ void main() {
 #endif
 #ifdef JOINED
         // A joined member reads by its own size: the nearest member's (`shape_sdg`).
-        s_eff = g_s_eff;
+        // The edge band and rim follow the shape's size class, the smallest
+        // member (the bar's pill), not the member's own size: a drawer panel
+        // joined to the pill then has the pill's edge, not a matte card's.
+        s_eff = g_s_min;
 #endif
 #ifdef SHAPED
         // A joined shape reads by its smallest box, not its bounding box: a
@@ -1567,6 +1574,7 @@ void main() {
         // glass shows a clearly visible rim even over a dark backdrop).
         vec3 rb = mix(vec3(dot(rim_sh, LUMA)), rim_sh, RIM_SAT) * RIM_GAIN;
         rb = mix(rb, vec3(0.95), scheme_light * RIM_WHITE_L);
+        rb = mix(rb, vec3(0.95), rim_neutral);
         float crisp = 1.0 - smoothstep(0.0, RIM_CRISP_PX, -d);
         float dirl = clamp(0.35 + max(dot(grad, LIGHT), 0.0) + 0.5 * max(dot(grad, -LIGHT), 0.0), 0.0, 1.2);
         float rw = mix(RIM_SHARP * fall * fall, RIM_SHARP_L * crisp, scheme_light) * dirl * rs;
@@ -1720,7 +1728,7 @@ pub fn compile_hud_glass(renderer: &mut GlesRenderer) -> Result<GlesTexProgram, 
 const JOINED_PER_MEMBER: [&str; 6] = ["strength", "bevel", "rim", "lift", "shade", "smoke"];
 
 /// The glass program's uniforms, in the order [`glass_uniforms`] sets them.
-const GLASS_UNIFORMS: [(&str, UniformType); 22] = [
+const GLASS_UNIFORMS: [(&str, UniformType); 23] = [
     ("win_rect", UniformType::_4f),
     ("radius", UniformType::_1f),
     ("px_uv", UniformType::_2f),
@@ -1743,6 +1751,7 @@ const GLASS_UNIFORMS: [(&str, UniformType); 22] = [
     ("shade_ref", UniformType::_1f),
     ("body_tint", UniformType::_4f),
     ("sharp_damp", UniformType::_1f),
+    ("rim_neutral", UniformType::_1f),
 ];
 
 /// The joined program's uniforms: the element's shared glass uniforms (the
@@ -1825,6 +1834,7 @@ pub fn joined_uniforms_into(
         Uniform::new("shade_ref", common.shade_ref),
         Uniform::new("body_tint", [0.0f32; 4]),
         Uniform::new("sharp_damp", 0.0f32),
+        Uniform::new("rim_neutral", 0.0f32),
         Uniform::new("jcount", n as f32),
     ]);
     let mut boxes = [[0.0f32; 4]; crate::glass::MAX_SHAPE_PANES];
@@ -1962,6 +1972,14 @@ pub fn set_body_tint(uniforms: &mut [Uniform<'static>], tint: [f32; 4]) {
 pub fn set_sharp_damp(uniforms: &mut [Uniform<'static>], damp: f32) {
     for u in uniforms.iter_mut().filter(|u| u.name == "sharp_damp") {
         u.value = smithay::backend::renderer::gles::UniformValue::_1f(damp);
+    }
+}
+
+/// Set the `rim_neutral` uniform (a lens drop's: the share of the rim band's
+/// backdrop colour replaced by neutral white), if `uniforms` has one.
+pub fn set_rim_neutral(uniforms: &mut [Uniform<'static>], share: f32) {
+    for u in uniforms.iter_mut().filter(|u| u.name == "rim_neutral") {
+        u.value = smithay::backend::renderer::gles::UniformValue::_1f(share);
     }
 }
 
@@ -2239,6 +2257,7 @@ pub fn glass_uniforms_capped_into(
         Uniform::new("shade_ref", 0.0f32),
         Uniform::new("body_tint", [0.0f32; 4]),
         Uniform::new("sharp_damp", 0.0f32),
+        Uniform::new("rim_neutral", 0.0f32),
     ]);
 }
 
@@ -3177,7 +3196,7 @@ mod tests {
         set.sort();
         compiled.sort();
         assert_eq!(set, compiled);
-        assert_eq!(compiled.len(), 16 + 1 + 3 * crate::glass::MAX_SHAPE_PANES);
+        assert_eq!(compiled.len(), 17 + 1 + 3 * crate::glass::MAX_SHAPE_PANES);
         // The per-member names are the joined program's, not the element's.
         for name in JOINED_PER_MEMBER {
             assert!(!compiled.iter().any(|n| n == name), "{name} is per member");
