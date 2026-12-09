@@ -364,6 +364,16 @@ Legacy forms still load, and `ec-ctl config migrate` rewrites them: `enabled #fa
 | --- | --- | --- | --- | --- |
 | `settings.search.frecency` | bool | `#true` | live | Nudge the settings search results you open often up among near ties, and remember which results you opened (never what you typed). |
 
+### `power`
+
+| setting | type | default | reload | what it does |
+| --- | --- | --- | --- | --- |
+| `power.smart` | bool | `#true` | live | Switches power profile automatically: by game, and on low battery. |
+| `power.gaming-profile` | power-saver \| balanced \| performance | `"performance"` | live | The power profile to use while a game window is open. |
+| `power.idle-profile` | power-saver \| balanced \| performance | `"balanced"` | live | The power profile to return to when no game is open and the battery is not low. |
+| `power.low-battery-percent` | int 5..50 | `25` | live | Battery percentage at or below which the low battery profile applies. Applies while unplugged. |
+| `power.low-battery-profile` | power-saver \| balanced \| performance | `"power-saver"` | live | The power profile to use on low battery. Outranks the gaming profile. |
+
 ### `misc`
 
 | setting | type | default | reload | what it does |
