@@ -95,10 +95,20 @@ echo "==> signing key $KEY_ID"
   makepkg "$deps" -f "${extract[@]}" "$check_flag" --noconfirm --sign --key "$KEY_ID"
 )
 
+# --- paru (ADR 0138) ---------------------------------------------------------
+# Not part of the split build: it repackages upstream's release binary, so it
+# needs no checkout and no version stamping.
+(
+  cd "$here/../pkg/paru"
+  rm -rf pkg release
+  makepkg -d -f --noconfirm --sign --key "$KEY_ID"
+)
+
 # --- publish -----------------------------------------------------------------
 mkdir -p "$REPO_ROOT/x86_64"
-mv -f "$build_dir"/*.pkg.tar.zst "$REPO_ROOT/x86_64/"
-mv -f "$build_dir"/*.pkg.tar.zst.sig "$REPO_ROOT/x86_64/" 2>/dev/null || true
+paru_dir="$here/../pkg/paru"
+mv -f "$build_dir"/*.pkg.tar.zst "$paru_dir"/*.pkg.tar.zst "$REPO_ROOT/x86_64/"
+mv -f "$build_dir"/*.pkg.tar.zst.sig "$paru_dir"/*.pkg.tar.zst.sig "$REPO_ROOT/x86_64/" 2>/dev/null || true
 # Rebuild the database from what is actually on disk rather than adding into
 # the old one: an incremental repo-add keeps entries for packages that have
 # since been removed or changed arch, and pacman then asks for a file that is
