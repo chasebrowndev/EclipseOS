@@ -47,9 +47,17 @@ const MAX_FILE: u64 = 64 * 1024;
 
 /// The history key of a job label: the label itself (its head and any
 /// bracket suffix, so `cargo build (EclipseOS)` is per project), lowercased
-/// and trimmed. `None` for a label that cannot be a key.
+/// and trimmed. An agent worktree (`(agent-<id>)`) is a fresh directory per
+/// agent but the same project, so its runs pool under `(agent)`. `None` for a
+/// label that cannot be a key.
 pub fn key(label: &str) -> Option<String> {
-    let k = label.trim().to_ascii_lowercase();
+    let mut k = label.trim().to_ascii_lowercase();
+    if let Some(open) = k.rfind("(agent-") {
+        if k.ends_with(')') {
+            k.truncate(open);
+            k.push_str("(agent)");
+        }
+    }
     valid_key(&k).then_some(k)
 }
 
@@ -293,6 +301,14 @@ mod tests {
             Some("cargo build (eclipseos)")
         );
         assert_ne!(key("cargo build (A)"), key("cargo build (B)"));
+        assert_eq!(
+            key("cargo build (agent-a326bd586d7c11d11)"),
+            key("cargo build (agent-a5aefa5845ec71ba2)")
+        );
+        assert_eq!(
+            key("cargo build (agent-a1)").as_deref(),
+            Some("cargo build (agent)")
+        );
         assert_eq!(key("  "), None);
         assert_eq!(key(&"x".repeat(MAX_KEY + 1)), None);
     }
