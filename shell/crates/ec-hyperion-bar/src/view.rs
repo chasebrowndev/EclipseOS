@@ -170,7 +170,7 @@ fn far_edge<'a>(app: &crate::app::App, sheet: Element<'a, Message, Theme>) -> El
 /// bar's surface, which is exactly that tall, and stands on a bottom bar's
 /// far edge at that height, the surface being taller.
 fn ground<'a>(app: &crate::app::App, shape: SheetShape, extent: f32) -> Element<'a, Message, Theme> {
-    let ground = parts::shaped_sheet(shape, app.blur);
+    let ground = parts::shaped_sheet(shape, app.blur, extent > 0.0);
     if app.edge == crate::conn::BarPosition::Top {
         return ground;
     }
@@ -301,7 +301,7 @@ fn bar_row<'a>(app: &'a crate::app::App, bar: &'a crate::app::Bar) -> Element<'a
         ec_ui::widget::glass_card_linked(
             container(bar_row)
                 .width(Length::Fill)
-                .style(theme::bar_ground(app.bar_radius, app.blur)),
+                .style(theme::bar_pane_ground(app.bar_radius, app.blur)),
             CellTone::Plain,
             app.bar_radius,
             pill_link(),
@@ -309,9 +309,10 @@ fn bar_row<'a>(app: &'a crate::app::App, bar: &'a crate::app::Bar) -> Element<'a
     )
 }
 
-/// The bar pill's pane link (pill-quiet): drawn at [`pane::PILL_PANE_ALPHA`]
-/// so the cells' own rims are the only lensed edges, not a second, wider one
-/// a few px outside each cell (the doubled border). Blur, bend and tint stay.
+/// The bar pill's pane link: drawn at [`pane::PILL_PANE_ALPHA`] (a full pane),
+/// so the pill carries the same compositor rim, bend and drop as the cells on
+/// it. The bar is one liquid capsule, with cells as drops inside it, not a
+/// flat strip with edges only on its cells.
 fn pill_link() -> CardLink {
     CardLink {
         alpha: Some(pane::PILL_PANE_ALPHA),
@@ -1850,28 +1851,22 @@ fn drawer_sheet<'a>(
     // the layer's whole-surface blur). The drawer's panel gets one too, so the
     // sheet is one material, not glass on the pill and a bare tint on the
     // drawer.
-    let pill = ec_ui::widget::glass_card(
-        container(pill_row)
-            .width(Length::Fill)
-            .height(Length::Fixed(bar::PILL_H)),
-        CellTone::Plain,
-        app.bar_radius,
-    );
+    let pill = container(pill_row)
+        .width(Length::Fill)
+        .height(Length::Fixed(bar::PILL_H));
+    let pill = card_pane(joined, pill, app.bar_radius);
     // The panel's body is always laid out at full height and cut by the
     // container, so the rows never reflow while the sheet opens: they are
     // uncovered, from the pill's side outward.
     let body = container(parts::drawer_body(head, rows))
         .width(Length::Fixed(on.drawer.width()))
         .height(Length::Fixed(height));
-    let panel = ec_ui::widget::glass_card(
-        container(body)
-            .width(Length::Fixed(on.drawer.width()))
-            .height(Length::Fixed(extent))
-            .align_y(if top { Alignment::Start } else { Alignment::End })
-            .clip(true),
-        CellTone::Plain,
-        app.bar_radius,
-    );
+    let panel = container(body)
+        .width(Length::Fixed(on.drawer.width()))
+        .height(Length::Fixed(extent))
+        .align_y(if top { Alignment::Start } else { Alignment::End })
+        .clip(true);
+    let panel = card_pane(joined, panel, app.bar_radius);
     let panel = Row::new()
         .push(Space::new().width(Length::Fixed(anchor)))
         .push(panel);
@@ -1896,6 +1891,25 @@ fn drawer_sheet<'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+/// A drawer half's own compositor pane, or the bare content when the glass is
+/// the joined shape's (ADR 0130). With joins the pill and the panel are drawn
+/// once, as members of one shape (`drawer_glass`); a second, plain pane over
+/// each was a second glass with its own bend, smoke and rim covering the
+/// joined one, which is why the drawer read as a flat box with a rim of its
+/// own and the join showed two concentric edges. Without joins the half keeps
+/// the pane the bar's pill has at rest.
+fn card_pane<'a>(
+    joined: bool,
+    content: impl Into<Element<'a, Message, Theme>>,
+    radius: f32,
+) -> Element<'a, Message, Theme> {
+    if joined {
+        content.into()
+    } else {
+        ec_ui::widget::glass_card(content, CellTone::Plain, radius)
+    }
 }
 
 /// The glass of a drawer hung off the bar, as two panes the compositor joins

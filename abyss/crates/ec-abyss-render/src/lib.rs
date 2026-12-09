@@ -363,6 +363,11 @@ struct PaneRequest {
     scaled: Option<(Point<i32, Physical>, Scale<f64>)>,
     /// The window's animation alpha; 1.0 at rest and for layers.
     alpha: f32,
+    /// The layer shapes itself by its input region (the taskbar: a pill with
+    /// cells on it), so its panes are a sheet's cells. Only such a layer's
+    /// bar-sized panes take [`glass::sheet_look`]; false for windows and for
+    /// unshaped layers.
+    sheet: bool,
 }
 
 impl PaneRequest {
@@ -1246,6 +1251,7 @@ pub fn collect_elements(
                         sub: false,
                         scaled: None,
                         alpha: 1.0,
+                        sheet: over,
                     });
                     elements.extend(els);
                     continue;
@@ -1463,6 +1469,7 @@ pub fn lock_glass_elements(
         sub: false,
         scaled: None,
         alpha: 1.0,
+        sheet: false,
     };
     insert_blur(
         renderer,
@@ -2108,8 +2115,24 @@ fn insert_panes(
             if shapes.of[i] != glass::ALONE {
                 return None;
             }
-            let pane = &panes[i];
-            let look = glass::look_on(pane, light > 0.0, req.stacked)?;
+            let pane = &glass::drop_neutral(&panes[i], req.sheet);
+            let mut look = glass::sheet_look(
+                glass::look_on(pane, light > 0.0, req.stacked)?,
+                pane,
+                light > 0.0,
+                req.sheet,
+            );
+            if light == 0.0 && req.sheet && glass::is_drop(&panes[i]) {
+                look.lift = look.lift.max(glass::DROP_LIFT_DARK);
+            }
+            if req.sheet && glass::is_drop(&panes[i]) {
+                look.shade = 0.0;
+                look.rim *= if light > 0.0 {
+                    glass::DROP_RIM_GAIN_LIGHT
+                } else {
+                    glass::DROP_RIM_GAIN
+                };
+            }
             let rect = rect_of(pane)?;
             let shape = shape_of(pane)?;
             let mut tuned = cfg.glass.clone();
@@ -2117,9 +2140,10 @@ fn insert_panes(
             tuned.rim = lens.rim * look.rim;
             // A control nested in a card pane is a fill on the card, not glass.
             {
-                if let (Some(parent), Some(cell)) =
-                    (glass::cell_parent(panes, i), glass::cell_look(pane, light > 0.0))
-                {
+                if let (Some(parent), Some(cell)) = (
+                    glass::cell_parent_on(panes, i, req.sheet),
+                    glass::cell_look(pane, light > 0.0),
+                ) {
                     tuned.rim = lens.rim * cell.rim;
                     effects::glass_uniforms_lifted_into(
                         uniforms,
@@ -2187,6 +2211,9 @@ fn insert_panes(
                     effects::LENS_STRENGTH_FRACTION_PANE,
                 );
                 effects::set_shade_ref(uniforms, upscale * grown);
+                if req.sheet && glass::is_drop(&panes[i]) {
+                    effects::set_rim_neutral(uniforms, glass::DROP_RIM_NEUTRAL);
+                }
             }
             Some(rect)
         },
@@ -2200,7 +2227,10 @@ fn insert_panes(
             scheme_light: light,
             adapt: cfg.adaptive.effective(),
             layers: 2.0,
-            shade_ref: (upscale * grown) as f32,
+            // The reference control size in physical px, as `set_shade_ref` gives
+            // a single pane: 40 logical at this scale. Passing the bare scale
+            // (about 1) made the joined edge band ~2 px and its rim 23% strong.
+            shade_ref: effects::SHADE_REF * (upscale * grown) as f32,
         };
         let count = shapes.list.len();
         store.gpu.blur.entry(output.clone()).or_default().shape_elements(
@@ -2221,9 +2251,35 @@ fn insert_panes(
                 let mut members = Vec::with_capacity(shape.len);
                 let mut bbox_shape: Option<Rectangle<i32, Physical>> = None;
                 let mut bbox_drawn: Option<Rectangle<i32, Physical>> = None;
+                // A layer sheet's bar-sized member (the pill) sets the look of
+                // its panel members: see `glass::size_class_look`.
+                let pill = if req.sheet {
+                    shape
+                        .members()
+                        .iter()
+                        .map(|&m| &panes[m as usize])
+                        .find(|p| p.w.min(p.h) < glass::SLAB_MIN_SHORT)
+                        .and_then(|p| {
+                            glass::sheet_look(
+                                glass::look_on(p, light > 0.0, req.stacked)?,
+                                p,
+                                light > 0.0,
+                                true,
+                            )
+                            .into()
+                        })
+                } else {
+                    None
+                };
                 for (k, &m) in shape.members().iter().enumerate() {
                     let pane = &panes[m as usize];
-                    let look = glass::look_on(pane, light > 0.0, req.stacked)?;
+                    let own = glass::sheet_look(
+                        glass::look_on(pane, light > 0.0, req.stacked)?,
+                        pane,
+                        light > 0.0,
+                        req.sheet,
+                    );
+                    let look = glass::size_class_look(own, pane, pill);
                     let rect = rect_of(pane)?;
                     let shape_box = shape_of(pane)?;
                     bbox_shape = Some(bbox_shape.map_or(shape_box, |b| b.merge(shape_box)));
@@ -2249,7 +2305,7 @@ fn insert_panes(
                         fillet: (shape.fillet[k] as f64 * upscale * grown) as f32,
                         bevel: member_bevel,
                         strength: member_strength,
-                        lift: glass::slab_lift(pane, light > 0.0, look.lift),
+                        lift: glass::joined_lift(pane, light > 0.0, look.lift, pill.is_some()),
                         shade: look.shade,
                         smoke: look.smoke,
                         rim: lens.rim * look.rim,
@@ -2268,9 +2324,9 @@ fn insert_panes(
     if let Some(shadow) = pane_shadow_program(renderer, store) {
         let rgb = config.appearance.shadow_rgb();
         for (i, pane) in panes.iter().enumerate() {
-            let Some(rect) =
-                rect_of(pane).filter(|_| glass::casts_shadow(pane) && glass::cell_parent(panes, i).is_none())
-            else {
+            let Some(rect) = rect_of(pane).filter(|_| {
+                glass::casts_shadow(pane) && glass::cell_parent_on(panes, i, req.sheet).is_none()
+            }) else {
                 continue;
             };
             let rect = shape_of(pane).unwrap_or(rect);
@@ -3719,6 +3775,7 @@ fn window_elements(
                     sub: true,
                     scaled,
                     alpha: t.alpha,
+                    sheet: false,
                 });
             }
         }
@@ -3746,6 +3803,7 @@ fn window_elements(
                 sub: false,
                 scaled,
                 alpha: t.alpha,
+                sheet: false,
             });
         }
         if let Some((region, radius, bezel, shape)) = backdrop {
@@ -4572,6 +4630,7 @@ mod tests {
             sub: false,
             scaled,
             alpha: 1.0,
+            sheet: false,
         }
     }
 

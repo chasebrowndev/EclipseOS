@@ -91,6 +91,28 @@ fn ui_scale() -> f32 {
     f32::from_bits(UI_SCALE.load(Ordering::Relaxed))
 }
 
+/// Whether this process is the taskbar, whose cells take the light scheme's
+/// lighter pane alpha ([`cell_scale`]). Set once at start by the bar; every
+/// other app leaves it off, so no other pane's cells change.
+static TASKBAR_CELLS: AtomicBool = AtomicBool::new(false);
+
+/// Mark this process as the taskbar: its cells in the light scheme draw at
+/// `tokens::pane::CELL_PANE_ALPHA_LIGHT`. Once, at start.
+pub fn mark_taskbar_cells() {
+    TASKBAR_CELLS.store(true, Ordering::Relaxed);
+}
+
+/// The pane-alpha factor for a cell on the taskbar: `1.0` everywhere except
+/// the light scheme in the taskbar process. Dark is the exact `1.0`, so a
+/// dark cell's alpha is the same integer it always was.
+pub fn cell_scale() -> f32 {
+    if TASKBAR_CELLS.load(Ordering::Relaxed) && crate::surface::is_light() {
+        f32::from(crate::tokens::pane::CELL_PANE_ALPHA_LIGHT) / 255.0
+    } else {
+        1.0
+    }
+}
+
 /// One glass pane: a rounded box in surface-local logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pane {

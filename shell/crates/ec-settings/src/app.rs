@@ -30,6 +30,7 @@ use ec_ui::widget::{
 
 mod display;
 
+use crate::bluetooth::{self, Bt};
 use crate::conn::{Conn, Problem};
 use crate::network::{self, Net};
 use crate::output::{Edge, Inset, Output};
@@ -137,7 +138,9 @@ pub enum Message {
     NetDown(String),
     Net(ec_services::status::Event),
     ForgetWifi(String),
-    ForgetDevice(String),
+    /// The Bluetooth page: its feed's ticks, the radio switch, and the rows'
+    /// commands (`crate::bluetooth`).
+    Bt(bluetooth::Msg),
     /// Select a tray entry, or clear the selection if it is the one selected.
     TraySelect(String),
     /// The live tray ids from `tray::feed`; `None` when it could not start.
@@ -199,6 +202,13 @@ pub struct Locus {
 ///   `pane:taskbar.widgets`): the page the part after `pane:` names, read
 ///   as `section.page`, no row.
 pub fn locate(target: &str) -> Option<Locus> {
+    // The Bluetooth entry's old id: a frecency record or a link may still name it.
+    if target == "pane:network.bluetooth" {
+        return Some(Locus {
+            page: Page::Bluetooth,
+            row: None,
+        });
+    }
     if let Some(place) = target.strip_prefix(BESPOKE) {
         let path = place.replacen('.', "/", 1);
         return Page::from_arg(&path).map(|page| Locus { page, row: None });
@@ -327,6 +337,8 @@ pub struct App {
     pub(crate) banner: Option<Problem>,
     restart_pending: bool,
     pub(crate) net: Net,
+    /// The Bluetooth page's picture and its pending commands.
+    pub(crate) bt: Bt,
     /// The tray entry the move pills act on.
     pub(crate) tray_sel: Option<String>,
     /// Each live tray app's icon, as the feed resolved it.
@@ -458,6 +470,7 @@ impl App {
             banner: None,
             restart_pending: false,
             net: Net::default(),
+            bt: Bt::default(),
             tray_sel: None,
             tray_art: Vec::new(),
             undo: crate::undo::Stack::default(),
@@ -1261,7 +1274,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::NetDown(why) => app.net.down(why),
         Message::Net(ev) => app.net.apply(ev),
         Message::ForgetWifi(ssid) => app.net.forget_wifi(ssid),
-        Message::ForgetDevice(addr) => app.net.forget_device(addr),
+        Message::Bt(msg) => app.bt.apply(msg),
 
         Message::TraySelect(id) => {
             app.tray_sel = (app.tray_sel.as_deref() != Some(id.as_str())).then_some(id);
@@ -1589,6 +1602,11 @@ fn subscription_inner(app: &App) -> Subscription<Message> {
     if matches!(app.page, Page::Network | Page::Overview) {
         subs.push(network::feed());
     }
+    // The Bluetooth page's feed runs only while the page is shown: it reads the
+    // daemon's picture and holds the discovery lease for as long as it is.
+    if app.page == Page::Bluetooth {
+        subs.push(bluetooth::feed());
+    }
     if app.page.section() == Section::Taskbar {
         subs.push(crate::tray::feed());
         // While results show, the arrows and Escape are the search's.
@@ -1863,6 +1881,8 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
             let (state, measure) = app.net.chip();
             controls.push(status_chip(&state, &measure));
         }
+        // The header is the title and the radio's switch: the list says the rest.
+        Section::Bluetooth => controls.push(bluetooth::switch(&app.bt)),
         Section::Display => {
             let (state, measure) = display::status(app);
             controls.push(status_chip(&state, &measure));
@@ -1926,6 +1946,7 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
         Page::Overview => blocks.extend(crate::overview::blocks(app)),
         Page::Display => blocks.extend(display::blocks(app)),
         Page::Network => blocks.extend(network::blocks(&app.net, app.glass_radius, app.hairline_cards)),
+        Page::Bluetooth => blocks.extend(bluetooth::blocks(&app.bt, app.glass_radius, app.hairline_cards)),
         Page::Addons => blocks.extend(crate::addons::blocks(app)),
         // A status grid, then the rows: two silhouettes, not two panels of rows.
         Page::OeGeneral => {

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Install to: /usr/lib/udev/rules.d/71-eclipseos-bluetooth.rules
+#
+# ADR 0136.
+# A USB Bluetooth adapter that autosuspends can come back from sleep deaf: the
+# HCI device is there, BlueZ says it is powered, and nothing connects. Keep the
+# adapter awake. (Built-in M.2 and USB cards are USB devices too.)
+ACTION=="add|bind", SUBSYSTEM=="usb", DRIVER=="btusb", TEST=="../power/control", ATTR{../power/control}="on"
+
+# Game controllers over Bluetooth reach apps through hidraw (SDL, Steam Input,
+# browsers: gyro, touchpad, haptics, adaptive triggers). The event nodes are
+# already uaccess'd by systemd's 70-joystick; hidraw is not. Sony only: the
+# DualShock 4 (05c4, 09cc), DualSense (0ce6) and DualSense Edge (0df2).
+KERNEL=="hidraw*", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="05c4|09cc|0ce6|0df2", TAG+="uaccess"
+# Bluetooth-connected ones sit on the uhid bus, so match the HID id too.
+KERNEL=="hidraw*", SUBSYSTEMS=="hid", KERNELS=="0005:054C:05C4.*|0005:054C:09CC.*|0005:054C:0CE6.*|0005:054C:0DF2.*", TAG+="uaccess"

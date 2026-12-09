@@ -151,7 +151,9 @@ How the ISO and the package repo reach users once the project is public.
   still the integrity.
 - **ISO:** a versioned GitHub Release asset, `eclipseos-YYYY.MM.DD-x86_64.iso`
   plus `.sig` and sha256. It is for first install only, never the update path.
-- **AUR:** later, optional and thin. At most an `eclipseos-git` / `-bin`
+- **AUR:** for EclipseOS's own packages, later, optional and thin. (The AUR
+  helper `paru` itself ships from our repo and `eclipseos-meta`, outside the
+  TCB: ADR 0138.) At most an `eclipseos-git` / `-bin`
   PKGBUILD for stock-Arch users who want the DE without the ISO. Never the
   updater for ISO installs (two sources for one package conflict). Skip until
   there is demand.

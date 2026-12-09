@@ -83,7 +83,7 @@ PACKAGE_USER_UNITS = {
     "eclipseos-hyperion": ["ec-hyperion-bar.service"],
     "eclipseos-toasts": ["ec-toasts.service"],
     "eclipseos-wallpaper": [],  # abyss draws the wallpaper (ADR 0104)
-    "eclipseos-desktop": ["ec-screensaver.service", "ec-pairing.service", "ec-polkit-agent.service",
+    "eclipseos-desktop": ["ec-screensaver.service", "ec-pairing.service", "ec-bluetoothd.service", "ec-polkit-agent.service",
                           "ec-lock-trigger.service"],
     "eclipseos-agents": ["ec-policyd.service", "ec-brokerd.service", "ec-agentd.service",
                          "ec-inferenced.service"],

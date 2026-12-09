@@ -863,6 +863,43 @@ pub fn drawer_choice<'a, Message: Clone + 'a>(
     })
 }
 
+/// An on/off row of a drawer: a mark, a label and a [`crate::widget::Toggle`]
+/// at the right.
+///
+/// A widget and not a [`drawer_choice`] with a toggle in it because the
+/// toggle is itself the control: nesting it in a pressable cell would
+/// deliver the click twice. Same [`drawer::ROW_H`] slot and the same
+/// mark rail, so a [`drawer_note`] under it hangs off the label.
+pub fn drawer_switch_row<'a, Message: 'a>(
+    mark: Element<'a, Message, Theme>,
+    label: &str,
+    toggle: impl Into<Element<'a, Message, Theme>>,
+) -> Element<'a, Message, Theme> {
+    slot(
+        container(
+            row![
+                container(mark)
+                    .width(Length::Fixed(drawer::MARK))
+                    .height(Length::Fixed(drawer::MARK))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+                text(label.to_string())
+                    .font(font::UI)
+                    .size(size::BODY_SMALL)
+                    .color(color::text()),
+                Space::new().width(Length::Fill),
+                toggle.into(),
+            ]
+            .spacing(drawer::MARK_GAP)
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fill)
+        .align_y(Alignment::Center)
+        .padding([0.0, drawer::ROW_X])
+        .into(),
+    )
+}
+
 /// A row's slot: [`drawer::ROW_H`] tall, with the row's lozenge inset on the
 /// vertical so neighbours never touch. The sheet's arithmetic reads the slot.
 fn slot<'a, Message: 'a>(body: Element<'a, Message, Theme>) -> Element<'a, Message, Theme> {
@@ -1777,6 +1814,33 @@ pub fn drawer_figure<'a, Message: 'a>(figure: &str) -> Element<'a, Message, Them
         .into()
 }
 
+/// The verb a pickable row will do, drawn as the hero's pill but inert.
+///
+/// A widget, not a styled container at the call site, because a [`drawer_choice`]
+/// is itself the button: a second button inside it would swallow the press.
+/// This is the same glass pill as [`drawer_current`]'s verb, minus the press,
+/// so a row that pairs or connects says so before it is tapped; the row's own
+/// lift is the hover.
+pub fn drawer_verb<'a, Message: 'a>(label: &str) -> Element<'a, Message, Theme> {
+    container(
+        text(label.to_string())
+            .font(font::UI_MEDIUM)
+            .size(size::BODY_SMALL)
+            .color(color::text_secondary()),
+    )
+    .padding([space::ROW_Y / 2.0, drawer::ROW_X])
+    .style(|_t: &Theme| container::Style {
+        background: Some(iced::Background::Color(color::cell())),
+        border: iced::Border {
+            color: color::cell_focus_rim(),
+            width: space::HAIRLINE,
+            radius: radius::PILL.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
 /// A quick action's tile: its mark, its label and, under the label, a mono
 /// note when it needs one ("needs approval").
 ///
@@ -1995,11 +2059,11 @@ pub fn cal_day<'a, Message: Clone + 'a>(
     dots: &[Color],
     on_press: Message,
 ) -> Element<'a, Message, Theme> {
-    // A selected day is the glass, which is brighter than the wash behind it:
-    // the tan accent numeral loses its contrast there, so the numeral goes to
-    // primary ink and today is then carried by the ring alone.
-    let today_ink = cell.today && !cell.selected;
-    let ink = if today_ink {
+    // On a joined drawer the selected day is a neutral lens drop of its own
+    // (the compositor draws it as glass, `glass::is_drop`): a slightly clearer
+    // fill and the bar pills' uncoloured rim. STYLE.md: gold on the label only,
+    // so today is the accent text token on it, no ring, no gold fill or glow.
+    let ink = if cell.today {
         color::accent_text()
     } else if cell.in_month {
         color::text()
@@ -2054,24 +2118,8 @@ pub fn cal_day<'a, Message: Clone + 'a>(
     .width(Length::Fixed(mark))
     .height(Length::Fixed(mark))
     .on_press(on_press);
-    // Today is a gold hairline on the same square the selection uses, so the
-    // two never compete as two shapes. A ring is a border, not a fill.
-    let ringed = container(lens)
-        .width(Length::Fixed(mark))
-        .height(Length::Fixed(mark))
-        .style(move |_t: &Theme| container::Style {
-            border: iced::Border {
-                color: if cell.today {
-                    color::accent_border()
-                } else {
-                    Color::TRANSPARENT
-                },
-                width: space::HAIRLINE,
-                radius: cal_mark_radius().into(),
-            },
-            ..container::Style::default()
-        });
-    container(ringed)
+    // Today is the accent label alone: no ring, no gold fill (STYLE.md).
+    container(lens)
         .width(Length::Fixed(drawer::CAL_CELL_W))
         .height(Length::Fixed(drawer::CAL_CELL_H))
         .align_x(Alignment::Center)
@@ -2854,6 +2902,21 @@ pub fn inset_list<'a, Message: 'a>(
         col = col.push(r);
     }
     glass_inset(col)
+}
+
+/// A row that reports the pointer entering and leaving it, so the row's own
+/// secondary control (a "More" pill) can show only while it is hovered. A
+/// `mouse_area` and not a styled container: a container never hears the
+/// pointer, and the row must.
+pub fn hover_area<'a, Message: Clone + 'a>(
+    content: impl Into<Element<'a, Message, Theme>>,
+    on_enter: Message,
+    on_exit: Message,
+) -> Element<'a, Message, Theme> {
+    iced::widget::mouse_area(content)
+        .on_enter(on_enter)
+        .on_exit(on_exit)
+        .into()
 }
 
 /// A pill button. `selected` is the accent state; a group of these is a
@@ -5122,8 +5185,12 @@ pub struct SheetShape {
 /// smooth-min contour for two perpendicular edges), the panel's two far
 /// corners — and filled once, in the bar's own tint. With blur off it is the
 /// darker fallback ground with the hairline traced along the same outline.
-pub fn shaped_sheet<'a, Message: 'a>(shape: SheetShape, blur: bool) -> Element<'a, Message, Theme> {
-    iced::widget::canvas(ShapedSheet { shape, blur })
+pub fn shaped_sheet<'a, Message: 'a>(
+    shape: SheetShape,
+    blur: bool,
+    panel: bool,
+) -> Element<'a, Message, Theme> {
+    iced::widget::canvas(ShapedSheet { shape, blur, panel })
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -5132,6 +5199,9 @@ pub fn shaped_sheet<'a, Message: 'a>(shape: SheetShape, blur: bool) -> Element<'
 struct ShapedSheet {
     shape: SheetShape,
     blur: bool,
+    /// A panel is open (a drawer or the start menu). The closed bar is a
+    /// sheet with no panel: its dark tint stays, so it does not change.
+    panel: bool,
 }
 
 impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
@@ -5153,7 +5223,14 @@ impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
         } else {
             color::glass_deep_backed()
         };
-        frame.fill(&path, fill);
+        if sheet_fill_needed(
+            crate::surface::is_light(),
+            crate::glass::available(),
+            self.blur,
+            self.panel,
+        ) {
+            frame.fill(&path, fill);
+        }
         if !self.blur {
             frame.stroke(
                 &path,
@@ -5164,6 +5241,18 @@ impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
         }
         vec![frame.into_geometry()]
     }
+}
+
+/// Whether [`shaped_sheet`] paints its tint. With blur on and glass panes
+/// drawn by the compositor, the sheet is the compositor's: the pill and the
+/// drawer are joined glass panes (ADR 0130), each with its own smoke and
+/// adaptive tint. A tint painted here would stack a second frost under the
+/// whole sheet, so the pill whitened while a drawer was out in light, and the
+/// dark drawer read as a filled box. Light drops it whenever the compositor
+/// glasses the sheet. Dark drops it only with a panel open: the closed dark
+/// bar is this same sheet, and its tint is what it looks like today.
+pub fn sheet_fill_needed(light: bool, glass: bool, blur: bool, panel: bool) -> bool {
+    !(glass && blur && (light || panel))
 }
 
 /// How close the panel's far edge may sit to the pill's end and still count
@@ -5867,5 +5956,20 @@ mod tests {
         let pts = vertices(shape, w, h);
         // The arc ends on the pill's bottom edge, short of the bar's end.
         assert!(at(&pts, w - r, pill_h), "pill corner arc lost: {pts:?}");
+    }
+
+    #[test]
+    fn the_sheet_tints_only_where_the_compositor_does_not_glass_it() {
+        // Light glass with blur: the joined panes are the sheet, no frost under them.
+        assert!(!sheet_fill_needed(true, true, true, false));
+        assert!(!sheet_fill_needed(true, true, true, true));
+        // Dark: the drawer is the sheet only with a panel open.
+        assert!(sheet_fill_needed(false, true, true, false));
+        assert!(!sheet_fill_needed(false, true, true, true));
+        // No glass panes (the compositor draws none): the sheet paints itself.
+        assert!(sheet_fill_needed(true, false, true, true));
+        assert!(sheet_fill_needed(false, false, true, true));
+        // Blur off paints the darker fallback ground.
+        assert!(sheet_fill_needed(true, true, false, true));
     }
 }

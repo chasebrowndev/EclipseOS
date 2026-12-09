@@ -399,10 +399,17 @@ pub mod pane {
     /// The concave fillet, logical px, where a drawer's side meets the bar's
     /// free edge when the compositor draws the two panes as one shape.
     pub const JOIN_FILLET: f32 = 12.0;
-    /// The bar pill's pane opacity while cells sit on it. 255 is a full pane;
-    /// at 1 the pill keeps its blur, bend and tint but its rim and lift all but
-    /// vanish, so each cell's own rim is the only lensed edge in the bar.
-    pub const PILL_PANE_ALPHA: u8 = 1;
+    /// The bar pill's pane opacity. 255 is a full pane: the compositor draws the
+    /// pill's own lensed rim, its bend and its soft drop, the same material as
+    /// the cells on it, so the bar reads as a liquid capsule rather than a flat
+    /// dark strip. (It was 1, which kept the blur and tint but silenced the rim,
+    /// so only the cells had edges; the bar looked like a slab with drops on it.)
+    pub const PILL_PANE_ALPHA: u8 = 255;
+    /// A taskbar cell's pane alpha in the light scheme (dark keeps 255). The
+    /// compositor's light cell step is ink, and its shade, rim and lift all
+    /// scale with the pane's alpha, so this lightens the cell's ink step and
+    /// rim together while the label keeps its full ink.
+    pub const CELL_PANE_ALPHA_LIGHT: u8 = 165;
 }
 
 pub mod lock_picture {

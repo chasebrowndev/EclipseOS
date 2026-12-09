@@ -144,6 +144,22 @@ pub fn bar_ground(radius: f32, blur: bool) -> impl Fn(&Theme) -> container::Styl
     }
 }
 
+/// The bar pill's ground when the pill is a compositor pane: [`bar_ground`],
+/// except that in the light scheme with the glass live it paints no tint of
+/// its own. The compositor's pane already carries the light frost, the veil
+/// and the rim; the client's `bar_tint` (frost at .30) stacked on top of that
+/// whitened the whole pill into an opaque white slab over any backdrop. The
+/// dark scheme is unchanged: it keeps [`bar_ground`] exactly.
+pub fn bar_pane_ground(radius: f32, blur: bool) -> impl Fn(&Theme) -> container::Style {
+    move |t: &Theme| {
+        let mut style = bar_ground(radius, blur)(t);
+        if crate::surface::is_light() && crate::glass::available() && blur {
+            style.background = None;
+        }
+        style
+    }
+}
+
 /// The folded bar's ground: [`bar_ground`]'s sheet seen edge-on, as a
 /// dormant bar cell — the same tint, ringed by the ghost rim a minimized
 /// chip wears ([`color::cell_rim_away()`]), with blur on as well as off.

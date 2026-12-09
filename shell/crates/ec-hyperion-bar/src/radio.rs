@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The radio and tray models the drawers draw, and the actions they send.
 //!
-//! Both halves are `ec_services` (ADR 0053): `status::Actions` for wifi
-//! and bluetooth, `tray` for StatusNotifierItems. They are started once per
+//! Both halves are `ec_services` (ADR 0053): `status::Actions` for wifi,
+//! `bluetooth` for the Bluetooth daemon's picture and commands (ADR 0136), and
+//! `tray` for StatusNotifierItems. They are started once per
 //! bar process, on first use, and report back on their own channels, which the
 //! compositor thread drains and converts into [`Feed`]s — so the icon lookups
 //! a tray item needs happen there, never in `update` or the view. Under test
@@ -19,13 +20,18 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+use ec_services::bluetooth::{Client, Command, Health, State, Update, Watch};
 use ec_services::status::{Actions, ConnectError, Event, Events};
 use ec_services::tray::{MenuKind, Pixmap, Tray, TrayUpdate, TrayUpdates};
 use iced::widget::image;
 
 /// The service's own shapes, which already carry exactly what the drawers
 /// draw: no strength, band or rate (those live in Settings → Network).
-pub use ec_services::status::{BtDevice, BtKind, WifiNetwork};
+pub use ec_services::status::{BtKind, WifiNetwork};
+
+/// How often the Bluetooth watch is read. The daemon's picture changes on
+/// human timescales; this only bounds how late a change reaches the bar.
+const BT_TICK: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// One StatusNotifierItem. The icon is resolved when the item arrives, never
 /// from the view — a theme walk in the draw path is a frame hitch.
@@ -106,9 +112,6 @@ pub struct MenuEntry {
 pub struct Radios {
     pub wifi_enabled: bool,
     pub networks: Vec<WifiNetwork>,
-    pub devices: Vec<BtDevice>,
-    /// Bluetooth discovery is running, so unpaired devices in range are listed.
-    pub scanning: bool,
     /// A wifi scan is in flight: the cached `networks` stay clickable, and
     /// fresh results stream in as they land. Set the moment the scan is
     /// asked for; cleared when the scan's last list arrives.
@@ -125,6 +128,9 @@ pub struct Radios {
     /// that SSID's row. Cleared by the next attempt at any network.
     pub join_error: Option<(String, String)>,
     pub tray: Vec<TrayItem>,
+    /// The Bluetooth daemon's picture. `None` until the first one arrives: the
+    /// drawer says it is starting, not that the radio is absent.
+    pub bluetooth: Option<State>,
 }
 
 impl Default for Radios {
@@ -135,14 +141,13 @@ impl Default for Radios {
             // whether anything is connected.
             wifi_enabled: true,
             networks: Vec::new(),
-            devices: Vec::new(),
-            scanning: false,
             wifi_scanning: false,
             scan_lists: 0,
             connecting: None,
             join_done: false,
             join_error: None,
             tray: Vec::new(),
+            bluetooth: None,
         }
     }
 }
@@ -250,18 +255,6 @@ impl Radios {
             active,
             strength: 80u8.saturating_sub(ssid.len() as u8 * 3),
         };
-        let dev = |addr: &str, name: &str, paired, connected, kind| BtDevice {
-            addr: addr.to_owned(),
-            name: name.to_owned(),
-            paired,
-            connected,
-            kind,
-            battery: match name {
-                "WH-1000XM5" => Some(84),
-                "MX Master 3S" => Some(41),
-                _ => None,
-            },
-        };
         Self {
             wifi_enabled: true,
             networks: vec![
@@ -271,13 +264,7 @@ impl Radios {
                 net("NETGEAR-2F", true, false, false),
                 net("xfinitywifi", false, false, false),
             ],
-            devices: vec![
-                dev("AA:00", "WH-1000XM5", true, true, BtKind::Audio),
-                dev("AA:01", "MX Master 3S", true, false, BtKind::Input),
-                dev("AA:02", "Pixel 9", true, false, BtKind::Phone),
-                dev("AA:03", "JBL Flip 6", false, false, BtKind::Audio),
-            ],
-            scanning: true,
+            bluetooth: bt_fixture(&std::env::var("EC_BLUETOOTH_FIXTURE").unwrap_or_default()),
             wifi_scanning: true,
             scan_lists: 0,
             connecting: Some("guest".to_owned()),
@@ -363,8 +350,9 @@ fn preview_pixmap() -> Pixmap {
 pub enum Feed {
     WifiEnabled(bool),
     Networks(Vec<WifiNetwork>),
-    Devices(Vec<BtDevice>),
-    Scanning(bool),
+    /// The Bluetooth daemon's whole picture, as of this change. `None`: the
+    /// service sent no picture (it is gone, or has not answered).
+    Bluetooth(Option<State>),
     /// A join went through; the list that follows confirms it.
     Joined(String),
     /// A join failed for a reason other than a missing secret. The reason is
@@ -391,10 +379,12 @@ struct Services {
     feeds: Mutex<Option<Feeds>>,
 }
 
-/// The two service channels, owned by whichever thread drains them.
+/// The service channels, owned by whichever thread drains them.
 pub struct Feeds {
     events: Option<Events>,
     tray: Option<TrayUpdates>,
+    /// The daemon's picture, followed from its own thread.
+    bluetooth: Option<Watch>,
 }
 
 fn services() -> &'static Services {
@@ -424,14 +414,22 @@ fn start() -> Services {
         // The first reading; after this every list arrives because something
         // changed it.
         actions.wifi_networks();
-        actions.bt_devices();
     }
+    // The daemon reconnects on its own; a watch that finds nothing is an
+    // absent radio, which the drawer says plainly. A preview's fixture is the
+    // only picture on screen, so no watch reads the host's bus over it.
+    let bluetooth = if crate::services::previewing() {
+        None
+    } else {
+        Some(ec_services::bluetooth::watch())
+    };
     Services {
         actions,
         tray,
         feeds: Mutex::new(Some(Feeds {
             events,
             tray: updates,
+            bluetooth,
         })),
     }
 }
@@ -481,6 +479,24 @@ impl Feeds {
                 }
             });
         }
+        if let Some(watch) = self.bluetooth {
+            let emit = emit.clone();
+            std::thread::spawn(move || loop {
+                while let Some(update) = watch.try_recv() {
+                    let picture = match update {
+                        Update::State(state) => Some(state),
+                        // Any other word from the service (the daemon gone,
+                        // for one) reads as no picture: the drawer says it is
+                        // starting, the same as before the first answer.
+                        _ => None,
+                    };
+                    if !emit(Feed::Bluetooth(picture)) {
+                        return;
+                    }
+                }
+                std::thread::sleep(BT_TICK);
+            });
+        }
         if let Some(tray) = self.tray {
             std::thread::spawn(move || loop {
                 let began = std::time::Instant::now();
@@ -502,8 +518,6 @@ fn from_event(event: Event) -> Option<Feed> {
     match event {
         Event::WifiEnabled(on) => Some(Feed::WifiEnabled(on)),
         Event::WifiNetworks(networks) => Some(Feed::Networks(networks)),
-        Event::BtDevices(devices) => Some(Feed::Devices(devices)),
-        Event::BtDiscovering(on) => Some(Feed::Scanning(on)),
         Event::WifiConnect { ssid, result } => match result {
             Ok(()) => Some(Feed::Joined(ssid)),
             Err(ConnectError::NeedsSecret | ConnectError::WrongSecret) => Some(Feed::NeedsSecret(ssid)),
@@ -577,6 +591,187 @@ fn menu_entries(entries: Vec<ec_services::tray::MenuEntry>) -> Vec<MenuEntry> {
     out
 }
 
+/// What the bar's glyph and drawer say about the radio, worst first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BtMood {
+    /// No picture yet, or the service is gone. Calm: it is starting.
+    Starting,
+    /// The machine has no adapter at all.
+    Absent,
+    Off,
+    /// On, and nothing connected.
+    Idle,
+    /// A connect or a heal is on its way; the service is doing it.
+    Working,
+    Connected,
+    /// The service has stopped on its own and the human has to act.
+    NeedsYou,
+}
+
+/// The mood of a picture. The service's own health words decide the worst
+/// case; a connected device only shows once nothing is wrong.
+pub fn bt_mood(picture: Option<&State>) -> BtMood {
+    let Some(s) = picture else {
+        return BtMood::Starting;
+    };
+    if !s.adapter.present {
+        return BtMood::Absent;
+    }
+    if !s.adapter.powered {
+        return BtMood::Off;
+    }
+    let healths = std::iter::once(s.adapter.health).chain(s.devices.iter().map(|d| d.health));
+    let mut working = false;
+    for health in healths {
+        match health {
+            Health::NeedsYou => return BtMood::NeedsYou,
+            Health::Connecting | Health::Healing => working = true,
+            Health::Ok => {}
+        }
+    }
+    if working {
+        BtMood::Working
+    } else if s.devices.iter().any(|d| d.connected) {
+        BtMood::Connected
+    } else {
+        BtMood::Idle
+    }
+}
+
+/// The discovery lease the open Bluetooth drawer holds. The lease belongs to
+/// the connection that asked for it, so that connection is kept by a thread
+/// here until the drawer shuts and the sender is dropped.
+static BT_LEASE: Mutex<Option<std::sync::mpsc::Sender<()>>> = Mutex::new(None);
+
+/// Hold discovery while the drawer is open and release it when the drawer
+/// shuts. Idempotent: the bar calls it after every update, and it acts only
+/// on a change.
+pub fn bt_lease(open: bool) {
+    let mut held = BT_LEASE.lock().unwrap_or_else(PoisonError::into_inner);
+    if open == held.is_some() || (open && !bt_reachable()) {
+        return;
+    }
+    if open {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            // No service: no lease, and nothing to stop later.
+            let Ok(client) = Client::connect() else {
+                return;
+            };
+            if client.send(&Command::StartDiscovery).is_err() {
+                return;
+            }
+            // Returns when the sender is dropped, which is the drawer shutting.
+            let _ = rx.recv();
+            let _ = client.send(&Command::StopDiscovery);
+        });
+        *held = Some(tx);
+    } else {
+        *held = None;
+    }
+}
+
+/// Whether the Bluetooth daemon may be reached from here. Under test it may
+/// not: the bar's tests never touch a bus.
+#[cfg(not(test))]
+const fn bt_reachable() -> bool {
+    true
+}
+
+#[cfg(test)]
+const fn bt_reachable() -> bool {
+    false
+}
+
+/// Send one command to the Bluetooth daemon, off the UI thread. Fire and
+/// forget: the outcome arrives as the next picture, so a refusal is logged
+/// without its content (an address is not a keystroke, but the rule is the
+/// same).
+pub fn bt(command: Command) {
+    if !bt_reachable() {
+        return;
+    }
+    std::thread::spawn(move || {
+        if Client::connect().and_then(|c| c.send(&command)).is_err() {
+            eprintln!("ec-hyperion-bar: bluetooth command was not taken");
+        }
+    });
+}
+
+/// The fixture `HYPERION_PREVIEW=bluetooth` draws, chosen by
+/// `EC_BLUETOOTH_FIXTURE`: `connected` (the default), `off`, `noadapter`,
+/// `needs`, `healing`, `nearby`, `many`, `empty`. Debug builds only.
+#[cfg(debug_assertions)]
+fn bt_fixture(name: &str) -> Option<State> {
+    use ec_services::bluetooth::{AdapterState, DeviceState};
+
+    let adapter = |present: bool, powered: bool, discovering: bool| AdapterState {
+        present,
+        powered,
+        discovering,
+        health: Health::Ok,
+        reason: String::new(),
+        action: String::new(),
+    };
+    let dev =
+        |addr: &str, name: &str, kind, paired: bool, connected: bool, battery: Option<u8>| DeviceState {
+            addr: addr.to_owned(),
+            name: name.to_owned(),
+            kind,
+            paired,
+            trusted: paired,
+            connected,
+            battery,
+            health: Health::Ok,
+            reason: String::new(),
+            action: String::new(),
+        };
+    let headphones = dev("AA:00", "WH-1000XM5", BtKind::Audio, true, true, Some(84));
+    let mouse = dev("AA:01", "MX Master 3S", BtKind::Input, true, false, Some(41));
+    let phone = dev("AA:02", "Pixel 9", BtKind::Phone, true, false, None);
+    let speaker = dev("AA:03", "JBL Flip 6", BtKind::Audio, false, false, None);
+    let keyboard = dev("AA:04", "Keychron K2", BtKind::Input, false, false, None);
+    let tablet = dev("AA:05", "Galaxy Tab", BtKind::Other, false, false, None);
+    let earbuds = dev("AA:06", "AirPods Pro", BtKind::Audio, true, false, Some(62));
+    let mut picture = State {
+        adapter: adapter(true, true, false),
+        devices: vec![headphones, mouse, phone],
+    };
+    match name {
+        "off" => {
+            picture.adapter.powered = false;
+            for d in &mut picture.devices {
+                d.connected = false;
+            }
+        }
+        "noadapter" => {
+            picture.adapter.present = false;
+            picture.devices.clear();
+        }
+        "needs" => {
+            picture.devices[0].connected = false;
+            picture.devices[0].health = Health::NeedsYou;
+            picture.devices[0].reason = "The headphones stopped answering.".to_owned();
+            picture.devices[0].action = "Pair again".to_owned();
+        }
+        "healing" => {
+            picture.devices[0].connected = false;
+            picture.devices[0].health = Health::Healing;
+            picture.devices[0].reason = "Reconnecting on its own.".to_owned();
+        }
+        "nearby" => {
+            picture.adapter.discovering = true;
+            picture.devices.extend([speaker, keyboard]);
+        }
+        "many" => {
+            picture.devices.extend([speaker, keyboard, tablet, earbuds]);
+        }
+        "empty" => picture.devices.clear(),
+        _ => {}
+    }
+    Some(picture)
+}
+
 /// What the drawers and the tray send. Every call returns at once; the answer,
 /// if any, comes back as a [`Feed`]. With no service behind it, a call does
 /// nothing.
@@ -614,23 +809,6 @@ pub mod actions {
     /// Look again: the wifi drawer opening is the moment a fresh list matters.
     pub fn scan() {
         radio(|a| a.wifi_scan());
-    }
-    pub fn set_bt_powered(on: bool) {
-        radio(|a| a.bt_set_powered(on));
-    }
-    pub fn discover(on: bool) {
-        radio(|a| a.bt_discover(on));
-    }
-    pub fn bt_connect(addr: &str) {
-        radio(|a| a.bt_connect(addr.to_owned()));
-    }
-    pub fn bt_disconnect(addr: &str) {
-        radio(|a| a.bt_disconnect(addr.to_owned()));
-    }
-    /// A PIN or passkey the device asks for goes to the pairing agent
-    /// (`ec-pairing`), which starts the prompt; the bar never sees it.
-    pub fn pair(addr: &str) {
-        radio(|a| a.bt_pair(addr.to_owned()));
     }
     pub fn tray_activate(item: &str, x: i32, y: i32) {
         tray(|t| t.activate(item, x, y));

@@ -723,6 +723,7 @@ impl Frame<'_> {
                 sub: false,
                 scaled: None,
                 alpha: 1.0,
+                sheet: false,
             });
         }
         if let Some((region, radius, bezel, shape)) = backdrop {
@@ -810,6 +811,7 @@ impl Frame<'_> {
                 sub: false,
                 scaled: None,
                 alpha: 1.0,
+                sheet: over,
             });
             out.extend(els);
             return;
