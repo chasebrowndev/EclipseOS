@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Maintainer: chase <chase.brown.dev@gmail.com>
+#
+# paru, the AUR helper EclipseOS ships ready to use (ADR 0138). Repackages
+# upstream's static x86_64 release so the repo signs it and installs never
+# fetch or compile it. This is the packaging file's licence; paru is GPL-3.0.
+# Outside the TCB: nothing in the session depends on it.
+
+pkgname=paru
+pkgver=2.2.1
+pkgrel=1
+pkgdesc="Feature packed AUR helper (prebuilt upstream release, signed by the EclipseOS repo)"
+arch=(x86_64)
+url="https://github.com/Morganamilo/paru"
+license=(GPL-3.0-only)
+backup=(etc/paru.conf)
+# makepkg needs base-devel to build anything paru fetches; git clones the AUR.
+depends=(pacman git base-devel)
+provides=(paru)
+conflicts=(paru-bin paru-git)
+options=(!strip)
+source=("$pkgname-v$pkgver-x86_64.tar.zst::$url/releases/download/v$pkgver/$pkgname-v$pkgver-x86_64.tar.zst"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/Morganamilo/paru/v$pkgver/LICENSE")
+noextract=("$pkgname-v$pkgver-x86_64.tar.zst")
+sha256sums=('dca66fdd2b7c8e0ceff1133dbf5ba552cfa486af88f807170dd9b6ca0909d745'
+            'SKIP')
+
+prepare() {
+  mkdir -p release
+  bsdtar -xf "$pkgname-v$pkgver-x86_64.tar.zst" -C release
+}
+
+package() {
+  cd release
+  install -Dm0755 paru "$pkgdir/usr/bin/paru"
+  # Default config is a commented template; /etc/paru.conf stays the user's.
+  install -Dm0644 paru.conf "$pkgdir/etc/paru.conf"
+  install -Dm0644 man/paru.8 "$pkgdir/usr/share/man/man8/paru.8"
+  install -Dm0644 man/paru.conf.5 "$pkgdir/usr/share/man/man5/paru.conf.5"
+  install -Dm0644 completions/bash "$pkgdir/usr/share/bash-completion/completions/paru"
+  install -Dm0644 completions/zsh "$pkgdir/usr/share/zsh/site-functions/_paru"
+  install -Dm0644 completions/fish "$pkgdir/usr/share/fish/vendor_completions.d/paru.fish"
+  for mo in locale/*/LC_MESSAGES/paru.mo; do
+    lang="${mo#locale/}"; lang="${lang%%/*}"
+    install -Dm0644 "$mo" "$pkgdir/usr/share/locale/$lang/LC_MESSAGES/paru.mo"
+  done
+  install -Dm0644 "$srcdir/LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

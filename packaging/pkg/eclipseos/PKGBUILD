@@ -455,7 +455,8 @@ package_eclipseos-meta() {
   depends=(eclipseos-abyss eclipseos-toasts eclipseos-wallpaper
            eclipseos-launcher eclipseos-desktop eclipseos-fog eclipseos-greeter eclipseos-apotheosis
            networkmanager bluez bluez-utils upower pipewire pipewire-pulse wireplumber
-           foot xdg-user-dirs brightnessctl playerctl)
+           foot xdg-user-dirs brightnessctl playerctl
+           paru)  # AUR helper, ready out of the box (ADR 0138)
   # Add-ons (ADR 0066): suggested, not required. The session starts without
   # them; Super+E/R reach the launcher through built-in binds.
   optdepends=('eclipseos-hyperion: the taskbar add-on (workspaces, window chips, widgets, tray)'
