@@ -430,6 +430,78 @@ pub fn cell_parent(panes: &[Pane], i: usize) -> Option<usize> {
     })
 }
 
+/// The widest a focused cell may be, as a multiple of its height, and still be
+/// a drop: a round or square marker (the calendar's selected or today day),
+/// not a wide selected row or a segmented control.
+pub const DROP_MAX_ASPECT: f32 = 1.5;
+
+/// A focused, round-or-square, control-sized pane: the day marker of a
+/// calendar. On a taskbar sheet it is glass of its own, a small lens drop, not
+/// a fill on its panel (whose fill ramp reads as an inner gradient).
+pub fn is_drop(pane: &Pane) -> bool {
+    pane.tone == Tone::Focused
+        && pane.w > 0
+        && pane.h > 0
+        && pane.w.min(pane.h) < CELL_PARENT_MIN_SHORT
+        && (pane.w.max(pane.h) as f32) <= DROP_MAX_ASPECT * pane.w.min(pane.h) as f32
+}
+
+/// A drop's bezel, logical px: a crisp edge, not the bar cell's wide band,
+/// which on a 32 px marker shaded the whole cell from rim to centre.
+pub const DROP_BEZEL: u32 = 6;
+
+/// The neutral white lift a drop takes in the dark scheme (light glass takes
+/// none, as `look` says): the selection is a brighter neutral fill, not a tint.
+pub const DROP_LIFT_DARK: f32 = 0.07;
+
+/// A drop's rim strength over a plain cell's: its bright rim is the one lens
+/// cue on a small flat-filled marker, and the hairline covers its outer pixel.
+pub const DROP_RIM_GAIN: f32 = 2.5;
+/// The same in the light scheme, whose pane rim is an ink hairline: nearly
+/// off, so the shader's bright white-biased rim carries the edge and no grey
+/// outline shades it.
+pub const DROP_RIM_GAIN_LIGHT: f32 = 0.2;
+/// How much of a drop's rim band is neutral white rather than the backdrop's
+/// own colour: the bar pills' rim carries the wallpaper, a drop's must not.
+pub const DROP_RIM_NEUTRAL: f32 = 1.0;
+/// How far a drop's glass is drawn inside its box, logical px per side: the
+/// client's gold hairline sits on the box edge, so the lens rim (its own
+/// neutral band) shows just inside it instead of under it.
+pub const DROP_INSET: i32 = 1;
+
+/// The pane a [`is_drop`] on a taskbar sheet is drawn as: plain tone, so its
+/// rim and lift are the bar cells' neutral glass, not the focused pane's strong
+/// rim, which picked up the backdrop's colour as a gold glow, and a narrow
+/// [`DROP_BEZEL`]. Any other pane is returned as it is.
+pub fn drop_neutral(pane: &Pane, sheet: bool) -> Pane {
+    if sheet && is_drop(pane) {
+        Pane {
+            tone: Tone::Plain,
+            bezel: DROP_BEZEL,
+            x: pane.x + DROP_INSET,
+            y: pane.y + DROP_INSET,
+            w: pane.w - 2 * DROP_INSET,
+            h: pane.h - 2 * DROP_INSET,
+            radius: pane.radius.saturating_sub(DROP_INSET as u32),
+            ..*pane
+        }
+    } else {
+        *pane
+    }
+}
+
+/// [`cell_parent`] for a pane that may sit on a taskbar sheet (`sheet`): a
+/// [`is_drop`] there has no parent, so it draws as a lens like the bar's own
+/// cells. Everywhere else (`sheet` false: launcher, toasts, cards, windows) it
+/// is exactly [`cell_parent`].
+pub fn cell_parent_on(panes: &[Pane], i: usize, sheet: bool) -> Option<usize> {
+    if sheet && panes.get(i).is_some_and(is_drop) {
+        None
+    } else {
+        cell_parent(panes, i)
+    }
+}
+
 /// A cell's look: the alpha of the scheme's fill colour (flat, no vertical
 /// ramp: a nested cell is the same glass as a bar cell) and the hairline
 /// strength.
@@ -574,6 +646,73 @@ pub fn look(pane: &Pane, light: bool) -> Option<Look> {
 pub fn look_on(pane: &Pane, light: bool, stacked: bool) -> Option<Look> {
     let l = look(pane, light)?;
     Some(if stacked { l.stacked(light, pane.alpha) } else { l })
+}
+
+/// Smoke weight of a light-scheme pane of a shaped layer (the taskbar: a pill
+/// with cells on it) that is smaller than a card. The smoke weight is what
+/// the shader multiplies the light veil, the lens fill and the adaptive tint
+/// by, so this thins all three together. The rim, the lift and the blur keep
+/// their values. Dark is untouched (`light` gates it).
+pub const SHEET_SMOKE_LIGHT: f32 = 0.6;
+
+/// The look of a joined sheet member that is not bar-sized (a drawer panel)
+/// takes the look of the bar-sized pill it joins, so the drawer's glass is
+/// the pill's material: its smoke (the darkening over the backdrop), its lift,
+/// its shade and its rim. `pill` is that pill's look, or `None` when the sheet
+/// has no bar-sized member; then, and for a bar-sized member, `own` is kept.
+pub fn size_class_look(own: Look, pane: &Pane, pill: Option<Look>) -> Look {
+    match pill {
+        Some(p) if pane.w.min(pane.h) >= SLAB_MIN_SHORT => Look {
+            rim: p.rim,
+            lift: p.lift,
+            shade: p.shade,
+            smoke: p.smoke,
+        },
+        _ => own,
+    }
+}
+
+/// The white lift a light-scheme taskbar cell gets (the lift is the frost's
+/// white, `mix(c, white, lift)`). It lightens the cell so the wallpaper's tint
+/// behind a translucent cell does not show as tan or grey.
+pub const SHEET_CELL_LIFT_LIGHT: f32 = 0.22;
+
+/// The longest side of a taskbar cell, physical px. The pill is much longer
+/// and keeps no lift; the cells and chips are shorter.
+pub const SHEET_CELL_MAX_LONG: i32 = 400;
+
+/// The white lift of a joined member. A member of a sheet that has a bar-sized
+/// pill (`has_pill`) keeps `look.lift`, already the pill's ([`size_class_look`]):
+/// the slab lift is for a free-standing card, and on a drawer joined to the bar
+/// it made the panel near-white against a translucent pill, a step at the join.
+/// Any other member is lifted as [`slab_lift`] says, as before.
+pub fn joined_lift(pane: &Pane, light: bool, lift: f32, has_pill: bool) -> f32 {
+    if has_pill {
+        lift
+    } else {
+        slab_lift(pane, light, lift)
+    }
+}
+
+/// [`look_on`] for a pane that may sit on a shaped layer. Only a light-scheme
+/// pane of such a layer, shorter than [`SLAB_MIN_SHORT`] (a bar-sized pill or
+/// cell), gets [`SHEET_SMOKE_LIGHT`]; every other pane's look is returned as
+/// is, so launchers, toasts, cards and windows render exactly as before.
+pub fn sheet_look(look: Look, pane: &Pane, light: bool, sheet: bool) -> Look {
+    if light && sheet && pane.w.min(pane.h) < SLAB_MIN_SHORT {
+        let mut out = Look {
+            smoke: look.smoke * SHEET_SMOKE_LIGHT,
+            ..look
+        };
+        // A taskbar cell (not the pill, which is far longer) gets a frost of
+        // its own, so it reads as clean glass rather than a tan window.
+        if pane.w.max(pane.h) <= SHEET_CELL_MAX_LONG {
+            out.lift = out.lift.max(SHEET_CELL_LIFT_LIGHT);
+        }
+        out
+    } else {
+        look
+    }
 }
 
 /// A logical box placed at the surface origin `loc` in physical pixels.
@@ -1292,6 +1431,130 @@ mod tests {
         assert!((focus.rim / plain.rim - 2.5).abs() < 1e-6);
         assert!(look(&pane(Tone::Latent, 0, 255), false).is_none());
         assert_eq!(look(&pane(Tone::Latent, HOVERED, 255), false), Some(hover));
+    }
+
+    /// A bar-sized light pane of a shaped layer thins only its smoke weight;
+    /// every other pane (dark, unshaped, or a card) keeps its look exactly.
+    #[test]
+    fn sheet_look_thins_only_bar_sized_light_sheet_panes() {
+        // The pill spans the bar, so it is far longer than a cell.
+        let bar = Pane {
+            w: 1200,
+            h: 40,
+            ..pane(Tone::Plain, 0, 255)
+        };
+        let l = look(&bar, true).unwrap();
+        let thin = sheet_look(l, &bar, true, true);
+        assert!((thin.smoke - SHEET_SMOKE_LIGHT * l.smoke).abs() < 1e-6);
+        assert_eq!((thin.rim, thin.lift, thin.shade), (l.rim, l.lift, l.shade));
+        assert_eq!(sheet_look(l, &bar, true, false), l);
+        assert_eq!(sheet_look(l, &bar, false, true), l);
+
+        // A taskbar cell: thinner smoke and the cell frost lift, nothing else.
+        let cell = Pane {
+            w: 120,
+            h: 40,
+            ..pane(Tone::Plain, 0, 165)
+        };
+        let k = look(&cell, true).unwrap();
+        let frost = sheet_look(k, &cell, true, true);
+        assert!((frost.smoke - SHEET_SMOKE_LIGHT * k.smoke).abs() < 1e-6);
+        assert!(frost.lift >= SHEET_CELL_LIFT_LIGHT);
+        assert_eq!((frost.rim, frost.shade), (k.rim, k.shade));
+        assert_eq!(sheet_look(k, &cell, false, true), k);
+
+        let card = Pane {
+            w: 400,
+            h: 300,
+            ..pane(Tone::Plain, 0, 255)
+        };
+        let c = look(&card, true).unwrap();
+        assert_eq!(sheet_look(c, &card, true, true), c);
+    }
+
+    #[test]
+    fn a_focused_day_marker_on_a_sheet_has_no_parent() {
+        let card = Pane {
+            w: 540,
+            h: 300,
+            ..pane(Tone::Plain, 0, 255)
+        };
+        let day = Pane {
+            x: 10,
+            y: 10,
+            w: 32,
+            h: 32,
+            ..pane(Tone::Focused, 0, 255)
+        };
+        let row = Pane {
+            x: 10,
+            y: 60,
+            w: 120,
+            h: 24,
+            ..pane(Tone::Focused, 0, 255)
+        };
+        let plain = Pane {
+            x: 10,
+            y: 100,
+            w: 32,
+            h: 32,
+            ..pane(Tone::Plain, 0, 255)
+        };
+        let set = [card, day, row, plain];
+        assert_eq!(cell_parent_on(&set, 1, true), None);
+        assert_eq!(drop_neutral(&day, true).tone, Tone::Plain);
+        assert_eq!(drop_neutral(&day, false), day);
+        assert_eq!(drop_neutral(&row, true), row);
+        assert_eq!(
+            cell_parent_on(&set, 1, false),
+            Some(0),
+            "off a sheet: a cell as before"
+        );
+        assert_eq!(cell_parent_on(&set, 2, true), Some(0), "a wide row stays a cell");
+        assert_eq!(
+            cell_parent_on(&set, 3, true),
+            Some(0),
+            "an unfocused cell stays a cell"
+        );
+    }
+
+    #[test]
+    fn a_panel_joined_to_a_pill_takes_no_slab_lift() {
+        let panel = Pane {
+            w: 400,
+            h: 300,
+            ..pane(Tone::Plain, 0, 255)
+        };
+        assert_eq!(joined_lift(&panel, true, 0.0, true), 0.0);
+        assert!((joined_lift(&panel, true, 0.0, false) - SLAB_LIFT_LIGHT).abs() < 1e-6);
+        assert_eq!(joined_lift(&panel, false, 0.0, false), 0.0);
+    }
+
+    #[test]
+    fn a_joined_panel_takes_its_pills_look() {
+        let pill = Pane {
+            w: 1200,
+            h: 40,
+            ..pane(Tone::Plain, 0, 255)
+        };
+        let panel = Pane {
+            w: 400,
+            h: 300,
+            ..pane(Tone::Plain, 0, 255)
+        };
+        // Light: the pill's smoke is thinned as a sheet member, the panel's is not.
+        let pl = sheet_look(look(&pill, true).unwrap(), &pill, true, true);
+        let own = look(&panel, true).unwrap();
+        assert_ne!(pl.smoke, own.smoke, "fixture must differ to mean anything");
+        let got = size_class_look(own, &panel, Some(pl));
+        assert_eq!(
+            (got.rim, got.lift, got.shade, got.smoke),
+            (pl.rim, pl.lift, pl.shade, pl.smoke)
+        );
+        // Nothing to take from: the panel keeps its own look.
+        assert_eq!(size_class_look(own, &panel, None), own);
+        // A bar-sized member keeps its own look, even with a pill present.
+        assert_eq!(size_class_look(pl, &pill, Some(pl)), pl);
     }
 
     #[test]

@@ -612,7 +612,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Clip<'_, Message> {
                 crate::glass::push(
                     crate::glass::Pane::new(bounds, r, tone)
                         .status(status)
-                        .alpha((self.opacity * 255.0).round() as u8),
+                        .alpha((self.opacity * crate::glass::cell_scale() * 255.0).round() as u8),
                 );
             } else {
                 let fill = look
@@ -880,8 +880,15 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Ground<'_, Message> {
         if crate::glass::available() && bounds.intersects(viewport) {
             let st = tree.state.downcast_ref::<CellState>();
             let r = self.radius.min(bounds.width / 2.0).min(bounds.height / 2.0);
-            let pane =
-                crate::glass::Pane::new(bounds, r, self.tone).alpha(self.link.alpha.unwrap_or(u8::MAX));
+            // A cell (not the pill, which is `rest`) takes the taskbar's light
+            // cell alpha; `cell_scale` is exactly 1.0 everywhere else.
+            let base = self.link.alpha.unwrap_or(u8::MAX);
+            let alpha = if self.rest {
+                base
+            } else {
+                (f32::from(base) * crate::glass::cell_scale()).round() as u8
+            };
+            let pane = crate::glass::Pane::new(bounds, r, self.tone).alpha(alpha);
             index = crate::glass::push_in(
                 if self.rest {
                     pane

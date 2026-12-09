@@ -79,7 +79,8 @@ pub fn white_fill(intent: f32) -> Color {
 /// (`decoration.surface.tint`), scaled down on light.
 const LIGHT_TINT_SCALE: f32 = 0.50;
 
-fn is_light() -> bool {
+/// Whether the current palette is the light scheme (ADR 0084).
+pub fn is_light() -> bool {
     crate::tokens::color::palette().scheme == ec_theme::Scheme::Light
 }
 
