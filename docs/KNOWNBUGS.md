@@ -23,7 +23,7 @@ while empty.
 TRAY-01 was fixed on 2026-10-06 and removed: the Settings pane remembers
 the tray ids it has listed this session.
 GLASS-03 (ADR 0127 `set_clip` v2), PROT-01 (COMP-19 TCB hooks wired, e6510f86),
-SEC-03 (secret windows withheld; the open bind is ADR 0094's decision), SEC-01 (bind allowlist d2e1597a; password fields skip the IME, ADR 0136; not yet
+SEC-03 (secret windows withheld; the open bind is ADR 0094's decision), SEC-01 (bind allowlist d2e1597a; password fields skip the IME, ADR 0139; not yet
 tried with a real IME), IND-01 (touch and stylus on a lock pill are the compositor's), GPU-01, GPU-02 (94bf0d86) and SEC-04 (full-path exe match, d2e1597a) were found
 fixed in the 2026-12-08 staleness sweep and removed.
 BLUR-01's fix (opaque sheets, because clients could not tell whether blur was on)

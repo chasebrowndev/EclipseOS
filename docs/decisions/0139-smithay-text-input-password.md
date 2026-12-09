@@ -1,4 +1,4 @@
-# 0136 — Password and PIN text inputs never reach the input method
+# 0139 — Password and PIN text inputs never reach the input method
 Status: accepted
 Date: 2026-12-08
 Deciders: chase (owner), Claude (advisory)
@@ -24,7 +24,7 @@ Option 2. `src/wayland/text_input/text_input_handle.rs` remembers the last
 content purpose per text input across commits. A commit on a `password` or
 `pin` field activates nothing, forwards nothing, and deactivates an input
 method an earlier non-secret commit had activated. The change is
-`0136-smithay-text-input-password.patch`; `abyss/vendor/README.md` lists it
+`0139-smithay-text-input-password.patch`; `abyss/vendor/README.md` lists it
 beside the 0079 change.
 
 ## Consequences

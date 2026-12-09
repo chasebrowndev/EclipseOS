@@ -141,6 +141,8 @@ writing a new ADR that says so.
 | 0134 | [The `remote-shell` hook and its trusted indicator](0134-remote-shell-hook-and-indicator.md) | proposed |
 | 0135 | [Game launchers run on the discrete GPU in hybrid mode; panes stay on the iGPU by power preference](0135-game-launchers-offload-in-hybrid.md) | proposed |
 | 0136 | [Bluetooth that just works](0136-bluetooth.md) | proposed |
+| 0137 | [Close the policy table's unenforced promises](0137-policy-enforcement-gaps.md) | accepted |
+| 0139 | [Password and PIN text inputs never reach the input method](0139-smithay-text-input-password.md) | accepted |
 
 Numbers 0001–0015 are the seeded list from F-08 §"Seeded ADRs"; the ones marked
 "not yet written up" are decided in the spec and reserved here so numbering

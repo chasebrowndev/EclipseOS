@@ -261,7 +261,7 @@ where
             zwp_text_input_v3::Request::Commit => {
                 let secret = pending_state.secret;
                 let mut new_state = mem::take(pending_state);
-                // ec-abyss (ADR 0136): the purpose persists across commits; a
+                // ec-abyss (ADR 0139): the purpose persists across commits; a
                 // password or PIN field never reaches the input method.
                 new_state.secret = new_state
                     .content_type
@@ -377,7 +377,7 @@ struct Instance {
 }
 
 /// Whether `purpose` marks a field whose content must stay out of an input
-/// method (ec-abyss, ADR 0136).
+/// method (ec-abyss, ADR 0139).
 fn is_secret_purpose(purpose: ContentPurpose) -> bool {
     matches!(purpose, ContentPurpose::Password | ContentPurpose::Pin)
 }
