@@ -341,7 +341,7 @@ class TestStepTable(unittest.TestCase):
     def test_covers_every_screen_but_the_last_in_order(self):
         plan = sc.step_plan(self.ctx)
         self.assertEqual(sc.screens_covered(plan), list(sc.SCREENS[:-1]))
-        self.assertEqual(plan[0]["go"], [("key", "spc")])
+        self.assertEqual(plan[0]["prep"], [("pressuntil", "ret", 0)])
 
     def test_matches_the_wizard_source(self):
         here = os.path.dirname(os.path.abspath(__file__))
@@ -363,7 +363,7 @@ class TestStepTable(unittest.TestCase):
         typed = [a[1] for a in plan["identity"]["prep"] if a[0] == "type"]
         self.assertEqual(typed, [sc.USER, sc.PASSWORD, sc.PASSWORD])
         self.assertEqual([a[1] for a in plan["review"]["prep"] if a[0] == "type"], ["virtio-eclipse0"])
-        self.assertIn(("key", "down"), plan["disk"]["prep"])
+        self.assertIn(("selectdisk",), plan["disk"]["prep"])
         click = [a for a in plan["keyboard"]["prep"] if a[0] == "click"][0]
         self.assertTrue(0 < click[1] < 0.15 and 0 < click[2] < 1)
 
@@ -372,7 +372,7 @@ class TestStepTable(unittest.TestCase):
         self.assertTrue(any(a[0] == "click" for a in net["prep"]))
         self.assertIn(("type", sc.WIFI_PSK), net["prep"])
         plain = {p["screen"]: p for p in sc.step_plan(self.ctx)}["network"]
-        self.assertEqual(plain["prep"], [])
+        self.assertEqual(plain["prep"], [("waitcontinue",)])
 
 
 class TestDiskNames(unittest.TestCase):
@@ -572,7 +572,7 @@ class TestProgressBar(unittest.TestCase):
     def img(self, step, w=1920, h=1080):
         data = bytearray(3 * w * h)
         left = (w - 776) // 2
-        y = 40
+        y = 48
         for i in range(13):
             x0 = left + round(26.1 * i)
             width = 41 if i == step else 21
