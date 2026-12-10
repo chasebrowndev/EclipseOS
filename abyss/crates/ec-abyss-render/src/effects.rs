@@ -1196,7 +1196,7 @@ const float LINE_BR = 0.035;
 const float EDGE_DARK = 0.26;
 const float EDGE_DARK_L = 0.12;
 const float LINE_IN = 0.34;
-const float RIM_SAT = 0.0;          // rim colour: saturation of the sharp backdrop. 0: a neutral rim (its brightness follows the backdrop, its hue never does; glassy, not glowy)
+// RIM_SAT (rim colour: saturation of the sharp backdrop) comes from `shade_consts`.
 const float RIM_GAIN = 1.7;         // and its brightening, then clamped
 const float RIM_SHARP = 1.05;       // weight (before the light lobes) in the dark scheme: soft, subtle
 const float RIM_SHARP_L = 1.0;      // and in the light one: a crisp edge
@@ -1922,10 +1922,17 @@ pub const SHADE_P: f32 = 0.4;
 pub const SHADE_Q: f32 = 0.4;
 /// Narrowest the band goes, logical px.
 pub const SHADE_MIN: f32 = 2.0;
+/// How much of the sharp backdrop's colour the lit rim band keeps: 0 a neutral
+/// grey (brightness only), 1 the backdrop's own saturation, above 1 more
+/// saturated. Apple Liquid Glass brightens and saturates the backdrop in the
+/// band, so the rim carries the wallpaper's hue (owner, 2026-12-09, reversing
+/// the 2026-11-27 neutral rim). A lens drop opts out through `rim_neutral`.
+/// Mirrored into the shader by [`shade_consts`].
+pub const RIM_SAT: f32 = 1.5;
 
 fn shade_consts() -> String {
     format!(
-        "const float SHADE_REF = {SHADE_REF:?};\nconst float SHADE_BASE = {SHADE_BASE:?};\nconst float SHADE_P = {SHADE_P:?};\nconst float SHADE_Q = {SHADE_Q:?};\nconst float SHADE_MIN = {SHADE_MIN:?};\n"
+        "const float SHADE_REF = {SHADE_REF:?};\nconst float SHADE_BASE = {SHADE_BASE:?};\nconst float SHADE_P = {SHADE_P:?};\nconst float SHADE_Q = {SHADE_Q:?};\nconst float SHADE_MIN = {SHADE_MIN:?};\nconst float RIM_SAT = {RIM_SAT:?};\n"
     )
 }
 
@@ -3795,6 +3802,18 @@ mod tests {
         }
     }
 
+    /// The rim band keeps the backdrop's hue (a saturating mix, not the neutral
+    /// 0 of the 2026-11-27 rule); a regression to 0 greys every rim.
+    #[test]
+    fn the_rim_band_keeps_the_backdrops_hue() {
+        const { assert!(RIM_SAT >= 1.0) };
+        assert!(
+            !GLASS_BODY.contains("const float RIM_SAT"),
+            "RIM_SAT comes from shade_consts"
+        );
+        assert!(shade_consts().contains("const float RIM_SAT"));
+    }
+
     #[test]
     fn the_shader_carries_the_mirrored_constants() {
         let c = shade_consts();
@@ -3804,6 +3823,7 @@ mod tests {
             ("SHADE_P", SHADE_P),
             ("SHADE_Q", SHADE_Q),
             ("SHADE_MIN", SHADE_MIN),
+            ("RIM_SAT", RIM_SAT),
         ] {
             assert!(c.contains(&format!("const float {name} = {v:?};")), "{name}");
         }

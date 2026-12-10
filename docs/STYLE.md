@@ -44,8 +44,10 @@ yellow accent. Use this as art direction; do not copy any specific screen.
   blends in linear light, so `tokens.rs` carries the linear equivalents.
   A control nested inside a glass pane (the power drawer's rows inside the bar sheet) is the same
   cell: the same flat fill and crisp hairline, no vertical ramp, no grey fade toward the bottom.
-  Its focus is the brighter fill and the crisp rim, never a glow. A lit rim is neutral: its brightness may
-  follow the backdrop, its hue never does (no gold halo over a warm wallpaper, in either scheme)
+  Its focus is the brighter fill and the crisp rim, never a glow. A lit rim carries the backdrop: the band
+  brightens and saturates the sharp backdrop behind it (Liquid Glass), so over a warm wallpaper the
+  cell rims read warm, in either scheme; it is a hue in a crisp band, never a glow or halo. The
+  calendar's selected-day drop alone stays neutral (`rim_neutral`)
 - Accent: the theme's `accent` seed (#f2c33c gold in the built-in themes), user-overridable with
   `general.accent` (`#rrggbb`, live; Settings > Effects > Blur & glass > Colour scheme offers
   Gold, Coral, Rose, Violet, Azure, Teal, Green, a hex field and a picker). The accent text is
