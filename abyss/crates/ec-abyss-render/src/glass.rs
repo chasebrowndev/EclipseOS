@@ -1052,6 +1052,22 @@ fn smooth_join(a: (f32, (f32, f32)), b: (f32, (f32, f32)), fillet: f32, radius: 
     (m.0 - gap * h * h * fillet * 0.25, m.1)
 }
 
+/// The share of a joined member's look (strength, bevel, lift, shade, smoke,
+/// rim) that a fragment takes from the member it is folded into rather than
+/// from the shape so far. `delta` is the shape-so-far distance minus the
+/// member's own (positive where the member is the nearer). The share eases in
+/// over `fillet`, the width of the smooth-min that bends the join, so the look
+/// is continuous around the concave round instead of stepping at the
+/// bisector. With no fillet it is the hard switch at equal distance. Mirrors
+/// the joined shader's `w` in `shape_sdg`.
+pub fn member_blend(delta: f32, fillet: f32) -> f32 {
+    if fillet <= 0.0 {
+        return if delta >= 0.0 { 1.0 } else { 0.0 };
+    }
+    let t = ((delta + fillet) / (2.0 * fillet)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// The signed distance of a joined element at `f` (ADR 0130): the members
 /// folded in order, each smooth-min'd into the shape so far at its own fillet.
 /// Mirrors the joined shader; with every fillet 0 it is the plain union.
@@ -1090,6 +1106,28 @@ mod tests {
         assert_eq!(p[1].tone, Tone::Focused);
         assert_eq!(p[1].state, HOVERED);
         assert_eq!(p[1].alpha, 128);
+    }
+
+    #[test]
+    fn member_blend_is_continuous_and_monotone() {
+        let mut last = 0.0;
+        for i in -40..=40 {
+            let w = member_blend(i as f32 * 0.5, 12.0);
+            assert!((0.0..=1.0).contains(&w));
+            assert!(w >= last - 1e-6, "monotone");
+            assert!(w - last < 0.1, "no step at {i}");
+            last = w;
+        }
+        assert_eq!(member_blend(-12.0, 12.0), 0.0);
+        assert_eq!(member_blend(12.0, 12.0), 1.0);
+        assert!((member_blend(0.0, 12.0) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn member_blend_without_a_fillet_is_a_hard_switch() {
+        assert_eq!(member_blend(-0.01, 0.0), 0.0);
+        assert_eq!(member_blend(0.0, 0.0), 1.0);
+        assert_eq!(member_blend(3.0, 0.0), 1.0);
     }
 
     #[test]
