@@ -115,7 +115,11 @@ pub fn surface_height(show_key_hints: bool, rows: usize) -> u32 {
         .ceil() as u32
 }
 
-pub fn view(app: &App) -> Element<'_, Message, Theme> {
+pub fn view(app: &App, id: iced::window::Id) -> Element<'_, Message, Theme> {
+    // The resident's host surface is not the launcher: one empty pixel.
+    if app.window != Some(id) {
+        return iced::widget::Space::new().into();
+    }
     let mut body = Column::new()
         .spacing(space::BLOCK)
         .push(prompt(app))
@@ -127,7 +131,8 @@ pub fn view(app: &App) -> Element<'_, Message, Theme> {
     // The sheet is the whole surface: the compositor masks it to
     // `decoration.rounding` and draws its material underneath, so there is
     // no outer padding for a blurred rim to show through.
-    ec_ui::glass::root_sole(
+    ec_ui::glass::root(
+        id,
         container(parts::surface(app.glass_radius, app.blur, body)).width(Length::Fixed(app.width as f32)),
     )
     .into()

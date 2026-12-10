@@ -1012,13 +1012,30 @@ impl App {
 /// The same holds for every sibling the bar starts — Settings from a drawer's
 /// link, the secret prompt from a secured network — so the slot is keyed by
 /// binary: one of each, never two password prompts stacked.
+/// The siblings the bar has started and not yet reaped, by binary.
 #[cfg(not(test))]
-fn spawn_once(bin: &'static str, args: &[&str]) {
+fn children() -> &'static std::sync::Mutex<std::collections::HashMap<&'static str, std::process::Child>> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-
     static CHILDREN: OnceLock<Mutex<HashMap<&'static str, std::process::Child>>> = OnceLock::new();
-    let mut slots = match CHILDREN.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+    CHILDREN.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Reap every sibling that has exited. A child nobody waits for stays
+/// `<defunct>` under the bar until the next `spawn_once` of the same binary,
+/// which for a launcher that closed is however long until it is next opened.
+#[cfg(not(test))]
+fn reap_children() {
+    let mut slots = match children().lock() {
+        Ok(slots) => slots,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    slots.retain(|_, child| matches!(child.try_wait(), Ok(None)));
+}
+
+#[cfg(not(test))]
+fn spawn_once(bin: &'static str, args: &[&str]) {
+    let mut slots = match children().lock() {
         Ok(slots) => slots,
         Err(poisoned) => poisoned.into_inner(),
     };
@@ -1045,6 +1062,130 @@ fn spawn_once(bin: &'static str, args: &[&str]) {
 
 #[cfg(test)]
 fn spawn_once(_bin: &'static str, _args: &[&str]) {}
+
+/// Where the resident launcher listens: `ec-launcher`'s `resident::socket_path`,
+/// restated because the bar must not depend on that crate. Change one, change
+/// the other.
+#[cfg(not(test))]
+fn launcher_socket() -> Option<std::path::PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
+    let display = display.rsplit('/').next().unwrap_or("");
+    let mut path = std::path::PathBuf::from(dir);
+    path.push(format!("ec-launcher-{display}.sock"));
+    Some(path)
+}
+
+/// Show or hide the centred launcher.
+///
+/// A resident launcher (`ec-launcher --resident`, started by
+/// [`prewarm_launcher`]) answers on its socket and does the rest: the process,
+/// the GPU device and the pipelines are already there. With none listening —
+/// not started yet, crashed, a stale socket — this is the old path, a one-shot
+/// launcher through [`spawn_once`], and a new resident is armed so the next
+/// open is warm.
+#[cfg(not(test))]
+fn open_launcher() {
+    use std::io::Write;
+    let delivered = launcher_socket()
+        .and_then(|path| std::os::unix::net::UnixStream::connect(path).ok())
+        .and_then(|mut stream| {
+            stream
+                .set_write_timeout(Some(std::time::Duration::from_millis(250)))
+                .ok()?;
+            writeln!(stream, "toggle").ok()
+        })
+        .is_some();
+    if !delivered {
+        spawn_once(LAUNCHER, &[CENTERED]);
+        PREWARM.store(PREWARM_IDLE, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+fn open_launcher() {}
+
+#[cfg(not(test))]
+const PREWARM_IDLE: u8 = 0;
+#[cfg(not(test))]
+const PREWARM_DONE: u8 = 1;
+#[cfg(not(test))]
+static PREWARM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(PREWARM_IDLE);
+
+/// Start the resident launcher once the bar has been up a few seconds, so
+/// the first open after login is no colder than the tenth, and reap exited
+/// children. Called after every message, so it rate-limits itself to one
+/// check a second: no timer of its own, one `waitpid(WNOHANG)` per child per
+/// second at most while the bar is busy, nothing while it is idle.
+///
+/// A resident that dies is noticed here (its slot is reaped) and replaced,
+/// unless it lived under [`RESIDENT_MIN_LIFE`]: one that dies on start-up is
+/// not restarted in a loop, and is only re-armed by [`open_launcher`] falling
+/// back.
+#[cfg(not(test))]
+fn prewarm_launcher() {
+    use std::sync::atomic::Ordering;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    /// Long enough that the bar's own first frames and the compositor's
+    /// start-up burst are not competing with a second wgpu init.
+    const SETTLE: Duration = Duration::from_secs(3);
+    const CHECK_EVERY: Duration = Duration::from_secs(1);
+    static BORN: OnceLock<Instant> = OnceLock::new();
+    static LAST_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
+    static CHILD: Mutex<Option<(std::process::Child, Instant)>> = Mutex::new(None);
+
+    let born = *BORN.get_or_init(Instant::now);
+    let now = Instant::now();
+    if now.duration_since(born) < SETTLE {
+        return;
+    }
+    {
+        let mut last = match LAST_CHECK.lock() {
+            Ok(l) => l,
+            Err(p) => p.into_inner(),
+        };
+        if last.is_some_and(|t| now.duration_since(t) < CHECK_EVERY) {
+            return;
+        }
+        *last = Some(now);
+    }
+    reap_children();
+    let mut slot = match CHILD.lock() {
+        Ok(slot) => slot,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some((child, started)) = slot.as_mut() {
+        if matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        // Exited, and try_wait reaped it. A quick death is not retried here.
+        let lived = now.duration_since(*started);
+        *slot = None;
+        if lived < RESIDENT_MIN_LIFE {
+            PREWARM.store(PREWARM_DONE, Ordering::Relaxed);
+            return;
+        }
+        PREWARM.store(PREWARM_IDLE, Ordering::Relaxed);
+    }
+    if PREWARM.load(Ordering::Relaxed) == PREWARM_DONE {
+        return;
+    }
+    match std::process::Command::new(LAUNCHER).arg("--resident").spawn() {
+        Ok(child) => *slot = Some((child, now)),
+        Err(e) => eprintln!("ec-hyperion-bar: cannot start the resident {LAUNCHER}: {e}"),
+    }
+    PREWARM.store(PREWARM_DONE, Ordering::Relaxed);
+}
+
+/// A resident that exits sooner than this after starting is not restarted
+/// by the bar's own check.
+#[cfg(not(test))]
+const RESIDENT_MIN_LIFE: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[cfg(test)]
+fn prewarm_launcher() {}
 
 /// The Settings binary a drawer's link starts, with the pane as its argument.
 pub const SETTINGS: &str = "ec-settings";
@@ -1575,6 +1716,9 @@ fn with_bar<R>(app: &mut App, id: Id, f: impl FnOnce(&App, &mut Bar) -> R) -> Op
 /// unconditional pass is simpler than knowing which messages move a cell.
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
     let task = step(app, message, None);
+    if !fixture_or_preview(app) {
+        prewarm_launcher();
+    }
     sync_bt_lease(app);
     relayout_all(app, Instant::now());
     if let Some(cmd) = viewing_change(app) {
@@ -2021,7 +2165,7 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             return match at {
                 Some(at) if app.bar.launcher == LauncherStyle::Menu => toggle_start(app, at),
                 _ => {
-                    spawn_once(LAUNCHER, &[CENTERED]);
+                    open_launcher();
                     Task::none()
                 }
             };
@@ -2041,7 +2185,7 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             return match on {
                 Some(id) => toggle_start(app, id),
                 None => {
-                    spawn_once(LAUNCHER, &[CENTERED]);
+                    open_launcher();
                     Task::none()
                 }
             };
@@ -3003,7 +3147,7 @@ fn toggle_start(app: &mut App, id: Id) -> Task<Message> {
     // Only a bar showing its pill has a button to grow from; a folded or
     // hidden one hands the request to the centred launcher.
     if !app.bars.get(&id).is_some_and(|b| b.fold.pill()) {
-        spawn_once(LAUNCHER, &[CENTERED]);
+        open_launcher();
         return Task::none();
     }
     // One menu at a time, and never a popup over it. A drawer that is out

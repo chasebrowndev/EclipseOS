@@ -6,8 +6,14 @@
 //! capability of its own (ADR 0038); `apps::launch` spawns a child of this
 //! process, and when it refuses, the refusal is shown verbatim.
 
+use iced::window::Id;
 use iced::{Subscription, Task};
+use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
 use iced_layershell::to_layer_message;
+
+use ec_ui::tokens::space;
+
+use crate::resident::{self, Request};
 
 use ec_services::apps::{self, Entry};
 use ec_services::frecency::{self, Store};
@@ -16,7 +22,7 @@ use ec_services::frecency::{self, Store};
 /// the human has typed anything.
 pub const INPUT_ID: &str = "launcher-query";
 
-#[to_layer_message]
+#[to_layer_message(multi)]
 #[derive(Debug, Clone)]
 pub enum Message {
     /// The compositor's theme moved and the palette was re-applied (ADR 0084);
@@ -42,8 +48,18 @@ pub enum Message {
     RunDiscreteSelected,
     /// Add or remove the row at this match index in `misc.discrete-gpu-apps`.
     ToggleAlways(usize),
-    /// Dismiss without running anything.
+    /// Dismiss without running anything: Escape, on the surface that has the
+    /// keyboard.
     Close,
+    /// A client asked the resident launcher to show or hide itself.
+    Request(Request),
+    /// A surface was mapped: the launcher's own takes the cursor; the
+    /// resident's hidden host opens the request socket.
+    Opened(Id),
+    /// The compositor closed a surface, or ours finished closing.
+    Closed(Id),
+    /// A click elsewhere took the keyboard off this surface.
+    Unfocused(Id),
 }
 
 pub struct App {
@@ -93,6 +109,33 @@ pub struct App {
     /// `misc.discrete-gpu-apps`, as ids without `.desktop`. Kept in step with
     /// what a toggle wrote.
     pub gpu_apps: Vec<String>,
+    /// `--resident`: the process outlives each show. Dismissing closes the
+    /// launcher's surface and keeps the process (and its GPU device) warm;
+    /// without it, dismissing is leaving.
+    pub resident: bool,
+    /// The resident's host surface: one transparent pixel that keeps the
+    /// renderer alive while no launcher is on screen. `iced_layershell` drops
+    /// the wgpu device with its last window, and the device is the cost.
+    host: Option<Id>,
+    /// The host is mapped and the request socket is open.
+    ready: bool,
+    /// When the launcher last hid because the keyboard went elsewhere. A
+    /// `toggle` right behind it is the click that took the focus (the bar's
+    /// button), which meant "close", not "open again": see [`closing_click`].
+    unfocused_at: Option<std::time::Instant>,
+    /// The launcher's surface while it is shown.
+    pub window: Option<Id>,
+}
+
+/// How soon after a focus-loss hide a `toggle` is still that same click. The
+/// click's focus change and its request travel a few milliseconds apart; a
+/// human cannot press a key and reopen faster than this on purpose.
+const CLOSING_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// Is a `toggle` arriving at `now` the click that just unfocused (and so
+/// hid) the launcher? Then the launcher stays hidden: the button is a toggle.
+fn closing_click(unfocused_at: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    unfocused_at.is_some_and(|t| now.saturating_duration_since(t) < CLOSING_CLICK)
 }
 
 /// An entry's id as `misc.discrete-gpu-apps` spells it.
@@ -139,12 +182,29 @@ impl App {
             },
             gpu: crate::conn::fetch_discrete_gpu(),
             gpu_apps: Vec::new(),
+            resident: false,
+            host: None,
+            ready: false,
+            unfocused_at: None,
+            window: None,
         };
         if app.gpu.is_some() {
             app.gpu_apps = crate::conn::fetch_discrete_apps();
         }
         app.refilter();
         app
+    }
+
+    /// Read everything again, as a fresh launcher would: the installed
+    /// applications, the `launcher.*` keys (so a config reload takes effect),
+    /// frecency, the query and the selection. What makes this process a
+    /// resident survives.
+    fn reload(&mut self) {
+        let mut fresh = App::with(crate::conn::fetch_launcher_config());
+        fresh.resident = self.resident;
+        fresh.host = self.host;
+        fresh.ready = self.ready;
+        *self = fresh;
     }
 
     /// Rebuild `matched` for the current query and keep the selection inside
@@ -189,6 +249,91 @@ fn quit() -> Task<Message> {
     iced::exit()
 }
 
+/// Put the launcher away. A one-shot launcher leaves; a resident one closes
+/// its surface and waits, drawing nothing and polling nothing.
+fn dismiss(app: &mut App) -> Task<Message> {
+    if !app.resident {
+        return quit();
+    }
+    match app.window.take() {
+        Some(id) => Task::done(Message::RemoveWindow(id)),
+        None => Task::none(),
+    }
+}
+
+/// Ask the compositor for the launcher's surface, sized and placed by the
+/// `launcher.centered.*` keys. The caret goes to the field when it opens
+/// (`Message::Opened`): the first keystroke after the keybind is the query.
+pub fn show(app: &mut App) -> Task<Message> {
+    let id = Id::unique();
+    app.window = Some(id);
+    // `launcher.centered.anchor`: nothing anchored is centred by the
+    // compositor; top and bottom sit a pane's padding off that edge.
+    let edge = space::PANE_Y as i32;
+    let (anchor, margin) = match app.anchor {
+        crate::conn::Anchor::Center => (Anchor::empty(), (0, 0, 0, 0)),
+        crate::conn::Anchor::Top => (Anchor::Top, (edge, 0, 0, 0)),
+        crate::conn::Anchor::Bottom => (Anchor::Bottom, (0, 0, edge, 0)),
+    };
+    Task::done(Message::NewLayerShell {
+        settings: NewLayerShellSettings {
+            // Fixed for the surface's whole life: see `view::surface_height`.
+            size: Some((
+                app.width,
+                crate::view::surface_height(app.show_key_hints, app.rows),
+            )),
+            layer: Layer::Overlay,
+            anchor,
+            exclusive_zone: Some(0),
+            margin: Some(margin),
+            // A launcher is nothing but keyboard, and abyss hands an
+            // on-demand layer the keyboard when it maps. On-demand rather
+            // than exclusive so a click anywhere else takes it back, and the
+            // focus loss closes us (`subscription`).
+            keyboard_interactivity: KeyboardInteractivity::OnDemand,
+            // The focused output, as a launcher spawned by a keybind got.
+            output_option: OutputOption::Active,
+            events_transparent: false,
+            namespace: None,
+        },
+        id,
+    })
+}
+
+/// The launcher a process starts with. One-shot: its surface straight away.
+/// Resident: only the host, and the launcher waits for a request.
+pub fn boot(cfg: crate::conn::LauncherConfig, resident: bool) -> (App, Task<Message>) {
+    let mut app = App::with(cfg);
+    app.resident = resident;
+    if !resident {
+        let task = show(&mut app);
+        return (app, task);
+    }
+    let id = Id::unique();
+    app.host = Some(id);
+    let task = Task::done(Message::NewLayerShell {
+        settings: NewLayerShellSettings {
+            size: Some((1, 1)),
+            layer: Layer::Background,
+            anchor: Anchor::Top | Anchor::Left,
+            exclusive_zone: Some(-1),
+            margin: None,
+            keyboard_interactivity: KeyboardInteractivity::None,
+            output_option: OutputOption::Active,
+            // No pointer, no glass, no namespace the compositor gives a
+            // material to: nothing of it can be seen or hit.
+            events_transparent: true,
+            namespace: Some(HOST_NAMESPACE.to_owned()),
+        },
+        id,
+    });
+    (app, task)
+}
+
+/// The resident's host surface. Not `ec-launcher`: that namespace is the one
+/// the compositor draws glass for.
+const HOST_NAMESPACE: &str = "ec-launcher-host";
+
 /// Put the caret back in the filter field.
 ///
 /// Any pointer press inside the pane takes focus off the `text_input`, and
@@ -200,6 +345,70 @@ fn refocus() -> Task<Message> {
 
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
     match message {
+        Message::Request(req) => {
+            let shown = app.window.is_some();
+            return match (req, shown) {
+                (Request::Toggle, true) => dismiss(app),
+                // Already up: it is the user's answer.
+                (_, true) => Task::none(),
+                (Request::Toggle, false)
+                    if closing_click(app.unfocused_at.take(), std::time::Instant::now()) =>
+                {
+                    Task::none()
+                }
+                (_, false) => {
+                    // A new question, asked of today's installed applications
+                    // and today's config.
+                    app.reload();
+                    show(app)
+                }
+            };
+        }
+        Message::Opened(id) => {
+            if Some(id) == app.window {
+                return refocus();
+            }
+            if Some(id) == app.host && !app.ready {
+                match resident::bind() {
+                    Ok(Some(listener)) => {
+                        resident::install(listener);
+                        app.ready = true;
+                    }
+                    // Another resident got there first: one is enough.
+                    Ok(None) => std::process::exit(0),
+                    // No socket, no way to be asked: nothing to keep warm.
+                    Err(e) => {
+                        eprintln!("ec-launcher: cannot open the request socket: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            return Task::none();
+        }
+        Message::Closed(id) => {
+            // One window id per show: let the glass module drop its entry for
+            // this one, or it keeps one per show for the process's life.
+            ec_ui::glass::surface_closed(id);
+            if Some(id) == app.host {
+                // The compositor took the host (its output went away). The
+                // bar starts a new resident the next time it needs one.
+                std::process::exit(0);
+            }
+            if Some(id) == app.window {
+                app.window = None;
+                if !app.resident {
+                    return quit();
+                }
+            }
+            return Task::none();
+        }
+        Message::Unfocused(id) => {
+            if Some(id) == app.window {
+                app.unfocused_at = Some(std::time::Instant::now());
+                return dismiss(app);
+            }
+            return Task::none();
+        }
         Message::ThemeChanged | Message::GlassCapability => return Task::none(),
         Message::Query(query) => {
             app.query = query;
@@ -232,7 +441,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     if app.search.frecency {
                         apps::record_launch(entry, &app.entries);
                     }
-                    return quit();
+                    return dismiss(app);
                 }
                 Err(error) => app.problem = Some(error.to_string()),
             }
@@ -263,7 +472,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     if app.search.frecency {
                         apps::record_launch(entry, &app.entries);
                     }
-                    return quit();
+                    return dismiss(app);
                 }
                 Err(error) => app.problem = Some(error.to_string()),
             }
@@ -299,7 +508,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             return refocus();
         }
-        Message::Close => return quit(),
+        Message::Close => return dismiss(app),
         // `to_layer_message` injects the layer-control variants. The surface
         // is a fixed size for its whole short life and sends none of them.
         _ => {}
@@ -319,11 +528,19 @@ pub fn subscription(_app: &App) -> Subscription<Message> {
         subscription_inner(_app),
         ec_ui::ipc::theme_subscription(|| Message::ThemeChanged),
         ec_ui::glass::capability_changes(|| Message::GlassCapability),
+        iced::window::open_events().map(Message::Opened),
+        // Only once the host is up and the socket is open; nothing in it
+        // wakes until somebody asks.
+        if _app.ready {
+            Subscription::run(resident::requests).map(Message::Request)
+        } else {
+            Subscription::none()
+        },
     ])
 }
 
 fn subscription_inner(_app: &App) -> Subscription<Message> {
-    iced::event::listen_with(|event, _status, _window| match event {
+    iced::event::listen_with(|event, _status, window| match event {
         iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, .. }) => {
             use iced::keyboard::key::{Key, Named};
             match key {
@@ -339,10 +556,10 @@ fn subscription_inner(_app: &App) -> Subscription<Message> {
         // closes a window. wlr-layer-shell's `closed` is not a request we may
         // decline, and `iced_layershell` only tears down its own bookkeeping
         // for it; leaving is our job.
-        iced::Event::Window(iced::window::Event::Closed) => Some(Message::Close),
+        iced::Event::Window(iced::window::Event::Closed) => Some(Message::Closed(window)),
         // A click anywhere else took the keyboard: dismissed, like the
         // taskbar's start menu.
-        iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::Close),
+        iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::Unfocused(window)),
         _ => None,
     })
 }
@@ -381,6 +598,11 @@ mod tests {
             usage: Store::default(),
             gpu: None,
             gpu_apps: Vec::new(),
+            resident: false,
+            host: None,
+            ready: false,
+            unfocused_at: None,
+            window: None,
         };
         app.refilter();
         app
@@ -470,11 +692,56 @@ mod tests {
         assert!(!app.always_discrete(&app.entries[0]));
     }
 
+    /// The bar's button takes the keyboard off an open launcher, then asks it
+    /// to toggle: that is one click meaning "close", so the toggle must not
+    /// bring it straight back. A toggle long after, or with no focus loss
+    /// before it (the keybind), is a real toggle.
+    #[test]
+    fn a_toggle_right_behind_a_focus_loss_is_the_closing_click() {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        assert!(closing_click(Some(t), t + Duration::from_millis(30)));
+        assert!(!closing_click(
+            Some(t),
+            t + CLOSING_CLICK + Duration::from_millis(1)
+        ));
+        assert!(!closing_click(None, t));
+    }
+
+    #[test]
+    fn the_closing_click_is_swallowed_once() {
+        let mut app = app(Vec::new());
+        app.resident = true;
+        app.window = Some(Id::unique());
+        let id = app.window.unwrap();
+        let _ = update(&mut app, Message::Unfocused(id));
+        assert!(app.window.is_none());
+        // The click's toggle: stays hidden.
+        let _ = update(&mut app, Message::Request(Request::Toggle));
+        assert!(app.window.is_none());
+        assert!(app.unfocused_at.is_none());
+    }
+
+    #[test]
+    fn a_keybind_toggle_with_the_launcher_open_hides_it() {
+        let mut app = app(Vec::new());
+        app.resident = true;
+        app.window = Some(Id::unique());
+        let _ = update(&mut app, Message::Request(Request::Toggle));
+        assert!(app.window.is_none());
+    }
+
     /// An injected layer variant must be a no-op, not a panic.
     #[test]
     fn an_injected_layer_variant_is_a_no_op() {
         let mut app = app(Vec::new());
-        let _ = update(&mut app, Message::SizeChange((crate::WIDTH, 100)));
+        let _ = update(
+            &mut app,
+            Message::SizeChange {
+                id: Id::unique(),
+                size: (crate::WIDTH, 100),
+            },
+        );
         assert!(app.problem.is_none());
     }
 }
