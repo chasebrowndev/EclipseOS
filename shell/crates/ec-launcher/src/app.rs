@@ -22,6 +22,10 @@ pub enum Message {
     /// The compositor's theme moved and the palette was re-applied (ADR 0084);
     /// nothing to do but let the views rebuild.
     ThemeChanged,
+    /// The glass capability flipped (`decoration.blur.mode`). Nothing to do:
+    /// the message itself redraws the surface so it picks up the new ground
+    /// (GLASS-04).
+    GlassCapability,
     /// The filter field changed.
     Query(String),
     /// The selection moved by a row: -1 up, 1 down.
@@ -196,7 +200,7 @@ fn refocus() -> Task<Message> {
 
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
     match message {
-        Message::ThemeChanged => return Task::none(),
+        Message::ThemeChanged | Message::GlassCapability => return Task::none(),
         Message::Query(query) => {
             app.query = query;
             // A new query is a new question; the old refusal was about a row
@@ -314,6 +318,7 @@ pub fn subscription(_app: &App) -> Subscription<Message> {
     Subscription::batch([
         subscription_inner(_app),
         ec_ui::ipc::theme_subscription(|| Message::ThemeChanged),
+        ec_ui::glass::capability_changes(|| Message::GlassCapability),
     ])
 }
 

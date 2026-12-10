@@ -444,6 +444,34 @@ fn capabilities(n: &KdlNode) -> Result<Vec<Requested>, Refusal> {
     Ok(out)
 }
 
+/// Capability names that read content a window or file may hold above
+/// `public` (S-01 §4 grant validation).
+fn reads_private(name: &str) -> bool {
+    matches!(name, "scene.tree" | "scene.text" | "fs.read") || name.starts_with("capture.")
+}
+
+/// The first `net.egress` host that is not in `trusted`, if the package also
+/// holds a read capability: the S-01 §4 combination that is rejected, not
+/// prompted (ADR 0137 §1). Targets cannot be proven `public` at install, so
+/// any scope counts. A host is compared without its port, case-folded; a
+/// wildcard never matches.
+pub fn untrusted_egress(m: &Manifest, trusted: &[String]) -> Option<String> {
+    let reads = m.capabilities.iter().any(|c| reads_private(&c.name))
+        || m.sandbox.iter().any(|(k, _)| reads_private(k));
+    if !reads {
+        return None;
+    }
+    m.sandbox
+        .iter()
+        .filter(|(k, _)| k == "net.egress")
+        .map(|(_, v)| v.as_str())
+        .find(|v| {
+            let host = v.rsplit_once(':').map_or(*v, |(h, _)| h).to_ascii_lowercase();
+            !trusted.contains(&host)
+        })
+        .map(str::to_owned)
+}
+
 /// The A-07 §6–§7 rules that depend on where the package came from.
 pub fn validate(m: &Manifest, origin: Origin) -> Result<(), Refusal> {
     let publisher_ok = match origin {
@@ -512,6 +540,45 @@ agent {
   sandbox { fs.read "~/Documents/invoices" }
 }
 "#;
+
+    /// S-01 §4: a private read plus egress outside `trusted_endpoint` is
+    /// refused; either half alone, or a trusted host, is not (ADR 0137 §1).
+    #[test]
+    fn private_reads_with_untrusted_egress_are_refused() {
+        let trusted = ["api.anthropic.com".to_owned(), "ok.example.org".to_owned()];
+        let with = |caps: &str, sandbox: &str| {
+            parse(&format!(
+                "agent {{ id \"x\"; name \"X\"; version \"1\"; publisher \"local\"\n  entrypoint \"bin/x\"\n  capabilities {{ {caps} }}\n  sandbox {{ {sandbox} }}\n}}"
+            ))
+            .unwrap()
+        };
+        let read = "scene.tree scope { app_id \"foot\" }\n because \"r\"";
+        let list = "scene.list scope { app_id \"foot\" }\n because \"l\"";
+        let bad = with(read, "net.egress \"evil.example:443\"");
+        assert_eq!(
+            untrusted_egress(&bad, &trusted).as_deref(),
+            Some("evil.example:443")
+        );
+        let ok_host = with(read, "net.egress \"OK.example.org:443\"");
+        assert_eq!(
+            untrusted_egress(&ok_host, &trusted),
+            None,
+            "trusted, port and case ignored"
+        );
+        let no_read = with(list, "net.egress \"evil.example\"");
+        assert_eq!(
+            untrusted_egress(&no_read, &trusted),
+            None,
+            "listing windows is not a private read"
+        );
+        let fs_read = with(list, "fs.read \"~/Documents\"\n net.egress \"evil.example\"");
+        assert!(
+            untrusted_egress(&fs_read, &trusted).is_some(),
+            "sandbox fs.read is a read too"
+        );
+        let no_egress = with(read, "fs.read \"~/x\"");
+        assert_eq!(untrusted_egress(&no_egress, &trusted), None);
+    }
 
     #[test]
     fn the_reference_and_the_spec_example_parse() {

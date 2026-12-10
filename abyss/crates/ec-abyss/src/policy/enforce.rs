@@ -19,8 +19,10 @@
 //!    `rate_limited` with the wait in ms as detail. It is charged here, on
 //!    arrival, whatever the table then says: the limit is on what an agent
 //!    may ask the compositor to consider. A grant with a `rate` the
-//!    compositor cannot count was never admitted (`policy::Agent`). Quota:
-//!    not yet — no capability served here defines one.
+//!    compositor cannot count was never admitted (`policy::Agent`). A
+//!    capability line's `quota="name:n"` (ADR 0137 §2) is counted next to it,
+//!    `n` uses per second, and a use that does not fit is `quota_exceeded`
+//!    with the quota's name as detail. A request `rate` refuses spends no quota.
 //! 6. Sensitivity: a `secret` window is never in any view, so it can never
 //!    be a target.
 //! 7. The table: `check()` with a [`RequestCtx`] built on the stack.
@@ -372,12 +374,20 @@ fn charge(state: &mut AbyssState, req: &Request) -> Result<(), (Status, String)>
     };
     let now = now_ms();
     let input = req.act.input_events();
+    let cap = req.act.capability();
     let fits = agent.rate_fits(now, 1, input);
-    if fits.is_ok() {
+    // Quota only after rate: a rate-limited request spends nothing.
+    let quota = match fits {
+        Ok(()) => agent.quota_fits(now, cap).map_err(str::to_owned),
+        Err(_) => Ok(()),
+    };
+    if fits.is_ok() && quota.is_ok() {
         agent.rate_spend(now, 1, input);
+        agent.quota_spend(now, cap);
     }
     state.agents.put_agent(req.agent, agent);
-    fits.map_err(|wait| (Status::RateLimited, wait.to_string()))
+    fits.map_err(|wait| (Status::RateLimited, wait.to_string()))?;
+    quota.map_err(|name| (Status::QuotaExceeded, name))
 }
 
 /// Step 8: the generation the agent acted on is still the target's.

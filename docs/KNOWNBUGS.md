@@ -22,6 +22,10 @@ transparent layer, which the compositor blurred; the stack now has no surface
 while empty.
 TRAY-01 was fixed on 2026-10-06 and removed: the Settings pane remembers
 the tray ids it has listed this session.
+GLASS-03 (ADR 0127 `set_clip` v2), PROT-01 (COMP-19 TCB hooks wired, e6510f86),
+SEC-03 (secret windows withheld; the open bind is ADR 0094's decision), SEC-01 (bind allowlist d2e1597a; password fields skip the IME, ADR 0139; not yet
+tried with a real IME), IND-01 (touch and stylus on a lock pill are the compositor's), GPU-01, GPU-02 (94bf0d86) and SEC-04 (full-path exe match, d2e1597a) were found
+fixed in the 2026-12-08 staleness sweep and removed.
 BLUR-01's fix (opaque sheets, because clients could not tell whether blur was on)
 is superseded on 2026-09-29 (C-14): panes read `decoration.blur.mode` and only tint.
 
@@ -115,24 +119,19 @@ corner.
 **Proposed:** pass the window's rounding into the pane draw as a second SDF
 and take the min.
 
-## GLASS-03: scroll-clipped panes keep their rounded corners
+## GLASS-04: ec-greeter-ui does not repaint when the capability flips
 
-`ec_ui::glass::scroll_region` (`shell/crates/ec-ui/src/glass.rs`) clips a pane
-that is cut by the scroll edge to the viewport but keeps all four radii. The
-cut edge shows rounded corners where the content runs straight through.
-Nested scroll regions are not supported: only the innermost viewport is used.
-**Fixed by ADR 0127 (proposed):** protocol v2 `set_clip`; the cut edge is
-straight. A v1 compositor still shows the rounded cut.
+Fixed everywhere else: `ec_ui::glass::capability_changes` wakes the app on a
+real flip, and ec-hyperion-bar, ec-launcher, ec-toasts, ec-cheatsheet,
+ec-settings, ec-secret-prompt and ec-lock subscribe to it. Watched in the
+headless session on the bar and the launcher (glass → off → glass redrew with
+no other input); the other five rely on reading iced_winit, iced_layershell
+and iced_sessionlock, where any message redraws every window.
 
-## GLASS-04: the bar does not repaint when the capability flips
-
-Changing `decoration.blur.mode` between `glass` and anything else makes abyss
-send `capability` at once (`update_capabilities` after config apply).
-ec-hyperion-bar only picks the new value up on its next redraw, so until
-something on the bar changes, it shows either no ground at all (going
-glass → frost) or a client ground under glass panes (going the other way).
-**Proposed:** the capability listener emits a message that forces a redraw
-on every iced window.
+**Open:** `ec-greeter-ui` carries its own copy of the glass client (it may not
+depend on `ec-ui`) and binds the manager with a plain `Dispatch`, so it has no
+wake. It is a fresh process per login and the blur mode cannot change while it
+is on screen, so this is likely never reached. Port only if that changes.
 
 ## GLASS-05: a toast's pane pops at the end of its fade
 
@@ -256,7 +255,7 @@ user data alive in `get_global_handler`), then drop the decoy and the leak.
 ## SEAT-02: xdg_activation from agent-launched clients is not checked
 
 COMP-04 §7 says an agent-launched client cannot steal human focus through
-`xdg_activation`. `protocols/standard/protocols/standard/activation.rs` has no notion of
+`xdg_activation`. `protocols/standard/activation.rs` has no notion of
 which client an agent launched (agents cannot launch yet), so the rule is not
 enforced. It becomes live with agent `launch` (COMP-08); fix it there.
 
@@ -300,8 +299,8 @@ else and everything under `agents.slice`. Two things remain:
   port means 443 only; `app:<id>` is a third binding form for `field_fill`
   into native apps; `materialize` does not consult `bound_to` (a sandbox env
   var has no host).
-- **No `ec-secret` CLI, no swap scan.** Entering secrets today is the wire
-  `add` request; the S-08 §8 swap scan on a synthetic run is not automated.
+- **No swap scan.** The S-08 §8 swap scan on a synthetic run is not
+  automated. (`ec-secret add` exists now.)
 
 
 # Agent batches, generations and locks — found landing M14, 2026-10-06
@@ -321,11 +320,12 @@ the spec does not say.
 
 ## GEN-01: generations track what a toplevel reports, not its tree
 
-COMP-09's semantic tree does not exist, so a toplevel's generation bumps on a
+COMP-09's semantic tree exists (`protocols/semantic/`) but is not wired into
+generations, so a toplevel's generation bumps on a
 change of app id, title, geometry, workspace, output or the
 maximized/fullscreen/floating/minimized bits (`generation.rs`). A change
 inside the client's content that moves none of those is not seen. Needs the
-COMP-09 tree (M22).
+semantic tree's commit counter folded into the hash.
 
 ## LOCK-01: a compat lock's routing is human-seat focus only, and queued input can be discarded
 
@@ -342,16 +342,6 @@ is delivered unpaired; an agent button pressed on a code the human already
 holds is released with the lock. Queued input is discarded, not delivered, if the
 human's focus has left the window by release.
 
-## IND-01: a touch or tablet contact on a trusted indicator reaches the client under it
-
-`trusted_ui/indicator.rs` takes pointer buttons pressed on the capture marker
-or a compat-lock pill (COMP-10 §3.3, §4): the press and its release reach no
-client, and the left button opens the emergency panel. Touch-down and tablet
-tip/button events are not checked against the indicator, so a finger or pen
-on it goes to the window beneath. Fix: test `indicator::at` in the touch-down
-and tablet tip/button paths in `input/mod.rs`, the same way, and open the
-panel on a tap.
-
 ## WAIT-01: wait_for has no semantic or terminal predicates
 
 `node`, `text_contains`, `node_gone` (COMP-09) and `command_finished` are
@@ -360,6 +350,19 @@ request's own record. A wait is woken after every loop dispatch round
 (`wait::wake` from `agent::flush`) plus one deadline timer, not polled, but
 each round with a wait pending evaluates it in full: there is no dirty flag
 for scene changes yet.
+
+**Blocked on decisions (spec sweep 2026-12-08), not on code.** The three
+semantic predicates and `command_finished` (a command block with `ext.ended`
+in the terminal toplevel's tree) must read the same filtered snapshot
+`get_tree` gives, so a secret node looks exactly like a missing one
+(`node_gone` true, `node` false). That needs the TCB hook `read_tree` wired
+with a capability check, which is owner-reviewed, not delegated. To settle
+first: (1) P-07 §5 makes every `node` field optional and combinable; COMP-08 §3
+reads as one of state/role/name; (2) the gate for a tree read is `scene.wait`
+alone, or `scene.tree`/`scene.tree.secret` (VOL1 §2.1), while `read_tree`'s
+comment says `scene.read`; (3) `get_tree` is not in the `eclipse_agent_v1` XML
+yet (SEM-01); (4) which node id `waited` returns for `text_contains` and
+`command_finished`; (5) whether `waited` is audited.
 
 ---
 
@@ -407,16 +410,6 @@ forward with Deny focused. A list view needs deferral first.
 ---
 
 # Protected surfaces — found landing B1 (console wave), 2026-10-06
-
-## PROT-01: COMP-19 plumbing is in, the TCB half is not
-
-The protocol, registry, input origin and Enter/slot-rectangle isolation are
-in `protocols/protected/` and `input/`. Nothing yet draws, arms or commits a
-slot, excludes a protected surface from capture, or from the agent scene, and
-the audit record for refused agent input is not emitted: each is a
-`TCB-HOOK` in `protocols/protected/hooks.rs`, or a call to
-`protocols::protected::is_protected`, for main to wire. Until then a protected
-surface is only input-protected.
 
 ## PROT-02: gaps against COMP-19
 
@@ -619,8 +612,12 @@ warnings show up in all pacman output.
 **Where:** not located. The file's mtime is 19:22 and the install ran at 21:43
 the same day, so it may have come from the ISO rather than the install. The one
 matching edit in `packaging/iso/` or the setup helper,
-`packaging/iso/airootfs/etc/pacman.d/hooks/uncomment-mirrors.hook:13`, has a
-valid `sed -E` expression and would not produce this as written.
+`packaging/iso/airootfs/etc/pacman.d/hooks/uncomment-mirrors.hook:16`, has a
+valid `sed -E` expression and would not produce this as written. Since
+1917f169 it runs inside `sh -c "…\\1…"`, so the `\1` survives only if libalpm's
+`Exec` word-splitting turns `\\` into `\` inside double quotes (believed, not
+tested). To settle it, run the hook through a real pacman transaction in a
+scratch root and `grep -c '^\\1'` the result.
 
 **Reproduce:** on the installed system, `grep -c '^\\1' /etc/pacman.d/mirrorlist`.
 Seen once.
@@ -699,45 +696,15 @@ the protocol is EWMH.
 
 # Hybrid GPU and rotated outputs on alayna-laptop-2, 2026-11-22
 
-## GPU-01 — a secondary output showed the top row repeated (fixed)
-
-**Seen:** the NVIDIA-driven HDMI output (`CpuCopy` route) showed vertical stripes:
-every scanline was a copy of row 0. Reproduced on Mesa (Intel as the secondary,
-NVIDIA primary) as well as NVIDIA, on driver 615.78 and 620.73.
-
-**Cause:** `render_secondary` uploaded the primary's read-back with
-`import_memory(.., flipped)`, `flipped` being `mapping.flipped()` (`true`). GLES draws
-a y-inverted `import_memory` texture as one repeated row, on any renderer. Sampling
-nine rows per stage showed the read-back and the uploaded texture intact and the
-secondary's scanout buffer collapsed; a control drawing the same bytes unflagged was
-correct, and the flagged texture collapsed on the primary renderer too. The pass renders
-into the dmabuf top-down, so the read-back is already upright.
-
-**Fix:** upload with `false`. `backend/drm.rs`, `render_secondary`.
-
-## GPU-02 — a rotated secondary output showed half a frame and flickered (fixed)
-
-**Seen:** with the HDMI output at `transform "90"`, the wallpaper covered only the
-first 1080 rows of the 1920-row portrait view, the rest was the clear colour, and
-the picture flickered between two buffers.
-
-**Cause:** the damage tracker reports damage in the unrotated render space (1080x1920
-for a 1080p panel at 90 degrees); the transfer buffer holds the rotated frame
-(1920x1080). `render_secondary` used the rectangles as buffer coordinates, so the
-secondary refreshed the wrong region.
-
-**Fix:** `gpu::damage_to_buffer` moves each rectangle through the output's render
-transform. Unit-tested for bounds, area and the swap of width and height; the rotation
-direction was confirmed on the laptop only.
-
 ## GPU-03 — `ImportScanout` is refused on this NVIDIA plane (open)
 
 Every format fails the import compositor's test commit with `EINVAL`
 (`Mode-setting failed with buffer format .. modifier: Invalid`) on card1 at boot,
 so the route falls back to `CpuCopy` on every boot. The imported buffer is
 exported with an implicit modifier; the plane declares explicit block-linear
-modifiers and LINEAR. Not tried: exporting the Intel buffer with an explicit LINEAR
-modifier. KWin avoids importing NVIDIA-allocated buffers into other vendors for a
+modifiers and LINEAR. The explicit-LINEAR export
+(`gpu::linear_scanout_formats`, 16ea05ba) is already in the code, so the
+`EINVAL` is with it; the cause is open. KWin avoids importing NVIDIA-allocated buffers into other vendors for a
 driver hang; ours has no vendor check.
 
 ## GPU-04 — `secondary-compositing` (the `Own` route) showed stripes too (open, unmeasured)
@@ -818,31 +785,6 @@ the frame centre is an implementation choice the spec text does not cover.
 output; screencopy sizes use the physical mode size; each `CpuCopy` output does a full
 read-back per frame and every output is dirtied per pointer motion.
 
-## SEC-01: the input-method global admits any client
-
-`state.rs` creates `InputMethodManagerState` with the filter `|_| true`, so any
-Wayland client may bind `zwp_input_method_manager_v2` and become the IME — the
-component every committed keystroke passes through. Nothing withholds text
-entered into a `password`-purpose text input from it. Not confirmed at runtime
-with a hostile client. Contradicts "no ambient authority" and "`password`-role
-values are never delivered". **Proposed:** an allowlist bind filter on the
-verified client identity (SEC-04), and no IME activation on password-purpose inputs.
-
-## SEC-03: `ext_foreign_toplevel_list` publishes every title, `secret` included
-
-`state.rs` creates `ForeignToplevelListState` for all clients and
-`foreign_toplevel.rs` applies no sensitivity class, so the title and app_id of
-a `secret` window reach any client that binds the global. **Proposed:** bind
-filter, and never publish `secret`-class toplevels.
-
-## SEC-04: capture and data-control identity is an executable basename
-
-`data_control.rs::client_name` returns the file name of `/proc/<pid>/exe`. The
-screencopy, image-copy-capture and data-control allowlists compare against it,
-so any binary named `grim` — in `/tmp`, in `$HOME` — is admitted. **Proposed:**
-match the full resolved path; a bare allowlist name means the root-owned
-`/usr/bin/<name>`.
-
 ## SEC-05: the clipboard has no sensitivity class and no read check
 
 `data_device.rs::ClipboardSource` records provenance and is `#[allow(dead_code)]`
@@ -852,10 +794,38 @@ is unmediated and a copied password is delivered like any other text.
 
 ## SEC-06: enforcement the table promises and the compositor does not do
 
-Rate and quota are not counted (`policy/enforce.rs`), most `defaults` keys are
-parsed and not enforced (`ec-policyd/src/policy.rs`), owner policy does not
-bound issuance (`ec-policyd/src/dispatch.rs`), and revocation is not pushed
-from `policyd`, so a revoked grant lives until expiry.
+Checked against the specs on 2026-12-08. Rate counting (COMP-08 §10 step 5,
+`enforce.rs` `charge`) and revocation push on task close, human Revoke and
+Terminate (`lifecycle.rs`, `link.rs`) are done and were removed from this
+entry. What remains:
+
+- **`quota="name:n"` is counted per acting request** (`policy/mod.rs`
+  `quota_fits`, charged in `enforce.rs` step 5; ADR 0137 §2). It is a per-grant-line
+  ceiling on one capability. No shipped capability sets one yet, and the
+  other quotas (`channel.create` per task, the journal's per-window
+  counters) are separate and still open.
+- **Most `defaults` keys are parsed and reported `not_enforced`**
+  (`ec-policyd/src/policy.rs`): `app_trust`, `prompt_timeout`, `defer_timeout`,
+  `dedupe_window`, `downgrade_grace`, `provenance_max_links`, the per-hour
+  breaker keys and the `egress_upload_*` pair. The spec names no enforcing
+  component; by its text the compositor owns the order (COMP-08 §10) and the
+  egress proxy the byte caps (S-09), so the work is compositor-side, per key.
+- **`irreversible`, `dedupe_exclude` and `profile` nodes are parsed and
+  ignored.** The irreversible matcher is blocked on F-03 defect 13.
+  `RequestCtx.profile` is hard-coded `""` (`enforce.rs`), so a
+  `principal_profile` rule never matches.
+- **`trusted_endpoint` is enforced at install only (ADR 0137 §1).** An install
+  with a private read (`scene.tree`, `scene.text`, `capture.*`, `fs.read`) and
+  `net.egress` to a host outside the list is refused. Not yet done: a
+  re-check at preview/create when the table's list shrinks after install; the
+  `grant{outcome:rejected}` audit record (the refusal is only a `Refused`
+  reply); the `channel.read:*` and `secret.use` warn rows.
+- **Owner policy does not bound issuance beyond the intersection**
+  (`dispatch.rs`, "no grant ceilings (S-02)"). The spec defines no ceiling
+  syntax, so this is a spec gap, not only a code gap.
+- **Not confirmed:** revocation reaching the sandbox builder, egress and
+  brokerd. Human Revoke/Terminate replies to the asker only; the compositor
+  drops its own copy first.
 
 ## SEC-07: the policyd issuer key is readable by any same-uid process
 

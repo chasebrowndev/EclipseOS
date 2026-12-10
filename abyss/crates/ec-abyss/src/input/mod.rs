@@ -146,6 +146,9 @@ impl AbyssState {
             InputEvent::TouchMotion { event } => self.on_touch_motion::<B>(event),
             InputEvent::TouchUp { event } => {
                 let (slot, time) = (slot_id(event.slot()), event.time_msec());
+                if crate::trusted_ui::indicator::touch_followup(self, slot, true) {
+                    return;
+                }
                 if !crate::protocols::agent::lock::hold_touch_up(self, slot, time) {
                     self.inject_touch_up(slot, time);
                 }
@@ -969,6 +972,10 @@ impl AbyssState {
             return;
         }
         if let Some(pos) = self.absolute_to_global(|size| event.position_transformed(size)) {
+            // A finger on a trusted indicator is the compositor's (COMP-10 §3.3).
+            if crate::trusted_ui::indicator::touch_down(self, slot_id(event.slot()), pos) {
+                return;
+            }
             // A compat lock queues touches on its window (COMP-04 §7).
             if crate::protocols::agent::lock::hold_touch_down(
                 self,
@@ -984,6 +991,9 @@ impl AbyssState {
 
     fn on_touch_motion<B: InputBackend>(&mut self, event: B::TouchMotionEvent) {
         if self.seat_held() {
+            return;
+        }
+        if crate::trusted_ui::indicator::touch_followup(self, slot_id(event.slot()), false) {
             return;
         }
         if let Some(pos) = self.absolute_to_global(|size| event.position_transformed(size)) {
@@ -1002,6 +1012,7 @@ impl AbyssState {
     /// libinput gave up on the sequence (a palm, or another grab took over).
     /// Every point is gone at once, so the down-time bookkeeping goes too.
     pub(crate) fn on_touch_cancel(&mut self) {
+        crate::trusted_ui::indicator::touch_cancel(self);
         self.touch_points.clear();
         if let Some(touch) = self.seat.get_touch() {
             touch.cancel(self);
@@ -1274,6 +1285,10 @@ impl AbyssState {
     fn on_tablet_tip<B: InputBackend>(&mut self, event: B::TabletToolTipEvent) {
         let down = event.tip_state() == TabletToolTipState::Down;
         let (tool, time) = (event.tool(), event.time_msec());
+        // A tip on a trusted indicator is the compositor's, like a click.
+        if crate::trusted_ui::indicator::stylus_tip(self, down) {
+            return;
+        }
         // A compat lock queues the stylus's taps for the locked window like
         // the pointer's buttons, delivered on release (COMP-04 §7).
         if crate::protocols::agent::lock::hold_tablet_tip(self, &tool, down, time) {
@@ -1312,6 +1327,9 @@ impl AbyssState {
     fn on_tablet_button<B: InputBackend>(&mut self, event: B::TabletToolButtonEvent) {
         let (tool, time) = (event.tool(), event.time_msec());
         let (button, state) = (event.button(), event.button_state());
+        if crate::trusted_ui::indicator::stylus_button(self, button, state == ButtonState::Pressed) {
+            return;
+        }
         if crate::protocols::agent::lock::hold_tablet_button(self, &tool, button, state, time) {
             return;
         }
