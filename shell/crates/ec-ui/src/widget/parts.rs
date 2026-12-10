@@ -5185,12 +5185,8 @@ pub struct SheetShape {
 /// smooth-min contour for two perpendicular edges), the panel's two far
 /// corners — and filled once, in the bar's own tint. With blur off it is the
 /// darker fallback ground with the hairline traced along the same outline.
-pub fn shaped_sheet<'a, Message: 'a>(
-    shape: SheetShape,
-    blur: bool,
-    panel: bool,
-) -> Element<'a, Message, Theme> {
-    iced::widget::canvas(ShapedSheet { shape, blur, panel })
+pub fn shaped_sheet<'a, Message: 'a>(shape: SheetShape, blur: bool) -> Element<'a, Message, Theme> {
+    iced::widget::canvas(ShapedSheet { shape, blur })
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -5199,9 +5195,6 @@ pub fn shaped_sheet<'a, Message: 'a>(
 struct ShapedSheet {
     shape: SheetShape,
     blur: bool,
-    /// A panel is open (a drawer or the start menu). The closed bar is a
-    /// sheet with no panel: its dark tint stays, so it does not change.
-    panel: bool,
 }
 
 impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
@@ -5223,13 +5216,28 @@ impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
         } else {
             color::glass_deep_backed()
         };
-        if sheet_fill_needed(
-            crate::surface::is_light(),
-            crate::glass::available(),
-            self.blur,
-            self.panel,
-        ) {
-            frame.fill(&path, fill);
+        if sheet_fill_needed(crate::surface::is_light(), crate::glass::available(), self.blur) {
+            if self.blur {
+                // The closed bar's tint is a container with a transparent
+                // hairline border, and a container paints its ground inside
+                // its border: the outermost hairline of the rim is never
+                // tinted. The sheet's tint is inset the same, so the rim looks
+                // the same with a drawer out as without one.
+                let inset = space::HAIRLINE;
+                let shape = SheetShape {
+                    panel_w: (self.shape.panel_w - 2.0 * inset).max(0.0),
+                    radius: (self.shape.radius - inset).max(0.0),
+                    pill_h: self.shape.pill_h - 2.0 * inset,
+                    ..self.shape
+                };
+                let inner = sheet_outline(shape, bounds.width - 2.0 * inset, bounds.height - 2.0 * inset);
+                frame.with_save(|frame| {
+                    frame.translate(iced::Vector::new(inset, inset));
+                    frame.fill(&inner, fill);
+                });
+            } else {
+                frame.fill(&path, fill);
+            }
         }
         if !self.blur {
             frame.stroke(
@@ -5243,16 +5251,14 @@ impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
     }
 }
 
-/// Whether [`shaped_sheet`] paints its tint. With blur on and glass panes
-/// drawn by the compositor, the sheet is the compositor's: the pill and the
-/// drawer are joined glass panes (ADR 0130), each with its own smoke and
-/// adaptive tint. A tint painted here would stack a second frost under the
-/// whole sheet, so the pill whitened while a drawer was out in light, and the
-/// dark drawer read as a filled box. Light drops it whenever the compositor
-/// glasses the sheet. Dark drops it only with a panel open: the closed dark
-/// bar is this same sheet, and its tint is what it looks like today.
-pub fn sheet_fill_needed(light: bool, glass: bool, blur: bool, panel: bool) -> bool {
-    !(glass && blur && (light || panel))
+/// Whether [`shaped_sheet`] paints its tint. The answer never depends on a
+/// panel being open: the closed bar paints the same tint (`bar_pane_ground`), so
+/// a decision that flipped when a drawer began to open made the whole strip
+/// jump on the first animation frame. Light with the compositor's glass paints
+/// none (its pane carries the frost; a client tint whitened the pill into a
+/// slab); dark, and every fallback, paints the bar's tint.
+pub fn sheet_fill_needed(light: bool, glass: bool, blur: bool) -> bool {
+    !(glass && blur && light)
 }
 
 /// How close the panel's far edge may sit to the pill's end and still count
@@ -5961,15 +5967,13 @@ mod tests {
     #[test]
     fn the_sheet_tints_only_where_the_compositor_does_not_glass_it() {
         // Light glass with blur: the joined panes are the sheet, no frost under them.
-        assert!(!sheet_fill_needed(true, true, true, false));
-        assert!(!sheet_fill_needed(true, true, true, true));
-        // Dark: the drawer is the sheet only with a panel open.
-        assert!(sheet_fill_needed(false, true, true, false));
-        assert!(!sheet_fill_needed(false, true, true, true));
+        assert!(!sheet_fill_needed(true, true, true));
+        // Dark keeps the bar's tint, as the closed bar does.
+        assert!(sheet_fill_needed(false, true, true));
         // No glass panes (the compositor draws none): the sheet paints itself.
-        assert!(sheet_fill_needed(true, false, true, true));
-        assert!(sheet_fill_needed(false, false, true, true));
+        assert!(sheet_fill_needed(true, false, true));
+        assert!(sheet_fill_needed(false, false, true));
         // Blur off paints the darker fallback ground.
-        assert!(sheet_fill_needed(true, true, false, true));
+        assert!(sheet_fill_needed(true, true, false));
     }
 }

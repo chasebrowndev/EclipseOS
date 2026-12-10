@@ -363,10 +363,11 @@ struct PaneRequest {
     scaled: Option<(Point<i32, Physical>, Scale<f64>)>,
     /// The window's animation alpha; 1.0 at rest and for layers.
     alpha: f32,
-    /// The layer shapes itself by its input region (the taskbar: a pill with
-    /// cells on it), so its panes are a sheet's cells. Only such a layer's
-    /// bar-sized panes take [`glass::sheet_look`]; false for windows and for
-    /// unshaped layers.
+    /// The layer is the taskbar strip ([`is_bar_strip`]): a pill with cells on
+    /// it, so its small focused panes are drops and nothing on it is a card's
+    /// cell. Fixed by what the layer is, never by its input region, so the bar
+    /// is drawn the same closed and with a drawer out. False for windows and
+    /// for every other layer.
     sheet: bool,
 }
 
@@ -711,24 +712,36 @@ fn bezel_ready(
 /// without a namespace/app-id check, and gets its own radius since its content
 /// draws at a different radius than every other pane's.
 fn layer_radius(surface: &smithay::desktop::LayerSurface, config: &Config) -> i32 {
-    let state = surface.cached_state();
-    let anchor = state.anchor;
+    if is_bar_strip(surface) {
+        config.bar.rounding as i32
+    } else if is_edge_layer(surface) {
+        0
+    } else {
+        config.decoration.rounding
+    }
+}
+
+/// A layer anchored to three edges or an opposite pair (an edge-spanning
+/// layer, whatever it reserves).
+fn is_edge_layer(surface: &smithay::desktop::LayerSurface) -> bool {
+    let anchor = surface.cached_state().anchor;
     let opposite_pair = (anchor.contains(Anchor::LEFT) && anchor.contains(Anchor::RIGHT))
         || (anchor.contains(Anchor::TOP) && anchor.contains(Anchor::BOTTOM));
     let edges = [Anchor::LEFT, Anchor::RIGHT, Anchor::TOP, Anchor::BOTTOM]
         .into_iter()
         .filter(|edge| anchor.contains(*edge))
         .count();
-    let bounded_strip = matches!(state.exclusive_zone, ExclusiveZone::Exclusive(z) if z > 0);
-    if edges >= 3 || opposite_pair {
-        if bounded_strip {
-            config.bar.rounding as i32
-        } else {
-            0
-        }
-    } else {
-        config.decoration.rounding
-    }
+    edges >= 3 || opposite_pair
+}
+
+/// Whether `surface` is the taskbar strip: an edge-spanning layer that reserves
+/// a positive exclusive zone (see [`layer_radius`]). True in every state of the
+/// bar, closed or with a drawer out, which is what the per-pane taskbar rules
+/// (the drop look, cell parenting) are keyed on, so they never switch with the
+/// input region.
+pub fn is_bar_strip(surface: &smithay::desktop::LayerSurface) -> bool {
+    is_edge_layer(surface)
+        && matches!(surface.cached_state().exclusive_zone, ExclusiveZone::Exclusive(z) if z > 0)
 }
 
 /// *(C-17)* A surface anchored to all four edges and as big as the output is
@@ -1218,27 +1231,15 @@ pub fn collect_elements(
                 if let Some(set) = panes {
                     let els = pushed(els);
                     let index = elements.len() + els.len();
-                    // A layer that shapes itself by its input region (the
-                    // bar: the pill, and a drawer while one is out) is a sheet
-                    // with cells on it. The sheet keeps its own glass, and the
-                    // panes go above it, sampling what is behind the layer.
-                    // An unshaped layer (toasts, launcher) is only its panes.
-                    let sheet = (blur_layers && explicit.is_none())
-                        .then(|| layer_shape(surface, geo.size, loc, scale, config))
-                        .flatten();
-                    let over = sheet.is_some();
-                    if let Some(shape) = sheet {
-                        requests.push((
-                            blur::BlurKey::Layer(surface.clone()),
-                            index,
-                            shape.bounds().unwrap_or(layer_rect),
-                            layer_mode,
-                            layer_radius(surface, config),
-                            None,
-                            Some(shape),
-                            crop,
-                        ));
-                    }
+                    // A surface with panes is only its panes, shaped by its input
+                    // region or not. The bar with a drawer or the start menu out
+                    // joins its panes into one glass shape (ADR 0130), and the
+                    // closed bar is the same panes; a layer-level glass under
+                    // them (and the sheet look it brought) made the open strip
+                    // lighter, gave it a second rim, and switched on for the few
+                    // frames where the input region leads the panes, which read
+                    // as the whole bar flickering. So there is none, in any
+                    // state: the material never depends on the region.
                     pane_requests.push(PaneRequest {
                         key: blur::BlurKey::LayerPanes(surface.clone()),
                         index,
@@ -1246,12 +1247,12 @@ pub fn collect_elements(
                         size: geo.size,
                         loc,
                         crop,
-                        over,
+                        over: false,
                         stacked: false,
                         sub: false,
                         scaled: None,
                         alpha: 1.0,
-                        sheet: over,
+                        sheet: is_bar_strip(surface),
                     });
                     elements.extend(els);
                     continue;
@@ -2115,17 +2116,13 @@ fn insert_panes(
             if shapes.of[i] != glass::ALONE {
                 return None;
             }
-            let pane = &glass::drop_neutral(&panes[i], req.sheet);
-            let mut look = glass::sheet_look(
-                glass::look_on(pane, light > 0.0, req.stacked)?,
-                pane,
-                light > 0.0,
-                req.sheet,
-            );
-            if light == 0.0 && req.sheet && glass::is_drop(&panes[i]) {
+            let card_drop = req.sheet && glass::is_card_drop(panes, i);
+            let pane = &glass::drop_neutral(&panes[i], card_drop);
+            let mut look = glass::look_on(pane, light > 0.0, req.stacked)?;
+            if light == 0.0 && card_drop {
                 look.lift = look.lift.max(glass::DROP_LIFT_DARK);
             }
-            if req.sheet && glass::is_drop(&panes[i]) {
+            if card_drop {
                 look.shade = 0.0;
                 look.rim *= if light > 0.0 {
                     glass::DROP_RIM_GAIN_LIGHT
@@ -2211,7 +2208,7 @@ fn insert_panes(
                     effects::LENS_STRENGTH_FRACTION_PANE,
                 );
                 effects::set_shade_ref(uniforms, upscale * grown);
-                if req.sheet && glass::is_drop(&panes[i]) {
+                if card_drop {
                     effects::set_rim_neutral(uniforms, glass::DROP_RIM_NEUTRAL);
                 }
             }
@@ -2259,15 +2256,7 @@ fn insert_panes(
                         .iter()
                         .map(|&m| &panes[m as usize])
                         .find(|p| p.w.min(p.h) < glass::SLAB_MIN_SHORT)
-                        .and_then(|p| {
-                            glass::sheet_look(
-                                glass::look_on(p, light > 0.0, req.stacked)?,
-                                p,
-                                light > 0.0,
-                                true,
-                            )
-                            .into()
-                        })
+                        .and_then(|p| glass::look_on(p, light > 0.0, req.stacked))
                 } else {
                     None
                 };
@@ -2301,12 +2290,7 @@ fn insert_panes(
                 };
                 for (k, &m) in shape.members().iter().enumerate() {
                     let pane = &panes[m as usize];
-                    let own = glass::sheet_look(
-                        glass::look_on(pane, light > 0.0, req.stacked)?,
-                        pane,
-                        light > 0.0,
-                        req.sheet,
-                    );
+                    let own = glass::look_on(pane, light > 0.0, req.stacked)?;
                     let look = glass::size_class_look(own, pane, pill);
                     let rect = rect_of(pane)?;
                     let shape_box = shape_of(pane)?;
