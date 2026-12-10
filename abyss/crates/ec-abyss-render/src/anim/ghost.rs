@@ -85,6 +85,9 @@ pub enum Ghost<W = Window> {
         geometry: Rectangle<i32, Logical>,
         /// Whether it had the focus: picks its border colour and shadow depth.
         active: bool,
+        /// Whether it carried `eclipse_glass_v1` panes: its glass was the
+        /// tiles, so the ghost draws no whole-body backdrop.
+        panes: bool,
         track: Track,
         /// An add-on shader drawing this instead of `track`, when it can.
         shader: Option<ShaderRun>,

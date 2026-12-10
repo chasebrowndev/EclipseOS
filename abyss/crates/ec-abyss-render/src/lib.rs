@@ -497,6 +497,11 @@ fn window_takes_panes(mode: BlurMode, keyed: bool, strip: bool, fullscreen: bool
     mode == BlurMode::Glass && !keyed && !strip && !fullscreen && drawable
 }
 
+/// Whether `surface` has committed a non-empty `eclipse_glass_v1` pane list.
+pub fn has_panes(surface: &WlSurface) -> bool {
+    committed_panes(surface).is_some()
+}
+
 /// The non-empty pane list `surface` has committed, if it has one.
 fn committed_panes(surface: &WlSurface) -> Option<glass::PaneSet> {
     with_states(surface, |states| {
@@ -913,6 +918,8 @@ pub struct BorderStore {
     blur_glass: Vec<Option<AbyssRenderElement>>,
     blur_refs: Vec<&'static AbyssRenderElement>,
     blur_wins: Vec<WinRec>,
+    /// This frame's ghost backdrops and the alpha each fades by (`ghost_elements`).
+    ghost_fade: Vec<(u64, f32)>,
     /// Titlebar textures under `mode "de"` (COMP-05 §7.1), per output and window.
     pub bars: titlebar::BarCache,
     /// Each output's wallpaper, the bottom-most element (ADR 0104).
@@ -1347,7 +1354,15 @@ pub fn collect_elements(
     // (COMP-02 §9). With no effect configured every surface is still emitted
     // unwrapped at alpha 1.0, so damage tracking and direct scanout are what
     // `space_render_elements` gave.
-    ghost_elements(renderer, borders, output, space, config, &mut elements);
+    ghost_elements(
+        renderer,
+        borders,
+        output,
+        space,
+        config,
+        &mut elements,
+        &mut blur_requests,
+    );
     let mut wins = std::mem::take(&mut borders.blur_wins);
     wins.clear();
     let mut lenses: Vec<keyed_lens::LensRequest> = Vec::new();
@@ -1964,7 +1979,14 @@ fn insert_blur(
                 preps[p].reach,
                 preps[p].ring,
                 preps[p].shape.as_ref(),
-                1.0,
+                match &preps[p].key {
+                    blur::BlurKey::Ghost(id) => store
+                        .ghost_fade
+                        .iter()
+                        .find(|(g, _)| g == id)
+                        .map_or(1.0, |(_, a)| *a),
+                    _ => 1.0,
+                },
                 preps[p].preset,
             );
             lens_out[p] = raw.as_ref().and_then(|e| {
@@ -2480,7 +2502,9 @@ fn ghost_elements(
     space: &Space<Window>,
     config: &Config,
     out: &mut Vec<AbyssRenderElement>,
+    blurred: &mut Vec<BlurRequest>,
 ) {
+    store.ghost_fade.clear();
     if store.anim.ghosts.is_empty() {
         return;
     }
@@ -2494,6 +2518,16 @@ fn ghost_elements(
     let radius = (config.decoration.rounding as f64 * scale.x.max(scale.y)) as f32;
 
     let now = store.anim.now();
+    // Compiled before the loop, which borrows the ghosts out of the store.
+    let bezel_ready = [
+        bezel_ready(renderer, store, output, BlurMode::Glass),
+        bezel_ready(renderer, store, output, BlurMode::Frost),
+    ];
+    let mut fades: Vec<(u64, f32)> = Vec::new();
+    let out_rect = Rectangle::new(
+        Point::from((0, 0)),
+        output_geo.size.to_f64().to_physical(scale).to_i32_round(),
+    );
     let context = Some(smithay::backend::renderer::Renderer::context_id(&*renderer));
     let rounded = store
         .gpu
@@ -2620,15 +2654,91 @@ fn ghost_elements(
         }
         // A live window's decor is drawn opaque whatever its opacity, so the
         // ghost's carries the animation's alpha alone.
+        let mode = ghost
+            .window()
+            .and_then(userdata::blur_of)
+            .map_or(config.decoration.blur.mode, |rule| {
+                rule.resolve(config.decoration.blur.mode)
+            });
         let decor = GhostDecor {
             output_loc: output_geo.loc,
             scale,
             rounded: rounding.is_some(),
+            glassy: matches!(mode, BlurMode::Glass | BlurMode::Frost),
             active: ghost.active(),
             alpha: t.alpha,
         };
         ghost_decor(store, config, &decor, drawn, out);
+
+        // The glass it had stays under it while it fades, with the bezel
+        // rim a live window has, so a close keeps the window's material.
+        let has_panes = match ghost {
+            anim::Ghost::Live { window, .. } => {
+                smithay::wayland::seat::WaylandFocus::wl_surface(window).is_some_and(|s| has_panes(&s))
+            }
+            anim::Ghost::Snapshot { panes, .. } => *panes,
+            anim::Ghost::Layer { .. } => false,
+        };
+        if mode != BlurMode::Off && !has_panes {
+            let upscale = scale.x.max(scale.y);
+            let bezel = bezel_width(
+                mode,
+                bezel_ready[(mode == BlurMode::Frost) as usize],
+                false,
+                config.general.border_size,
+                upscale,
+            );
+            let rect = Rectangle::new(
+                phys(drawn.loc - output_geo.loc, scale),
+                drawn.size.to_f64().to_physical(scale).to_i32_round(),
+            );
+            let corner = match rounding {
+                Some(_) => (deco.rounding as f64 * upscale).ceil() as i32,
+                None => 0,
+            };
+            let backdrop = window_backdrop(
+                mode,
+                alpha,
+                rect,
+                corner,
+                Vec::new(),
+                deco.rounding,
+                config.general.border_size,
+                bezel,
+            );
+            if let Some((region, radius, bezel)) = backdrop {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                match ghost {
+                    anim::Ghost::Live { window, .. } => window.hash(&mut hasher),
+                    anim::Ghost::Snapshot { surfaces, .. } => {
+                        surfaces.first().map(|s| s.id.clone()).hash(&mut hasher)
+                    }
+                    anim::Ghost::Layer { .. } => {}
+                }
+                let id = hasher.finish();
+                let rim = if ghost.active() { 1.0 } else { BEZEL_DIM };
+                let bezel = bezel.map(|(inner, opaque)| Bezel {
+                    inner,
+                    opaque,
+                    bar: 0,
+                    rim: [rim; 4],
+                });
+                fades.push((id, t.alpha));
+                blurred.push((
+                    blur::BlurKey::Ghost(id),
+                    out.len(),
+                    region,
+                    mode,
+                    radius,
+                    bezel,
+                    None,
+                    Some(out_rect),
+                ));
+            }
+        }
     }
+    store.ghost_fade = fades;
 }
 
 /// A window's surface tree for the transition shader's offscreen copy:
@@ -2759,12 +2869,15 @@ struct GhostDecor {
     scale: Scale<f64>,
     /// Whether the ghost's surfaces go through the rounded mask.
     rounded: bool,
+    /// Glass and frost: the bezel is the frame there, so no painted ring.
+    glassy: bool,
     active: bool,
     alpha: f32,
 }
 
 /// A ghost's border and drop shadow (COMP-02 §9): the same shapes
-/// `push_border` and `push_shadow` draw for a live window, around `geo`
+/// `push_border` and `push_shadow` draw for a live window (no ring in glass
+/// or frost, where a live window's frame is its bezel), around `geo`
 /// (global, as drawn), at the decor's alpha. A program not compiled yet — no
 /// live window has needed it — draws nothing rather than compiling mid-ghost.
 fn ghost_decor(
@@ -2778,11 +2891,12 @@ fn ghost_decor(
         output_loc,
         scale,
         rounded,
+        glassy,
         active,
         alpha,
     } = *decor;
     let width = config.general.border_size;
-    if width > 0 {
+    if width > 0 && !glassy {
         let color = if active {
             config.general.col_active
         } else {
