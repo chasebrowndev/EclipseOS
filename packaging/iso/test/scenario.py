@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """End-to-end install scenario for the EclipseOS live ISO in headless QEMU (python3 stdlib only).
 
-    fresh boot -> (no keystroke reaches the welcome screen) -> Space -> every ec-setup step
-    -> trusted erase confirmation -> install -> reboot to disk -> greeter login -> session
+    fresh boot -> (no keystroke reaches the welcome screen) -> Enter -> every ec-setup step
+    -> install (the typed disk name is the consent; older ISOs show an erase prompt) -> reboot to disk -> greeter login -> session
     -> health checks over SSH (optionally after N more reboots) -> <work>/result.json
 
 Built on vm.py (QMP client, input, screendump, waits, pid-safe stop); nothing is duplicated.
@@ -40,7 +40,7 @@ FLOOR_LIST = os.path.join(HERE, "..", "airootfs", "root", "eclipseos-packages.tx
 
 USER = "tester"
 PASSWORD = "eclipse-test-pw"  # throwaway; appears in argv of `type` and, never, in logs
-HOSTNAME = "eclipse"  # ec-setup's default; the identity step is left on it
+HOSTNAME = "eclipse"  # the pre-595f05eb default; the identity step is left on whatever default the wizard offers
 SSID = "eclipse-test"
 WIFI_PSK = "eclipse-test-psk-1"
 GUEST_FROM_SLIRP = "10.0.2.2"  # the host, as seen from the guest
@@ -192,7 +192,9 @@ def step_plan(ctx):
     def add(screen, prep=(), go=ret, frac=0.01):
         plan.append({"screen": screen, "prep": list(prep), "go": list(go), "frac": frac})
 
-    add("welcome", go=[("key", "spc")], frac=0.05)  # the greeting cycles languages, so only a big change counts
+    # The installer ignores input for its first minute or so although the screen is already up, so one press
+    # on welcome was lost and the whole walk ran one step behind. Press until the language screen shows.
+    add("welcome", prep=[("pressuntil", "ret", 0)], go=[])
     add("language")
     # Both keyboard-step fields swallow Enter, so click empty ground left of the column first.
     add("keyboard", prep=[("click",) + CLICK_BLANK])
@@ -201,8 +203,8 @@ def step_plan(ctx):
         add("network", prep=[("click",) + CLICK_WIFI_LINK, ("sleep", 3), ("click",) + CLICK_WIFI_SSID, ("sleep", 2), ("click",) + CLICK_WIFI_PSK,
                              ("sleep", 1), ("type", WIFI_PSK), ("key", "ret"), ("sleep", 10), ("wait", 6), ("shot", "network-joined")])
     else:
-        add("network")
-    add("disk", prep=[("sleep", 2), ("key", "down")])
+        add("network", prep=[("waitcontinue",)])  # Continue stays disabled until the step says Connected
+    add("disk", prep=[("selectdisk",)])
     add("identity", prep=[("sleep", 1), ("type", USER), ("key", "tab"), ("type", PASSWORD),
                           ("key", "tab"), ("type", PASSWORD)])
     card = PROFILE_CARDS.get(ctx.get("profile", "standard"))
@@ -459,7 +461,7 @@ def disk_gib(size):
 def bar_index(img):
     """0-based wizard step from the progress bar's white (current) segment, or None.
     The bar sits at the top of the centred 776 px column: 26.1 px pitch, current segment bright."""
-    y = 40  # fixed px: the bar sits 40 px from the top at 1280x800 and 1920x1080 alike
+    y = 48  # fixed px: the bar sits 47-49 px from the top at 1280x800 and 1920x1080 alike (was 40 before the wizard moved it)
     left = (img.w - 776) / 2.0
     run = None
     for x in range(int(left) - 4, int(left) + 776):
@@ -665,6 +667,16 @@ class Driver:
                 w, h = self.size or self.vm.screen_size()
                 self.vm.click(int((w + 776) / 2 - a[1]), int(h - a[2]), size=(w, h))
                 time.sleep(0.5)
+            elif kind == "move":
+                w, h = self.size or self.vm.screen_size()
+                self.vm.move(int(a[1] * w), int(a[2] * h), size=(w, h))
+                time.sleep(0.3)
+            elif kind == "pressuntil":
+                self.press_until(a[1], a[2])
+            elif kind == "waitcontinue":
+                self.wait_continue()
+            elif kind == "selectdisk":
+                self.select_disk()
             elif kind == "shot":
                 self.shot(a[1])
             elif kind == "sleep":
@@ -673,6 +685,48 @@ class Driver:
                 self.settle(timeout=90 if a[1] > 5 else 30, quiet=float(a[1]))
             else:
                 raise HarnessError("unknown action %r" % (a,))
+
+    def continue_enabled(self, img):
+        """The wizard's Continue pill is white when it can be pressed and dark grey when it cannot."""
+        w, h = img.w, img.h
+        i = 3 * (int(h * 0.939) * w + int(w * 0.715))
+        return min(img.data[i], img.data[i + 1], img.data[i + 2]) > 200
+
+    def press_until(self, combo, target, tries=24, gap=5):
+        """Press `combo` until the progress bar reads `target`. A press the installer drops is repeated;
+        a press that lands is not (the bar is checked between presses)."""
+        for _ in range(tries):
+            self.vm.key(combo)
+            time.sleep(gap)
+            img = self.vm.screendump()
+            if img is not None and bar_index(img) == target:
+                return
+        raise HarnessError("the wizard never reached step %s after %d presses of %s" % (target, tries, combo))
+
+    def wait_continue(self, timeout=90):
+        """Poll until the wizard's Continue pill is enabled."""
+        end = time.monotonic() + self.t(timeout)
+        while time.monotonic() < end:
+            img = self.vm.screendump()
+            if img is not None and self.continue_enabled(img):
+                return
+            time.sleep(1)
+        raise HarnessError("Continue never became enabled")
+
+    def select_disk(self, tries=6):
+        """Nothing is preselected on the disk step. Press Down until Continue lights up; a single
+        press was not always enough in the VM, so check the screen instead of assuming."""
+        if self.wait_bar(step_bar_target("disk"), 60) is None:
+            raise HarnessError("the wizard never showed the disk step")
+        time.sleep(3)  # the helper lists disks asynchronously
+        for _ in range(tries):
+            self.vm.key("down")
+            time.sleep(1.5)
+            img = self.vm.screendump()
+            if img is not None and self.continue_enabled(img):
+                self.shot("disk-selected")
+                return
+        raise HarnessError("no disk could be selected on the disk step (Continue stayed disabled)")
 
     def wait_bar(self, target, timeout):
         """Poll until the progress bar shows step `target`; returns the image or None."""
@@ -695,6 +749,9 @@ class Driver:
         base = self.vm.screendump()
         for attempt in range(retries + 1):
             self.do(plan_item["go"])
+            if plan_item["screen"] == "disk":
+                time.sleep(3)
+                self.shot("disk-after-enter-%d" % attempt)
             if there is not None:
                 img = self.wait_bar(there, timeout * (3 if self.pace else 1))
             else:
@@ -851,12 +908,12 @@ def confirm_erase(vm, d, res):
         if dd is not None and it.matches(dd, 0.05) and d.is_prompt(base):
             img = base
     if img is None:
+        # D-07 §6 (f1ba1a06): the typed disk name is the erase consent and there is no second prompt, so
+        # the install simply starts. That it really runs is checked next: wait_helper_gone needs the helper
+        # to have been seen running, and the probes read the installed system.
         d.shot("no-erase-prompt")
-        if d.login_root():
-            got = d.sh("journalctl -b --no-pager | tail -60", timeout=60)
-            res.notes.append("journal tail at the missing prompt: " + (got[1][-3000:] if got else "?"))
-        res.add("erase_prompt", False, "no full-screen prompt appeared after Apply (see shots/no-erase-prompt and notes)")
-        raise ScenarioAbort("no trusted erase prompt")
+        res.add("erase_prompt", True, "no prompt, as designed: the typed disk name is the consent (D-07 §6)")
+        return False
     d.settle(timeout=10, quiet=1.0)
     d.shot("erase-prompt")
     d.do([("key", "tab"), ("sleep", 0.5)])
@@ -864,6 +921,7 @@ def confirm_erase(vm, d, res):
     d.do([("key", "spc")])
     res.add("erase_prompt", True, "Erase chosen with Tab, Space")
     time.sleep(2)
+    return True
 
 
 def wait_helper_gone(d, timeout, res):
@@ -887,17 +945,18 @@ def wait_helper_gone(d, timeout, res):
 def install_and_probe(args, vm, d, res, by_id, pubkey):
     """From the erase prompt to a finished install; leaves the target unmounted. Returns the
     probe sections (hostname, packages, limine, ...) or None."""
-    confirm_erase(vm, d, res)
+    prompted = confirm_erase(vm, d, res)
     if not d.login_root():
         res.add("live_shell", False, "tty2 root shell did not come up")
         raise ScenarioAbort("no live shell")
     res.add("live_shell", True, "tty2 root shell, output over ttyS0")
-    got = d.sh("journalctl -b --no-pager -t ec-abyss | grep -a 'destructive-action' | cut -c1-200", timeout=60)
+    got = d.sh("journalctl -b --no-pager -t ec-abyss | grep -a 'destructive-action' | cut -c1-200", timeout=60) if prompted else None
     lines = got[1].strip().splitlines() if got else []
     ok = any("answered" in l and "allowed=false" not in l for l in lines)
-    res.add("erase_granted", ok, "compositor logged Allow for the erase prompt" if ok else
-            "compositor journal: " + (" | ".join(lines)[-400:] or "no destructive-action lines")
-            + " (shown with no answer means the requester hung up: confirm.rs half-close vs socket.rs EOF)")
+    if prompted:  # an ISO without the erase prompt has nothing to log (D-07 §6)
+        res.add("erase_granted", ok, "compositor logged Allow for the erase prompt" if ok else
+                "compositor journal: " + (" | ".join(lines)[-400:] or "no destructive-action lines")
+                + " (shown with no answer means the requester hung up: confirm.rs half-close vs socket.rs EOF)")
     done = wait_helper_gone(d, 3600, res)
     res.add("install_finished", done, "ec-setup-helper exited" if done else "still running at the timeout")
     if not done:
@@ -926,7 +985,9 @@ def check_target(args, res, sec, floor):
     last = lines[-1] if lines else ""
     res.add("install_log_ok", bool(lines) and '"failed":true' not in last.replace(" ", ""),
             "last progress line: " + (last[:200] or "install log empty"))
-    res.add("target_hostname", sec.get("hostname", "").strip() == HOSTNAME, sec.get("hostname", ""))
+    host = sec.get("hostname", "").strip()
+    # The default is <username>-<model> from the DMI strings, or eclipse-<4 hex> (595f05eb), not a fixed name.
+    res.add("target_hostname", host == HOSTNAME or re.fullmatch(r"%s-[a-z0-9-]+|eclipse-[0-9a-f]{4}" % re.escape(USER), host) is not None, host)
     res.add("target_user", sec.get("passwd", "").startswith(USER + ":"), sec.get("passwd", "")[:60])
     boot = sec.get("boot", "")
     res.add("target_boot_files", "vmlinuz-linux" in boot and "BOOTX64.EFI" in boot.upper(),
@@ -1082,7 +1143,9 @@ def health(args, res, ssh, floor, label, full):
             res.add("pacman_sync", rc == 0, out.strip()[-300:])
         want = expected_packages(args.profile, floor)
         rc, out = ssh.run("pacman -T %s" % " ".join(shlex.quote(p) for p in want), timeout=60)
-        res.add("packages_installed", rc == 0 and not out.strip(), "all present" if not out.strip() else "missing: " + out.strip()[:400])
+        # `pacman -T` prints the missing names; pacman's own warnings (a bad mirrorlist line) are not packages.
+        missing_out = "\n".join(l for l in out.splitlines() if l.strip() and not l.lstrip().startswith("warning:"))
+        res.add("packages_installed", rc == 0 and not missing_out, "all present" if not missing_out else "missing: " + missing_out[:400])
         if args.wifi:
             rc, out = ssh.run("nmcli -t -f NAME,TYPE connection show", timeout=30)
             res.add("wifi_profile_known_to_nm", any(SSID in l and "802-11-wireless" in l for l in out.splitlines()), out.strip()[:200])

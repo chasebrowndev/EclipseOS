@@ -562,6 +562,9 @@ forward with Deny focused. A list view needs deferral first.
 
 ## INST-01: the installed system does not trust the packaging key
 
+**Update 2026-12-10:** not reproduced. On a fresh VM install of the 2026.11.23 ISO, `pacman -Sy` on the
+installed system succeeded against the signed EclipseOS repo. The text below is the original report.
+
 The first `pacman -Sy` on a freshly installed system (`eclipseos-meta` 0.1.1-1)
 fails, so nothing can be installed or updated from the repos:
 
@@ -681,7 +684,9 @@ alpha channel on every window; log says "Alpha channel requested = yes"). Set
 2026-11-06, backup `zoomus.conf.bak-claude`; takes effect on next Zoom launch.
 Result not yet known.
 
-## ZOOM-04 — Zoom SIGABRT 2026-11-05 21:38, same second the compositor died
+## ZOOM-04 — Zoom SIGABRT 2026-11-05 21:38, same second the compositor died (closed, owner 2026-12-10)
+
+**Closed 2026-12-10 by the owner:** no compositor crash has been recorded on any test machine, the daily-driven hybrid laptop included, in the months since. The one event coincided with an `ec-abyss` binary being installed over ssh, so the restart was most likely the update. Kept below as history; not tracked as open.
 
 **Seen:** `coredumpctl` shows an `assert` abort in Zoom code called from a libpulse
 callback thread (a second Zoom thread was also in `__assert_fail`). It lands the
@@ -794,7 +799,9 @@ the frame centre is an implementation choice the spec text does not cover.
 output; screencopy sizes use the physical mode size; each `CpuCopy` output does a full
 read-back per frame and every output is dirtied per pointer motion.
 
-## SEC-05: the clipboard has no sensitivity class and no read check
+## SEC-05: the clipboard has no sensitivity class and no read check (owner decision 2026-12-10: human paste stays unmediated)
+
+**Decision 2026-12-10:** the owner does not want human copy-paste of passwords prevented. Ordinary paste and the allowlisted data-control managers stay unmediated by design. What remains is the spec's `clipboard.read` / `clipboard.read.secret` check on the agent clipboard path (COMP-08 §8.6, S-01 §2.4), and `eclipse_clipboard_v1` is not in the tree, so there is nothing to gate yet. Build the check with that path. The text below is the original report.
 
 `data_device.rs::ClipboardSource` records provenance and is `#[allow(dead_code)]`
 pending "the clipboard policy check (COMP-11, Phase 2)". No `clipboard.read`

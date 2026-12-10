@@ -917,6 +917,38 @@ use a fake runner.
 | `ec-ref-agent` (`abyss/crates/ec-ref-agent`) | **done** | Mechanical MCP client (C6): acknowledges the statement, echoes human messages, asks back on `?`, exits 0 on `closed`. Package at `packaging/agents/ec-ref-agent/`, shipped in `eclipseos-agents` to `/usr/share/eclipse/agents/ec-ref-agent/0.1.0/` |
 | `ec-console-client` (`shell/crates/ec-console-client`) | **done, protected-surface half untested against a compositor** | `console` (every A-08 §7 method, C5 events) is tested over a socketpair. `protected` attaches to a foreign `wl_display`/`wl_surface` and has only pure-logic tests; its `protocols/eclipse-protected-surface-v1.xml` is a byte-identical copy of the canonical one in `ec-protocols` |
 
+## Readiness sweep, 2026-12-10
+
+A grep sweep at `v0.4.3` checked the open `KNOWNBUGS.md` items against the tree.
+The checklist is `docs/internal/READINESS.md`.
+
+- **Installer:** the line "no part of the installer has been run against a real disk or a VM"
+  no longer holds: the VM run below walked a full install. The btrfs postinstall path is still untested.
+- **Owner decisions:** SEC-05 (human paste stays unmediated; the agent clipboard check waits for
+  the agent clipboard path) and ZOOM-04 (closed, no recorded compositor crash in months).
+- **Still open:** SEC-06 (the `defaults` keys), third-party bar and Proton mouse-look never run
+  against real clients, GLASS-02/06/07/08/09, ZOOM-01/05.
+- **Unclear, no hardware record:** GPU-03/04/05, ZOOM-02.
+
+### VM install run, 2026-12-10
+
+`packaging/iso/test/scenario.py` walked the 2026.11.23 ISO (v0.4.2) end to end in QEMU, Standard
+profile, ext4, 20 GiB virtio disk, 2428 s: boot with zero keystrokes, all 13 wizard steps, install
+(`install_finished`, progress `done`), the Restart button, reboot to disk, greeter login on seat0, 7/7
+user units and 2/2 system units active, 3/3 enabled, `ec-ctl config validate`, limine entries for
+linux and linux-lts, openssh present. 37 of 41 checks passed. This is a VM, not hardware; btrfs and a
+second disk bus were not run.
+
+The four failures: `erase_granted` and `target_hostname` were harness drift (the erase prompt was removed
+by `f1ba1a06`; the default hostname is now `<user>-<model>`, `595f05eb`) and are fixed in the harness.
+`packages_installed` failed on INST-02 (cause found, see KNOWNBUGS). `journal_ec_errors` is real and open:
+`ec-abyss: Failed to restore previous state. Error: Invalid argument (os error 22)` from smithay's DRM
+atomic backend at the greeter-to-session handoff on virtio-gpu; related to GPU-05, not investigated.
+
+The harness itself had drifted from the installer and was repaired: the progress-bar row (y 40 to 48),
+Welcome (input is ignored for the first minute, now pressed until the language step shows), the disk step
+(nothing preselected, now selected and verified), and the removed erase prompt.
+
 ## Landed since the 2026-10 rows
 
 Not yet given their own rows above; each is specified in its ADR.
