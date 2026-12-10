@@ -596,6 +596,15 @@ sudo pacman-key --lsign-key D9D44958A6BEFBAE5962F11272915A6EA2689111
 
 ## INST-02: the installed mirrorlist is full of literal `\1` lines
 
+**Update 2026-12-10: cause found and fixed in the tree; not yet confirmed on a rebuilt ISO.**
+Reproduced on a fresh install of the 2026.11.23 ISO in the VM harness (every mirror line came
+out as `\1//host/...`). The source is
+`packaging/iso/airootfs/etc/pacman.d/hooks/uncomment-mirrors.hook`: its `Exec` wrote the
+backreference as `\\1` inside a double-quoted `sh -c`, and pacman hands that to sed unchanged, so
+sed wrote a literal `\1` in place of `Server = https:`. The hook now uses
+`sed -i '/^#Server = https:/s/^#//'`, which needs no backslash. Checked on a sample list only.
+The text below is the original report.
+
 On the same install, 425 lines of `/etc/pacman.d/mirrorlist` start with a
 literal `\1` where `Server = https:` belongs, and pacman warns about them on
 every run:
