@@ -1071,7 +1071,7 @@ fn box_arc(b: [f32; 4], radius: f32, f: (f32, f32)) -> Folded {
 /// pill's own edge). Mirrors the factor in the shader's `join_member`.
 pub fn fillet_across(ga: (f32, f32), gb: (f32, f32)) -> f32 {
     let dot = ga.0 * gb.0 + ga.1 * gb.1;
-    let t = ((dot - 0.25) / 0.5).clamp(0.0, 1.0);
+    let t = ((dot - 0.1) / 0.35).clamp(0.0, 1.0);
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 

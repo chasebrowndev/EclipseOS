@@ -504,9 +504,8 @@ fn start_sheet<'a>(
         .align_y(if top { Alignment::Start } else { Alignment::End });
     if joined {
         let extent = on.menu.extent(hints) as f32;
-        let (pill_layer, panel_layer, strip_layer) = drawer_glass(app, 0.0, bar::PANEL_W, extent, top, true);
-        let strip_layer = strip_layer.unwrap_or_else(|| Space::new().into());
-        return stack![ground, pill_layer, strip_layer, panel_layer, body]
+        let (pill_layer, panel_layer) = drawer_glass(app, 0.0, bar::PANEL_W, extent, top, true);
+        return stack![ground, pill_layer, panel_layer, body]
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
@@ -1894,7 +1893,7 @@ fn drawer_sheet<'a>(
         .align_y(if top { Alignment::Start } else { Alignment::End });
     let ground = ground(app, shape, extent);
     if joined {
-        let (pill_layer, panel_layer, _) = drawer_glass(app, anchor, on.drawer.width(), extent, top, false);
+        let (pill_layer, panel_layer) = drawer_glass(app, anchor, on.drawer.width(), extent, top, false);
         return stack![ground, pill_layer, panel_layer, col]
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1905,6 +1904,11 @@ fn drawer_sheet<'a>(
         .height(Length::Fill)
         .into()
 }
+
+/// How far under the pill's top edge the launcher's panel begins, logical px
+/// (see `drawer_glass`). Past `(PILL_H - TASK_H) / 2 = 3`, so the pill's cells
+/// are not inside the panel.
+const LAUNCHER_TUCK_GAP: f32 = 5.0;
 
 /// A drawer half's own compositor pane, or the bare content when the glass is
 /// the joined shape's (ADR 0130). With joins the pill and the panel are drawn
@@ -1925,13 +1929,6 @@ fn card_pane<'a>(
     }
 }
 
-/// The pill's layer, the panel's, and the launcher's straight-left strip.
-type DrawerGlass<'a> = (
-    Element<'a, Message, Theme>,
-    Element<'a, Message, Theme>,
-    Option<Element<'a, Message, Theme>>,
-);
-
 /// The glass of a drawer hung off the bar, as two panes the compositor joins
 /// into one shape (ADR 0130): the bar's pill, published by its pane index, and
 /// the panel, which joins to it with a concave fillet.
@@ -1948,7 +1945,7 @@ fn drawer_glass<'a>(
     extent: f32,
     top: bool,
     straight_left: bool,
-) -> DrawerGlass<'a> {
+) -> (Element<'a, Message, Theme>, Element<'a, Message, Theme>) {
     let joint = ec_ui::glass::Joint::default();
     let pill = ec_ui::widget::glass_card_linked(
         Space::new()
@@ -1961,57 +1958,23 @@ fn drawer_glass<'a>(
             ..pill_link()
         },
     );
-    let tuck = app.bar_radius.min(bar::PILL_H);
-    // The launcher's left side: the pill's round end keeps its upper quarter,
-    // and from the pill's centre line down the glass drops straight at the
-    // pill's own leftmost x. A square, fillet-less member from the centre line
-    // to the pill's free edge covers the panel's rounded top corner and the
-    // pill's lower quarter-arc, so the union is the arc plus a straight line
-    // and no join bends it.
-    let strip = straight_left.then(|| {
-        let half = bar::PILL_H / 2.0;
-        // One px past the pill's free edge, so the box is not wholly inside
-        // the pill's: a pane contained in a larger one is a cell, drawn on
-        // its own, not a member of the joined shape. Under the panel there.
-        // It is nearly panel-wide (clear of the right-hand fillet) and runs down into the panel's straight left side
-        // (stopping short of its rounded bottom corner), so it reads by the
-        // panel's size and its rim and bevel are the panel's, not a small
-        // box's thinner ones.
-        let out = extent.min(1.0) + (extent - tuck).max(0.0) * 0.5;
-        let strip = ec_ui::widget::glass_card_linked(
-            Space::new()
-                .width(Length::Fixed((panel_w - 3.0 * pane::JOIN_FILLET).max(half)))
-                .height(Length::Fixed(half + out)),
-            CellTone::Plain,
-            0.0,
-            CardLink {
-                join: Some((joint.clone(), 0.0)),
-                ..CardLink::default()
-            },
-        );
-        let at = Row::new()
-            .push(Space::new().width(Length::Fixed(panel_x)))
-            .push(strip);
-        let layer = if top {
-            container(
-                Column::new()
-                    .push(Space::new().height(Length::Fixed(half)))
-                    .push(at),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-        } else {
-            container(
-                Column::new()
-                    .push(at)
-                    .push(Space::new().height(Length::Fixed(half))),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_y(Alignment::End)
-        };
-        Element::from(layer)
-    });
+    // The launcher's panel is tucked up to `LAUNCHER_TUCK_GAP` px under the
+    // pill's top edge, so its top-left corner (the pill's own radius, at the
+    // pill's own x) lies on the pill's upper-left quarter-arc to within a
+    // fraction of a pixel (the arcs differ by under half a physical px at the
+    // gap). The union is then that arc and the panel's straight left side from
+    // the pill's centre line down: no notch where the pill's lower arc turns
+    // away from a corner that began lower, and no extra member to seam. The gap
+    // is the least that keeps the panel's top below the pill's cells (they sit
+    // `(PILL_H - TASK_H) / 2` px under it): a cell the panel contains would
+    // become the panel's cell, not the pill's, and change its look. It also
+    // keeps the pill, not the panel, the nearer member along the top, so the
+    // pill keeps its own rim there.
+    let tuck = if straight_left {
+        bar::PILL_H - LAUNCHER_TUCK_GAP
+    } else {
+        app.bar_radius.min(bar::PILL_H)
+    };
     let panel = ec_ui::widget::glass_card_linked(
         Space::new()
             .width(Length::Fixed(panel_w))
@@ -2046,7 +2009,7 @@ fn drawer_glass<'a>(
                 .align_y(Alignment::End),
         )
     };
-    (pill_at.into(), panel_at.into(), strip)
+    (pill_at.into(), panel_at.into())
 }
 
 /// A tray drawer.

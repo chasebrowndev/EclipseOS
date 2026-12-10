@@ -1025,7 +1025,7 @@ void join_member(inout vec3 a, inout vec2 ga, vec3 b, vec2 gb, float fillet_k, f
         // where they run the same way (above a panel tucked under the pill's
         // edge) the member is only overlap, and the bite would swell the
         // pill's own edge. `glass::fillet_across` mirrors this.
-        gap *= 1.0 - smoothstep(0.25, 0.75, dot(ga, gb));
+        gap *= 1.0 - smoothstep(0.1, 0.45, dot(ga, gb));
         gm += (gap * h * 0.5) * ((bm ? ga : gb) - gm);
         m.x -= gap * h * h * fillet_k * 0.25;
     }
@@ -1073,7 +1073,7 @@ float shape_sdg(vec2 f, out vec2 g) {
             // Where the two outlines run the same way (the bar's top edge over
             // a panel tucked under it) the member is overlap, so its share does
             // not ease in there: the width shrinks with `fillet_across`.
-            float fw = dat.x * (1.0 - smoothstep(0.25, 0.75, dot(ga, gi)));
+            float fw = dat.x * (1.0 - smoothstep(0.1, 0.45, dot(ga, gi)));
             float w = fw > 0.0 ? smoothstep(-fw, fw, a.x - d) : step(0.0, a.x - d);
             sel_dat = mix(sel_dat, dat, w);
             sel_look = mix(sel_look, jlook[i], w);
