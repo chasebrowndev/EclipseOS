@@ -1034,7 +1034,6 @@ void join_member(inout vec3 a, inout vec2 ga, vec3 b, vec2 gb, float fillet_k, f
 float shape_sdg(vec2 f, out vec2 g) {
     vec3 a = vec3(0.0);
     vec2 ga = vec2(0.0);
-    float best = 1e9;
     g_s_min = 1e9;
     vec4 sel_box = vec4(0.0);
     vec4 sel_dat = vec4(0.0);
@@ -1057,14 +1056,22 @@ float shape_sdg(vec2 f, out vec2 g) {
         if (i == 0) {
             a = c;
             ga = gi;
-        } else {
-            join_member(a, ga, c, gi, dat.x, dat.y);
-        }
-        if (d < best) {
-            best = d;
             sel_box = b;
             sel_dat = dat;
             sel_look = jlook[i];
+        } else {
+            // The look follows the shape's own blend: the share of this member
+            // eases in over the same width as the fillet's smooth-min (`h` in
+            // `join_member`), so strength, bevel, lift, shade, smoke and rim
+            // never step at the bisector of the concave round (`member_blend`
+            // in glass.rs mirrors it). Fillet 0: a hard switch at equal distance.
+            float w = dat.x > 0.0 ? smoothstep(-dat.x, dat.x, a.x - d) : step(0.0, a.x - d);
+            sel_dat = mix(sel_dat, dat, w);
+            sel_look = mix(sel_look, jlook[i], w);
+            if (w > 0.5) {
+                sel_box = b;
+            }
+            join_member(a, ga, c, gi, dat.x, dat.y);
         }
     }
     strength = sel_dat.w;
@@ -1285,6 +1292,9 @@ float rounded_sd(vec2 f) {
 #endif
 
 #if defined(SHAPED) || defined(JOINED)
+// Floor of the field's slope when `d` is rescaled to pixels: the slope only
+// drops below 1 inside a fillet, to about 0.7 at its deepest.
+const float SLOPE_MIN = 0.5;
 // Outward normal of the shape, y down, from the analytic gradient.
 vec2 shape_normal(vec2 g) {
     g = to_phys(g);
@@ -1301,6 +1311,11 @@ void main() {
 #if defined(SHAPED) || defined(JOINED)
     vec2 sg;
     float d = shape_sdg(gl_FragCoord.xy, sg);
+    // The smooth-min's bite makes the field's slope less than 1 inside the
+    // concave round (`sg` is that slope's gradient, unnormalised), so a band or
+    // an edge ramp measured in `d` would run wider there, and the rim thin out
+    // and darken. `d / |grad d|` is the distance in real pixels to first order.
+    d /= max(length(sg), SLOPE_MIN);
 #else
     float r = min(radius, min(half_size.x, half_size.y));
     vec2 q = abs(p) - half_size + r;

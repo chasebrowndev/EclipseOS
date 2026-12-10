@@ -398,7 +398,7 @@ pub mod pane {
 
     /// The concave fillet, logical px, where a drawer's side meets the bar's
     /// free edge when the compositor draws the two panes as one shape.
-    pub const JOIN_FILLET: f32 = 12.0;
+    pub const JOIN_FILLET: f32 = 32.0;
     /// The bar pill's pane opacity. 255 is a full pane: the compositor draws the
     /// pill's own lensed rim, its bend and its soft drop, the same material as
     /// the cells on it, so the bar reads as a liquid capsule rather than a flat

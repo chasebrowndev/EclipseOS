@@ -2271,6 +2271,34 @@ fn insert_panes(
                 } else {
                     None
                 };
+                // The same bend the single pane gets, from its own box.
+                let bend_of = |pane: &glass::Pane, shape_box: Rectangle<i32, Physical>| {
+                    let bend_bevel = if pane.bezel == 0 {
+                        lens.bevel * grown as f32
+                    } else {
+                        glass::band(pane, shape_box, upscale * grown)
+                    };
+                    effects::effective_bend(
+                        effects::GlassPreset::Lens,
+                        shape_box,
+                        strength * glass::lens_scale(pane),
+                        bend_bevel,
+                        0.0,
+                        0.0,
+                        effects::LENS_STRENGTH_FRACTION_PANE,
+                    )
+                };
+                // The bar-sized pill's own bend, when the sheet has one.
+                let pill_bend = if req.sheet {
+                    shape
+                        .members()
+                        .iter()
+                        .map(|&m| &panes[m as usize])
+                        .find(|p| p.w.min(p.h) < glass::SLAB_MIN_SHORT)
+                        .and_then(|p| Some(bend_of(p, shape_of(p)?)))
+                } else {
+                    None
+                };
                 for (k, &m) in shape.members().iter().enumerate() {
                     let pane = &panes[m as usize];
                     let own = glass::sheet_look(
@@ -2284,21 +2312,13 @@ fn insert_panes(
                     let shape_box = shape_of(pane)?;
                     bbox_shape = Some(bbox_shape.map_or(shape_box, |b| b.merge(shape_box)));
                     bbox_drawn = Some(bbox_drawn.map_or(rect, |b| b.merge(rect)));
-                    // The same bend the single pane gets, from its own box.
-                    let bend_bevel = if pane.bezel == 0 {
-                        lens.bevel * grown as f32
-                    } else {
-                        glass::band(pane, shape_box, upscale * grown)
+                    // A drawer panel joined to the bar's pill takes the pill's bend
+                    // (as it takes its look, `size_class_look`): its own bevel is
+                    // far wider, so the rim's width would jump at the fillet.
+                    let (member_strength, member_bevel) = match pill_bend {
+                        Some(b) if pane.w.min(pane.h) >= glass::SLAB_MIN_SHORT => b,
+                        _ => bend_of(pane, shape_box),
                     };
-                    let (member_strength, member_bevel) = effects::effective_bend(
-                        effects::GlassPreset::Lens,
-                        shape_box,
-                        strength * glass::lens_scale(pane),
-                        bend_bevel,
-                        0.0,
-                        0.0,
-                        effects::LENS_STRENGTH_FRACTION_PANE,
-                    );
                     members.push(effects::JoinedMember {
                         rect: shape_box,
                         radius: (pane.radius as f64 * upscale * grown) as f32,
