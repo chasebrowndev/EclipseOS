@@ -2947,7 +2947,7 @@ fn sync_region(app: &App, bar: &mut Bar) -> Task<Message> {
             if !bar.menu.open && bar.menu.region.is_none() {
                 return Task::none();
             }
-            crate::menu::region_top(app.bar_radius)
+            crate::menu::region_top()
         }
     } else {
         let surface = surface_h(app, bar);
@@ -2958,12 +2958,7 @@ fn sync_region(app: &App, bar: &mut Bar) -> Task<Message> {
             let w = bar.drawer.width().round() as i32;
             crate::drawer::region_bottom(left, w, surface, drawer_out)
         } else {
-            crate::menu::region_bottom(
-                app.bar_radius,
-                surface,
-                sheet,
-                bar.menu.extent(app.show_key_hints),
-            )
+            crate::menu::region_bottom(surface, sheet, bar.menu.extent(app.show_key_hints))
         }
     };
     let sent = if drawer {
@@ -6539,7 +6534,7 @@ mod fold_tests {
             let extent = a.bars[&id].menu.extent(a.show_key_hints);
             let t = with_bar(&mut a, id, sync_region).unwrap();
             assert_eq!(t.units(), 1, "reveal={v}");
-            let want = crate::menu::region_bottom(a.bar_radius, steady, bar::PILL_H as u32, extent);
+            let want = crate::menu::region_bottom(steady, bar::PILL_H as u32, extent);
             assert_eq!(a.bars[&id].menu.region.as_ref(), Some(&want));
         }
         // And a fold step moves the region, not the size.

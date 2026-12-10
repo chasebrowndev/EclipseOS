@@ -473,8 +473,8 @@ fn start_sheet<'a>(
     let joined = ec_ui::glass::joins_available();
     let shape = SheetShape {
         pill_h: bar::PILL_H,
-        panel_x: 0.0,
-        panel_w: bar::PANEL_W,
+        panel_x: crate::menu::PANEL_X,
+        panel_w: crate::menu::PANEL_BOX_W,
         radius: app.bar_radius,
         fillet: if joined { pane::JOIN_FILLET } else { app.bar_radius },
         edge: if top { SheetEdge::Top } else { SheetEdge::Bottom },
@@ -484,10 +484,13 @@ fn start_sheet<'a>(
         .height(Length::Fixed(bar::PILL_H));
     let hints = app.show_key_hints;
     let panel = container(start_panel(on, hints))
-        .width(Length::Fixed(bar::PANEL_W))
+        .width(Length::Fixed(crate::menu::PANEL_BOX_W))
         .height(Length::Fixed(on.menu.extent(hints) as f32))
         .align_y(if top { Alignment::Start } else { Alignment::End })
         .clip(true);
+    let panel = Row::new()
+        .push(Space::new().width(Length::Fixed(crate::menu::PANEL_X)))
+        .push(panel);
     let body = if top {
         Column::new().push(pill).push(panel)
     } else {
@@ -504,7 +507,8 @@ fn start_sheet<'a>(
         .align_y(if top { Alignment::Start } else { Alignment::End });
     if joined {
         let extent = on.menu.extent(hints) as f32;
-        let (pill_layer, panel_layer) = drawer_glass(app, 0.0, bar::PANEL_W, extent, top);
+        let (pill_layer, panel_layer) =
+            drawer_glass(app, crate::menu::PANEL_X, crate::menu::PANEL_BOX_W, extent, top);
         return stack![ground, pill_layer, panel_layer, body]
             .width(Length::Fill)
             .height(Length::Fill)
@@ -562,8 +566,10 @@ fn start_panel(on: &crate::app::Bar, hints: bool) -> Element<'_, Message, Theme>
             .push(start_footer(m));
     }
     panel
-        .padding(bar::EDGE)
-        .width(Length::Fixed(bar::PANEL_W))
+        // Vertical only: the panel box is already the search field's width and
+        // inset, so the rows start where the field does.
+        .padding([bar::EDGE, 0.0])
+        .width(Length::Fixed(crate::menu::PANEL_BOX_W))
         .height(Length::Fixed(m.full(hints)))
         .into()
 }
