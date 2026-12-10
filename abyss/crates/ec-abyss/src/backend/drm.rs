@@ -1791,7 +1791,9 @@ pub fn run(config: Config, stats: bool, session_handoff: bool) -> Result<()> {
         primary_lost: false,
         outputs: Vec::new(),
         fallback: None,
-        cursor: crate::render::cursor::Fallback::default(),
+        cursor: crate::render::cursor::Fallback::with_theme(crate::render::cursor_theme::install(
+            crate::render::cursor_theme::Theme::load(&crate::render::cursor_theme::Env::from_process()),
+        )),
         input_devices: Vec::new(),
         shed: Default::default(),
         late_retry: Vec::new(),

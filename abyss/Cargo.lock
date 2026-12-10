@@ -669,6 +669,7 @@ dependencies = [
  "serde_json",
  "smithay",
  "tracing",
+ "xcursor",
 ]
 
 [[package]]
