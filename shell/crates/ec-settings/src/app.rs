@@ -2081,7 +2081,7 @@ fn narrow_list<'a>(
     )
     .padding(
         iced::Padding::from([space::PANE_Y_COMPACT, space::SIDEBAR_X])
-            .right(space::SIDEBAR_X + 3.0 * space::SCROLLBAR_W),
+            .right(space::SIDEBAR_X + ec_ui::tokens::scrollbar::CONTENT_GAP),
     )
     .width(Length::Fill)
     .height(Length::Fill)
