@@ -51,7 +51,11 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: "`journalctl --user -t ec-abyss -b` around the problem. Please remove anything private."
+      description: |
+        The compositor log around the problem: `journalctl --user -t ec-abyss -b > abyss.log`.
+        If the session crashed or restarted, take the previous boot instead (`-b -1`) and add
+        `coredumpctl list --since today`. Attach the file, or paste the relevant part here.
+        Please remove anything private; the log never contains what you typed.
       render: shell
   - type: textarea
     id: setup
