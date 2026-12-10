@@ -7,11 +7,12 @@
 //! already do. Keeping them here rather than in each app is what stops the
 //! third settings pane from inventing its own padding.
 
-use iced::widget::{button, column, container, row, rule, stack, svg, text, Column, Row, Space};
-use iced::{Alignment, Color, Element, Length, Theme};
+use iced::widget::{button, column, container, image, row, rule, stack, svg, text, Column, Row, Space};
+use iced::{alignment::Horizontal, alignment::Vertical};
+use iced::{Alignment, Color, ContentFit, Element, Length, Theme};
 
 use crate::theme;
-use crate::tokens::{breakpoint, canvas, color, drawer, font, menu, motion, radius, size, space};
+use crate::tokens::{breakpoint, canvas, color, drawer, font, menu, motion, radius, size, space, thumb};
 use crate::widget::{EasedCell, Fold};
 
 /// A glass panel. The one container every block on a pane sits in.
@@ -2820,6 +2821,46 @@ pub fn row_caption<'a, Message: 'a>(caption: &str) -> Element<'a, Message, Theme
     )
     .padding([0.0, space::CARD])
     .into()
+}
+
+/// A picture's thumbnail at the size [`crate::tokens::thumb`] gives, cropped to
+/// fill it and rounded as an inset is. With no picture to show (none is set,
+/// or it is not decoded yet) it is a glass inset that says `empty` instead, so
+/// the tile keeps its place in the row.
+///
+/// A widget and not a styled container because the picture is an iced image,
+/// whose corners are its own (`border_radius`), not a clip. The tile is fixed
+/// in size on purpose: [`fold`] measures a lead at its natural width, so the
+/// tile sits beside its trail when there is room and stacks above it when
+/// there is not.
+pub fn picture_tile<'a, Message: 'a>(
+    picture: Option<image::Handle>,
+    empty: &str,
+) -> Element<'a, Message, Theme> {
+    let inner: Element<'a, Message, Theme> = match picture {
+        Some(handle) => image(handle)
+            .content_fit(ContentFit::Cover)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .border_radius(radius::INSET)
+            .into(),
+        None => glass_inset(
+            container(
+                text(empty.to_string())
+                    .font(font::UI)
+                    .size(size::BODY_SMALL)
+                    .style(theme::text_tertiary),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(thumb::H))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+        ),
+    };
+    container(inner)
+        .width(Length::Fixed(thumb::W))
+        .height(Length::Fixed(thumb::H))
+        .into()
 }
 
 /// The colour a colour field holds, as a small disc beside the field.
