@@ -6,11 +6,16 @@
 //! capability of its own (ADR 0038); `apps::launch` spawns a child of this
 //! process, and when it refuses, the refusal is shown verbatim.
 
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+use ec_ui::motion::Animated;
 use iced::{Subscription, Task};
 use iced_layershell::to_layer_message;
 
 use ec_services::apps::{self, Entry};
 use ec_services::frecency::{self, Store};
+use ec_services::window_wait::Wait;
 
 /// The filter field. Named so the boot task can put the cursor in it before
 /// the human has typed anything.
@@ -44,6 +49,21 @@ pub enum Message {
     ToggleAlways(usize),
     /// Dismiss without running anything.
     Close,
+    /// Keyboard focus left the pane. Closes the launcher, unless an app is
+    /// starting: its window taking focus is the expected end of that.
+    Unfocused,
+    /// A window the compositor did not hold at launch now exists.
+    WindowAppeared,
+    /// Animation and timeout clock, alive only while starting.
+    Frame,
+}
+
+/// An app has been launched and the launcher is waiting for its window.
+#[derive(Debug, Clone)]
+pub struct Starting {
+    /// The launched entry's display name.
+    pub name: String,
+    pub wait: Wait,
 }
 
 pub struct App {
@@ -93,6 +113,15 @@ pub struct App {
     /// `misc.discrete-gpu-apps`, as ids without `.desktop`. Kept in step with
     /// what a toggle wrote.
     pub gpu_apps: Vec<String>,
+    /// `Some` once an app has been launched: the pane folds to a strip and
+    /// waits for the window.
+    pub starting: Option<Starting>,
+    /// How far the sheet has folded into the strip, `0..=1`, on the
+    /// compositor's own `layer-close` motion (reduced motion lands it at once).
+    pub fold: Animated,
+    /// The surface height last asked for, so a frame asks again only when the
+    /// fold moved it.
+    pub sized: u32,
 }
 
 /// An entry's id as `misc.discrete-gpu-apps` spells it.
@@ -139,7 +168,11 @@ impl App {
             },
             gpu: crate::conn::fetch_discrete_gpu(),
             gpu_apps: Vec::new(),
+            starting: None,
+            fold: Animated::new(0.0, crate::conn::fetch_motion()),
+            sized: 0,
         };
+        app.sized = app.full_height();
         if app.gpu.is_some() {
             app.gpu_apps = crate::conn::fetch_discrete_apps();
         }
@@ -160,6 +193,28 @@ impl App {
             frecency::now(),
         );
         self.selected = self.selected.min(self.matched.len().saturating_sub(1));
+    }
+
+    /// The surface's height with nothing folded: the one the layer was
+    /// created at.
+    pub fn full_height(&self) -> u32 {
+        crate::view::surface_height(self.show_key_hints, self.rows)
+    }
+
+    /// The surface height the fold has reached.
+    pub fn folded_height(&self) -> u32 {
+        crate::view::folded_height(self.full_height(), self.fold.value())
+    }
+
+    /// Ask for the height the fold has reached, if it is not the one asked
+    /// for already.
+    fn resize(&mut self) -> Task<Message> {
+        let height = self.folded_height();
+        if height == self.sized {
+            return Task::none();
+        }
+        self.sized = height;
+        Task::done(Message::SizeChange((self.width, height)))
     }
 
     /// The entry the human would run right now, if there is one.
@@ -198,8 +253,62 @@ fn refocus() -> Task<Message> {
     iced::widget::operation::focus(INPUT_ID)
 }
 
+/// Run the selected entry and, when it started, fold into the "Starting"
+/// strip. On a refusal the problem line is set and the launcher stays as it
+/// was.
+fn run(app: &mut App, discrete: bool) -> Task<Message> {
+    let Some(entry) = app.current() else {
+        return Task::none();
+    };
+    let name = entry.name.clone();
+    // Before the launch, so the new window cannot be in the snapshot.
+    let baseline = crate::conn::window_handles();
+    let result = if discrete {
+        apps::launch_with(entry, app.term.as_deref(), apps::GpuChoice::Discrete)
+    } else {
+        apps::launch(entry, app.term.as_deref())
+    };
+    match result {
+        // The application is running; the launcher waits for its window. The
+        // launch is noted first.
+        Ok(()) => {
+            if app.search.frecency {
+                apps::record_launch(entry, &app.entries);
+            }
+            app.problem = None;
+            app.starting = Some(Starting {
+                name,
+                wait: Wait::new(baseline, Instant::now()),
+            });
+            // The sheet folds into the strip over the motion; each frame asks
+            // for the height it has reached.
+            app.fold.set_target(1.0, Instant::now());
+            return app.resize();
+        }
+        Err(error) => app.problem = Some(error.to_string()),
+    }
+    // We are still here, so the human is still searching. A press on a row
+    // unfocuses the field, and a launcher whose prompt has stopped accepting
+    // keystrokes while still looking live is worse than one that closed.
+    refocus()
+}
+
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
+    if let Some(starting) = &app.starting {
+        // Folded: the only things left to do are leave, or notice the window.
+        return match message {
+            Message::Close | Message::WindowAppeared => quit(),
+            Message::Frame if starting.wait.expired() => quit(),
+            Message::Frame => {
+                app.fold.tick(Instant::now());
+                app.resize()
+            }
+            _ => Task::none(),
+        };
+    }
     match message {
+        Message::Unfocused => return quit(),
+        Message::WindowAppeared | Message::Frame => return Task::none(),
         Message::ThemeChanged | Message::GlassCapability => return Task::none(),
         Message::Query(query) => {
             app.query = query;
@@ -221,27 +330,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             // bottom under a held arrow key is a list you overshoot.
             app.selected = (app.selected as i64 + delta as i64).clamp(0, last as i64) as usize;
         }
-        Message::Activate => {
-            let Some(entry) = app.current() else {
-                return Task::none();
-            };
-            match apps::launch(entry, app.term.as_deref()) {
-                // The application is running; the launcher has nothing left
-                // to say. The launch is noted first: `quit` ends the process.
-                Ok(()) => {
-                    if app.search.frecency {
-                        apps::record_launch(entry, &app.entries);
-                    }
-                    return quit();
-                }
-                Err(error) => app.problem = Some(error.to_string()),
-            }
-            // We are still here, so the human is still searching. A press on
-            // a row unfocuses the field, and a launcher whose prompt has
-            // stopped accepting keystrokes while still looking live is worse
-            // than one that closed.
-            return refocus();
-        }
+        Message::Activate => return run(app, false),
         Message::Launch(index) => {
             if index < app.matched.len() {
                 app.selected = index;
@@ -255,19 +344,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             if index < app.matched.len() {
                 app.selected = index;
             }
-            let Some(entry) = app.current() else {
-                return Task::none();
-            };
-            match apps::launch_with(entry, app.term.as_deref(), apps::GpuChoice::Discrete) {
-                Ok(()) => {
-                    if app.search.frecency {
-                        apps::record_launch(entry, &app.entries);
-                    }
-                    return quit();
-                }
-                Err(error) => app.problem = Some(error.to_string()),
-            }
-            return refocus();
+            return run(app, true);
         }
         Message::RunDiscreteSelected => {
             let selected = app.selected;
@@ -317,9 +394,51 @@ pub fn subscription(_app: &App) -> Subscription<Message> {
     // Keep the palette on the compositor's theme (ADR 0084).
     Subscription::batch([
         subscription_inner(_app),
+        starting_subscription(_app),
         ec_ui::ipc::theme_subscription(|| Message::ThemeChanged),
         ec_ui::glass::capability_changes(|| Message::GlassCapability),
     ])
+}
+
+/// While starting: the frame clock (spinner and timeout) and, when the
+/// compositor can be asked, the watch for the new window.
+fn starting_subscription(app: &App) -> Subscription<Message> {
+    let Some(starting) = &app.starting else {
+        return Subscription::none();
+    };
+    let mut subs = vec![Subscription::run(frames)];
+    if let Some(baseline) = &starting.wait.baseline {
+        subs.push(Subscription::run_with(baseline.clone(), watch));
+    }
+    Subscription::batch(subs)
+}
+
+fn frames() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(4, async move |sender| {
+        std::thread::spawn(move || {
+            use iced::futures::{executor::block_on, SinkExt};
+            let mut sender = sender;
+            loop {
+                std::thread::sleep(Duration::from_millis(ec_ui::tokens::motion::FRAME_MS));
+                if block_on(sender.send(Message::Frame)).is_err() {
+                    return;
+                }
+            }
+        });
+    })
+}
+
+fn watch(baseline: &BTreeSet<u64>) -> impl iced::futures::Stream<Item = Message> {
+    let baseline = baseline.clone();
+    iced::stream::channel(1, async move |sender| {
+        std::thread::spawn(move || {
+            use iced::futures::{executor::block_on, SinkExt};
+            let mut sender = sender;
+            if crate::conn::wait_for_new_window(&baseline) {
+                let _ = block_on(sender.send(Message::WindowAppeared));
+            }
+        });
+    })
 }
 
 fn subscription_inner(_app: &App) -> Subscription<Message> {
@@ -342,7 +461,7 @@ fn subscription_inner(_app: &App) -> Subscription<Message> {
         iced::Event::Window(iced::window::Event::Closed) => Some(Message::Close),
         // A click anywhere else took the keyboard: dismissed, like the
         // taskbar's start menu.
-        iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::Close),
+        iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::Unfocused),
         _ => None,
     })
 }
@@ -381,9 +500,121 @@ mod tests {
             usage: Store::default(),
             gpu: None,
             gpu_apps: Vec::new(),
+            starting: None,
+            fold: Animated::new(0.0, ec_ui::motion::Motion::DEFAULT),
+            sized: 0,
         };
+        app.sized = app.full_height();
         app.refilter();
         app
+    }
+
+    /// A launcher that launched something, `ago` ago.
+    fn starting(ago: Duration, baseline: Option<BTreeSet<u64>>) -> App {
+        let mut app = app(vec![entry("Files", false)]);
+        app.starting = Some(Starting {
+            name: "Files".to_owned(),
+            wait: Wait::new(baseline, Instant::now() - ago),
+        });
+        app
+    }
+
+    /// A successful launch folds the pane instead of closing it.
+    #[test]
+    fn a_launch_folds_into_starting() {
+        let mut app = app(vec![entry("Files", false)]);
+        let _ = update(&mut app, Message::Activate);
+        let s = app.starting.as_ref().expect("starting");
+        assert_eq!(s.name, "Files");
+        assert!(app.problem.is_none());
+    }
+
+    /// Nothing is instant: the sheet's height eases down to the strip over
+    /// the frames, and with reduced motion it lands there at once.
+    #[test]
+    fn the_fold_is_animated_and_honours_reduced_motion() {
+        let mut app = app(vec![entry("Files", false)]);
+        let full = app.full_height();
+        let strip = crate::view::starting_height();
+        assert!(full > strip);
+        let _ = update(&mut app, Message::Activate);
+        assert_eq!(app.sized, full, "the first frame has not moved yet");
+        assert!(app.fold.animating());
+        // Mid-way: strictly between the two.
+        app.fold.tick(Instant::now() + Duration::from_millis(60));
+        let mid = app.folded_height();
+        assert!(mid < full && mid > strip, "{strip} < {mid} < {full}");
+        let _ = update(&mut app, Message::Frame);
+        app.fold.tick(Instant::now() + Duration::from_secs(2));
+        assert_eq!(app.folded_height(), strip);
+
+        let mut snap = App {
+            fold: Animated::new(0.0, ec_ui::motion::Motion::SNAP),
+            ..self::app(vec![entry("Files", false)])
+        };
+        let _ = update(&mut snap, Message::Activate);
+        assert_eq!(snap.sized, strip, "reduced motion lands it at once");
+    }
+
+    #[test]
+    fn a_click_also_folds() {
+        let mut app = app(vec![entry("Files", false)]);
+        let _ = update(&mut app, Message::Launch(0));
+        assert!(app.starting.is_some());
+    }
+
+    /// The window arriving is the end of the wait.
+    #[test]
+    fn the_window_appearing_closes() {
+        let mut app = starting(Duration::ZERO, Some(BTreeSet::new()));
+        assert!(update(&mut app, Message::WindowAppeared).units() > 0);
+    }
+
+    /// With nothing starting, stray window and clock messages do nothing.
+    #[test]
+    fn a_window_message_outside_starting_is_ignored() {
+        let mut app = app(vec![entry("Files", false)]);
+        assert_eq!(update(&mut app, Message::WindowAppeared).units(), 0);
+        assert_eq!(update(&mut app, Message::Frame).units(), 0);
+    }
+
+    #[test]
+    fn escape_closes_while_starting() {
+        let mut app = starting(Duration::ZERO, Some(BTreeSet::new()));
+        assert!(update(&mut app, Message::Close).units() > 0);
+    }
+
+    /// The new window taking focus is expected; it must not close us early.
+    #[test]
+    fn losing_focus_is_ignored_while_starting_and_closes_otherwise() {
+        let mut folded = starting(Duration::ZERO, Some(BTreeSet::new()));
+        assert_eq!(update(&mut folded, Message::Unfocused).units(), 0);
+        let mut idle = app(vec![entry("Files", false)]);
+        assert!(update(&mut idle, Message::Unfocused).units() > 0);
+    }
+
+    #[test]
+    fn the_safety_timeout_closes() {
+        let mut fresh = starting(Duration::ZERO, Some(BTreeSet::new()));
+        assert_eq!(update(&mut fresh, Message::Frame).units(), 0);
+        let mut late = starting(ec_services::window_wait::TIMEOUT, Some(BTreeSet::new()));
+        assert!(update(&mut late, Message::Frame).units() > 0);
+    }
+
+    /// No socket to watch: close after the short fixed wait, not the long one.
+    #[test]
+    fn without_a_socket_the_wait_is_short() {
+        let mut app = starting(ec_services::window_wait::FALLBACK, None);
+        assert!(update(&mut app, Message::Frame).units() > 0);
+        assert!(ec_services::window_wait::FALLBACK < ec_services::window_wait::TIMEOUT);
+    }
+
+    /// Typing does nothing to a folded pane.
+    #[test]
+    fn input_is_inert_while_starting() {
+        let mut app = starting(Duration::ZERO, Some(BTreeSet::new()));
+        let _ = update(&mut app, Message::Query("x".to_owned()));
+        assert!(app.query.is_empty());
     }
 
     /// An empty field is not an empty launcher: it lists everything, so the
