@@ -3002,8 +3002,9 @@ fn toggle_start(app: &mut App, id: Id) -> Task<Message> {
         spawn_once(LAUNCHER, &[CENTERED]);
         return Task::none();
     }
-    // One menu at a time, and never a popup over it.
-    let closed = dismiss(app);
+    // One menu at a time, and never a popup over it. A drawer that is out
+    // makes way without giving the keyboard back (`dismiss_with`).
+    let closed = dismiss_with(app, true, Some(id));
     let term = app.conn.terminal_command();
     let entries = ec_services::apps::scan_with(term.as_deref(), &app.launcher_menu.search);
     let open = with_bar(app, id, |app, bar| {
@@ -3196,7 +3197,7 @@ fn toggle_drawer(app: &mut App, id: Id, drawer: Drawer, kind: crate::drawer::Dra
         return Task::none();
     }
     let switching = app.bars.get(&id).is_some_and(|b| b.drawer.open);
-    let closed = dismiss_with(app, !switching);
+    let closed = dismiss_with(app, !switching, Some(id));
     if kind == crate::drawer::DrawerKind::Wifi && crate::radio::actions::available() {
         // The picker opening is the moment a fresh list matters.
         app.radios.start_wifi_scan();
@@ -3874,13 +3875,14 @@ fn launch_pin(_id: &str) {}
 /// The start menu and any drawer go with it: every path here is the human doing something
 /// else — Escape, a click on bare bar, a chip's action, a popup opening.
 fn dismiss(app: &mut App) -> Task<Message> {
-    dismiss_with(app, true)
+    dismiss_with(app, true, None)
 }
 
 /// [`dismiss`], and with `drawers` false the open drawers stay out. A switch
-/// from one drawer to another keeps the bar's keyboard: the release it would
-/// send is read back as an unfocus, and that closes the drawer just opened.
-fn dismiss_with(app: &mut App, drawers: bool) -> Task<Message> {
+/// on bar `keep` (one drawer to another, a drawer to the start menu or back)
+/// keeps that bar's keyboard: the release a close would send is read back as
+/// an unfocus, and that closes what the switch just opened.
+fn dismiss_with(app: &mut App, drawers: bool, keep: Option<Id>) -> Task<Message> {
     // Whatever the human does next, a hover card is no longer wanted.
     let call = app.hover.dismiss();
     hover_call(app, call);
@@ -3896,13 +3898,24 @@ fn dismiss_with(app: &mut App, drawers: bool) -> Task<Message> {
     let popup = dismiss_popup(app);
     let now = Instant::now();
     let menus = each_bar(app, |_, bar| {
+        let held = keep == Some(bar.id);
         let start = if bar.menu.open {
-            close_start(bar, now)
+            let release = close_start(bar, now);
+            if held {
+                Task::none()
+            } else {
+                release
+            }
         } else {
             Task::none()
         };
         let drawer = if drawers && bar.drawer.open {
-            close_drawer(bar, now)
+            let release = close_drawer(bar, now);
+            if held {
+                Task::none()
+            } else {
+                release
+            }
         } else {
             Task::none()
         };
@@ -5450,6 +5463,42 @@ pub(crate) mod tests {
         );
         let _ = open_drawer(&mut a, id, Drawer::Network, true);
         assert!(!a.bars[&id].drawer.open, "the same cell still closes it");
+    }
+
+    /// The start menu over an open drawer, or a drawer over the open start
+    /// menu, takes over at once: the one making way sends no keyboard release,
+    /// whose unfocus would close what just opened. A plain dismiss still gives
+    /// the keyboard back.
+    #[test]
+    fn a_switch_with_the_start_menu_keeps_the_keyboard() {
+        use crate::drawer::DrawerKind;
+        let mut a = app();
+        let id = bar_on(&mut a, "DP-1", 1);
+        let _ = open_drawer(&mut a, id, Drawer::Calendar, true);
+        assert_eq!(
+            dismiss_with(&mut a, true, Some(id)).units(),
+            0,
+            "the drawer makes way quietly"
+        );
+        assert!(!a.bars[&id].drawer.open);
+
+        let _ = open_drawer(&mut a, id, Drawer::Calendar, true);
+        let _ = toggle_start(&mut a, id);
+        assert!(a.bars[&id].menu.open, "the start menu opens over a drawer");
+        assert!(!a.bars[&id].drawer.open, "and the drawer goes");
+
+        let _ = open_drawer(&mut a, id, Drawer::Calendar, true);
+        assert!(
+            a.bars[&id].drawer.is_open(DrawerKind::Calendar),
+            "a drawer opens over the start menu"
+        );
+        assert!(!a.bars[&id].menu.open, "and the start menu goes");
+
+        assert!(
+            dismiss(&mut a).units() > 0,
+            "a plain dismiss gives the keyboard back"
+        );
+        assert!(!a.bars[&id].drawer.open);
     }
 
     /// A content change keeps the open drawer's extent moving.
