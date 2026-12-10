@@ -502,6 +502,14 @@ pub fn cell_parent_on(panes: &[Pane], i: usize, sheet: bool) -> Option<usize> {
     }
 }
 
+/// Whether pane `i` is a [`is_drop`] that sits on a card (a day marker on the
+/// calendar's panel), as opposed to a drop-shaped chip on the bar itself. Only
+/// the former takes the taskbar's drop treatment: the bar's own chips are drawn
+/// the same whether or not a drawer is out.
+pub fn is_card_drop(panes: &[Pane], i: usize) -> bool {
+    panes.get(i).is_some_and(is_drop) && cell_parent(panes, i).is_some()
+}
+
 /// A cell's look: the alpha of the scheme's fill colour (flat, no vertical
 /// ramp: a nested cell is the same glass as a bar cell) and the hairline
 /// strength.

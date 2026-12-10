@@ -47,9 +47,9 @@ use ec_abyss_config::{BlurMode, Config};
 use crate::{
     bar_depth, bezel_ready, bezel_width, blur, border_frame, committed_panes, effects, ensure_glass,
     explicit_bezel, explicit_blur, explicit_window_backdrop, fills_area, glass_source, glow_colors,
-    glow_program, insert_blur, is_scrim, layer_radius, layer_shape, layer_shows, opaque_of, panes_stacked,
-    phys, push_border, push_dim, push_glow, push_popups, push_shadow, shadow_program, strip_backdrop,
-    strip_crops, strip_rect, union_with_bar, userdata, window_backdrop, window_takes_panes,
+    glow_program, insert_blur, is_bar_strip, is_scrim, layer_radius, layer_shape, layer_shows, opaque_of,
+    panes_stacked, phys, push_border, push_dim, push_glow, push_popups, push_shadow, shadow_program,
+    strip_backdrop, strip_crops, strip_rect, union_with_bar, userdata, window_backdrop, window_takes_panes,
     AbyssRenderElement, Bezel, BlurRequest, BorderFrame, BorderStore, GlassSource, PaneRequest, BEZEL_DIM,
 };
 
@@ -780,25 +780,7 @@ impl Frame<'_> {
             let els = cropped(els, scale, crop);
             // Directly below the surface's own elements.
             let index = out.len() + els.len();
-            // A shaped layer (the bar, a drawer) keeps its sheet glass, with its
-            // panes above it; an unshaped one (toasts, launcher) is only panes.
-            let sheet = explicit
-                .is_none()
-                .then(|| layer_shape(surface, geo.size, loc, scale, self.config))
-                .flatten();
-            let over = sheet.is_some();
-            if let Some(shape) = sheet {
-                self.requests.push((
-                    blur::BlurKey::Layer(surface.clone()),
-                    index,
-                    shape.bounds().unwrap_or(region),
-                    mode,
-                    layer_radius(surface, self.config),
-                    None,
-                    Some(shape),
-                    crop,
-                ));
-            }
+            // A surface with panes is only its panes, as the live path draws it.
             self.panes.push(PaneRequest {
                 key: blur::BlurKey::LayerPanes(surface.clone()),
                 index,
@@ -806,12 +788,12 @@ impl Frame<'_> {
                 size: geo.size,
                 loc,
                 crop,
-                over,
+                over: false,
                 stacked: false,
                 sub: false,
                 scaled: None,
                 alpha: 1.0,
-                sheet: over,
+                sheet: is_bar_strip(surface),
             });
             out.extend(els);
             return;

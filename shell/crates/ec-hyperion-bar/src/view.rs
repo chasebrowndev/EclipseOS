@@ -170,7 +170,7 @@ fn far_edge<'a>(app: &crate::app::App, sheet: Element<'a, Message, Theme>) -> El
 /// bar's surface, which is exactly that tall, and stands on a bottom bar's
 /// far edge at that height, the surface being taller.
 fn ground<'a>(app: &crate::app::App, shape: SheetShape, extent: f32) -> Element<'a, Message, Theme> {
-    let ground = parts::shaped_sheet(shape, app.blur, extent > 0.0);
+    let ground = parts::shaped_sheet(shape, app.blur);
     if app.edge == crate::conn::BarPosition::Top {
         return ground;
     }
@@ -467,12 +467,16 @@ fn start_sheet<'a>(
     pill_row: Element<'a, Message, Theme>,
 ) -> Element<'a, Message, Theme> {
     let top = app.edge == crate::conn::BarPosition::Top;
+    // The same glass a drawer has: the pill and the panel are members of one
+    // joined shape (ADR 0130), so the launcher is the bar's own material and
+    // not a second, layer-level glass under it.
+    let joined = ec_ui::glass::joins_available();
     let shape = SheetShape {
         pill_h: bar::PILL_H,
         panel_x: 0.0,
         panel_w: bar::PANEL_W,
         radius: app.bar_radius,
-        fillet: app.bar_radius,
+        fillet: if joined { pane::JOIN_FILLET } else { app.bar_radius },
         edge: if top { SheetEdge::Top } else { SheetEdge::Bottom },
     };
     let pill = container(pill_row)
@@ -498,6 +502,14 @@ fn start_sheet<'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .align_y(if top { Alignment::Start } else { Alignment::End });
+    if joined {
+        let extent = on.menu.extent(hints) as f32;
+        let (pill_layer, panel_layer) = drawer_glass(app, 0.0, bar::PANEL_W, extent, top);
+        return stack![ground, pill_layer, panel_layer, body]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
     stack![ground, body]
         .width(Length::Fill)
         .height(Length::Fill)
