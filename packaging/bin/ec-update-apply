@@ -4,21 +4,89 @@
 # ec-update-apply: the root entry point of the power widget's update (ADR 0085).
 # Installed to /usr/lib/eclipse/ec-update-apply (root:root 0755) and run only
 # through pkexec under polkit action org.eclipse.update.apply. It accepts exactly
-# one argument, `all`, and execs a full upgrade with fixed flags. Any other argv
-# exits 2 before pacman is reached:
+# one argument from a closed set; any other argv exits 2 before pacman is reached:
 #
-#   ec-update-apply all
+#   ec-update-apply all      pacman -Syu --noconfirm, exec'd, as before.
+#   ec-update-apply staged   the same upgrade in two phases, cancellable until
+#                            the second begins (below).
 #
 # A full upgrade is the only shape: a subset upgrade is a partial upgrade (ADR
 # 0085). Do not add options, package names or pass-through arguments here.
 # Widening this script is the privilege change to review.
+#
+# `staged` runs, in order, announcing each on stdout as its own line:
+#
+#   ec-update-phase: download    pacman -Syuw --noconfirm. Refreshes the sync
+#                                databases and downloads every package; it
+#                                installs nothing.
+#   ec-update-phase: install     pacman -Su --noconfirm on what is now cached.
+#
+# While the download phase runs, the helper reads its stdin. A line `cancel`, or
+# end of input (the caller closed the pipe or died), stops the download with
+# SIGTERM, which pacman handles by releasing its lock and removing partial
+# files; the helper then prints `ec-update-phase: cancelled` and exits 3. The
+# install phase never reads stdin: the reader is gone before `install` is
+# printed, and pacman is exec'd with stdin from /dev/null, so nothing the caller
+# sends can interrupt a transaction. A cancel that lands before the decision
+# point below is honoured even if the download had just finished; one that lands
+# after it is ignored. Any other stdin line is ignored.
 set -eu
 LC_ALL=C
 export LC_ALL
 
-[ "$#" -eq 1 ] && [ "$1" = all ] || exit 2
+[ "$#" -eq 1 ] || exit 2
+case "$1" in
+all | staged) ;;
+*) exit 2 ;;
+esac
 [ "$(/usr/bin/id -u)" -eq 0 ] || exit 1
-# -Syu: the sync database is refreshed and every pending package is upgraded
-# together, so the install never takes a stale version and never splits a
-# dependency set.
-exec /usr/bin/pacman -Syu --noconfirm
+
+if [ "$1" = all ]; then
+    # -Syu: the sync database is refreshed and every pending package is
+    # upgraded together, so the install never takes a stale version and never
+    # splits a dependency set.
+    exec /usr/bin/pacman -Syu --noconfirm
+fi
+
+# --- staged ---------------------------------------------------------------
+exec 3<&0
+cancelled=
+pp=
+# The watcher below signals this shell; the trap marks the cancel and stops
+# the download. `wait` is interrupted by a trapped signal, so the loop re-waits.
+trap 'cancelled=1; if [ -n "$pp" ]; then kill -TERM "$pp" 2>/dev/null || :; fi' USR1
+
+echo 'ec-update-phase: download'
+/usr/bin/pacman -Syuw --noconfirm </dev/null &
+pp=$!
+(
+    while IFS= read -r line <&3; do
+        [ "$line" = cancel ] && break
+    done
+    kill -USR1 "$$" 2>/dev/null || :
+) &
+wp=$!
+
+rc=0
+while :; do
+    rc=0
+    wait "$pp" || rc=$?
+    kill -0 "$pp" 2>/dev/null || break
+done
+pp=
+# The decision point: from here a cancel signal is ignored, and the flag is
+# final.
+trap '' USR1
+kill "$wp" 2>/dev/null || :
+wait "$wp" 2>/dev/null || :
+exec 3<&-
+
+if [ -n "$cancelled" ]; then
+    echo 'ec-update-phase: cancelled'
+    exit 3
+fi
+# A failed download is a failed update; never reported as the cancel status.
+[ "$rc" -eq 0 ] || exit 1
+
+echo 'ec-update-phase: install'
+exec /usr/bin/pacman -Su --noconfirm </dev/null

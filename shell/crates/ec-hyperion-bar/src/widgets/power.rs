@@ -187,6 +187,9 @@ impl Menu {
                 Event::Started { then, .. } => self.apply = Apply::Running(then),
                 Event::Refused { reason } | Event::Failed { reason } => self.apply = Apply::Failed(reason),
                 Event::Installed { then } => self.apply = Apply::Installed(then),
+                // The bar never offers Cancel, so it only has to stay coherent.
+                Event::Phase(_) => {}
+                Event::Cancelled => self.apply = Apply::Idle,
             },
         }
     }

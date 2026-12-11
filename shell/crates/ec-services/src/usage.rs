@@ -247,6 +247,27 @@ fn parse_meminfo(meminfo: &str) -> Option<f32> {
 
 /// Used fraction of the filesystem holding `path`, as `df` reports it:
 /// used / (used + available to unprivileged users).
+/// `(used, total)` bytes of the filesystem holding `path`, from `statvfs`.
+/// World-readable and cheap; `None` when the call fails or the filesystem
+/// reports no blocks.
+#[allow(clippy::useless_conversion, reason = "fsblkcnt_t is not u64 on every target")]
+pub fn disk_bytes(path: &Path) -> Option<(u64, u64)> {
+    let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut st = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `c` is a valid NUL-terminated string and `st` is a writable
+    // buffer of the right type; statvfs fully initializes it on success.
+    let rc = unsafe { libc::statvfs(c.as_ptr(), st.as_mut_ptr()) };
+    if rc != 0 {
+        return None;
+    }
+    // SAFETY: rc == 0, so statvfs initialized `st`.
+    let st = unsafe { st.assume_init() };
+    let unit = u64::from(st.f_frsize);
+    let total = u64::from(st.f_blocks).saturating_mul(unit);
+    let used = total.saturating_sub(u64::from(st.f_bfree).saturating_mul(unit));
+    (total > 0).then_some((used, total))
+}
+
 #[allow(clippy::useless_conversion, reason = "fsblkcnt_t is not u64 on every target")]
 fn disk_fraction(path: &Path) -> Option<f32> {
     let c = CString::new(path.as_os_str().as_bytes()).ok()?;

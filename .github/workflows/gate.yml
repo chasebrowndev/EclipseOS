@@ -453,6 +453,10 @@ jobs:
       # a fake root in a temp dir. Rootless.
       - name: keep + launch tests
         run: packaging/test/update-rollback.sh
+      # ADR 0140: the helper's closed argv set and the staged download/install
+      # run with its cancel, against a fake pacman. Rootless.
+      - name: apply helper tests
+        run: packaging/test/update-apply.sh
 
   release-preflight:
     name: release build preflight

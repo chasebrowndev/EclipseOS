@@ -30,7 +30,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread;
@@ -52,6 +52,129 @@ const POLL: Duration = Duration::from_millis(20);
 /// download fits well inside it. Past it the group is killed, so a hung pacman
 /// or a stuck polkit prompt cannot hold the single-flight ticket until restart.
 const APPLY_TIMEOUT: Duration = Duration::from_secs(45 * 60);
+
+/// How far the running upgrade is, 0..1, as the same tracker that feeds the
+/// bar's progress job computes it (download then transaction). One shared
+/// cell: the apply thread writes, the [`Handle`] reads. `None` is unknown (no
+/// `Total Download Size` seen yet, or nothing running), never a made-up zero.
+#[derive(Debug, Clone)]
+pub struct Progress(Arc<AtomicU32>);
+
+/// The cell's "unknown": an f32 NaN pattern no clamped value can equal.
+const UNKNOWN: u32 = u32::MAX;
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self(Arc::new(AtomicU32::new(UNKNOWN)))
+    }
+}
+
+impl Progress {
+    /// Record a fraction, clamped to 0..1; a NaN or infinity is unknown.
+    pub fn set(&self, fraction: Option<f32>) {
+        let bits = match fraction {
+            Some(f) if f.is_finite() => f.clamp(0.0, 1.0).to_bits(),
+            _ => UNKNOWN,
+        };
+        self.0.store(bits, Ordering::Release);
+    }
+
+    pub fn get(&self) -> Option<f32> {
+        match self.0.load(Ordering::Acquire) {
+            UNKNOWN => None,
+            bits => Some(f32::from_bits(bits)),
+        }
+    }
+}
+
+/// Which stage of a staged upgrade the helper reports (ADR 0085 amendment).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// pacman is refreshing the sync databases and downloading. Nothing is
+    /// installed yet; this is the only phase that can be cancelled.
+    Downloading,
+    /// The transaction has begun. Never cancellable.
+    Installing,
+}
+
+/// A line the helper prints at a phase boundary. Parsed strictly: the whole
+/// line must match, so pacman's own output can never be mistaken for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Marker {
+    Download,
+    Install,
+    Cancelled,
+}
+
+/// Reads a helper phase marker line.
+pub fn parse_phase_marker(line: &str) -> Option<Marker> {
+    match line.trim_end() {
+        "ec-update-phase: download" => Some(Marker::Download),
+        "ec-update-phase: install" => Some(Marker::Install),
+        "ec-update-phase: cancelled" => Some(Marker::Cancelled),
+        _ => None,
+    }
+}
+
+const C_IDLE: u8 = 0;
+const C_DOWNLOADING: u8 = 1;
+const C_CANCEL_REQUESTED: u8 = 2;
+const C_INSTALLING: u8 = 3;
+
+/// The client's side of the cancel contract: the running upgrade's phase, and
+/// the one-way request to stop it. A cancel can be requested only while the
+/// helper has said it is downloading; once it says `install` the state latches
+/// and every later request is refused. The runner turns an accepted request
+/// into the line `cancel` on the helper's stdin. One shared cell: the apply
+/// thread and the runner write the phase, the [`Handle`] requests.
+#[derive(Debug, Clone, Default)]
+pub struct Control(Arc<AtomicU8>);
+
+impl Control {
+    fn reset(&self) {
+        self.0.store(C_IDLE, Ordering::Release);
+    }
+
+    /// The helper announced the download phase.
+    fn enter_download(&self) {
+        let _ = self
+            .0
+            .compare_exchange(C_IDLE, C_DOWNLOADING, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    /// The helper announced the install phase. Final, even over a pending
+    /// cancel request: the helper has passed its decision point.
+    fn enter_install(&self) {
+        self.0.store(C_INSTALLING, Ordering::Release);
+    }
+
+    /// Ask the helper to stop the download. `true` only if the request was
+    /// accepted: the download phase is running and no cancel is pending.
+    pub fn request_cancel(&self) -> bool {
+        self.0
+            .compare_exchange(
+                C_DOWNLOADING,
+                C_CANCEL_REQUESTED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    /// Whether an accepted cancel is waiting to be sent to the helper.
+    pub fn cancel_requested(&self) -> bool {
+        self.0.load(Ordering::Acquire) == C_CANCEL_REQUESTED
+    }
+
+    /// The phase the helper last announced; `None` before the first marker.
+    pub fn phase(&self) -> Option<Phase> {
+        match self.0.load(Ordering::Acquire) {
+            C_DOWNLOADING | C_CANCEL_REQUESTED => Some(Phase::Downloading),
+            C_INSTALLING => Some(Phase::Installing),
+            _ => None,
+        }
+    }
+}
 
 /// The progress job the upgrade reports under.
 pub const JOB_ID: &str = "eclipse-update";
@@ -81,6 +204,12 @@ pub enum After {
 pub enum Event {
     /// The upgrade is running.
     Started { then: After },
+    /// The helper entered a phase. `Downloading` is the only time a cancel is
+    /// accepted; `Installing` is final.
+    Phase(Phase),
+    /// The download was cancelled at the human's request: nothing was
+    /// installed, no power action was requested.
+    Cancelled,
     /// Refused before anything ran: no Eclipse update pending, a discovery that
     /// is not known yet, or an upgrade already in flight.
     Refused { reason: String },
@@ -137,6 +266,18 @@ pub trait Runner: Send + Sync {
         timeout: Duration,
         line: &mut dyn FnMut(&str),
     ) -> Result<Option<i32>, RunError>;
+    /// [`Runner::stream`] with a live cancel channel: when `control` has an
+    /// accepted cancel request, the runner sends the helper the line `cancel`
+    /// and closes its stdin. The default runs without a channel.
+    fn stream_controlled(
+        &self,
+        argv: &[String],
+        timeout: Duration,
+        _control: &Control,
+        line: &mut dyn FnMut(&str),
+    ) -> Result<Option<i32>, RunError> {
+        self.stream(argv, timeout, line)
+    }
 }
 
 /// Where progress reports go. The real one is the progress feed socket.
@@ -162,13 +303,13 @@ pub struct Deps {
 /// pacman's errors are not ours to log.
 pub struct SystemRunner;
 
-fn spawn_group(argv: &[String]) -> Result<Child, RunError> {
+fn spawn_group(argv: &[String], stdin_pipe: bool) -> Result<Child, RunError> {
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| RunError::Io("empty argv".into()))?;
     Command::new(program)
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if stdin_pipe { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0)
@@ -191,7 +332,7 @@ fn kill_group(child: &Child) {
 
 impl Runner for SystemRunner {
     fn capture(&self, argv: &[String], timeout: Duration) -> Result<Captured, RunError> {
-        let mut child = spawn_group(argv)?;
+        let mut child = spawn_group(argv, false)?;
         let Some(mut out) = child.stdout.take() else {
             kill_group(&child);
             let _ = child.wait();
@@ -235,7 +376,36 @@ impl Runner for SystemRunner {
         timeout: Duration,
         line: &mut dyn FnMut(&str),
     ) -> Result<Option<i32>, RunError> {
-        let mut child = spawn_group(argv)?;
+        stream_child(argv, timeout, None, line)
+    }
+
+    fn stream_controlled(
+        &self,
+        argv: &[String],
+        timeout: Duration,
+        control: &Control,
+        line: &mut dyn FnMut(&str),
+    ) -> Result<Option<i32>, RunError> {
+        stream_child(argv, timeout, Some(control), line)
+    }
+}
+
+/// How often a controlled stream looks for a cancel request.
+const CONTROL_POLL: Duration = Duration::from_millis(50);
+
+/// Streams a child's stdout lines under a deadline. With a `control`, the
+/// child's stdin is a pipe that stays open for the whole run (the helper reads
+/// its end as a cancel), and an accepted cancel request is written once as
+/// the line `cancel` and the pipe closed. Without one, stdin is /dev/null.
+fn stream_child(
+    argv: &[String],
+    timeout: Duration,
+    control: Option<&Control>,
+    line: &mut dyn FnMut(&str),
+) -> Result<Option<i32>, RunError> {
+    {
+        let mut child = spawn_group(argv, control.is_some())?;
+        let mut cancel_pipe = child.stdin.take();
         let Some(out) = child.stdout.take() else {
             kill_group(&child);
             let _ = child.wait();
@@ -267,13 +437,24 @@ impl Runner for SystemRunner {
         let deadline = Instant::now() + timeout;
         let mut failed = None;
         while Instant::now() < deadline {
-            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            // An accepted cancel is sent once: the line, then EOF. A write
+            // error (the helper already ended) is nothing to act on.
+            if control.is_some_and(Control::cancel_requested) {
+                if let Some(mut pipe) = cancel_pipe.take() {
+                    let _ = pipe.write_all(b"cancel\n");
+                }
+            }
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(CONTROL_POLL);
+            match rx.recv_timeout(wait) {
                 Ok(Ok(buf)) => line(String::from_utf8_lossy(&buf).trim_end_matches(['\n', '\r'])),
                 Ok(Err(kind)) => {
                     failed = Some(kind);
                     break;
                 }
-                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
             }
         }
         loop {
@@ -393,6 +574,12 @@ pub fn classify(pending: Vec<PendingPkg>) -> Update {
     }
 }
 
+/// The one verb this client sends the helper: the full upgrade in a download
+/// phase and an install phase, cancellable only in the first. The helper's
+/// other verb, `all`, is the same upgrade in one uncancellable step; this
+/// client no longer uses it.
+pub const HELPER_VERB: &str = "staged";
+
 /// The helper argv for the full upgrade. Refused unless an Eclipse update is
 /// pending, so no apply can run for a state the widget was never allowed to
 /// offer.
@@ -400,7 +587,7 @@ pub fn plan(eclipse_pending: bool) -> Result<Vec<String>, String> {
     if !eclipse_pending {
         return Err("no Eclipse update is pending".into());
     }
-    Ok(vec![PKEXEC.to_owned(), HELPER.to_owned(), "all".to_owned()])
+    Ok(vec![PKEXEC.to_owned(), HELPER.to_owned(), HELPER_VERB.to_owned()])
 }
 
 /// Reads a pacman transaction line, `(3/12) upgrading foo`, as a fraction.
@@ -497,7 +684,11 @@ impl DownloadTracker {
     /// Feeds one output line. `true` when it was a download line or the total.
     pub fn feed(&mut self, line: &str) -> bool {
         if let Some(total) = parse_total_download(line) {
-            self.total = Some(total).filter(|t| *t > 0);
+            // A zero total (the install phase's "nothing to download") must not
+            // erase the download phase's: the bar would jump back.
+            if total > 0 {
+                self.total = Some(total);
+            }
             return true;
         }
         let Some(d) = parse_download_line(line) else {
@@ -564,6 +755,31 @@ fn emit(out: &Sender<Update>, event: Event) {
 /// Runs the upgrade, then, only on exit status 0, the power action. Every
 /// other outcome, a timeout included, ends with `Failed` and no power request.
 pub fn run_apply(deps: &Deps, argv: &[String], then: After, out: &Sender<Update>, timeout: Duration) {
+    run_apply_tracked(
+        deps,
+        argv,
+        then,
+        out,
+        timeout,
+        &Progress::default(),
+        &Control::default(),
+    );
+}
+
+/// [`run_apply`], also publishing each fraction it reports to the feed on
+/// `progress`: the same numbers, computed once. `control` carries the phase
+/// the helper announces and takes the cancel request (see [`Control`]).
+pub fn run_apply_tracked(
+    deps: &Deps,
+    argv: &[String],
+    then: After,
+    out: &Sender<Update>,
+    timeout: Duration,
+    progress: &Progress,
+    control: &Control,
+) {
+    progress.set(None);
+    control.reset();
     emit(out, Event::Started { then });
     deps.feed.send(FeedRequest::Start {
         id: JOB_ID.to_owned(),
@@ -572,41 +788,65 @@ pub fn run_apply(deps: &Deps, argv: &[String], then: After, out: &Sender<Update>
     });
     let mut last = None;
     let mut download = DownloadTracker::default();
-    let result = deps.runner.stream(argv, timeout, &mut |line| {
-        // With a known download size the bar is download then transaction;
-        // without one it is the transaction alone, as before.
-        let fraction = if download.feed(line) {
-            download.fraction().map(|d| d * DOWNLOAD_WEIGHT)
-        } else {
-            upgrade_fraction(line).map(|t| {
-                if download.has_total() {
-                    DOWNLOAD_WEIGHT + (1.0 - DOWNLOAD_WEIGHT) * t
-                } else {
-                    t
+    let mut said_cancelled = false;
+    let result = deps
+        .runner
+        .stream_controlled(argv, timeout, control, &mut |line| {
+            if let Some(marker) = parse_phase_marker(line) {
+                match marker {
+                    Marker::Download => {
+                        control.enter_download();
+                        emit(out, Event::Phase(Phase::Downloading));
+                    }
+                    Marker::Install => {
+                        control.enter_install();
+                        emit(out, Event::Phase(Phase::Installing));
+                    }
+                    Marker::Cancelled => said_cancelled = true,
                 }
-            })
-        };
-        if let Some(fraction) = fraction {
-            if last != Some(fraction) {
-                last = Some(fraction);
-                deps.feed.send(FeedRequest::Fraction {
-                    id: JOB_ID.to_owned(),
-                    fraction,
-                    eta: None,
-                });
+                return;
             }
-        }
-    });
+            // With a known download size the bar is download then transaction;
+            // without one it is the transaction alone, as before.
+            let fraction = if download.feed(line) {
+                download.fraction().map(|d| d * DOWNLOAD_WEIGHT)
+            } else {
+                upgrade_fraction(line).map(|t| {
+                    if download.has_total() {
+                        DOWNLOAD_WEIGHT + (1.0 - DOWNLOAD_WEIGHT) * t
+                    } else {
+                        t
+                    }
+                })
+            };
+            if let Some(fraction) = fraction {
+                if last != Some(fraction) {
+                    last = Some(fraction);
+                    progress.set(Some(fraction));
+                    deps.feed.send(FeedRequest::Fraction {
+                        id: JOB_ID.to_owned(),
+                        fraction,
+                        eta: None,
+                    });
+                }
+            }
+        });
     // Only a clean exit is a finished run; anything else must not teach the
     // progress history what an upgrade "normally" takes.
     let id = JOB_ID.to_owned();
+    // A cancel is real only when the helper both said so and used its own
+    // status, and had not begun installing. Anything else is a failure.
+    let cancelled =
+        said_cancelled && matches!(result, Ok(Some(3))) && control.phase() != Some(Phase::Installing);
     deps.feed.send(if matches!(result, Ok(Some(0))) {
         FeedRequest::Done { id }
     } else {
         FeedRequest::Abort { id }
     });
     match result {
-        Ok(Some(0)) => {
+        _ if cancelled => emit(out, Event::Cancelled),
+        // A run that reported a cancel never powers, whatever else it says.
+        Ok(Some(0)) if !said_cancelled => {
             emit(out, Event::Installed { then });
             if let Err(reason) = deps.power.perform(then) {
                 emit(
@@ -659,6 +899,8 @@ enum Msg {
 pub struct Handle {
     updates: Receiver<Update>,
     commands: Sender<Msg>,
+    progress: Progress,
+    control: Control,
 }
 
 impl Handle {
@@ -672,6 +914,27 @@ impl Handle {
     /// from the last one.
     pub fn refresh(&self) {
         let _ = self.commands.send(Msg::Refresh);
+    }
+
+    /// How far the running upgrade is; `None` while unknown or idle.
+    pub fn progress(&self) -> Option<f32> {
+        self.progress.get()
+    }
+
+    /// Ask the running upgrade to stop. Accepted only while the helper is
+    /// downloading (nothing installed yet); returns whether it was. Never
+    /// blocks and never signals a process: the request reaches the root helper
+    /// as a line on its stdin. The outcome arrives as [`Event::Cancelled`]; a
+    /// request that loses the race with the install phase is simply overtaken
+    /// by [`Event::Phase`]`(Installing)` and the upgrade completes.
+    pub fn cancel(&self) -> bool {
+        self.control.request_cancel()
+    }
+
+    /// The phase of the running upgrade; `None` before the helper announces
+    /// one, and when idle. The Overview offers Cancel only on `Downloading`.
+    pub fn phase(&self) -> Option<Phase> {
+        self.control.phase()
     }
 
     /// Start the full upgrade, then `then` on success. Refusals and outcomes
@@ -697,15 +960,21 @@ pub fn spawn() -> Handle {
 pub fn spawn_with(deps: Deps, interval: Duration) -> Handle {
     let (updates_tx, updates_rx) = mpsc::channel();
     let (commands_tx, commands_rx) = mpsc::channel();
+    let progress = Progress::default();
+    let shared = progress.clone();
+    let control = Control::default();
+    let shared_control = control.clone();
     let spawned = thread::Builder::new()
         .name("eclipse-updates".into())
-        .spawn(move || serve(commands_rx, updates_tx, deps, interval));
+        .spawn(move || serve(commands_rx, updates_tx, deps, interval, shared, shared_control));
     if let Err(e) = spawned {
         eprintln!("eclipse-updates: service not started: {e}");
     }
     Handle {
         updates: updates_rx,
         commands: commands_tx,
+        progress,
+        control,
     }
 }
 
@@ -716,14 +985,25 @@ struct Service {
     /// The last discovery result. Apply reads its `eclipse_pending`, so an
     /// apply always acts on what the widget last showed.
     current: Option<Update>,
+    progress: Progress,
+    control: Control,
 }
 
-fn serve(commands: Receiver<Msg>, out: Sender<Update>, deps: Deps, interval: Duration) {
+fn serve(
+    commands: Receiver<Msg>,
+    out: Sender<Update>,
+    deps: Deps,
+    interval: Duration,
+    progress: Progress,
+    control: Control,
+) {
     let mut service = Service {
         deps,
         out,
         flight: Flight::default(),
         current: None,
+        progress,
+        control,
     };
     service.refresh();
     loop {
@@ -767,11 +1047,13 @@ impl Service {
         };
         let deps = self.deps.clone();
         let out = self.out.clone();
+        let progress = self.progress.clone();
+        let control = self.control.clone();
         let spawned = thread::Builder::new()
             .name("eclipse-update-apply".into())
             .spawn(move || {
                 let _ticket = ticket;
-                run_apply(&deps, &argv, then, &out, APPLY_TIMEOUT);
+                run_apply_tracked(&deps, &argv, then, &out, APPLY_TIMEOUT, &progress, &control);
             });
         if let Err(e) = spawned {
             eprintln!("eclipse-updates: apply not started: {e}");
@@ -792,6 +1074,8 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    type CancelScript = (Vec<String>, Result<Option<i32>, RunError>);
+    type ControlHook = Box<dyn Fn(&Control) + Send + Sync>;
     type CaptureFn = Box<dyn Fn(&[String]) -> Result<Captured, RunError> + Send + Sync>;
 
     /// Fake runner: `capture` answers from a closure, `stream` replays fixed
@@ -802,6 +1086,11 @@ mod tests {
         stream_result: Result<Option<i32>, RunError>,
         stream_delay: Duration,
         calls: Mutex<Vec<Vec<String>>>,
+        /// `stream_controlled` waits for a cancel request after the lines
+        /// (up to 3 s); on one it replays these lines and returns the result.
+        on_cancel: Option<CancelScript>,
+        /// Called after the lines, with the control, in `stream_controlled`.
+        after_lines: Option<ControlHook>,
     }
 
     impl FakeRunner {
@@ -812,7 +1101,14 @@ mod tests {
                 stream_result: Ok(Some(0)),
                 stream_delay: Duration::ZERO,
                 calls: Mutex::new(Vec::new()),
+                on_cancel: None,
+                after_lines: None,
             }
+        }
+
+        fn cancellable(mut self, lines: &[&str], result: Result<Option<i32>, RunError>) -> Self {
+            self.on_cancel = Some((lines.iter().map(|s| (*s).to_owned()).collect(), result));
+            self
         }
 
         fn streaming(mut self, lines: &[&str], result: Result<Option<i32>, RunError>) -> Self {
@@ -857,6 +1153,37 @@ mod tests {
                 line(l);
             }
             self.stream_result.clone()
+        }
+
+        fn stream_controlled(
+            &self,
+            argv: &[String],
+            timeout: Duration,
+            control: &Control,
+            line: &mut dyn FnMut(&str),
+        ) -> Result<Option<i32>, RunError> {
+            if let Some((after, result)) = &self.on_cancel {
+                self.calls.lock().unwrap().push(argv.to_vec());
+                for l in &self.lines {
+                    line(l);
+                }
+                let deadline = Instant::now() + timeout.min(Duration::from_secs(3));
+                while !control.cancel_requested() {
+                    if Instant::now() >= deadline {
+                        return Err(RunError::TimedOut);
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                for l in after {
+                    line(l);
+                }
+                return result.clone();
+            }
+            let r = self.stream(argv, timeout, line);
+            if let Some(hook) = &self.after_lines {
+                hook(control);
+            }
+            r
         }
     }
 
@@ -1024,7 +1351,9 @@ mod tests {
 
     #[test]
     fn plan_is_always_the_full_upgrade() {
-        assert_eq!(plan(true).unwrap(), argv(&[PKEXEC, HELPER, "all"]));
+        assert_eq!(plan(true).unwrap(), argv(&[PKEXEC, HELPER, "staged"]));
+        // One fixed verb, no pass-through: exactly pkexec, the helper, the verb.
+        assert_eq!(plan(true).unwrap().len(), 3);
     }
 
     #[test]
@@ -1138,6 +1467,336 @@ mod tests {
             })
             .collect();
         assert_eq!(fractions, vec![0.0, 0.5, 0.75, 1.0]);
+    }
+
+    #[test]
+    fn progress_cell_clamps_and_reads_unknown() {
+        let p = Progress::default();
+        assert_eq!(p.get(), None);
+        p.set(Some(0.4));
+        assert_eq!(p.get(), Some(0.4));
+        p.set(Some(1.7));
+        assert_eq!(p.get(), Some(1.0));
+        p.set(Some(-2.0));
+        assert_eq!(p.get(), Some(0.0));
+        p.set(Some(f32::NAN));
+        assert_eq!(p.get(), None);
+        p.set(Some(0.5));
+        p.set(None);
+        assert_eq!(p.get(), None);
+    }
+
+    #[test]
+    fn a_tracked_apply_publishes_the_same_fractions_the_feed_gets() {
+        let runner = FakeRunner::new(Box::new(|_| Err(RunError::Missing))).streaming(
+            &[
+                "Total Download Size:   10.00 MiB",
+                " a-1-x86_64   10.0 MiB  1.0 MiB/s 00:04 [######] 100%",
+                "(1/2) upgrading a",
+            ],
+            Ok(Some(1)),
+        );
+        let (d, _) = deps(runner, Arc::new(RecordFeed::default()), Arc::new(FakePower::ok()));
+        let (tx, _rx) = mpsc::channel();
+        let p = Progress::default();
+        p.set(Some(0.9));
+        run_apply_tracked(
+            &d,
+            &argv(&["x"]),
+            After::Reboot,
+            &tx,
+            Duration::from_secs(5),
+            &p,
+            &Control::default(),
+        );
+        // Reset at the start, then the last fraction reported: download done
+        // (0.5) then the first of two transaction steps (0.75).
+        assert_eq!(p.get(), Some(0.75));
+    }
+
+    const DL: &str = "ec-update-phase: download";
+    const INST: &str = "ec-update-phase: install";
+    const CANCELLED: &str = "ec-update-phase: cancelled";
+
+    #[test]
+    fn phase_markers_parse_strictly() {
+        assert_eq!(parse_phase_marker(DL), Some(Marker::Download));
+        assert_eq!(parse_phase_marker(INST), Some(Marker::Install));
+        assert_eq!(parse_phase_marker(CANCELLED), Some(Marker::Cancelled));
+        assert_eq!(
+            parse_phase_marker("ec-update-phase: install\r"),
+            Some(Marker::Install)
+        );
+        for bad in [
+            "",
+            "ec-update-phase:install",
+            "ec-update-phase: install now",
+            " ec-update-phase: install",
+            "EC-UPDATE-PHASE: install",
+            "ec-update-phase: ",
+            "(1/2) installing ec-update-phase: install",
+            "installing ec-update-phase: download",
+        ] {
+            assert_eq!(parse_phase_marker(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn control_accepts_a_cancel_only_while_downloading() {
+        let c = Control::default();
+        assert_eq!(c.phase(), None);
+        assert!(!c.request_cancel(), "before the helper says anything");
+        c.enter_download();
+        assert_eq!(c.phase(), Some(Phase::Downloading));
+        assert!(c.request_cancel());
+        assert!(c.cancel_requested());
+        assert!(!c.request_cancel(), "one request at a time");
+        c.enter_install();
+        assert_eq!(c.phase(), Some(Phase::Installing));
+        assert!(!c.cancel_requested(), "install overtakes a pending request");
+        assert!(!c.request_cancel(), "refused once installing");
+        c.enter_download();
+        assert_eq!(c.phase(), Some(Phase::Installing), "the latch never reopens");
+        c.reset();
+        assert_eq!(c.phase(), None);
+    }
+
+    #[test]
+    fn cancel_during_download_stops_and_never_powers() {
+        let feed = Arc::new(RecordFeed::default());
+        let power = Arc::new(FakePower::ok());
+        let runner = FakeRunner::new(Box::new(|_| Err(RunError::Missing)))
+            .streaming(&[DL, "Total Download Size:   10.00 MiB"], Ok(Some(0)))
+            .cancellable(&[CANCELLED], Ok(Some(3)));
+        let (d, _) = deps(runner, feed.clone(), power.clone());
+        let (tx, rx) = mpsc::channel();
+        let control = Control::default();
+        let c2 = control.clone();
+        let canceller = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !c2.request_cancel() {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        run_apply_tracked(
+            &d,
+            &argv(&[PKEXEC, HELPER, "staged"]),
+            After::Reboot,
+            &tx,
+            APPLY_TIMEOUT,
+            &Progress::default(),
+            &control,
+        );
+        canceller.join().unwrap();
+        drop(tx);
+        assert!(power.calls().is_empty(), "a cancelled download never powers");
+        let events: Vec<Update> = rx.try_iter().collect();
+        assert_eq!(
+            events,
+            vec![
+                Update::Event(Event::Started { then: After::Reboot }),
+                Update::Event(Event::Phase(Phase::Downloading)),
+                Update::Event(Event::Cancelled),
+            ]
+        );
+        assert_eq!(
+            feed.0.lock().unwrap().last(),
+            Some(&FeedRequest::Abort { id: JOB_ID.into() })
+        );
+    }
+
+    #[test]
+    fn cancel_after_install_starts_is_refused_and_the_upgrade_completes() {
+        let feed = Arc::new(RecordFeed::default());
+        let power = Arc::new(FakePower::ok());
+        let accepted = Arc::new(Mutex::new(Vec::new()));
+        let seen = accepted.clone();
+        let mut runner = FakeRunner::new(Box::new(|_| Err(RunError::Missing))).streaming(
+            &[
+                DL,
+                "Total Download Size:   10.00 MiB",
+                INST,
+                "(1/2) upgrading a",
+                "(2/2) upgrading b",
+            ],
+            Ok(Some(0)),
+        );
+        runner.after_lines = Some(Box::new(move |c| seen.lock().unwrap().push(c.request_cancel())));
+        let (d, _) = deps(runner, feed, power.clone());
+        let (tx, rx) = mpsc::channel();
+        run_apply(
+            &d,
+            &argv(&[PKEXEC, HELPER, "staged"]),
+            After::Reboot,
+            &tx,
+            APPLY_TIMEOUT,
+        );
+        drop(tx);
+        assert_eq!(
+            *accepted.lock().unwrap(),
+            vec![false],
+            "no cancel once installing"
+        );
+        assert_eq!(power.calls(), vec![After::Reboot]);
+        let events: Vec<Update> = rx.try_iter().collect();
+        assert_eq!(
+            events,
+            vec![
+                Update::Event(Event::Started { then: After::Reboot }),
+                Update::Event(Event::Phase(Phase::Downloading)),
+                Update::Event(Event::Phase(Phase::Installing)),
+                Update::Event(Event::Installed { then: After::Reboot }),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cancel_request_overtaken_by_install_is_not_a_cancel() {
+        // Accepted during download, but the helper had passed its decision
+        // point: it announces install and finishes. No Cancelled, power runs.
+        let power = Arc::new(FakePower::ok());
+        let runner = FakeRunner::new(Box::new(|_| Err(RunError::Missing)))
+            .streaming(&[DL], Ok(Some(0)))
+            .cancellable(&[INST, "(1/1) upgrading a"], Ok(Some(0)));
+        let (d, _) = deps(runner, Arc::new(RecordFeed::default()), power.clone());
+        let (tx, rx) = mpsc::channel();
+        let control = Control::default();
+        let c2 = control.clone();
+        let t = thread::spawn(move || {
+            while !c2.request_cancel() {
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        run_apply_tracked(
+            &d,
+            &argv(&["x"]),
+            After::PowerOff,
+            &tx,
+            APPLY_TIMEOUT,
+            &Progress::default(),
+            &control,
+        );
+        t.join().unwrap();
+        drop(tx);
+        let events: Vec<Update> = rx.try_iter().collect();
+        assert!(!events.contains(&Update::Event(Event::Cancelled)));
+        assert_eq!(
+            events.last(),
+            Some(&Update::Event(Event::Installed {
+                then: After::PowerOff
+            }))
+        );
+        assert_eq!(power.calls(), vec![After::PowerOff]);
+    }
+
+    #[test]
+    fn exit_three_without_the_marker_or_after_install_is_a_failure() {
+        for lines in [&[DL][..], &[DL, INST, CANCELLED][..]] {
+            let power = Arc::new(FakePower::ok());
+            let runner = FakeRunner::new(Box::new(|_| Err(RunError::Missing))).streaming(lines, Ok(Some(3)));
+            let (d, _) = deps(runner, Arc::new(RecordFeed::default()), power.clone());
+            let (tx, rx) = mpsc::channel();
+            run_apply(&d, &argv(&["x"]), After::Reboot, &tx, APPLY_TIMEOUT);
+            drop(tx);
+            assert!(power.calls().is_empty());
+            let last = rx.try_iter().last();
+            assert!(
+                matches!(last, Some(Update::Event(Event::Failed { .. }))),
+                "{last:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cancelled_marker_with_exit_zero_never_powers() {
+        let power = Arc::new(FakePower::ok());
+        let runner =
+            FakeRunner::new(Box::new(|_| Err(RunError::Missing))).streaming(&[DL, CANCELLED], Ok(Some(0)));
+        let (d, _) = deps(runner, Arc::new(RecordFeed::default()), power.clone());
+        let (tx, _rx) = mpsc::channel();
+        run_apply(&d, &argv(&["x"]), After::Reboot, &tx, APPLY_TIMEOUT);
+        assert!(power.calls().is_empty());
+    }
+
+    #[test]
+    fn the_bar_survives_a_zero_total_in_the_install_phase() {
+        let runner = FakeRunner::new(Box::new(|_| Err(RunError::Missing))).streaming(
+            &[
+                DL,
+                "Total Download Size:   10.00 MiB",
+                " a-1-x86_64   10.0 MiB  1.0 MiB/s 00:04 [######] 100%",
+                INST,
+                "Total Download Size:   0.00 MiB",
+                "(1/2) upgrading a",
+            ],
+            Ok(Some(1)),
+        );
+        let (d, _) = deps(runner, Arc::new(RecordFeed::default()), Arc::new(FakePower::ok()));
+        let (tx, _rx) = mpsc::channel();
+        let p = Progress::default();
+        run_apply_tracked(
+            &d,
+            &argv(&["x"]),
+            After::Reboot,
+            &tx,
+            APPLY_TIMEOUT,
+            &p,
+            &Control::default(),
+        );
+        assert_eq!(p.get(), Some(0.75));
+    }
+
+    #[test]
+    fn handle_cancel_through_the_service_never_reboots() {
+        let power = Arc::new(FakePower::ok());
+        let runner = eclipse_runner()
+            .streaming(&[DL], Ok(Some(0)))
+            .cancellable(&[CANCELLED], Ok(Some(3)));
+        let (d, _) = deps(runner, Arc::new(RecordFeed::default()), power.clone());
+        let handle = spawn_with(d, Duration::from_secs(3600));
+        wait_for(&handle, |u| matches!(u, Update::Pending { .. }));
+        assert!(!handle.cancel(), "nothing is running yet");
+        handle.apply(After::Reboot);
+        wait_for(&handle, |u| *u == Update::Event(Event::Phase(Phase::Downloading)));
+        assert_eq!(handle.phase(), Some(Phase::Downloading));
+        assert!(handle.cancel());
+        wait_for(&handle, |u| *u == Update::Event(Event::Cancelled));
+        assert!(power.calls().is_empty());
+    }
+
+    #[test]
+    fn the_real_runner_sends_cancel_on_stdin_and_only_when_asked() {
+        let control = Control::default();
+        control.enter_download();
+        let c2 = control.clone();
+        let t = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            assert!(c2.request_cancel());
+        });
+        let mut lines = Vec::new();
+        let r = SystemRunner.stream_controlled(
+            &argv(&["sh", "-c", "echo up; read l; echo got:$l; exit 3"]),
+            Duration::from_secs(10),
+            &control,
+            &mut |l| lines.push(l.to_owned()),
+        );
+        t.join().unwrap();
+        assert!(matches!(r, Ok(Some(3))), "{r:?}");
+        assert_eq!(lines, vec!["up", "got:cancel"]);
+    }
+
+    #[test]
+    fn the_real_runner_keeps_stdin_open_without_a_cancel() {
+        // The helper treats EOF as a cancel, so a controlled run must not
+        // close its pipe early: `read` here blocks until the timeout.
+        let r = SystemRunner.stream_controlled(
+            &argv(&["sh", "-c", "read l; echo eof"]),
+            Duration::from_millis(400),
+            &Control::default(),
+            &mut |_| {},
+        );
+        assert!(matches!(r, Err(RunError::TimedOut)), "{r:?}");
     }
 
     #[test]
@@ -1399,7 +2058,7 @@ mod tests {
             .into_iter()
             .find(|c| c[0] == PKEXEC)
             .expect("pkexec ran");
-        assert_eq!(pkexec_call, argv(&[PKEXEC, HELPER, "all"]));
+        assert_eq!(pkexec_call, argv(&[PKEXEC, HELPER, "staged"]));
     }
 
     #[test]
