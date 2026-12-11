@@ -237,8 +237,9 @@ macros anywhere in the workspace.
    for cursor capture is handed back stopped. Matches the `capture.cursor`
    default of `no`; a real implementation waits on the capability model.
 5. **xcursor theme on DRM: done, startup-only** (`ec-abyss-render/src/cursor_theme.rs`)
-   — `XCURSOR_THEME`/`XCURSOR_SIZE`/`XCURSOR_PATH`, the `Inherits` chain and `default`
-   are resolved and decoded once when the DRM backend starts, never on the render path.
+   — opt-in: with `XCURSOR_THEME` unset the pointer is the built-in accent arrow (the
+   host's `default` theme is not used). A named theme, `XCURSOR_SIZE`/`XCURSOR_PATH`, the
+   `Inherits` chain and `default` are resolved and decoded once when the DRM backend starts, never on the render path.
    Named `wp_cursor_shape_v1` shapes draw the theme image nearest `size x output scale`;
    a shape the theme lacks (or no theme) draws the built-in accent arrow. Not played:
    animated cursors (first frame only). Not reloaded: a theme change needs a restart.
