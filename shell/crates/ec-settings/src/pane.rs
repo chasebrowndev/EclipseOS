@@ -310,7 +310,7 @@ impl Section {
     /// A short line under the section's name on the overview.
     pub fn blurb(self) -> &'static str {
         match self {
-            Section::Overview => "This computer at a glance",
+            Section::Overview => "Updates and this computer",
             Section::Windows => "Tiling, gaps, borders and focus",
             Section::Effects => "Glass, shadow, corners and motion",
             Section::Desktop => "Mode, wallpaper and login screen",
@@ -453,7 +453,7 @@ impl Page {
     /// The one line under the page title.
     pub fn subtitle(self) -> &'static str {
         match self {
-            Page::Overview => "This computer at a glance, and the settings you reach for most.",
+            Page::Overview => "Updates, and the facts about this computer.",
             Page::Layout => "How windows tile, and where a floating one opens.",
             Page::Gaps => "The air between windows and around the screen.",
             Page::Borders => "The line around each window, active and not.",

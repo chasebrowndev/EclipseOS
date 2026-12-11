@@ -94,6 +94,8 @@ pub enum Glyph {
     Keyboard,
     /// A handset: an upright body with a speaker slit and a home dot.
     Phone,
+    /// An arrow pointing up: a shaft and a chevron head, in line. "Update".
+    ArrowUp,
 }
 
 impl Glyph {
@@ -129,6 +131,7 @@ impl Glyph {
         Glyph::Gamepad,
         Glyph::Keyboard,
         Glyph::Phone,
+        Glyph::ArrowUp,
     ];
 }
 
@@ -382,6 +385,10 @@ pub fn parts(glyph: Glyph, side: f32) -> Vec<Part> {
             b.circle(0.5, 0.33, 0.18);
             let body = b.arc(0.5, 0.88, 0.34, PI, TAU, true);
             b.shell(body);
+        }
+        Glyph::ArrowUp => {
+            b.line(&[(0.5, 0.86), (0.5, 0.16)]);
+            b.line(&[(0.24, 0.42), (0.5, 0.16), (0.76, 0.42)]);
         }
         Glyph::Cube => {
             let hex = [
@@ -702,6 +709,6 @@ mod tests {
     fn glyphs_are_distinct_pictures() {
         let shape = |g: Glyph| parts(g, 64.0).len();
         assert!(Glyph::ALL.iter().any(|g| shape(*g) != shape(Glyph::Overview)));
-        assert_eq!(Glyph::ALL.len(), 31);
+        assert_eq!(Glyph::ALL.len(), 32);
     }
 }

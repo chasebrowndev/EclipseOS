@@ -137,6 +137,23 @@ pub enum Message {
     NetReady(network::Handle),
     NetDown(String),
     Net(ec_services::status::Event),
+    /// An update check result or apply event from the overview's feed.
+    Updates(ec_services::updates::Update),
+    /// The feed's command channel is open.
+    UpdateReady(crate::overview::CmdTx),
+    /// Whether logind offers Reboot.
+    UpdateReboot(bool),
+    /// The running upgrade's fraction from the service; `None` is unknown.
+    UpdateProgress(Option<f32>),
+    /// The banner's "Update & reboot", its Confirm and its Cancel.
+    UpdateAsk,
+    UpdateConfirm,
+    UpdateCancel,
+    /// Cancel the running download, and the service's refusal of it.
+    UpdateCancelRun,
+    UpdateCancelRefused,
+    /// "Change notes": the release notes page, in the browser.
+    UpdateNotes,
     ForgetWifi(String),
     /// The Bluetooth page: its feed's ticks, the radio switch, and the rows'
     /// commands (`crate::bluetooth`).
@@ -413,6 +430,8 @@ pub struct App {
     pub(crate) show_nav: bool,
     /// What the overview says about this machine.
     pub(crate) sys: crate::overview::Sys,
+    /// The overview's update state and its "Update & reboot" steps.
+    pub(crate) upgrade: crate::overview::Upgrade,
     /// The control the keyboard is on, or none: the ring the views draw.
     pub(crate) focus: Option<crate::focus::Focus>,
     /// What the last `view` established for the keys (window shape, whether
@@ -499,6 +518,7 @@ impl App {
             advanced: false,
             show_nav: false,
             sys: crate::overview::Sys::read(),
+            upgrade: crate::overview::Upgrade::default(),
             focus: None,
             facts: std::cell::Cell::new(crate::focus::Facts::default()),
         };
@@ -1279,6 +1299,44 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::NetReady(h) => app.net.ready(h),
         Message::NetDown(why) => app.net.down(why),
         Message::Net(ev) => app.net.apply(ev),
+        Message::Updates(u) => app.upgrade.fold(u),
+        Message::UpdateReady(c) => app.upgrade.ready(c),
+        Message::UpdateReboot(ok) => {
+            app.upgrade.reboot_offered = ok;
+            // Debug builds only: show the running banner without running anything.
+            #[cfg(debug_assertions)]
+            if let Ok(v) = std::env::var("SETTINGS_PREVIEW_UPDATE") {
+                // `running`, `running:0.4` (the fraction), and
+                // `running:0.4:download` / `running:0.8:install` (the phase).
+                if let Some(rest) = v.strip_prefix("running") {
+                    let mut it = rest.split(':').skip(1);
+                    app.upgrade.apply = crate::overview::Apply::Running;
+                    app.upgrade.fold_progress(it.next().and_then(|f| f.parse().ok()));
+                    app.upgrade.phase = match it.next() {
+                        Some("download") => Some(ec_services::updates::Phase::Downloading),
+                        Some("install") => Some(ec_services::updates::Phase::Installing),
+                        _ => None,
+                    };
+                }
+            }
+        }
+        Message::UpdateProgress(p) => app.upgrade.fold_progress(p),
+        Message::UpdateAsk => app.upgrade.ask(),
+        Message::UpdateCancel => app.upgrade.cancel(),
+        Message::UpdateCancelRun => {
+            // Sent to the feed thread, which owns the handle; never from `view`.
+            let _ = app.upgrade.cancel_run();
+        }
+        Message::UpdateCancelRefused => app.upgrade.cancel_refused(),
+        Message::UpdateNotes => {
+            if let Some(url) = app.upgrade.notes_url() {
+                crate::overview::open_url(url);
+            }
+        }
+        Message::UpdateConfirm => {
+            // The state machine starts it once; the service's ticket is the second guard.
+            let _ = app.upgrade.confirmed();
+        }
         Message::ForgetWifi(ssid) => app.net.forget_wifi(ssid),
         Message::Bt(msg) => app.bt.apply(msg),
 
@@ -1333,6 +1391,7 @@ fn go(app: &mut App, page: Page) -> Task<Message> {
     app.show_nav = false;
     if changed {
         app.advanced = false;
+        app.upgrade.leave();
         if page == Page::Overview {
             app.sys = crate::overview::Sys::read();
         }
@@ -1607,6 +1666,11 @@ fn subscription_inner(app: &App) -> Subscription<Message> {
     // Overview, whose Network cell would otherwise read "reading" forever.
     if matches!(app.page, Page::Network | Page::Overview) {
         subs.push(network::feed());
+    }
+    // The update check runs while the Overview shows it, and while an
+    // upgrade it started is still running, so its outcome is not lost.
+    if app.page == Page::Overview || app.upgrade.busy() {
+        subs.push(crate::overview::feed());
     }
     // The Bluetooth page's feed runs only while the page is shown: it reads the
     // daemon's picture and holds the discovery lease for as long as it is.

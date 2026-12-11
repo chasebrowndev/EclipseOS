@@ -30,9 +30,17 @@ Read the root `CLAUDE.md` first. Governing spec: COMP-17 §3 (DP-5).
   presentation table is `ec_abyss_config::meta`. Pages that group differently from the meta (`schema::card`), captions
   (`schema::group_caption`) and the advanced settings (`schema::ADVANCED`) are in `schema.rs`, and still searchable. Tests in
   `pane.rs` and `search.rs` fail on a duplicate id, a section with no group or icon, a key or page search cannot reach.
-- **The overview** (`overview.rs`) reads the machine without privilege (hostname, os-release, `/proc/uptime`, battery
-  `capacity`) once, on reload and when opened, never from a `view`. Quick settings are drawn only for keys the compositor
-  reports as switches. "Recently opened" is the search's own frecency, shown only while it is on and not empty.
+- **The overview** (`overview.rs`) is "About this device": an update banner (the `Glyph::ArrowUp` hero tile, a step brighter, while an update waits or runs; the neutral cube tile otherwise), a device card (memory, storage, battery, uptime)
+  and a list of facts; "Operating System" reads `EclipseOS v<ver>`, this build's own version, so a dev build reports
+  itself rather than the installed package. The hostname subtitle is the DMI model. It reads the machine without privilege (os-release, `/proc`, `/sys`, `pci.ids`, `statvfs` of `/`) once,
+  on reload and when opened, never from a `view`. The banner is `ec_services::updates` (ADR 0085) on a feed thread that owns
+  the service `Handle` and runs while the page shows or an upgrade runs; the headline is "Update available: v0.4.4" (the release is the one yellow; the
+  version is the highest `pkgver` of the pending Eclipse packages, `[0-9.]` only, no count). "Changelog" opens the
+  release's GitHub page with a fixed `xdg-open` argv built from that validated version (`NOTES_URL`). Its other control
+  is "Update & reboot" (`Upgrade`, a pure state machine): drawn only while an Eclipse package is pending, logind offers
+  Reboot and nothing runs; the first press asks "Upgrade all packages and reboot now? Save your work." with Confirm and Cancel, Confirm sends `After::Reboot`
+  once, and the outcome (running with a Cancel pill only while the helper is downloading (`Handle::cancel`, via the feed thread; "Cancelling" until `Event::Cancelled`, which returns to the idle banner with the update still pending; gone once installing), and a progress bar from the service's own fraction, `Handle::progress`, unknown = empty track; installed, or the failure reason with the machine still up) is the banner's text. It is
+  the bar's apply path, never a second one: no pkexec or polkit code lives here.
 - **Art** is `ec_ui::widget::art` (tiles, vignettes) and `previews.rs` (live diagrams). No asset, no new dependency, nothing
   drawn while idle, nothing gold. See STYLE.md > Art.
 - **Login and Lock screen builders** (`login_screen/`) are one editor (`layout_view.rs`, `layout_edit::Screen::{Login, Lock}`).
