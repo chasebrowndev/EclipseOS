@@ -336,11 +336,13 @@ pub fn view<'a>(state: &'a State, cfg: &Cfg, frame: ShellFrame) -> Parts<'a> {
     } else {
         color::text_secondary()
     };
-    let mark = parts::mark(
-        crate::icons::symbolic(glyph(sink)),
-        bar::MARK,
-        tint.scale_alpha(ink),
-    );
+    let mark = |lit: bool| {
+        parts::mark(
+            crate::icons::symbolic(glyph(sink)),
+            bar::MARK,
+            parts::hover_ink(tint, lit).scale_alpha(ink),
+        )
+    };
     let core = super::press(mark, bar::MARK, Message::Open(Drawer::Audio));
     let slider = parts::volume_slider_faded(
         sink.volume,

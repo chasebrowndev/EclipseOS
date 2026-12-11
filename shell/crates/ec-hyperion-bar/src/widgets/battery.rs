@@ -88,23 +88,29 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
         return Parts::empty();
     };
     let (gauge, reading) = gauge_and_reading(battery);
-    let face = Row::new()
-        .spacing(bar::GAP)
-        .align_y(Alignment::Center)
-        .push(parts::battery_gauge_faded(
-            battery.percent,
-            gauge,
-            ink,
-            app.battery_flow(),
-        ))
-        .push(
-            text(battery_text(battery))
-                .size(size::MONO)
-                .font(font::DATA)
-                .color(reading.scale_alpha(ink)),
-        );
+    // Only the reading steps: the gauge is data (its fill, outline and the
+    // charging flow stay as they are), and gold/red are statuses anyway.
+    let face = |lit: bool| {
+        let neutral = |c: Color| parts::hover_ink(c, lit);
+        Row::new()
+            .spacing(bar::GAP)
+            .align_y(Alignment::Center)
+            .push(parts::battery_gauge_faded(
+                battery.percent,
+                gauge,
+                ink,
+                app.battery_flow(),
+            ))
+            .push(
+                text(battery_text(battery))
+                    .size(size::MONO)
+                    .font(font::DATA)
+                    .color(neutral(reading).scale_alpha(ink)),
+            )
+            .into()
+    };
     // The face is the press: the glass cell under it answers the pointer.
-    let core = button(face)
+    let core = button(parts::hover_lit(face))
         .padding(0)
         .style(super::bare)
         .on_press(Message::Open(Drawer::Battery));

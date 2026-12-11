@@ -35,7 +35,7 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
     let mood = bt_mood(app.radios.bluetooth.as_ref());
     Parts {
         core: super::press(
-            bluetooth_mark(mood, bar::MARK, frame.core_alpha()),
+            |lit| bluetooth_mark(mood, bar::MARK, frame.core_alpha(), lit),
             bar::MARK,
             Message::Open(Drawer::Bluetooth),
         ),
@@ -57,9 +57,18 @@ fn glyph_and_tint(mood: BtMood) -> (&'static str, Color) {
 }
 
 /// The bluetooth mark, drawn for `mood`. `alpha` fades it with its cell.
-pub(crate) fn bluetooth_mark(mood: BtMood, side: f32, alpha: f32) -> Element<'static, Message, Theme> {
+pub(crate) fn bluetooth_mark(
+    mood: BtMood,
+    side: f32,
+    alpha: f32,
+    lit: bool,
+) -> Element<'static, Message, Theme> {
     let (name, tint) = glyph_and_tint(mood);
-    parts::mark(crate::icons::symbolic(name), side, tint.scale_alpha(alpha))
+    parts::mark(
+        crate::icons::symbolic(name),
+        side,
+        parts::hover_ink(tint, lit).scale_alpha(alpha),
+    )
 }
 
 /// A bluetooth device's mark, by what the device is.
