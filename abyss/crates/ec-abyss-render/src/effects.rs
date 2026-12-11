@@ -1021,6 +1021,11 @@ void join_member(inout vec3 a, inout vec2 ga, vec3 b, vec2 gb, float fillet_k, f
     if (fillet_k > 0.0) {
         float h = max(fillet_k - abs(a.x - b.x), 0.0) / fillet_k;
         float gap = min(length(a.yz - b.yz) / max(radius_k, 1.0), 1.0);
+        // A concave corner is where the two outlines meet across each other;
+        // where they run the same way (above a panel tucked under the pill's
+        // edge) the member is only overlap, and the bite would swell the
+        // pill's own edge. `glass::fillet_across` mirrors this.
+        gap *= 1.0 - smoothstep(0.25, 0.75, dot(ga, gb));
         gm += (gap * h * 0.5) * ((bm ? ga : gb) - gm);
         m.x -= gap * h * h * fillet_k * 0.25;
     }
@@ -1065,7 +1070,11 @@ float shape_sdg(vec2 f, out vec2 g) {
             // `join_member`), so strength, bevel, lift, shade, smoke and rim
             // never step at the bisector of the concave round (`member_blend`
             // in glass.rs mirrors it). Fillet 0: a hard switch at equal distance.
-            float w = dat.x > 0.0 ? smoothstep(-dat.x, dat.x, a.x - d) : step(0.0, a.x - d);
+            // Where the two outlines run the same way (the bar's top edge over
+            // a panel tucked under it) the member is overlap, so its share does
+            // not ease in there: the width shrinks with `fillet_across`.
+            float fw = dat.x * (1.0 - smoothstep(0.25, 0.75, dot(ga, gi)));
+            float w = fw > 0.0 ? smoothstep(-fw, fw, a.x - d) : step(0.0, a.x - d);
             sel_dat = mix(sel_dat, dat, w);
             sel_look = mix(sel_look, jlook[i], w);
             if (w > 0.5) {
