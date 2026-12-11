@@ -12,7 +12,9 @@ use iced::{alignment::Horizontal, alignment::Vertical};
 use iced::{Alignment, Color, ContentFit, Element, Length, Theme};
 
 use crate::theme;
-use crate::tokens::{breakpoint, canvas, color, drawer, font, menu, motion, radius, size, space, thumb};
+use crate::tokens::{
+    breakpoint, canvas, color, drawer, font, menu, motion, radius, scrollbar, size, space, thumb,
+};
 use crate::widget::{EasedCell, Fold};
 
 /// A glass panel. The one container every block on a pane sits in.
@@ -3697,17 +3699,18 @@ pub fn sidebar_with<'a, Message: 'a>(
 
     // The nav scrolls when the tree is taller than the window; the footer
     // stays put under it. A thin rail like the content column's.
-    let nav = iced::widget::scrollable(nav)
-        .id(SIDEBAR_NAV)
-        .direction(iced::widget::scrollable::Direction::Vertical(
-            iced::widget::scrollable::Scrollbar::new()
-                .width(space::SCROLLBAR_W)
-                .scroller_width(space::SCROLLBAR_W)
-                .margin(3),
-        ))
-        .style(theme::eclipse_scrollable)
-        .width(Length::Fill)
-        .height(Length::Fill);
+    let nav =
+        iced::widget::scrollable(container(nav).padding(iced::Padding::ZERO.right(scrollbar::CONTENT_GAP)))
+            .id(SIDEBAR_NAV)
+            .direction(iced::widget::scrollable::Direction::Vertical(
+                iced::widget::scrollable::Scrollbar::new()
+                    .width(space::SCROLLBAR_W)
+                    .scroller_width(space::SCROLLBAR_W)
+                    .margin(3),
+            ))
+            .style(theme::eclipse_scrollable)
+            .width(Length::Fill)
+            .height(Length::Fill);
     // The rows are compositor panes under glass: they follow the scroll.
     let nav = crate::glass::scroll_region(nav);
     // The pinned element sits flush on the nav; the foot is a block away.
