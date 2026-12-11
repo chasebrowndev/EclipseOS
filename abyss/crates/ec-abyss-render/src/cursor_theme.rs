@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The xcursor theme behind named pointer shapes (COMP-02 §2). The theme is
-//! resolved the usual way (`XCURSOR_THEME`, `XCURSOR_SIZE`, `XCURSOR_PATH`, the
+//! The xcursor theme behind named pointer shapes (COMP-02 §2). A theme is used
+//! only when `XCURSOR_THEME` names one: with it unset the pointer is the
+//! built-in arrow, never whatever `default` resolves to on the host. A named
+//! theme is resolved the usual way (`XCURSOR_SIZE`, `XCURSOR_PATH`, the
 //! `Inherits` chain, then `default`) and every shape is decoded **once**, at
 //! startup, into plain owned structs. Nothing here touches the disk after
 //! [`Theme::load`], so the render path never blocks on a filesystem.
@@ -216,8 +218,17 @@ impl Theme {
     /// Resolve and decode the theme `env` names. Blocking disk work: call at
     /// startup only. Never fails: a theme with nothing in it is just empty.
     pub fn load(env: &Env) -> Self {
+        // No theme named: the built-in arrow is the pointer. A host's
+        // `default` theme (often Adwaita) is far larger than the arrow, so it
+        // is opt-in, not a fallback.
+        let Some(name) = env.theme.clone() else {
+            tracing::info!("no XCURSOR_THEME set, using the built-in pointer");
+            return Self {
+                base: env.base_size(),
+                shapes: HashMap::new(),
+            };
+        };
         let dirs = env.search_dirs();
-        let name = env.theme.clone().unwrap_or_else(|| "default".into());
         let chain = inherit_chain(&dirs, &name);
         let mut shapes = HashMap::new();
         for icon in SHAPES {
@@ -558,6 +569,15 @@ mod tests {
             inherit_chain(std::slice::from_ref(&tmp.0), "a"),
             ["a", "b", "default"]
         );
+    }
+
+    #[test]
+    fn no_named_theme_is_the_builtin_pointer_even_with_a_default_theme_on_disk() {
+        let tmp = Tmp::new();
+        put(&tmp.0, "default", "left_ptr", &[24, 48], 0xff00_0001);
+        let theme = Theme::load(&env_for(&tmp.0, None));
+        assert!(theme.is_empty());
+        assert!(theme.frame(CursorIcon::Default, 1.0).is_none());
     }
 
     #[test]
