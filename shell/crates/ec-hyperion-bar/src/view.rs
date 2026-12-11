@@ -556,7 +556,7 @@ fn start_sheet<'a>(
         .align_y(if top { Alignment::Start } else { Alignment::End });
     if joined {
         let extent = on.menu.extent(hints) as f32;
-        let (pill_layer, panel_layer) = drawer_glass(app, 0.0, bar::PANEL_W, extent, top);
+        let (pill_layer, panel_layer) = drawer_glass(app, 0.0, bar::PANEL_W, extent, top, true);
         return stack![ground, pill_layer, panel_layer, body]
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1969,7 +1969,7 @@ fn drawer_sheet<'a>(
         .align_y(if top { Alignment::Start } else { Alignment::End });
     let ground = ground(app, shape, extent);
     if joined {
-        let (pill_layer, panel_layer) = drawer_glass(app, anchor, on.drawer.width(), extent, top);
+        let (pill_layer, panel_layer) = drawer_glass(app, anchor, on.drawer.width(), extent, top, false);
         return stack![ground, pill_layer, panel_layer, col]
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1980,6 +1980,11 @@ fn drawer_sheet<'a>(
         .height(Length::Fill)
         .into()
 }
+
+/// How far under the pill's top edge the launcher's panel begins, logical px
+/// (see `drawer_glass`). Past `(PILL_H - TASK_H) / 2 = 3`, so the pill's cells
+/// are not inside the panel.
+const LAUNCHER_TUCK_GAP: f32 = 5.0;
 
 /// A drawer half's own compositor pane, or the bare content when the glass is
 /// the joined shape's (ADR 0130). With joins the pill and the panel are drawn
@@ -2015,6 +2020,7 @@ fn drawer_glass<'a>(
     panel_w: f32,
     extent: f32,
     top: bool,
+    straight_left: bool,
 ) -> (Element<'a, Message, Theme>, Element<'a, Message, Theme>) {
     let joint = ec_ui::glass::Joint::default();
     let pill = ec_ui::widget::glass_card_linked(
@@ -2028,7 +2034,23 @@ fn drawer_glass<'a>(
             ..pill_link()
         },
     );
-    let tuck = app.bar_radius.min(bar::PILL_H);
+    // The launcher's panel is tucked up to `LAUNCHER_TUCK_GAP` px under the
+    // pill's top edge, so its top-left corner (the pill's own radius, at the
+    // pill's own x) lies on the pill's upper-left quarter-arc to within a
+    // fraction of a pixel (the arcs differ by under half a physical px at the
+    // gap). The union is then that arc and the panel's straight left side from
+    // the pill's centre line down: no notch where the pill's lower arc turns
+    // away from a corner that began lower, and no extra member to seam. The gap
+    // is the least that keeps the panel's top below the pill's cells (they sit
+    // `(PILL_H - TASK_H) / 2` px under it): a cell the panel contains would
+    // become the panel's cell, not the pill's, and change its look. It also
+    // keeps the pill, not the panel, the nearer member along the top, so the
+    // pill keeps its own rim there.
+    let tuck = if straight_left {
+        bar::PILL_H - LAUNCHER_TUCK_GAP
+    } else {
+        app.bar_radius.min(bar::PILL_H)
+    };
     let panel = ec_ui::widget::glass_card_linked(
         Space::new()
             .width(Length::Fixed(panel_w))
