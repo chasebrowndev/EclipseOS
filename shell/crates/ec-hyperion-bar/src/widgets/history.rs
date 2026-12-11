@@ -84,22 +84,25 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
     } else {
         color::text_tertiary()
     };
-    let mark = parts::mark(
-        crate::icons::symbolic(icon(mode)),
-        bar::MARK,
-        tint.scale_alpha(ink),
-    );
     let count = app.history.unread();
-    let mut face = Row::new().spacing(bar::GAP).align_y(Alignment::Center).push(mark);
-    if count > 0 {
-        face = face.push(
-            text(badge(count))
-                .size(size::MONO)
-                .font(font::DATA)
-                .wrapping(text::Wrapping::None)
-                .color(color::text_secondary().scale_alpha(ink)),
+    let face = |lit: bool| {
+        let mark = parts::mark(
+            crate::icons::symbolic(icon(mode)),
+            bar::MARK,
+            parts::hover_ink(tint, lit).scale_alpha(ink),
         );
-    }
+        let mut face = Row::new().spacing(bar::GAP).align_y(Alignment::Center).push(mark);
+        if count > 0 {
+            face = face.push(
+                text(badge(count))
+                    .size(size::MONO)
+                    .font(font::DATA)
+                    .wrapping(text::Wrapping::None)
+                    .color(parts::hover_ink(color::text_secondary(), lit).scale_alpha(ink)),
+            );
+        }
+        face.into()
+    };
     Parts {
         core: super::press(face, core_width(count), Message::Open(Drawer::History)),
         revealed: None,

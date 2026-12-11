@@ -637,6 +637,12 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Clip<'_, Message> {
                 );
             }
         }
+        // A cell with a ground tells the hover-ink inside it whether the pointer is
+        // on the cell; a groundless clip (the shell's body) leaves it alone.
+        let _cell = self
+            .ground
+            .is_some()
+            .then(|| super::hover_ink::CellHover::set(cursor.is_over(bounds)));
         let cursor = self.inner_cursor(layout, cursor);
         let clip = Rectangle {
             width: (clip.width - self.trail).max(0.0),
