@@ -236,12 +236,14 @@ macros anywhere in the workspace.
 4. **Cursor capture refused** (`image_copy_capture.rs:344`; `CursorSessionData` at `:361` never produces a frame) — a session asking
    for cursor capture is handed back stopped. Matches the `capture.cursor`
    default of `no`; a real implementation waits on the capability model.
-5. **No xcursor theme, by design** (`abyss/crates/ec-abyss-render/src/cursor.rs:1-7`)
-   — client-set cursor surfaces composite correctly at their hotspot, and
-   named `wp_cursor_shape_v1` shapes all draw one built-in arrow filled with the shared accent. A
-   theme would put a filesystem dependency in the render path, and the
-   trusted pointer must draw whatever the theme directory holds. Compiled-in
-   bitmaps for more shapes are the open direction, not a theme loader.
+5. **xcursor theme on DRM: done, startup-only** (`ec-abyss-render/src/cursor_theme.rs`)
+   — `XCURSOR_THEME`/`XCURSOR_SIZE`/`XCURSOR_PATH`, the `Inherits` chain and `default`
+   are resolved and decoded once when the DRM backend starts, never on the render path.
+   Named `wp_cursor_shape_v1` shapes draw the theme image nearest `size x output scale`;
+   a shape the theme lacks (or no theme) draws the built-in accent arrow. Not played:
+   animated cursors (first frame only). Not reloaded: a theme change needs a restart.
+   `render/capture.rs`'s baked-in cursor (`overlay_cursor`) draws the same themed shape: the
+   backend installs the decoded theme once (`cursor_theme::install`) and a capture clones the `Arc`.
 6. **Effects all draw** *(the `xwayland` block is now honoured — `enable` and `scaling-client`, `xwayland/mod.rs:193`, `:287`)*: `decoration` and `animations` now parse
    and validate in full (`config/mod.rs`), and `active-opacity` /
    `inactive-opacity` / `dim-inactive` / `rounding` render (`render/mod.rs`,
@@ -515,8 +517,8 @@ In rough order:
    are advertised and the handlers are written, but a third-party bar over
    `ext_foreign_toplevel_list` and mouse-look in a Proton game over
    `pointer_constraints`/`relative_pointer` have not been run.
-4. **A real xcursor theme** on DRM, replacing the built-in accent arrow used
-   for named cursor shapes.
+4. ~~**A real xcursor theme** on DRM~~ — **done** (`cursor_theme.rs`; startup load,
+   built-in arrow only for shapes the theme lacks).
 5. **Effects (9b)** — optional by COMP-16 Open Decision 1. Borders, opacity,
    dim-inactive, rounding, shadows, blur and all four animations are in;
    nothing of 9b remains unimplemented.

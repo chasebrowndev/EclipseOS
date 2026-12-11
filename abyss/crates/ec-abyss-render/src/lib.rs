@@ -15,6 +15,7 @@ pub mod blur;
 pub mod capture_eye;
 pub mod context;
 pub mod cursor;
+pub mod cursor_theme;
 pub mod curve;
 pub mod deadline;
 pub mod drop;

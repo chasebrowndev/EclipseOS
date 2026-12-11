@@ -24,4 +24,6 @@ ec-abyss-config = { path = "../ec-abyss-config" }
 ec-theme = { path = "../ec-theme" }
 ec-protocols = { path = "../ec-protocols" }
 tracing.workspace = true
+# xcursor file parser (MIT); already in the lockfile.
+xcursor = "0.3"
 serde_json.workspace = true
