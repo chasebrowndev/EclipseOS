@@ -129,9 +129,13 @@ pub fn folded_height(full: u32, fold: f32) -> u32 {
     strip + (rest * (1.0 - fold.clamp(0.0, 1.0))).round() as u32
 }
 
-pub fn view(app: &App) -> Element<'_, Message, Theme> {
+pub fn view(app: &App, id: iced::window::Id) -> Element<'_, Message, Theme> {
+    // The resident's host surface is not the launcher: one empty pixel.
+    if app.window != Some(id) {
+        return iced::widget::Space::new().into();
+    }
     if app.starting.is_some() {
-        return starting(app);
+        return starting(app, id);
     }
     let mut body = Column::new()
         .spacing(space::BLOCK)
@@ -144,7 +148,8 @@ pub fn view(app: &App) -> Element<'_, Message, Theme> {
     // The sheet is the whole surface: the compositor masks it to
     // `decoration.rounding` and draws its material underneath, so there is
     // no outer padding for a blurred rim to show through.
-    ec_ui::glass::root_sole(
+    ec_ui::glass::root(
+        id,
         container(parts::surface(app.glass_radius, app.blur, body)).width(Length::Fixed(app.width as f32)),
     )
     .into()
@@ -154,7 +159,7 @@ pub fn view(app: &App) -> Element<'_, Message, Theme> {
 /// and the list. A quiet spinner, "Starting", then the app's name, the one
 /// yellow, since it is the one live thing here; `esc` at the right says how to
 /// stop waiting.
-fn starting(app: &App) -> Element<'_, Message, Theme> {
+fn starting(app: &App, id: iced::window::Id) -> Element<'_, Message, Theme> {
     let Some(starting) = &app.starting else {
         return Space::new().into();
     };
@@ -204,7 +209,8 @@ fn starting(app: &App) -> Element<'_, Message, Theme> {
                 .clip(true),
         );
     }
-    ec_ui::glass::root_sole(
+    ec_ui::glass::root(
+        id,
         container(parts::surface(app.glass_radius, app.blur, body)).width(Length::Fixed(app.width as f32)),
     )
     .into()

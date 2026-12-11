@@ -596,6 +596,20 @@ pub fn surface_created(id: window::Id, surface: &WlSurface) {
     });
 }
 
+/// A window is gone: destroy its glass object and forget its entry.
+/// For apps that open a window per use and so see one id per use; without it
+/// the map grows by one entry per window for the process's life. Safe to call
+/// for an id with no entry.
+pub fn surface_closed(id: window::Id) {
+    SHARED.with(|s| {
+        let mut s = s.borrow_mut();
+        let Some(sh) = s.as_mut() else { return };
+        if let Some(entry) = sh.surfaces.remove(&id) {
+            entry.glass.destroy();
+        }
+    });
+}
+
 /// For a surface whose toolkit gives no connection to share and no
 /// `window::run` (`iced_sessionlock`'s lock surfaces): bind the manager on a
 /// private queue of the surface's own connection and give the surface its glass

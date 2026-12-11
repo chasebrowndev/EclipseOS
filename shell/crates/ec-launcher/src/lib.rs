@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod conn;
+pub mod resident;
 pub mod view;
 
 /// Width of the launcher's surface — which is the sheet itself, edge to edge:
