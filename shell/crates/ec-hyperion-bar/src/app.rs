@@ -235,6 +235,9 @@ pub enum Message {
     /// An arrow key on a surface, and which: moves the start menu's
     /// selection by that many rows.
     MenuMove(iced::window::Id, i32),
+    /// A window the compositor did not hold at launch now exists: the start
+    /// menu that was waiting for an app closes.
+    StartWindow(std::collections::BTreeSet<u64>),
     /// Enter in the search field: run the selected entry.
     MenuActivate,
     /// A result row was clicked. An index into the matches.
@@ -441,6 +444,9 @@ pub struct App {
     /// (ADR 0074): the ids that have one, in list order. An id with no entry
     /// is not here and not drawn, but stays in `tray.pinned_apps`.
     pub pins: Vec<crate::pins::Pinned>,
+    /// Pinned apps clicked and still without a window: their chip reads
+    /// "Starting…" until the window is there or the wait runs out.
+    pub starting_pins: Vec<crate::pins::Launch>,
     /// `mode` (ADR 0062), refetched on every `config` event. Decides whether
     /// the task strip draws window chips at all.
     pub mode: crate::model::Mode,
@@ -898,8 +904,9 @@ impl App {
     /// Something in an open drawer is waiting on the radio: a wifi scan, or a
     /// join. The frame clock stays alive for it.
     pub fn spinning(&self) -> bool {
-        (self.radios.wifi_scanning || self.radios.connecting.is_some())
-            && self.bars.values().any(|b| b.drawer.showing())
+        ((self.radios.wifi_scanning || self.radios.connecting.is_some())
+            && self.bars.values().any(|b| b.drawer.showing()))
+            || !self.starting_pins.is_empty()
     }
 
     pub fn new() -> Self {
@@ -945,6 +952,7 @@ impl App {
             pending_menu: None,
             tray,
             pins: Vec::new(),
+            starting_pins: Vec::new(),
             mode,
             preview: None,
             menu_preview: None,
@@ -1987,6 +1995,11 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
         }
         Message::LaunchPin(id) => {
             let dismiss = dismiss(app);
+            // Already starting: the chip says so, and a second click must not
+            // start a second copy.
+            if app.starting_pins.iter().any(|l| l.id.eq_ignore_ascii_case(&id)) {
+                return dismiss;
+            }
             // Running on another workspace or output: that window is the
             // answer, a second copy is not.
             let running = app
@@ -2000,7 +2013,16 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
                     app.conn.focus_window(handle);
                     refetch(app);
                 }
-                None => launch_pin(&id),
+                None => {
+                    // Before the launch, so the new window cannot be in it.
+                    let baseline = window_handles();
+                    if launch_pin(&id) {
+                        app.starting_pins.push(crate::pins::Launch {
+                            id,
+                            wait: ec_services::window_wait::Wait::new(baseline, Instant::now()),
+                        });
+                    }
+                }
             }
             return dismiss;
         }
@@ -2323,6 +2345,24 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             app.calendar.apply(feed);
             return Task::none();
         }
+        // The watch that saw this window belongs to the launches that took
+        // their snapshot then; another launch's wait goes on.
+        Message::StartWindow(baseline) => {
+            let now = Instant::now();
+            app.starting_pins
+                .retain(|l| l.wait.baseline.as_ref() != Some(&baseline));
+            return each_bar(app, |_, bar| {
+                let ours = bar
+                    .menu
+                    .waiting()
+                    .is_some_and(|s| s.wait.baseline.as_ref() == Some(&baseline));
+                if ours {
+                    close_start(bar, now)
+                } else {
+                    Task::none()
+                }
+            });
+        }
         Message::MenuActivate => {
             let Some(at) = at else { return Task::none() };
             let selected = app.bars.get(&at).map_or(0, |b| b.menu.selected);
@@ -2503,6 +2543,7 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
                     bar.motion.set_motion(motion);
                     bar.motion.set_chip_anims(add, remove);
                     bar.menu.reveal.set_motion(motion);
+                    bar.menu.fold.set_motion(motion);
                     bar.drawer.reveal.set_motion(motion);
                 }
                 crate::services::configure(&app.widget_cfg);
@@ -2787,6 +2828,7 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
                 // moved it by a pixel re-asks the size, and only then.
                 let before = bar.menu.extent(hints);
                 bar.menu.reveal.tick(now);
+                bar.menu.fold.tick(now);
                 if bar.menu.extent(hints) != before {
                     sized.push(bar.id);
                 }
@@ -2811,10 +2853,24 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
                 .iter()
                 .any(|id| app.bars.get(id).is_some_and(|b| b.menu.open))
                 .then(|| iced::widget::operation::focus(crate::menu::INPUT_ID));
+            // A start menu whose app never showed a window gives up waiting.
+            let expired: Vec<_> = app
+                .bars
+                .values()
+                .filter(|b| b.menu.waiting().is_some_and(|s| s.wait.expired()))
+                .map(|b| b.id)
+                .collect();
+            // A pinned app that never shows a window gives its chip back.
+            app.starting_pins.retain(|l| !l.wait.expired());
+            let closing: Vec<_> = expired
+                .into_iter()
+                .filter_map(|id| with_bar(app, id, |_, bar| close_start(bar, now)))
+                .collect();
             let tasks: Vec<_> = sized
                 .into_iter()
                 .filter_map(|id| with_bar(app, id, size_and_region))
                 .chain(focus)
+                .chain(closing)
                 .collect();
             return Task::batch(tasks);
         }
@@ -3413,20 +3469,36 @@ fn close_start(bar: &mut Bar, now: Instant) -> Task<Message> {
 /// Run the `index`th match on the bar's menu: close on success, and on a
 /// refusal stay open with the reason on the footer.
 fn run_entry(app: &mut App, at: Id, index: usize) -> Task<Message> {
-    let now = Instant::now();
-    with_bar(app, at, |_, bar| {
+    with_bar(app, at, |app, bar| {
         let menu = &mut bar.menu;
         if !menu.open {
             return Task::none();
         }
         menu.selected = index.min(menu.matched.len().saturating_sub(1));
+        if menu.waiting().is_some() {
+            return Task::none();
+        }
         let Some(entry) = menu.current() else {
             return Task::none();
         };
+        // Before the launch, so the new window cannot be in the snapshot.
+        let baseline = window_handles();
         match launch_entry(entry, menu.term.as_deref()) {
             Ok(()) => {
                 menu.record_launch();
-                close_start(bar, now)
+                // The menu stays, folded into the pill, until the window is
+                // there (`StartWindow`), the wait runs out (`Frame`), or the
+                // human closes it.
+                let name = entry.name.clone();
+                menu.problem = None;
+                menu.starting = Some(crate::menu::Starting {
+                    name,
+                    wait: ec_services::window_wait::Wait::new(baseline, Instant::now()),
+                });
+                // The panel folds into the pill on the menu's own motion;
+                // the frame clock carries it and re-sizes the surface.
+                menu.fold.set_target(1.0, Instant::now());
+                size_and_region(app, bar)
             }
             Err(e) => {
                 menu.problem = Some(format!("cannot start {}: {e}", entry.name));
@@ -3435,6 +3507,15 @@ fn run_entry(app: &mut App, at: Id, index: usize) -> Task<Message> {
         }
     })
     .unwrap_or_else(Task::none)
+}
+
+/// The compositor's window handles, for the start menu's "Starting" wait.
+/// `None` under test: a test must never read a live session.
+fn window_handles() -> Option<std::collections::BTreeSet<u64>> {
+    #[cfg(test)]
+    return None;
+    #[cfg(not(test))]
+    ec_services::window_wait::window_handles()
 }
 
 #[cfg(not(test))]
@@ -3685,6 +3766,7 @@ fn refetch(app: &mut App) {
 
 /// Re-solve every bar, then open or close the monitor tap for all of them.
 pub fn relayout_all(app: &mut App, now: Instant) {
+    prune_starting(app);
     let _ = each_bar(app, |app, bar| {
         relayout(app, bar, now);
         Task::none()
@@ -3820,13 +3902,23 @@ pub fn relayout(app: &App, bar: &mut Bar, now: Instant) {
                 let text = crate::group::chip_text(w, t.count);
                 (layout::whole_width(&text), layout::whole_width(&text))
             } else {
-                (layout::whole_width(w.label()), layout::whole_width(w.name()))
+                // A starting chip also has the spinner to make room for.
+                let spin = if crate::pins::is_starting(w) {
+                    drawer::SPIN + 2.0 * bar::GAP
+                } else {
+                    0.0
+                };
+                (
+                    layout::whole_width(w.label()) + spin,
+                    layout::whole_width(w.name()),
+                )
             };
             layout::ChipIn {
                 whole,
                 name,
                 minimized: t.minimized,
-                icon_only: crate::pins::is_idle(w),
+                // An idle pin is an icon; one that is starting opens to say so.
+                icon_only: crate::pins::is_idle(w) && !crate::pins::is_starting(w),
             }
         })
         .collect();
@@ -4001,20 +4093,27 @@ fn write_pins(app: &mut App, list: &[String]) {
 
 /// Start a pinned app: the entry `launch` runs for "Open in new window", on
 /// the human's own click, so no capability check or approval gate.
+///
+/// `true` when the app was started, so its chip can say so while it waits
+/// for a window.
 #[cfg(not(test))]
-fn launch_pin(id: &str) {
+fn launch_pin(id: &str) -> bool {
     let entries = ec_services::apps::scan(None);
     let Some(entry) = crate::pins::entry_for(&entries, id) else {
         eprintln!("ec-hyperion-bar: no desktop entry for pinned app {id}");
-        return;
+        return false;
     };
     if let Err(e) = ec_services::apps::launch(entry, None) {
         eprintln!("ec-hyperion-bar: cannot start {}: {e}", entry.id);
+        return false;
     }
+    true
 }
 
 #[cfg(test)]
-fn launch_pin(_id: &str) {}
+fn launch_pin(_id: &str) -> bool {
+    true
+}
 
 /// Close the open popup, whichever bar it hangs from, and forget a menu
 /// still on its way. `RemoveWindow` is the macro's own name for closing a
@@ -4704,11 +4803,17 @@ fn subscription_inner(app: &App) -> Subscription<Message> {
         .values()
         .any(|b| b.motion.animating() || b.menu.reveal.animating() || b.drawer.reveal.animating())
         || app.spinning()
+        || !start_baselines(app).is_empty()
+        || b_fold_animating(app)
         || app.battery_flow().is_some()
         || app.progress_turning()
         || fixture_moves(app)
     {
         subs.push(frames());
+    }
+    // The wait for the window of an app the start menu launched.
+    for baseline in start_baselines(app).into_iter().flatten() {
+        subs.push(Subscription::run_with(baseline, watch_start));
     }
     // The hover debounce's clock, alive only while a chip waits for its card.
     if app.hover.pending() {
@@ -4766,6 +4871,68 @@ fn fixture_moves(app: &App) -> bool {
 }
 
 /// The bar's motion clock, alive only while something animates.
+/// The window snapshot of every launch being waited on, the start menu's and
+/// each starting pin's. A `None` is a wait with no socket to watch: it only
+/// times out. Empty when nothing is waiting.
+fn start_baselines(app: &App) -> Vec<Option<std::collections::BTreeSet<u64>>> {
+    let menus = app
+        .bars
+        .values()
+        .filter_map(|b| b.menu.waiting())
+        .map(|s| s.wait.baseline.clone());
+    let pins = app.starting_pins.iter().map(|l| l.wait.baseline.clone());
+    let mut all: Vec<_> = menus.chain(pins).collect();
+    all.dedup();
+    all
+}
+
+/// A start menu's fold into the pill is still moving.
+fn b_fold_animating(app: &App) -> bool {
+    app.bars.values().any(|b| b.menu.fold.animating())
+}
+
+/// Drop the starting state of every pin that has its window now: the chip is
+/// the window from here on, and a later close must not bring "Starting…"
+/// back. Runs after every message, so the chip never shows both.
+fn prune_starting(app: &mut App) {
+    if app.starting_pins.is_empty() {
+        return;
+    }
+    let windows = &app.snapshot.windows;
+    app.starting_pins
+        .retain(|l| !windows.iter().any(|w| crate::pins::matches(&l.id, &w.app_id)));
+}
+
+impl App {
+    /// The ids of the pins whose app is starting, for the strip's order.
+    pub fn starting_pin_ids(&self) -> Vec<String> {
+        self.starting_pins.iter().map(|l| l.id.clone()).collect()
+    }
+}
+
+/// Blocks on the compositor's window events until a window outside
+/// `baseline` exists, then tells the bar once.
+fn watch_start(baseline: &std::collections::BTreeSet<u64>) -> impl iced::futures::Stream<Item = Message> {
+    let baseline = baseline.clone();
+    iced::stream::channel(1, async move |mut sender| {
+        std::thread::spawn(move || {
+            if watch_for_window(&baseline) {
+                let _ = send(&mut sender, Message::StartWindow(baseline));
+            }
+        });
+    })
+}
+
+fn watch_for_window(baseline: &std::collections::BTreeSet<u64>) -> bool {
+    #[cfg(test)]
+    return {
+        let _ = baseline;
+        false
+    };
+    #[cfg(not(test))]
+    ec_services::window_wait::wait_for_new_window(baseline)
+}
+
 fn frames() -> Subscription<Message> {
     Subscription::run(|| {
         iced::stream::channel(8, async move |mut sender| {
@@ -5478,6 +5645,278 @@ pub(crate) mod tests {
         open(&mut a);
         let _ = step(&mut a, Message::CellPress(two, None), None);
         assert!(!is_open(&a), "a cell on another bar closes it");
+    }
+
+    /// A start menu with one runnable entry, open on the bar `id`.
+    fn menu_with_entry(a: &mut App, id: Id) {
+        let entry = ec_services::apps::Entry {
+            id: "slowpoke.desktop".to_owned(),
+            name: "Slowpoke".to_owned(),
+            comment: None,
+            argv: vec!["/bin/true".to_owned()],
+            terminal: false,
+            keywords: Vec::new(),
+            prefers_discrete_gpu: false,
+        };
+        a.bars
+            .get_mut(&id)
+            .unwrap()
+            .menu
+            .open(vec![entry], None, Default::default(), Instant::now());
+    }
+
+    /// Enter on an entry folds the menu to the "Starting" strip instead of
+    /// closing it, and the panel gives its height back.
+    #[test]
+    fn running_an_entry_folds_the_start_menu_into_starting() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        assert!(a.bars[&one].menu.full(true) > 0.0);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        let menu = &a.bars[&one].menu;
+        assert!(menu.open, "the menu stays while the app starts");
+        assert_eq!(menu.starting.as_ref().map(|s| s.name.as_str()), Some("Slowpoke"));
+        assert_eq!(menu.fold.target(), 1.0, "the panel folds away");
+        // Under test the snapshot is never taken, so only the short wait runs.
+        assert!(menu.starting.as_ref().unwrap().wait.baseline.is_none());
+    }
+
+    /// A second Enter or a click while starting must not launch it again.
+    #[test]
+    fn a_starting_menu_does_not_launch_twice() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        let since = a.bars[&one].menu.starting.as_ref().unwrap().wait.since;
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        let _ = step(&mut a, Message::MenuLaunch(0), Some(one));
+        assert_eq!(a.bars[&one].menu.starting.as_ref().unwrap().wait.since, since);
+    }
+
+    /// The window appearing closes the menu.
+    #[test]
+    fn the_window_appearing_closes_a_starting_menu() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        // Under test no snapshot is taken, so the watch's own set stands in.
+        a.bars
+            .get_mut(&one)
+            .unwrap()
+            .menu
+            .starting
+            .as_mut()
+            .unwrap()
+            .wait
+            .baseline = Some(std::collections::BTreeSet::new());
+        let _ = step(&mut a, Message::StartWindow(Default::default()), None);
+        assert!(!a.bars[&one].menu.open);
+        assert!(a.bars[&one].menu.waiting().is_none());
+    }
+
+    /// Escape closes it at once.
+    #[test]
+    fn escape_closes_a_starting_menu() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        let _ = step(&mut a, Message::Dismiss, None);
+        assert!(!a.bars[&one].menu.open);
+        assert!(a.bars[&one].menu.waiting().is_none());
+    }
+
+    /// A click away still dismisses it.
+    #[test]
+    fn a_click_away_dismisses_a_starting_menu() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        a.bars.get_mut(&one).unwrap().cursor = iced::Point::new(bar::PANEL_W + 40.0, 10.0);
+        let _ = step(&mut a, Message::CellPress(one, None), None);
+        assert!(!a.bars[&one].menu.open);
+    }
+
+    /// An app that never maps a window does not hold the strip forever.
+    #[test]
+    fn a_starting_menu_gives_up_at_the_timeout() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        let _ = step(&mut a, Message::Frame, None);
+        assert!(a.bars[&one].menu.open, "not yet");
+        let menu = &mut a.bars.get_mut(&one).unwrap().menu;
+        menu.starting.as_mut().unwrap().wait.since = Instant::now() - ec_services::window_wait::FALLBACK;
+        let _ = step(&mut a, Message::Frame, None);
+        assert!(!a.bars[&one].menu.open);
+    }
+
+    /// The frame clock and the window watch run exactly while a menu waits.
+    #[test]
+    fn the_wait_is_watched_only_while_starting() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        assert!(start_baselines(&a).is_empty());
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        assert!(!start_baselines(&a).is_empty());
+    }
+
+    /// Nothing is instant: the panel folds into the pill over the menu's
+    /// motion, and with motion off it lands at once.
+    #[test]
+    fn the_start_menu_fold_is_animated_and_honours_reduced_motion() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        a.bars.get_mut(&one).unwrap().menu.reveal.snap(1.0);
+        let full = a.bars[&one].menu.extent(true);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        let menu = &mut a.bars.get_mut(&one).unwrap().menu;
+        assert_eq!(menu.extent(true), full, "the first frame has not moved yet");
+        assert!(menu.fold.animating());
+        let later = Instant::now() + std::time::Duration::from_secs(2);
+        menu.fold.tick(later);
+        assert_eq!(menu.extent(true), 0, "it lands folded");
+
+        let mut b = app();
+        let two = bar_on(&mut b, "DP-1", 1);
+        menu_with_entry(&mut b, two);
+        let menu = &mut b.bars.get_mut(&two).unwrap().menu;
+        menu.reveal.snap(1.0);
+        menu.fold.set_motion(ec_ui::motion::Motion::SNAP);
+        let _ = step(&mut b, Message::MenuActivate, Some(two));
+        assert_eq!(b.bars[&two].menu.extent(true), 0, "reduced motion folds at once");
+    }
+
+    /// Closing a starting menu slides it back into the button; the strip's
+    /// words stay until then, and the next opening starts clean.
+    #[test]
+    fn a_starting_menu_keeps_its_strip_while_it_slides_away() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        let _ = step(&mut a, Message::Dismiss, None);
+        let menu = &a.bars[&one].menu;
+        assert!(menu.starting.is_some() && menu.waiting().is_none());
+        assert_eq!(menu.fold.target(), 1.0);
+        menu_with_entry(&mut a, one);
+        let menu = &a.bars[&one].menu;
+        assert!(menu.starting.is_none());
+        assert_eq!(menu.fold.value(), 0.0);
+    }
+
+    /// A pinned app with no window, as the strip holds it.
+    fn pinned(a: &mut App, id: &str) {
+        a.pins = crate::pins::resolve(
+            &[id.to_owned()],
+            &[ec_services::apps::Entry {
+                id: format!("{id}.desktop"),
+                name: id.to_owned(),
+                comment: None,
+                argv: vec!["/bin/true".to_owned()],
+                terminal: false,
+                keywords: Vec::new(),
+                prefers_discrete_gpu: false,
+            }],
+        );
+    }
+
+    /// Clicking an idle pin starts its chip's wait, and a second click on the
+    /// same chip is ignored while it lasts.
+    #[test]
+    fn a_pinned_click_starts_a_wait_once() {
+        let mut a = app();
+        pinned(&mut a, "slow");
+        let _ = step(&mut a, Message::LaunchPin("slow".to_owned()), None);
+        assert_eq!(a.starting_pins.len(), 1);
+        let since = a.starting_pins[0].wait.since;
+        let _ = step(&mut a, Message::LaunchPin("Slow".to_owned()), None);
+        assert_eq!(a.starting_pins.len(), 1);
+        assert_eq!(a.starting_pins[0].wait.since, since, "not started twice");
+        assert_eq!(a.starting_pin_ids(), vec!["slow".to_owned()]);
+        assert!(a.spinning(), "the frame clock runs for the spinner");
+        // Another pin is its own chip.
+        let _ = step(&mut a, Message::LaunchPin("other".to_owned()), None);
+        assert_eq!(a.starting_pins.len(), 2);
+    }
+
+    /// The chip is the same chip with other words, and it opens: the solver
+    /// gives a starting pin room to read, which an idle pin never gets.
+    #[test]
+    fn a_starting_pin_opens_and_closes_its_chip() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        pinned(&mut a, "slow");
+        a.mode = crate::model::Mode::De;
+        relayout_all(&mut a, Instant::now());
+        let idle = a.bars[&one].layout.chips[0].width;
+        let _ = step(&mut a, Message::LaunchPin("slow".to_owned()), None);
+        relayout_all(&mut a, Instant::now());
+        let starting = a.bars[&one].layout.chips[0].width;
+        assert!(starting > idle, "{starting} should be wider than {idle}");
+        let _ = step(&mut a, Message::StartWindow(Default::default()), None);
+        a.starting_pins.clear();
+        relayout_all(&mut a, Instant::now());
+        assert_eq!(a.bars[&one].layout.chips[0].width, idle, "it collapses back");
+    }
+
+    /// The window arriving takes the chip over: no stale "Starting" waits to
+    /// come back when the window later closes.
+    #[test]
+    fn a_window_of_the_app_ends_its_pins_wait() {
+        let mut a = app();
+        pinned(&mut a, "slow");
+        let _ = step(&mut a, Message::LaunchPin("slow".to_owned()), None);
+        prune_starting(&mut a);
+        assert_eq!(a.starting_pins.len(), 1, "no window yet");
+        let mut w = crate::pins::Pinned::new("x", "t").idle;
+        w.handle = 5;
+        w.app_id = "slow".to_owned();
+        a.snapshot.windows.push(w);
+        prune_starting(&mut a);
+        assert!(a.starting_pins.is_empty());
+    }
+
+    /// A watch ends the waits that took its snapshot, and no others.
+    #[test]
+    fn a_new_window_ends_only_the_waits_it_belongs_to() {
+        let mut a = app();
+        pinned(&mut a, "slow");
+        let before: std::collections::BTreeSet<u64> = [1].into();
+        let other: std::collections::BTreeSet<u64> = [1, 2].into();
+        let wait = |b: &std::collections::BTreeSet<u64>| {
+            ec_services::window_wait::Wait::new(Some(b.clone()), Instant::now())
+        };
+        a.starting_pins = vec![
+            crate::pins::Launch {
+                id: "slow".to_owned(),
+                wait: wait(&before),
+            },
+            crate::pins::Launch {
+                id: "later".to_owned(),
+                wait: wait(&other),
+            },
+        ];
+        let _ = step(&mut a, Message::StartWindow(before), None);
+        assert_eq!(a.starting_pin_ids(), vec!["later".to_owned()]);
+    }
+
+    /// A pinned app that never maps a window gives its chip back.
+    #[test]
+    fn a_pins_wait_runs_out() {
+        let mut a = app();
+        pinned(&mut a, "slow");
+        let _ = step(&mut a, Message::LaunchPin("slow".to_owned()), None);
+        a.starting_pins[0].wait.since = Instant::now() - ec_services::window_wait::FALLBACK;
+        let _ = step(&mut a, Message::Frame, None);
+        assert!(a.starting_pins.is_empty());
     }
 
     /// A message from inside a popup acts for the bar the popup hangs from,

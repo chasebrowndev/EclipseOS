@@ -30,3 +30,4 @@ pub mod status;
 pub mod tray;
 pub mod updates;
 pub mod usage;
+pub mod window_wait;

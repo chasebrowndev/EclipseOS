@@ -129,7 +129,15 @@ The agent stack ships separately, as the optional `eclipseos-agents` add-on, and
 
 ## Status
 
-**v0.4.3, early.** The author uses it as their everyday desktop, on a Framework 13 and a desktop PC, but expect rough edges. [STATUS.md](docs/STATUS.md) records what is built and verified, and [KNOWNBUGS.md](docs/KNOWNBUGS.md) lists what isn't working yet.
+**v0.4.3, early.** The author uses it as their everyday desktop, but expect rough edges. [STATUS.md](docs/STATUS.md) records what is built and verified, and [KNOWNBUGS.md](docs/KNOWNBUGS.md) lists what isn't working yet.
+
+**Hardware.** The author daily-drives it on three machines: an AMD laptop (Framework 13), a desktop with an NVIDIA-only GPU (games included), and a hybrid Intel + NVIDIA laptop. The remaining rough spots are around hybrid setups with several or rotated displays (GPU-03 to GPU-05 in KNOWNBUGS). Secure Boot must be off. Other hardware is likely to work but hasn't been seen.
+
+**Known gaps in the security model.** EclipseOS aims for "no ambient authority", and these parts don't meet that yet:
+- Clipboard: pasting is deliberately unmediated. Copying a password and pasting it works like anywhere else, because that is useful. The clipboard permission checks in the spec apply to agents, and the agent clipboard path doesn't exist yet.
+- Several policy `defaults` (prompt and defer timeouts, dedupe window, hourly breakers, egress caps) run at their built-in values. A different value in `policy.kdl` is parsed and logged as "not enforced", not applied (SEC-06).
+
+Early users should treat the agent and policy layer as experimental.
 
 ## Install
 

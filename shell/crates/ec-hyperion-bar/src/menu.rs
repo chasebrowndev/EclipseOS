@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use ec_services::apps::{self, Entry};
 use ec_services::frecency::{self, Store};
+use ec_services::window_wait::Wait;
 use ec_ui::motion::{Animated, Motion};
 use ec_ui::tokens::bar;
 
@@ -32,6 +33,16 @@ pub type Rect = (i32, i32, i32, i32);
 /// `Shape::from_region`), so a box drawn with it holds at every height the
 /// surface passes through and never has to be sent again.
 pub const BIG: i32 = 1 << 15;
+
+/// An app was launched from the menu and the menu is waiting for its window:
+/// the panel has folded into the pill, which reads "Starting <name>…" until
+/// the window appears, the wait runs out, or the human closes the menu.
+#[derive(Debug, Clone)]
+pub struct Starting {
+    /// The launched entry's display name.
+    pub name: String,
+    pub wait: Wait,
+}
 
 pub struct Menu {
     /// Where the menu is going: open or closed.
@@ -62,6 +73,12 @@ pub struct Menu {
     /// What the human has launched, re-read each time the menu opens so a
     /// launch from the centred launcher shows here; empty with the flag off.
     pub usage: Store,
+    /// `Some` while an app launched from here has no window yet.
+    pub starting: Option<Starting>,
+    /// How far the panel has folded into the pill, `0..=1`, once an app is
+    /// starting: the panel's extent is scaled by what is left. Animated on
+    /// the menu's own motion, so reduced motion lands it at once.
+    pub fold: Animated,
 }
 
 impl Menu {
@@ -79,12 +96,16 @@ impl Menu {
             rows: bar::MENU_ROWS,
             search: apps::Search::default(),
             usage: Store::default(),
+            starting: None,
+            fold: Animated::new(0.0, motion),
         }
     }
 
     /// Open on a fresh scan and an empty query: every application, A to Z.
     pub fn open(&mut self, entries: Vec<Entry>, term: Option<String>, cfg: MenuConfig, now: Instant) {
         self.open = true;
+        self.starting = None;
+        self.fold.snap(0.0);
         self.entries = entries;
         self.term = term;
         self.rows = cfg.rows.max(1);
@@ -104,6 +125,8 @@ impl Menu {
 
     pub fn close(&mut self, now: Instant) {
         self.open = false;
+        // A menu that was starting keeps its words and its fold while it
+        // slides back into the button; `open` clears them for the next time.
         self.reveal.set_target(0.0, now);
     }
 
@@ -148,6 +171,12 @@ impl Menu {
         self.selected.saturating_sub(self.rows - 1)
     }
 
+    /// The launch this menu is waiting on, while it is open. Once it closes
+    /// the strip is only a memory kept for the slide back.
+    pub fn waiting(&self) -> Option<&Starting> {
+        self.starting.as_ref().filter(|_| self.open)
+    }
+
     /// Drawn at all: open, or still closing.
     pub fn showing(&self) -> bool {
         self.open || self.reveal.value() > 0.0
@@ -155,6 +184,8 @@ impl Menu {
 
     /// The panel's height fully out: `bar::panel_h` for the key-hint
     /// setting and this menu's rows.
+    ///
+    /// Nothing while an app is starting: the panel is folded into the pill.
     pub fn full(&self, hints: bool) -> f32 {
         bar::panel_h(hints, self.rows)
     }
@@ -163,7 +194,8 @@ impl Menu {
     /// The slide and the view both read [`Menu::full`], so the panel never
     /// rolls out past its end or stops short of it.
     pub fn extent(&self, hints: bool) -> u32 {
-        (self.reveal.value().clamp(0.0, 1.0) * self.full(hints)).round() as u32
+        let folded = self.fold.value().clamp(0.0, 1.0);
+        (self.reveal.value().clamp(0.0, 1.0) * (1.0 - folded) * self.full(hints)).round() as u32
     }
 
     fn refilter(&mut self) {

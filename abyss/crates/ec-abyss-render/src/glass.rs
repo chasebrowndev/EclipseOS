@@ -1033,31 +1033,61 @@ pub fn find_shapes(
 /// gl px), its corner radius and the fillet it joins by.
 pub type MemberBox = ([f32; 4], f32, f32);
 
-/// `(distance, arc centre)` of one rounded box at `f`: the CPU mirror of the
-/// joined shader's per-member box (effects.rs `shape_sdg`).
-fn box_arc(b: [f32; 4], radius: f32, f: (f32, f32)) -> (f32, (f32, f32)) {
+/// One rounded box at `f` as the joined shader folds it: `(distance, arc
+/// centre, outward normal)`, the CPU mirror of effects.rs `shape_sdg`'s
+/// per-member box.
+type Folded = (f32, (f32, f32), (f32, f32));
+
+fn box_arc(b: [f32; 4], radius: f32, f: (f32, f32)) -> Folded {
     let (hx, hy) = (b[2] * 0.5, b[3] * 0.5);
     let r = radius.min(hx.min(hy)).max(0.0);
-    let qx = (f.0 - (b[0] + hx)).abs() - hx + r;
-    let qy = (f.1 - (b[1] + hy)).abs() - hy + r;
+    let (px, py) = (f.0 - (b[0] + hx), f.1 - (b[1] + hy));
+    let qx = px.abs() - hx + r;
+    let qy = py.abs() - hy + r;
     let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
     let arc = (
         f.0.max(b[0] + r).min(b[0] + b[2] - r),
         f.1.max(b[1] + r).min(b[1] + b[3] - r),
     );
-    (d, arc)
+    let (sx, sy) = (
+        if px < 0.0 { -1.0 } else { 1.0 },
+        if py < 0.0 { -1.0 } else { 1.0 },
+    );
+    let g = if qx > 0.0 && qy > 0.0 {
+        let n = qx.hypot(qy);
+        (qx / n, qy / n)
+    } else if qx > qy {
+        (1.0, 0.0)
+    } else {
+        (0.0, 1.0)
+    };
+    (d, arc, (g.0 * sx, g.1 * sy))
+}
+
+/// How much of the fillet's bite two outlines get from the way they face:
+/// 1 where they meet across each other (the concave corner, normals
+/// perpendicular), 0 where they run the same way (above a panel tucked under
+/// the pill's edge: the member is overlap there, and a bite would swell the
+/// pill's own edge). Mirrors the factor in the shader's `join_member`.
+pub fn fillet_across(ga: (f32, f32), gb: (f32, f32)) -> f32 {
+    let dot = ga.0 * gb.0 + ga.1 * gb.1;
+    let t = ((dot - 0.1) / 0.35).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
 }
 
 /// `blur::join` at one member's own fillet and corner radius: the joined
 /// shader's `join_member`, distance only.
-fn smooth_join(a: (f32, (f32, f32)), b: (f32, (f32, f32)), fillet: f32, radius: f32) -> (f32, (f32, f32)) {
+fn smooth_join(a: Folded, b: Folded, fillet: f32, radius: f32) -> Folded {
     let m = if b.0 < a.0 { b } else { a };
     if fillet <= 0.0 {
         return m;
     }
     let h = (fillet - (a.0 - b.0).abs()).max(0.0) / fillet;
-    let gap = ((a.1 .0 - b.1 .0).hypot(a.1 .1 - b.1 .1) / radius.max(1.0)).min(1.0);
-    (m.0 - gap * h * h * fillet * 0.25, m.1)
+    let gap = ((a.1 .0 - b.1 .0).hypot(a.1 .1 - b.1 .1) / radius.max(1.0)).min(1.0) * fillet_across(a.2, b.2);
+    let k = gap * h * 0.5;
+    let (own, other) = if b.0 < a.0 { (b.2, a.2) } else { (a.2, b.2) };
+    let g = (own.0 + k * (other.0 - own.0), own.1 + k * (other.1 - own.1));
+    (m.0 - gap * h * h * fillet * 0.25, m.1, g)
 }
 
 /// The share of a joined member's look (strength, bevel, lift, shade, smoke,
@@ -1067,7 +1097,9 @@ fn smooth_join(a: (f32, (f32, f32)), b: (f32, (f32, f32)), fillet: f32, radius: 
 /// over `fillet`, the width of the smooth-min that bends the join, so the look
 /// is continuous around the concave round instead of stepping at the
 /// bisector. With no fillet it is the hard switch at equal distance. Mirrors
-/// the joined shader's `w` in `shape_sdg`.
+/// the joined shader's `w` in `shape_sdg`, which passes `fillet *
+/// fillet_across(..)` so the share is a hard switch where the outlines run
+/// the same way (the bar's top edge over a tucked panel).
 pub fn member_blend(delta: f32, fillet: f32) -> f32 {
     if fillet <= 0.0 {
         return if delta >= 0.0 { 1.0 } else { 0.0 };
@@ -1080,7 +1112,7 @@ pub fn member_blend(delta: f32, fillet: f32) -> f32 {
 /// folded in order, each smooth-min'd into the shape so far at its own fillet.
 /// Mirrors the joined shader; with every fillet 0 it is the plain union.
 pub fn joined_distance(members: &[MemberBox], f: (f32, f32)) -> f32 {
-    let mut acc: Option<(f32, (f32, f32))> = None;
+    let mut acc: Option<Folded> = None;
     for &(b, radius, fillet) in members {
         let c = box_arc(b, radius, f);
         acc = Some(match acc {
@@ -1993,6 +2025,67 @@ mod tests {
             y += 0.5;
         }
         assert!(found > 0, "no concave-corner point is inside the joined shape");
+    }
+
+    /// The bar over its tucked drawer panel (gl px, as the live bar lays it
+    /// out): the pill is the capsule across the top; the panel starts
+    /// half-way down it, so the panel's top edge is inside the pill.
+    fn tucked_bar() -> [MemberBox; 2] {
+        [
+            ([0.0, 0.0, 2880.0, 56.0], 28.0, 0.0),
+            ([1537.0, 28.0, 420.0, 400.0], 28.0, 61.0),
+        ]
+    }
+
+    #[test]
+    fn the_bars_top_edge_over_a_tucked_panel_keeps_the_pills_own_distance() {
+        let [pill, panel] = tucked_bar();
+        // Across the panel's span and the ramp either side of it, a little
+        // above and inside the edge: no bite, the pill's distance exactly.
+        let mut x = 1480.0;
+        while x <= 2010.0 {
+            for &y in &[-6.0f32, -2.0, 0.0, 3.0, 8.0] {
+                let own = box_arc(pill.0, pill.1, (x, y)).0;
+                let j = joined_distance(&[pill, panel], (x, y));
+                assert!((j - own).abs() < 0.2, "at ({x}, {y}): {j} vs the pill's {own}");
+            }
+            x += 7.0;
+        }
+    }
+
+    #[test]
+    fn the_concave_corner_still_gets_its_full_bite() {
+        let [pill, panel] = tucked_bar();
+        // Just under the pill, beside the panel's left wall: the fillet.
+        let p = (1537.0 - 6.0, 56.0 + 4.0);
+        let plain = box_arc(pill.0, pill.1, p).0.min(box_arc(panel.0, panel.1, p).0);
+        let j = joined_distance(&[pill, panel], p);
+        assert!(plain > 0.0 && j < plain - 3.0, "bite {plain} -> {j}");
+    }
+
+    #[test]
+    fn the_members_look_does_not_ease_in_over_a_tucked_panel() {
+        // Above the panel the pill is the nearer member: the panel's share is
+        // zero, though the two distances differ by less than the fillet.
+        let (a, b) = ((0.0, 0.0, (0.0, -1.0)), (14.0, 0.0, (0.0, -1.0)));
+        let w = member_blend(a.0 - b.0, 61.0 * fillet_across(a.2, b.2));
+        assert_eq!(w, 0.0);
+        // At the concave corner the same distances do ease in.
+        let w = member_blend(a.0 - b.0, 61.0 * fillet_across((0.0, 1.0), (1.0, 0.0)));
+        assert!(w > 0.0 && w < 0.5, "{w}");
+    }
+
+    #[test]
+    fn the_fillet_gate_is_open_across_and_shut_along() {
+        assert_eq!(fillet_across((0.0, 1.0), (1.0, 0.0)), 1.0);
+        assert_eq!(fillet_across((0.0, -1.0), (0.0, -1.0)), 0.0);
+        let mut last = 0.0;
+        for i in 0..=20 {
+            let a = i as f32 * std::f32::consts::FRAC_PI_2 / 20.0;
+            let g = fillet_across((0.0, 1.0), (a.sin(), a.cos()));
+            assert!(g >= last - 1e-6, "opens as the outlines turn across");
+            last = g;
+        }
     }
 
     #[test]

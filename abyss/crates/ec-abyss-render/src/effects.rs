@@ -1021,6 +1021,11 @@ void join_member(inout vec3 a, inout vec2 ga, vec3 b, vec2 gb, float fillet_k, f
     if (fillet_k > 0.0) {
         float h = max(fillet_k - abs(a.x - b.x), 0.0) / fillet_k;
         float gap = min(length(a.yz - b.yz) / max(radius_k, 1.0), 1.0);
+        // A concave corner is where the two outlines meet across each other;
+        // where they run the same way (above a panel tucked under the pill's
+        // edge) the member is only overlap, and the bite would swell the
+        // pill's own edge. `glass::fillet_across` mirrors this.
+        gap *= 1.0 - smoothstep(0.1, 0.45, dot(ga, gb));
         gm += (gap * h * 0.5) * ((bm ? ga : gb) - gm);
         m.x -= gap * h * h * fillet_k * 0.25;
     }
@@ -1065,7 +1070,11 @@ float shape_sdg(vec2 f, out vec2 g) {
             // `join_member`), so strength, bevel, lift, shade, smoke and rim
             // never step at the bisector of the concave round (`member_blend`
             // in glass.rs mirrors it). Fillet 0: a hard switch at equal distance.
-            float w = dat.x > 0.0 ? smoothstep(-dat.x, dat.x, a.x - d) : step(0.0, a.x - d);
+            // Where the two outlines run the same way (the bar's top edge over
+            // a panel tucked under it) the member is overlap, so its share does
+            // not ease in there: the width shrinks with `fillet_across`.
+            float fw = dat.x * (1.0 - smoothstep(0.1, 0.45, dot(ga, gi)));
+            float w = fw > 0.0 ? smoothstep(-fw, fw, a.x - d) : step(0.0, a.x - d);
             sel_dat = mix(sel_dat, dat, w);
             sel_look = mix(sel_look, jlook[i], w);
             if (w > 0.5) {
@@ -1228,6 +1237,10 @@ const vec3 LENS_FILL_D = vec3(0.17, 0.17, 0.18);
 const vec3 LENS_FILL_L = vec3(1.0, 0.995, 0.985);
 const float LENS_FILL_AMT_D = 0.10;
 const float LENS_FILL_AMT_L = 0.75;
+// How far up toward its more lit edge a corner the light misses is filled (1: level with it).
+const float CORNER_FILL = 0.9;
+// Share of the bevel the normal's corner is rounded to at least (see `main`).
+const float NORMAL_ROUND = 1.0;
 // Darkening of the 1 px seam where the bezel meets the window.
 const float SEAM = 0.1;
 // The light twins: bright frosted glass with the dark ink drawn on it. Each is
@@ -1406,6 +1419,7 @@ void main() {
         return;
     }
 
+    float corner = 0.0;  // lit-lobe weight added where a corner dips below its lit edge, 0 elsewhere
 #if defined(SHAPED) || defined(JOINED)
     vec2 grad = shape_normal(sg);
 #elif defined(KEYED_LENS)
@@ -1422,6 +1436,32 @@ void main() {
         grad = vec2(0.0, 1.0);
     }
     grad *= s;
+    // Where the bevel is wider than the corner radius the distance field's
+    // contours turn into square corners with a diagonal ridge, and the normal
+    // (the bend and the lit rim follow it) flips across that ridge: a dark
+    // crease from the corner. The normal of a box rounded to the bevel instead
+    // turns smoothly; `d` stays the true distance.
+    float nr = min(max(r, NORMAL_ROUND * ((inner > 0.0 && opaque > 0.5) ? inner : bevel)), min(half_size.x, half_size.y));
+    vec2 nq = abs(p) - half_size + nr;
+    if (nq.x > 0.0 && nq.y > 0.0) {
+        grad = normalize(nq) * s;
+    } else if (nq.x > nq.y) {
+        grad = vec2(s.x, 0.0);
+    } else {
+        grad = vec2(0.0, s.y);
+    }
+    // The corners the light misses (top-right, bottom-left) dip below their
+    // edges: fill them up toward the more lit edge, at the corner's 45 degrees
+    // most. A corner already lit (top-left, bottom-right) gets nothing.
+    {
+        vec2 ex = vec2(s.x, 0.0);
+        vec2 ey = vec2(0.0, s.y);
+        float fx = 0.35 + max(dot(ex, LIGHT), 0.0) + 0.5 * max(dot(ex, -LIGHT), 0.0);
+        float fy = 0.35 + max(dot(ey, LIGHT), 0.0) + 0.5 * max(dot(ey, -LIGHT), 0.0);
+        float fc = 0.35 + max(dot(grad, LIGHT), 0.0) + 0.5 * max(dot(grad, -LIGHT), 0.0);
+        float at45 = clamp(2.0 * min(abs(grad.x), abs(grad.y)), 0.0, 1.0);
+        corner = at45 * max(CORNER_FILL * max(fx, fy) - fc, 0.0);
+    }
 #endif
 
     // A bezel bends across its own width only.
@@ -1578,7 +1618,7 @@ void main() {
         // One lit edge: a soft gradient that falls off over the outer half of
         // the band from the hairline (drawn below), lit like it. No separate line.
         float fall = 1.0 - clamp(-d / (0.5 * sw), 0.0, 1.0);
-        float lit = LINE_IN * (0.35 + max(dot(grad, LIGHT), 0.0) + 0.5 * max(dot(grad, -LIGHT), 0.0));
+        float lit = LINE_IN * (0.35 + max(dot(grad, LIGHT), 0.0) + 0.5 * max(dot(grad, -LIGHT), 0.0) + corner);
         vec3 ltint = rim_color.rgb / max(rim_color.a, 0.0001);
         c = mix(c, ltint, clamp(fall * fall * lit * rim_color.a * rs * sk, 0.0, 1.0));
         // The rim carries the backdrop's own colour: the sharp backdrop, brighter and
@@ -1591,7 +1631,7 @@ void main() {
         rb = mix(rb, vec3(0.95), scheme_light * RIM_WHITE_L);
         rb = mix(rb, vec3(0.95), rim_neutral);
         float crisp = 1.0 - smoothstep(0.0, RIM_CRISP_PX, -d);
-        float dirl = clamp(0.35 + max(dot(grad, LIGHT), 0.0) + 0.5 * max(dot(grad, -LIGHT), 0.0), 0.0, 1.2);
+        float dirl = clamp(0.35 + max(dot(grad, LIGHT), 0.0) + 0.5 * max(dot(grad, -LIGHT), 0.0) + corner, 0.0, 1.2);
         float rw = mix(RIM_SHARP * fall * fall, RIM_SHARP_L * crisp, scheme_light) * dirl * rs;
         c = mix(c, max(c, clamp(rb, 0.0, 1.0)), clamp(rw, 0.0, 1.0));
     }
@@ -1602,7 +1642,7 @@ void main() {
         float band = 1.0 - smoothstep(0.0, 1.25, -d);
         float tl = max(dot(grad, LIGHT), 0.0);
         float br = max(dot(grad, -LIGHT), 0.0);
-        float lobe = LINE_BASE + LINE_TL * tl + LINE_BR * br;
+        float lobe = LINE_BASE + LINE_TL * tl + LINE_BR * br + LINE_TL * corner;
         vec3 tint = rim_color.rgb / max(rim_color.a, 0.0001);
         c = mix(c, tint, clamp(band * lobe * rim_color.a * rim * 2.0, 0.0, 1.0));
         // Light only: `white_rim` is 0 on dark (and on a light pane, whose rim is

@@ -866,6 +866,9 @@ pub enum BlurKey {
     /// The session locker's `eclipse_glass_v1` panes (ADR 0129): blurred over
     /// the wallpaper alone, apart from every other key.
     LockPanes(smithay::reexports::wayland_server::protocol::wl_surface::WlSurface),
+    /// A window playing out as a ghost (a close, a workspace move): its glass
+    /// stays under it while it fades. Stable hash of what the ghost draws.
+    Ghost(u64),
 }
 
 /// What a tier's textures were made for: crop size, passes, output size.

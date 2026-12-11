@@ -115,10 +115,27 @@ pub fn surface_height(show_key_hints: bool, rows: usize) -> u32 {
         .ceil() as u32
 }
 
+/// The surface height once an app has been launched: the sheet's padding
+/// around one cell, the prompt's height.
+pub fn starting_height() -> u32 {
+    (space::CARD * 2.0 + BAND_H).ceil() as u32
+}
+
+/// The surface height with the sheet `fold` of the way into the strip:
+/// `full` at 0, [`starting_height`] at 1.
+pub fn folded_height(full: u32, fold: f32) -> u32 {
+    let strip = starting_height();
+    let rest = full.saturating_sub(strip) as f32;
+    strip + (rest * (1.0 - fold.clamp(0.0, 1.0))).round() as u32
+}
+
 pub fn view(app: &App, id: iced::window::Id) -> Element<'_, Message, Theme> {
     // The resident's host surface is not the launcher: one empty pixel.
     if app.window != Some(id) {
         return iced::widget::Space::new().into();
+    }
+    if app.starting.is_some() {
+        return starting(app, id);
     }
     let mut body = Column::new()
         .spacing(space::BLOCK)
@@ -136,6 +153,78 @@ pub fn view(app: &App, id: iced::window::Id) -> Element<'_, Message, Theme> {
         container(parts::surface(app.glass_radius, app.blur, body)).width(Length::Fixed(app.width as f32)),
     )
     .into()
+}
+
+/// The folded pane: one cell, the prompt's silhouette, in place of the prompt
+/// and the list. A quiet spinner, "Starting", then the app's name, the one
+/// yellow, since it is the one live thing here; `esc` at the right says how to
+/// stop waiting.
+fn starting(app: &App, id: iced::window::Id) -> Element<'_, Message, Theme> {
+    let Some(starting) = &app.starting else {
+        return Space::new().into();
+    };
+    let name = ellipsize(
+        &format!("{}\u{2026}", starting.name),
+        app.width as f32 - NAME_W,
+        size::PROMPT,
+    );
+    let line = row![
+        parts::spinner(starting.wait.phase(), color::text_secondary()),
+        text("Starting")
+            .size(size::PROMPT)
+            .font(font::UI)
+            .wrapping(Wrapping::None)
+            .color(color::text_secondary()),
+        text(name)
+            .size(size::PROMPT)
+            .font(font::UI_MEDIUM)
+            .wrapping(Wrapping::None)
+            .color(color::accent_text()),
+        Space::new().width(Length::Fill),
+        text("esc")
+            .size(size::MONO)
+            .font(font::DATA)
+            .color(color::text_tertiary()),
+    ]
+    .spacing(space::CARD * 0.75)
+    .align_y(Alignment::Center);
+    let cell = container(line)
+        .padding([space::ROW_Y, space::CARD])
+        .width(Length::Fill)
+        .height(Length::Fixed(BAND_H))
+        .align_y(Alignment::Center)
+        .style(cell_style);
+    // The strip first; what the sheet held under the prompt rolls up beneath
+    // it as the surface shrinks, clipped at the height the fold has reached.
+    let rest = app.folded_height().saturating_sub(starting_height());
+    let mut body = Column::new().push(parts::glass_card(cell, CellTone::Plain, radius::INSET));
+    if rest > 0 {
+        let mut under = Column::new().spacing(space::BLOCK).push(results(app));
+        if app.show_key_hints {
+            under = under.push(footer(app));
+        }
+        body = body.push(
+            container(under.padding(iced::Padding::ZERO.top(space::BLOCK)))
+                .height(Length::Fixed(rest as f32))
+                .clip(true),
+        );
+    }
+    ec_ui::glass::root(
+        id,
+        container(parts::surface(app.glass_radius, app.blur, body)).width(Length::Fixed(app.width as f32)),
+    )
+    .into()
+}
+
+/// The prompt cell's material, shared by the folded strip.
+fn cell_style(t: &Theme) -> container::Style {
+    let c = theme::glass_cell(CellTone::Plain, radius::INSET)(t, button::Status::Active);
+    theme::bare_container_if_glass(container::Style {
+        background: c.background,
+        border: c.border,
+        shadow: c.shadow,
+        ..container::Style::default()
+    })
 }
 
 /// The hero. The query at hero scale, with the cursor's place in the match
@@ -175,15 +264,7 @@ fn prompt(app: &App) -> Element<'_, Message, Theme> {
     // with glass the compositor draws it and the cell keeps only its content.
     let cell = parts::prompt_cell("/", field, Some(position.into()))
         .height(Length::Fixed(BAND_H))
-        .style(|t: &Theme| {
-            let c = theme::glass_cell(CellTone::Plain, radius::INSET)(t, button::Status::Active);
-            theme::bare_container_if_glass(container::Style {
-                background: c.background,
-                border: c.border,
-                shadow: c.shadow,
-                ..container::Style::default()
-            })
-        });
+        .style(cell_style);
     parts::glass_card(cell, CellTone::Plain, radius::INSET)
 }
 

@@ -412,6 +412,15 @@ pub mod pane {
     pub const CELL_PANE_ALPHA_LIGHT: u8 = 165;
 }
 
+pub mod scrollbar {
+    //! Where a floating scrollbar rail sits relative to what it scrolls.
+
+    /// Clear space, logical px, kept at the right of scrolled rows so the
+    /// rail (4px, 3px margin) floats inset and never touches a trailing
+    /// chevron or a row's rim.
+    pub const CONTENT_GAP: f32 = 10.0;
+}
+
 pub mod lock_picture {
     //! The Lock screen page's picture card (`ec-settings`): the thumbnail of
     //! the picture the lock shows. The frame is the 16:9 the lock draws its

@@ -33,6 +33,7 @@ pub struct Frame {
     pub output: Output,
     pub geometry: Rectangle<i32, Logical>,
     pub active: bool,
+    pub panes: bool,
 }
 
 fn resolve(state: &AbyssState, ev: Event) -> Option<(Leg, &'static str)> {
@@ -124,6 +125,7 @@ pub fn capture(state: &AbyssState, window: &Window) -> Option<Frame> {
         output: output_for(state, &geometry)?,
         geometry,
         active: state.focus.as_ref() == Some(window),
+        panes: crate::render::has_panes(&surface),
     })
 }
 
@@ -139,6 +141,7 @@ fn push_snapshot(
         output: frame.output,
         geometry: frame.geometry,
         active: frame.active,
+        panes: frame.panes,
         track,
         shader,
         holds,
@@ -548,6 +551,7 @@ mod tests {
             output: output_for(&h.state, &geometry).expect("output"),
             geometry,
             active: false,
+            panes: false,
         }
     }
 

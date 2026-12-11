@@ -403,6 +403,9 @@ fn search_cell(bar: &crate::app::Bar, hints: bool) -> Element<'_, Message, Theme
     let mark = container(launcher_mark())
         .width(Length::Fixed(bar::TASK_MIN))
         .height(Length::Fill);
+    if let Some(starting) = &bar.menu.starting {
+        return starting_cell(starting, mark.into(), width);
+    }
     let field = text_input("search applications", &bar.menu.query)
         .id(crate::menu::INPUT_ID)
         .on_input(Message::MenuQuery)
@@ -438,6 +441,55 @@ fn search_cell(bar: &crate::app::Bar, hints: bool) -> Element<'_, Message, Theme
     .align_y(Alignment::Center)
     .height(Length::Fill);
 
+    parts::glass_ground(
+        button(content)
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(bar::TASK_H))
+            .padding(0)
+            .clip(true)
+            .style(launcher_style)
+            .on_press(Message::Launch),
+        false,
+        bar::RADIUS_CELL,
+    )
+}
+
+/// The folded start menu: the search cell with the field replaced by
+/// "Starting <name>…" — a quiet spinner, the word in secondary ink, the app's
+/// name in the accent (the pane's one live value) and `esc` at the right. The
+/// same strip `ec-launcher` shows, drawn here again (ADR 0052). Still a button:
+/// a press on it closes the menu, as on the open one.
+fn starting_cell<'a>(
+    starting: &crate::menu::Starting,
+    mark: Element<'a, Message, Theme>,
+    width: f32,
+) -> Element<'a, Message, Theme> {
+    let line = |s: String, font: iced::Font, tint: Color| {
+        text(s)
+            .size(size::BODY)
+            .font(font)
+            .wrapping(Wrapping::None)
+            .color(tint)
+    };
+    let content = row![
+        mark,
+        parts::spinner(starting.wait.phase(), color::text_secondary()),
+        line("Starting".to_owned(), font::UI, color::text_secondary()),
+        line(
+            format!("{}\u{2026}", parts::elide(&starting.name, bar::MENU_NAME_CHARS)),
+            font::UI_MEDIUM,
+            color::accent_text(),
+        ),
+        Space::new().width(Length::Fill),
+        text("esc")
+            .size(size::MONO)
+            .font(font::DATA)
+            .color(color::text_tertiary()),
+        Space::new().width(Length::Fixed(bar::CELL_X)),
+    ]
+    .spacing(space::CHIP_GAP)
+    .align_y(Alignment::Center)
+    .height(Length::Fill);
     parts::glass_ground(
         button(content)
             .width(Length::Fixed(width))
@@ -504,7 +556,7 @@ fn start_sheet<'a>(
         .align_y(if top { Alignment::Start } else { Alignment::End });
     if joined {
         let extent = on.menu.extent(hints) as f32;
-        let (pill_layer, panel_layer) = drawer_glass(app, 0.0, bar::PANEL_W, extent, top);
+        let (pill_layer, panel_layer) = drawer_glass(app, 0.0, bar::PANEL_W, extent, top, true);
         return stack![ground, pill_layer, panel_layer, body]
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1026,7 +1078,7 @@ pub(crate) fn strip_groups<'a>(
     };
     let reps: Vec<&'a Window> = grouped.iter().map(|g| g.rep).collect();
     // Pinned apps lead, merged with their windows (ADR 0074).
-    crate::pins::order(&app.pins, reps)
+    crate::pins::order(&app.pins, reps, &app.starting_pin_ids())
         .into_iter()
         .map(|rep| {
             grouped
@@ -1111,6 +1163,7 @@ fn tasks<'a>(app: &'a crate::app::App, on: &'a crate::app::Bar) -> Element<'a, M
                 visible,
                 tally_in(app, &groups, &chip.window),
                 app.mode == crate::model::Mode::De,
+                app.spin_phase(),
             ))
             .push(Space::new().width(Length::Fixed((bar::GAP * room).round())));
     }
@@ -1247,8 +1300,11 @@ fn task_chip(
     visible: f32,
     tally: crate::group::Tally,
     de: bool,
+    spin: f32,
 ) -> Element<'_, Message, Theme> {
     let w = &chip.window;
+    // A pinned app that was just started: its chip says so, and spins.
+    let spin = crate::pins::is_starting(&chip.window).then_some(spin);
     let width = chip.content;
     // Focused, on screen, or put away — see the accent ledger. Only the
     // focused chip is gold; a minimized one is dimmed (`chip_face`). A group
@@ -1275,7 +1331,8 @@ fn task_chip(
                 prev,
                 visible,
                 (accent, tally.minimized, count),
-                ink * parts::lead(1.0 - swap)
+                ink * parts::lead(1.0 - swap),
+                spin,
             ),
             chip_face(
                 w,
@@ -1283,11 +1340,20 @@ fn task_chip(
                 width,
                 visible,
                 (accent, tally.minimized, count),
-                ink * parts::lead(swap)
+                ink * parts::lead(swap),
+                spin,
             ),
         ]
         .into(),
-        _ => chip_face(w, icon, width, visible, (accent, tally.minimized, count), ink),
+        _ => chip_face(
+            w,
+            icon,
+            width,
+            visible,
+            (accent, tally.minimized, count),
+            ink,
+            spin,
+        ),
     };
     let body = container(body)
         .width(Length::Fixed(natural))
@@ -1361,9 +1427,12 @@ fn chip_face(
     visible: f32,
     (accent, minimized, count): (bool, bool, usize),
     alpha: f32,
+    spin: Option<f32>,
 ) -> Element<'_, Message, Theme> {
-    // Gold for focus, white for on screen, dimmed for put away.
-    let (tint, face, icon_alpha) = if accent {
+    // Gold for focus, white for on screen, dimmed for put away. A chip whose
+    // app is starting is the one live thing on the strip, so it wears the
+    // accent on its words, as the start menu's strip does.
+    let (tint, face, icon_alpha) = if accent || spin.is_some() {
         (color::accent_text(), font::UI_MEDIUM, alpha)
     } else if crate::pins::is_idle(w) {
         // A pinned app with no window is not put away, it is waiting: the app's
@@ -1382,6 +1451,10 @@ fn chip_face(
     let group_text = (count > 1).then(|| crate::group::chip_text(w, count));
     let detail = match group_text.as_deref() {
         Some(t) => chip_detail(t, t, width),
+        // A pin with no window is a mark, never words, even while its chip is
+        // still closing from "Starting…": the title would otherwise show for a
+        // moment on the way down.
+        None if crate::pins::is_idle(w) && spin.is_none() => Detail::Icon,
         None => chip_detail(w.label(), w.name(), width),
     };
     let mut face_row = Row::new().spacing(bar::GAP + bar::GAP).align_y(Alignment::Center);
@@ -1400,6 +1473,9 @@ fn chip_face(
     };
     let labelled = label.is_some();
     if let Some(label) = label {
+        if let Some(phase) = spin {
+            face_row = face_row.push(parts::spinner(phase, color::text_secondary().scale_alpha(alpha)));
+        }
         face_row = face_row.push(
             text(label)
                 .size(size::BODY_SMALL)
@@ -1893,7 +1969,7 @@ fn drawer_sheet<'a>(
         .align_y(if top { Alignment::Start } else { Alignment::End });
     let ground = ground(app, shape, extent);
     if joined {
-        let (pill_layer, panel_layer) = drawer_glass(app, anchor, on.drawer.width(), extent, top);
+        let (pill_layer, panel_layer) = drawer_glass(app, anchor, on.drawer.width(), extent, top, false);
         return stack![ground, pill_layer, panel_layer, col]
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1904,6 +1980,11 @@ fn drawer_sheet<'a>(
         .height(Length::Fill)
         .into()
 }
+
+/// How far under the pill's top edge the launcher's panel begins, logical px
+/// (see `drawer_glass`). Past `(PILL_H - TASK_H) / 2 = 3`, so the pill's cells
+/// are not inside the panel.
+const LAUNCHER_TUCK_GAP: f32 = 5.0;
 
 /// A drawer half's own compositor pane, or the bare content when the glass is
 /// the joined shape's (ADR 0130). With joins the pill and the panel are drawn
@@ -1939,6 +2020,7 @@ fn drawer_glass<'a>(
     panel_w: f32,
     extent: f32,
     top: bool,
+    straight_left: bool,
 ) -> (Element<'a, Message, Theme>, Element<'a, Message, Theme>) {
     let joint = ec_ui::glass::Joint::default();
     let pill = ec_ui::widget::glass_card_linked(
@@ -1952,7 +2034,23 @@ fn drawer_glass<'a>(
             ..pill_link()
         },
     );
-    let tuck = app.bar_radius.min(bar::PILL_H);
+    // The launcher's panel is tucked up to `LAUNCHER_TUCK_GAP` px under the
+    // pill's top edge, so its top-left corner (the pill's own radius, at the
+    // pill's own x) lies on the pill's upper-left quarter-arc to within a
+    // fraction of a pixel (the arcs differ by under half a physical px at the
+    // gap). The union is then that arc and the panel's straight left side from
+    // the pill's centre line down: no notch where the pill's lower arc turns
+    // away from a corner that began lower, and no extra member to seam. The gap
+    // is the least that keeps the panel's top below the pill's cells (they sit
+    // `(PILL_H - TASK_H) / 2` px under it): a cell the panel contains would
+    // become the panel's cell, not the pill's, and change its look. It also
+    // keeps the pill, not the panel, the nearer member along the top, so the
+    // pill keeps its own rim there.
+    let tuck = if straight_left {
+        bar::PILL_H - LAUNCHER_TUCK_GAP
+    } else {
+        app.bar_radius.min(bar::PILL_H)
+    };
     let panel = ec_ui::widget::glass_card_linked(
         Space::new()
             .width(Length::Fixed(panel_w))
