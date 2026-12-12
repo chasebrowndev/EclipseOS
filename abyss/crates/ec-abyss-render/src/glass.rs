@@ -360,8 +360,22 @@ pub const LENS_SIZE: f32 = 64.0;
 pub const LENS_FLOOR: f32 = 0.15;
 pub fn lens_scale(pane: &Pane) -> f32 {
     let r = pane.w.min(pane.h).max(0) as f32 / LENS_SIZE;
-    LENS_FLOOR + (1.0 - LENS_FLOOR) / (1.0 + r * r * r)
+    let floor = if pane.bezel >= SHEET_LENS_BEZEL {
+        SHEET_LENS_FLOOR
+    } else {
+        LENS_FLOOR
+    };
+    floor + (1.0 - floor) / (1.0 + r * r * r)
 }
+
+/// A pane that asks for a bezel at least this wide (logical px) is a lens
+/// sheet: a big pane (a window's whole body) whose client wants its edge bent
+/// like a lens, not left almost flat by the size falloff. The existing `bezel`
+/// field is the opt-in; no pane in the tree sets one, so every other surface
+/// keeps [`LENS_FLOOR`].
+pub const SHEET_LENS_BEZEL: u32 = 24;
+/// The share of the lens a sheet keeps at any size (vs [`LENS_FLOOR`]).
+pub const SHEET_LENS_FLOOR: f32 = 0.6;
 
 impl Look {
     /// This look on glass laid over a window's own glass.
@@ -1811,6 +1825,19 @@ mod tests {
         assert!(a.lift < full.lift && a.lift > 0.0);
         assert_eq!(look_on(&pane(Tone::Latent, 0, 255), false, true), None);
         assert_eq!(look_on(&pane(Tone::Plain, 0, 0), false, true), None);
+    }
+
+    #[test]
+    fn a_wide_bezel_opts_a_big_pane_into_a_lens_sheet() {
+        let big = |bezel: u32| Pane {
+            w: 1500,
+            h: 1000,
+            bezel,
+            ..Pane::default()
+        };
+        assert!((lens_scale(&big(0)) - LENS_FLOOR).abs() < 1e-3);
+        assert!((lens_scale(&big(SHEET_LENS_BEZEL - 1)) - LENS_FLOOR).abs() < 1e-3);
+        assert!((lens_scale(&big(SHEET_LENS_BEZEL)) - SHEET_LENS_FLOOR).abs() < 1e-3);
     }
 
     #[test]

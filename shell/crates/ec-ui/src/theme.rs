@@ -343,11 +343,14 @@ pub fn content_ground(blur: bool) -> impl Fn(&Theme) -> container::Style {
 /// mask rounds it.
 pub fn window_pane(blur: bool) -> impl Fn(&Theme) -> container::Style {
     move |_t: &Theme| container::Style {
-        background: Some(Background::Color(if blur {
-            crate::surface::tint(crate::surface::current().tint)
-        } else {
-            color::base()
-        })),
+        // A lens window's material is the compositor's: no client tint on it.
+        background: (!(blur && crate::glass::lens_root())).then(|| {
+            Background::Color(if blur {
+                crate::surface::tint(crate::surface::current().tint)
+            } else {
+                color::base()
+            })
+        }),
         ..container::Style::default()
     }
 }
