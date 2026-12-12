@@ -299,9 +299,27 @@ fn bar_row<'a>(app: &'a crate::app::App, bar: &'a crate::app::Bar) -> Element<'a
         // bar with no pane of its own is unblurred wherever no chip sits
         // (the empty task strip between the pinned apps and the widgets).
         ec_ui::widget::glass_card_linked(
-            container(bar_row)
-                .width(Length::Fill)
-                .style(theme::bar_pane_ground(app.bar_radius, app.blur)),
+            // The tint is the same canvas outline a drawer's sheet paints
+            // (`shaped_sheet`, here the pill alone), not a container: a
+            // container and a canvas path antialias the pill's edge a little
+            // differently, which made the bar's rim read otherwise with a
+            // drawer out. One primitive, so closed and open are the same pixels.
+            stack![
+                parts::shaped_sheet(
+                    SheetShape {
+                        pill_h: bar::PILL_H,
+                        panel_x: 0.0,
+                        panel_w: 0.0,
+                        radius: app.bar_radius,
+                        fillet: app.bar_radius,
+                        edge: SheetEdge::Top,
+                    },
+                    app.blur,
+                ),
+                bar_row,
+            ]
+            .width(Length::Fill)
+            .height(Length::Fixed(bar::PILL_H)),
             CellTone::Plain,
             app.bar_radius,
             pill_link(),
