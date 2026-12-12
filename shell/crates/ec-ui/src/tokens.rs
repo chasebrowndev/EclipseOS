@@ -410,6 +410,10 @@ pub mod pane {
     /// scale with the pane's alpha, so this lightens the cell's ink step and
     /// rim together while the label keeps its full ink.
     pub const CELL_PANE_ALPHA_LIGHT: u8 = 165;
+    /// Bend band, logical px, of a window drawn as one lens pane
+    /// (`glass::Root::lens`). The compositor reads a bezel of at least 24 as a
+    /// sheet lens and keeps most of the lens strength at window size.
+    pub const WINDOW_LENS_BEZEL: f32 = 32.0;
 }
 
 pub mod scrollbar {

@@ -285,6 +285,16 @@ impl GlassPanes {
 
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 
+/// Set while a [`Root::lens`] window draws its lens pane: the compositor then
+/// supplies the window's material, so [`crate::theme::window_pane`] paints no
+/// tint of its own over it.
+static LENS_ROOT: AtomicBool = AtomicBool::new(false);
+
+/// Whether the window being drawn is a lens window ([`Root::lens`]).
+pub fn lens_root() -> bool {
+    LENS_ROOT.load(Ordering::Relaxed)
+}
+
 /// Whether the compositor is drawing glass panes right now. Draw code reads
 /// this to decide whether to paint its own ground.
 pub fn available() -> bool {
@@ -906,6 +916,7 @@ pub fn root<'a, Message>(
         id: Some(id),
         content: content.into(),
         animating: false,
+        lens: None,
     }
 }
 
@@ -917,6 +928,7 @@ pub fn root_sole<'a, Message>(content: impl Into<Element<'a, Message, Theme>>) -
         id: None,
         content: content.into(),
         animating: false,
+        lens: None,
     }
 }
 
@@ -926,9 +938,22 @@ pub struct Root<'a, Message> {
     content: Element<'a, Message, Theme>,
     /// Keep the window redrawing frame after frame (see [`Root::animating`]).
     animating: bool,
+    /// A window-sized lens pane drawn first, `(radius, bezel)` (see [`Root::lens`]).
+    lens: Option<(f32, f32)>,
 }
 
 impl<Message> Root<'_, Message> {
+    /// Draw the whole window as one lens pane with a `bezel` px bend band
+    /// (at least 24 to count as a sheet lens for the compositor, which then
+    /// keeps most of the lens strength at window size). The pane takes the
+    /// place of the compositor's window glass, so the window edge is bent by
+    /// the lens preset rather than the regular window bevel. Opt-in: a root
+    /// without it draws exactly as before.
+    pub fn lens(mut self, radius: f32, bezel: f32) -> Self {
+        self.lens = Some((radius, bezel));
+        self
+    }
+
     /// While `on`, ask for a redraw after every redraw, so a subscription on
     /// `window::frames()` keeps ticking: iced does not redraw on its own
     /// between events, and a surface with no input (a lock screen) would
@@ -1028,6 +1053,11 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Root<'_, Message> {
         viewport: &Rectangle,
     ) {
         begin();
+        let lens = self.lens.filter(|_| available());
+        LENS_ROOT.store(lens.is_some(), Ordering::Relaxed);
+        if let Some((radius, bezel)) = lens {
+            push(Pane::new(layout.bounds(), radius, CellTone::Plain).bezel(bezel));
+        }
         self.content
             .as_widget()
             .draw(tree, renderer, theme, style, layout, cursor, viewport);

@@ -1809,6 +1809,7 @@ pub fn view(app: &App) -> Element<'_, Message, Theme> {
             size.width < ec_ui::tokens::art::NARROW_W,
         )
     }))
+    .lens(app.glass_radius, ec_ui::tokens::pane::WINDOW_LENS_BEZEL)
     .into()
 }
 
