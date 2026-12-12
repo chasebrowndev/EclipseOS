@@ -812,6 +812,22 @@ type PaneShadow = (PixelShaderElement, [f32; 6], f32, Rectangle<i32, Logical>);
 /// cache is keyed by pane index, so the pane under an index can move, resize or
 /// give way to another one between frames; a shadow kept on alpha alone would
 /// go on drawing the old box where a pane used to be.
+/// The two boxes a sheet's pane backdrop is clamped to: the first pane's box (the
+/// bar's pill, which the client lists first) and the bounding box of every pane
+/// that does not lie inside it (a drawer's panel). The cells on the pill are
+/// inside it, so the closed bar has no second box and the first comes back
+/// twice, which is one clamp. `None` only for an empty list.
+fn clamp_boxes(
+    mut rects: impl Iterator<Item = Rectangle<i32, Physical>> + Clone,
+) -> Option<[Rectangle<i32, Physical>; 2]> {
+    let first = rects.next()?;
+    let rest = rects
+        .filter(|r| !first.contains_rect(*r))
+        .reduce(|a, b| a.merge(b))
+        .unwrap_or(first);
+    Some([first, rest])
+}
+
 fn pane_shadow_stale(
     kept: (&[f32; 6], f32, Rectangle<i32, Logical>),
     now: (&[f32; 6], f32, Rectangle<i32, Logical>),
@@ -2121,6 +2137,15 @@ fn insert_panes(
     // A bare window's panes skip its glass; stacked ones sample it and take a
     // lighter smoke (`PaneRequest::behind_start`).
     let behind = &elements[req.behind_start()..];
+    // The taskbar's blur is clamped to its panes' boxes, not their bounding box:
+    // with a drawer out the bounding box holds the desktop beside the panel, and
+    // mixing that into the pill's lower edge made the open bar differ from the
+    // closed one (and read whatever window lay below it).
+    store.gpu.blur.entry(output.clone()).or_default().set_pane_clamp(
+        req.sheet
+            .then(|| clamp_boxes(panes.iter().filter_map(rect_of)))
+            .flatten(),
+    );
     store.gpu.blur.entry(output.clone()).or_default().pane_elements(
         renderer,
         output,
@@ -2345,6 +2370,12 @@ fn insert_panes(
             effects::GlassPreset::Lens,
         );
     }
+    store
+        .gpu
+        .blur
+        .entry(output.clone())
+        .or_default()
+        .set_pane_clamp(None);
     // The contact shadows go in before the glass, at the same index, so they
     // lie under every pane's glass (STYLE.md Light; the shell cell's drop).
     // A pressed or resting cell casts none (`glass::casts_shadow`).
@@ -5068,6 +5099,30 @@ mod tests {
             Some(2)
         ));
         assert!(!explicit_bezel(&blur::BlurArea::Nothing, window, Some(2)));
+    }
+
+    fn px(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Physical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    /// The closed bar is its pill and the cells on it: one clamp box, the pill.
+    #[test]
+    fn a_closed_bars_clamp_is_the_pill_alone() {
+        let pill = px(6, 13, 2869, 76);
+        let cell = px(20, 18, 64, 66);
+        assert_eq!(clamp_boxes([pill, cell].into_iter()), Some([pill, pill]));
+        assert_eq!(clamp_boxes(std::iter::empty()), None);
+    }
+
+    /// With a drawer out the second box is the panel, however big it is, and the
+    /// first stays the pill (the first pane): the pill's box never depends on
+    /// the drawer, which is what keeps the open bar the closed bar's pixels.
+    #[test]
+    fn a_drawers_panel_is_the_second_clamp_box_and_the_pill_stays_first() {
+        let pill = px(6, 13, 2869, 76);
+        let panel = px(1849, 47, 1025, 600);
+        let cell = px(20, 18, 64, 66);
+        assert_eq!(clamp_boxes([pill, panel, cell].into_iter()), Some([pill, panel]));
     }
 
     #[test]

@@ -152,20 +152,41 @@ pub fn clamp_uv(region: Rectangle<i32, Physical>, within: Rectangle<i32, Physica
     [x0 / w, y0 / h, x1 / w, y1 / h]
 }
 
+/// Two clamp rectangles as one tap-clamp: `[a.min, a.max, b.min, b.max]`. A tap
+/// outside both lands on the nearer one, so the blur only ever mixes what lies
+/// under the union of the two boxes. Equal rectangles are the single clamp.
+pub type ClampUv = [f32; 8];
+
 /// The clamps of one chain: for the backdrop (level 0, the whole output) and
 /// for every later level (which spans `tex`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Clamps {
-    level0: [f32; 4],
-    levels: [f32; 4],
+    level0: ClampUv,
+    levels: ClampUv,
+}
+
+fn pair(a: [f32; 4], b: [f32; 4]) -> ClampUv {
+    [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]]
 }
 
 impl Clamps {
     fn new(region: Rectangle<i32, Physical>, tex: Rectangle<i32, Physical>, fb: FbMap) -> Self {
-        let r = region_in_tex(region, fb);
+        Self::of_two(region, region, tex, fb)
+    }
+
+    /// The union of two boxes (`a` and `b`, output space): taps outside it go to
+    /// the nearer box. `a == b` is [`Clamps::new`].
+    fn of_two(
+        a: Rectangle<i32, Physical>,
+        b: Rectangle<i32, Physical>,
+        tex: Rectangle<i32, Physical>,
+        fb: FbMap,
+    ) -> Self {
+        let (a, b) = (region_in_tex(a, fb), region_in_tex(b, fb));
+        let whole = Rectangle::from_size(fb.fb);
         Self {
-            level0: clamp_uv(r, Rectangle::from_size(fb.fb)),
-            levels: clamp_uv(r, tex),
+            level0: pair(clamp_uv(a, whole), clamp_uv(b, whole)),
+            levels: pair(clamp_uv(a, tex), clamp_uv(b, tex)),
         }
     }
 }
@@ -1144,6 +1165,8 @@ struct SurfaceBlur {
     /// were clamped to. A region that moved or resized recomputes, as the
     /// clamp is baked into `result`.
     clamp: Option<Rectangle<i32, Physical>>,
+    /// The second clamp box the result was built with (see [`ClampUv`]).
+    clamp_b: Option<Rectangle<i32, Physical>>,
     /// Bumped whenever `result` was recomputed; drives [`BlurElement`] damage.
     commit: CommitCounter,
     /// A stable id so the damage tracker can follow this element across frames.
@@ -1213,6 +1236,10 @@ pub struct BlurStore {
     members: HashMap<BlurKey, MemberSlot>,
     /// A pane's uniforms while its element is built, kept between frames.
     pane_uniforms: Vec<Uniform<'static>>,
+    /// The two boxes a pane group's blur is clamped to while the caller has set
+    /// them ([`BlurStore::set_pane_clamp`]): the union of the panes' boxes,
+    /// where `region` is only their bounding box.
+    pane_clamp: Option<[Rectangle<i32, Physical>; 2]>,
     /// Scratch of a partial rebuild (Phase 1b), kept between rebuilds.
     plan: crate::partial::Plan,
     damage: Vec<Rectangle<i32, Physical>>,
@@ -1303,7 +1330,7 @@ impl BlurStore {
     {
         let fb = crate::effects::output_fb_map(output)?;
         let (crop, strips, packed) = self.refresh(
-            renderer, output, fb, key, region, behind, blur, scale, reach, ring, shape, preset,
+            renderer, output, fb, key, region, behind, blur, scale, reach, ring, shape, preset, None,
         )?;
         let entry = self.surfaces.get_mut(key)?;
         let mut none = Vec::new();
@@ -1337,6 +1364,16 @@ impl BlurStore {
         element.span = final_span(blur.mode);
         stats::note_surface();
         Some(element)
+    }
+
+    /// Clamp the next pane groups' blur to the union of two boxes instead of
+    /// their bounding box (`None`: the bounding box), until set again. The
+    /// taskbar with a drawer out is the pill and a panel: their bounding box
+    /// holds the strip of desktop beside the panel, and a blur clamped to it
+    /// mixed that in at the pill's lower edge, which the closed bar's blur
+    /// (clamped to the pill alone) never did.
+    pub fn set_pane_clamp(&mut self, boxes: Option<[Rectangle<i32, Physical>; 2]>) {
+        self.pane_clamp = boxes;
     }
 
     /// `eclipse_glass_v1`: blur the backdrop ONCE over `union` (the bounds of
@@ -1432,8 +1469,9 @@ impl BlurStore {
     where
         E: Element + RenderElement<GlesRenderer>,
     {
+        let pane_clamp = self.pane_clamp;
         let (crop, _, packed) = self.refresh(
-            renderer, output, fb, key, union, behind, blur, scale, reach, None, None, preset,
+            renderer, output, fb, key, union, behind, blur, scale, reach, None, None, preset, pane_clamp,
         )?;
         let entry = self.surfaces.get_mut(key)?;
         let texture = entry.result.clone()?;
@@ -1513,6 +1551,7 @@ impl BlurStore {
         ring: Option<(i32, i32, i32)>,
         shape: Option<&Shape>,
         preset: GlassPreset,
+        pane_clamp: Option<[Rectangle<i32, Physical>; 2]>,
     ) -> Option<Refreshed>
     where
         E: Element + RenderElement<GlesRenderer>,
@@ -1537,6 +1576,7 @@ impl BlurStore {
             result: None,
             crop: None,
             clamp: None,
+            clamp_b: None,
             variant: (passes, sharp),
             commit: CommitCounter::default(),
             id: Id::new(),
@@ -1580,15 +1620,19 @@ impl BlurStore {
         let entry = self.surfaces.get_mut(key)?;
         let damaged = dirty;
         let mut dirty = dirty || entry.pending;
-        let clamp_tex = region_in_tex(region, fb);
+        let boxes = pane_clamp.unwrap_or([region, region]);
+        let clamp_b = region_in_tex(boxes[1], fb);
+        let clamp_a = region_in_tex(boxes[0], fb);
         let fresh = entry.result.is_none()
             || entry.crop != Some(crop)
-            || entry.clamp != Some(clamp_tex)
+            || entry.clamp != Some(clamp_a)
+            || entry.clamp_b != Some(clamp_b)
             || entry.variant != (passes, sharp);
         // Why a rebuild happens, for the counters (see [`Miss`] for the order).
         let first = entry.result.is_none();
         let mode = !first && entry.variant != (passes, sharp);
-        let geometry = !first && (entry.crop != Some(crop) || entry.clamp != Some(clamp_tex));
+        let geometry = !first
+            && (entry.crop != Some(crop) || entry.clamp != Some(clamp_a) || entry.clamp_b != Some(clamp_b));
         let mut held = false;
         if dirty && !fresh && crowded && frame.wrapping_sub(entry.last) < CROWDED_INTERVAL {
             entry.pending = true;
@@ -1614,7 +1658,7 @@ impl BlurStore {
                 blur,
                 scale,
                 (tex, crop),
-                Clamps::new(region, tex, fb),
+                Clamps::of_two(boxes[0], boxes[1], tex, fb),
                 behind,
                 reuse,
                 sharp,
@@ -1623,7 +1667,8 @@ impl BlurStore {
             let entry = self.surfaces.get_mut(key)?;
             entry.result = Some(texture);
             entry.crop = Some(crop);
-            entry.clamp = Some(clamp_tex);
+            entry.clamp = Some(clamp_a);
+            entry.clamp_b = Some(clamp_b);
             entry.variant = (passes, sharp);
             entry.commit.increment();
             if instr {
@@ -2642,7 +2687,7 @@ fn blit_full(
     offset: f32,
     transform: Transform,
     from: Option<Rectangle<f64, BufferCoords>>,
-    clamp: [f32; 4],
+    clamp: ClampUv,
 ) -> Result<(), GlesError> {
     let size = dst.size();
     let whole = [Rectangle::<i32, Physical>::from_size((size.w, size.h).into())];
@@ -2667,7 +2712,7 @@ fn blit(
     transform: Transform,
     from: Option<Rectangle<f64, BufferCoords>>,
     damage: &[Rectangle<i32, Physical>],
-    clamp: [f32; 4],
+    clamp: ClampUv,
 ) -> Result<(), GlesError> {
     let size = dst.size();
     let dest = Rectangle::<i32, Physical>::from_size((size.w, size.h).into());
@@ -2689,14 +2734,15 @@ fn blit_to(
     from: Option<Rectangle<f64, BufferCoords>>,
     dest: Rectangle<i32, Physical>,
     damage: &[Rectangle<i32, Physical>],
-    clamp: [f32; 4],
+    clamp: ClampUv,
 ) -> Result<(), GlesError> {
     let src_size = src.size();
     let dst_size = dst.size();
     let uniforms = [
         Uniform::new("halfpixel", [0.5 / src_size.w as f32, 0.5 / src_size.h as f32]),
         Uniform::new("blur_offset", offset),
-        Uniform::new("clamp_uv", clamp),
+        Uniform::new("clamp_uv", [clamp[0], clamp[1], clamp[2], clamp[3]]),
+        Uniform::new("clamp_uv2", [clamp[4], clamp[5], clamp[6], clamp[7]]),
     ];
     let mut fb = Bind::bind(renderer, dst)?;
     let mut frame = renderer.render(&mut fb, (dst_size.w, dst_size.h).into(), Transform::Normal)?;
@@ -2722,6 +2768,7 @@ fn compile(renderer: &mut GlesRenderer, src: &str) -> Result<GlesTexProgram, Gle
             UniformName::new("halfpixel", UniformType::_2f),
             UniformName::new("blur_offset", UniformType::_1f),
             UniformName::new("clamp_uv", UniformType::_4f),
+            UniformName::new("clamp_uv2", UniformType::_4f),
         ],
     )
 }
@@ -2758,12 +2805,27 @@ uniform float tint;
 uniform vec2 halfpixel;
 uniform float blur_offset;
 uniform vec4 clamp_uv; // min.xy, max.xy of the glass region in this source's uv
+uniform vec4 clamp_uv2; // a second box (equal to the first: one box)
+
+// The box this fragment's taps are held to: the second box for a fragment
+// inside it and outside the first, the first for every other. It follows the
+// fragment, not each tap, so whatever lies in or beside the first box is
+// blurred from the first box alone: a bar's pill is blurred the same with a
+// drawer's panel (the second box) out as without, and only the panel's own
+// texels are blurred over it.
+vec4 g_clamp;
+void pick_clamp(vec2 here) {
+    bool in_first = all(equal(clamp(here, clamp_uv.xy, clamp_uv.zw), here));
+    bool in_second = all(equal(clamp(here, clamp_uv2.xy, clamp_uv2.zw), here));
+    g_clamp = (!in_first && in_second) ? clamp_uv2 : clamp_uv;
+}
 
 vec4 tap(vec2 uv) {
-    return texture2D(tex, clamp(uv, clamp_uv.xy, clamp_uv.zw));
+    return texture2D(tex, clamp(uv, g_clamp.xy, g_clamp.zw));
 }
 
 void main() {
+    pick_clamp(v_coords);
     vec2 o = halfpixel * blur_offset;
     vec4 sum = tap(v_coords) * 4.0;
     sum += tap(v_coords - o);
@@ -2812,12 +2874,26 @@ uniform float tint;
 uniform vec2 halfpixel;
 uniform float blur_offset;
 uniform vec4 clamp_uv; // min.xy, max.xy of the glass region in this source's uv
+uniform vec4 clamp_uv2; // a second box (equal to the first: one box)
+
+// The box this fragment's taps are held to. A fragment inside the first box
+// takes it, one inside only the second takes that, and one outside both takes
+// the nearer (in texels, since a source is far taller in uv than it is wide).
+// It follows the fragment and not each tap, so what lies in the first box is
+// blurred from the first box alone, whatever the second one is.
+vec4 g_clamp;
+void pick_clamp(vec2 here) {
+    bool in_first = all(equal(clamp(here, clamp_uv.xy, clamp_uv.zw), here));
+    bool in_second = all(equal(clamp(here, clamp_uv2.xy, clamp_uv2.zw), here));
+    g_clamp = (!in_first && in_second) ? clamp_uv2 : clamp_uv;
+}
 
 vec4 tap(vec2 uv) {
-    return texture2D(tex, clamp(uv, clamp_uv.xy, clamp_uv.zw));
+    return texture2D(tex, clamp(uv, g_clamp.xy, g_clamp.zw));
 }
 
 void main() {
+    pick_clamp(v_coords);
     vec2 o = halfpixel * blur_offset;
     vec4 sum = tap(v_coords + vec2(-o.x * 2.0, 0.0));
     sum += tap(v_coords + vec2(-o.x, o.y)) * 2.0;
@@ -3151,8 +3227,29 @@ mod tests {
         let m = map(fb, true);
         // A bar along the top of a y-mirrored output is the texture's last rows.
         let cl = Clamps::new(r(0, 0, 100, 10), r(0, 0, 100, 50), m);
-        assert_eq!(cl.level0, [0.5 / 100.0, 40.5 / 50.0, 99.5 / 100.0, 49.5 / 50.0]);
+        assert_eq!(
+            cl.level0[..4],
+            [0.5 / 100.0, 40.5 / 50.0, 99.5 / 100.0, 49.5 / 50.0]
+        );
         assert_eq!(cl.level0, cl.levels);
+        assert_eq!(cl.level0[..4], cl.level0[4..], "one box is two equal ones");
+    }
+
+    #[test]
+    fn two_boxes_are_clamped_apart_and_the_shader_follows_the_fragment() {
+        let fb = Size::<i32, Physical>::from((100, 50));
+        let m = map(fb, false);
+        let tex = r(0, 0, 100, 50);
+        let cl = Clamps::of_two(r(0, 0, 100, 10), r(60, 5, 40, 30), tex, m);
+        assert_eq!(cl.level0[..4], clamp_uv(r(0, 0, 100, 10), tex));
+        assert_eq!(cl.level0[4..], clamp_uv(r(60, 5, 40, 30), tex));
+        // Both blur shaders pick the box by the fragment (inside the first: the
+        // first; inside only the second: the second), never by each tap.
+        for src in [DOWN_SRC, UP_SRC] {
+            assert!(src.contains("pick_clamp(v_coords);"));
+            assert!(src.contains("uniform vec4 clamp_uv2;"));
+            assert!(src.contains("(!in_first && in_second) ? clamp_uv2 : clamp_uv"));
+        }
     }
 
     #[test]
