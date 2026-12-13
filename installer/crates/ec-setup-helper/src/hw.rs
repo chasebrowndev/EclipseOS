@@ -56,6 +56,17 @@ impl Gpu {
             Gpu::NvidiaOpen => &["mesa", "nvidia-open-dkms", "nvidia-utils", "linux-headers"],
         }
     }
+
+    /// The 32-bit half of the Vulkan driver, for Steam and Proton (`app-gaming`).
+    /// Turing+ NVIDIA's `nvidia-utils` has a matching `lib32-nvidia-utils`.
+    pub const fn lib32_packages(self) -> &'static [&'static str] {
+        match self {
+            Gpu::Amd => &["lib32-vulkan-radeon"],
+            Gpu::Intel => &["lib32-vulkan-intel"],
+            Gpu::Nvidia => &["lib32-vulkan-nouveau"],
+            Gpu::NvidiaOpen => &["lib32-nvidia-utils"],
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -197,6 +208,17 @@ impl Hardware {
         }
         out
     }
+
+    /// The 32-bit drivers for the GPUs present, for the gaming checkbox.
+    pub fn gaming_packages(&self) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> = Vec::new();
+        for p in self.gpus.iter().flat_map(|g| g.lib32_packages()) {
+            if !out.contains(p) {
+                out.push(p);
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -270,6 +292,18 @@ mod tests {
             mem_kib: 0,
             on_battery: false,
         }
+    }
+
+    #[test]
+    fn gaming_packages_follow_the_gpus_present() {
+        let m = |gpus: &[Gpu]| machine(false, gpus).gaming_packages();
+        assert_eq!(m(&[Gpu::Amd]), ["lib32-vulkan-radeon"]);
+        assert_eq!(
+            m(&[Gpu::Intel, Gpu::NvidiaOpen]),
+            ["lib32-vulkan-intel", "lib32-nvidia-utils"]
+        );
+        assert_eq!(m(&[Gpu::Nvidia]), ["lib32-vulkan-nouveau"]);
+        assert!(m(&[]).is_empty());
     }
 
     #[test]
