@@ -87,6 +87,7 @@ pub fn dispatch(state: &mut AbyssState, conn: u64, method: &str, params: &Value)
         "press_key" => scripted(state, |s| press_key(s, params)),
         "scroll_at" => scripted(state, |s| scroll_at(s, params)),
         "drag_at" => scripted(state, |s| drag_at(s, params)),
+        "capture_screenshot" => capture_screenshot(state, params),
         // Annotation overlays (COMP-18 §3). `conn` is the owner: a caller may
         // address only the handles it created.
         // Contained (ADR 0102): a panic drops every annotation and turns them off.
@@ -317,6 +318,97 @@ fn drag_at(state: &mut AbyssState, params: &Value) -> Reply {
         .inject_drag(from.into(), to.into(), button, steps, &mods, hold_ms)
         .map_err(RpcError::invalid_params)?;
     Ok(json!({"ok": true, "holding": state.drag_hold.is_some()}))
+}
+
+/// Scripted screenshot. `out` (absolute path, must not exist) is where the PNG
+/// lands; it appears whole, a moment after this returns (the frame is rendered
+/// by the next backend pass). Optional: `clipboard` (default false), `output`
+/// (name), `window` (handle; crops to its content), or `x`/`y`/`width`/`height`
+/// (global logical). It renders through the same redacting pass as the Print
+/// bind, so a withheld surface is withheld here too.
+fn capture_screenshot(state: &mut AbyssState, params: &Value) -> Reply {
+    refuse_if_locked(state)?;
+    only_keys(
+        params,
+        &[
+            "out",
+            "clipboard",
+            "output",
+            "window",
+            "x",
+            "y",
+            "width",
+            "height",
+        ],
+    )?;
+    let obj = params_obj(params);
+    let out = obj
+        .get("out")
+        .and_then(Value::as_str)
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute() && p.file_name().is_some())
+        .ok_or_else(|| RpcError::invalid_params("out must be an absolute file path"))?;
+    if out.exists() {
+        return Err(RpcError::invalid_params("out already exists"));
+    }
+    if !out.parent().is_some_and(std::path::Path::is_dir) {
+        return Err(RpcError::invalid_params("out's directory does not exist"));
+    }
+    let clipboard = match obj.get("clipboard") {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| RpcError::invalid_params("clipboard must be a boolean"))?,
+    };
+    let output = match obj.get("output") {
+        None => None,
+        Some(v) => {
+            let name = v
+                .as_str()
+                .ok_or_else(|| RpcError::invalid_params("output must be a name"))?;
+            if !state.space.outputs().any(|o| o.name() == name) {
+                return Err(RpcError::invalid_params("no such output"));
+            }
+            Some(name.to_owned())
+        }
+    };
+    let has_rect = ["x", "y", "width", "height"].iter().any(|k| obj.contains_key(*k));
+    if has_rect && obj.contains_key("window") {
+        return Err(RpcError::invalid_params("give a window or a rectangle, not both"));
+    }
+    let region = if obj.contains_key("window") {
+        let handle = obj.get("window").cloned().unwrap_or(Value::Null);
+        let w = window_param(state, &json!({ "handle": handle }))?;
+        Some(
+            state
+                .space
+                .element_geometry(&w)
+                .ok_or_else(|| RpcError::invalid_params("window is not on screen"))?,
+        )
+    } else if has_rect {
+        let n = |k: &str| f64_param(params, k).map(|v| v.round() as i32);
+        let (width, height) = (n("width")?, n("height")?);
+        if width <= 0 || height <= 0 {
+            return Err(RpcError::invalid_params("width and height must be positive"));
+        }
+        Some(smithay::utils::Rectangle::new(
+            (n("x")?, n("y")?).into(),
+            (width, height).into(),
+        ))
+    } else {
+        None
+    };
+    let queued = state.shot.scripted(crate::render::screenshot::Scripted {
+        out: out.clone(),
+        clipboard,
+        output,
+        region,
+    });
+    if !queued {
+        return Err(RpcError::invalid_params("another screenshot is pending"));
+    }
+    crate::backend::damage_all(state);
+    Ok(json!({"path": out, "pending": true}))
 }
 
 /// The text is never logged or echoed back, only counted.
