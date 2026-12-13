@@ -208,7 +208,7 @@ impl App {
             Effect::Apply(request) => {
                 // The request is consumed here: its password is written to the
                 // helper and zeroised on drop.
-                let events = helper::apply(&self.env, request);
+                let events = helper::apply(&self.env, *request);
                 Task::stream(events.map(|e| Msg::Wizard(Message::Helper(e))))
             }
             Effect::Reboot => {

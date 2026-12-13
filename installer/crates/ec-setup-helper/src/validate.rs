@@ -8,7 +8,8 @@ use crate::disks::{self, DiskEntry};
 use crate::env::{Env, Paths};
 use crate::error::{io, Error, Result};
 use ec_setup_plan::{
-    check_password, valid_by_id, valid_hostname, valid_keymap, valid_username, Plan, Request,
+    check_passphrase, check_password, valid_by_id, valid_hostname, valid_keymap, valid_recovery_key,
+    valid_username, Plan, Request,
 };
 use std::fs;
 use std::io::Read;
@@ -133,6 +134,18 @@ pub fn validate(env: &Env, req: &Request) -> Result<Validated> {
         return Err(Error::Refused("not booted in UEFI mode"));
     }
     check_plan_fields(p, &req.plan, &req.password)?;
+    // Names the field, never the value. Secrets for an unencrypted plan are a
+    // malformed request, not something to quietly drop.
+    if req.plan.encrypt {
+        if !check_passphrase(&req.passphrase) {
+            return Err(Error::Refused("passphrase"));
+        }
+        if !valid_recovery_key(&req.recovery_key) {
+            return Err(Error::Refused("recovery key"));
+        }
+    } else if !req.passphrase.is_empty() || !req.recovery_key.is_empty() {
+        return Err(Error::Refused("disk secrets without encryption"));
+    }
 
     let entries = Catalog::builtin().resolve(&req.plan.candidates)?;
 

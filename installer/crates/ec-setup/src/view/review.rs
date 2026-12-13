@@ -7,7 +7,10 @@
 //! the field that arms the button.
 //! The accented value: the armed Apply button in the footer. The band is the
 //! status red, the "matches" reading is the OK green. Apply stays disabled
-//! until the disk's own name has been typed again (D-07 §4.2).
+//! until the disk's own name has been typed again (D-07 §4.2), and, with
+//! encryption on, until the recovery key has been ticked as saved. The key is
+//! shown here once, large and in its groups; there is no copy button, so it
+//! never goes near a clipboard.
 
 use super::{ok_ink, Body};
 use crate::choices::NONE;
@@ -16,8 +19,10 @@ use crate::model::{ids, Key, Message, Model};
 use crate::parts::{self, El, Tone};
 use ec_ui::theme;
 use ec_ui::tokens::{color, font, size, space};
+use ec_ui::widget::inset;
 use ec_ui::widget::{micro_label, prompt_band};
-use iced::widget::{column, row, text_input};
+use iced::widget::{column, container, row, text, text_input, Row};
+use iced::Alignment;
 use iced::Length;
 
 /// The chosen profile's name as its card says it.
@@ -82,12 +87,12 @@ pub fn body(m: &Model) -> Body<'_> {
         ),
         ("Parts", format!("{parts_on} parts, {apps}")),
     ];
+    stats.push(("Encryption", if m.encrypt { "On" } else { "Off" }.to_owned()));
     if agents {
         stats.push(("Agents", "installed".to_owned()));
     }
-    // Five stats at four columns would wrap the language; three wrap the row, not the text.
-    let cols = if agents { 3 } else { 4 };
-    let grid = parts::stat_grid(stats, cols);
+    // Five or six stats at four columns would wrap the language; three wrap the row, not the text.
+    let grid = parts::stat_grid(stats, 3);
 
     // --- the arming field
     let matches = m.confirmed();
@@ -130,6 +135,9 @@ pub fn body(m: &Model) -> Body<'_> {
             Some(Message::CarryNetwork(!m.carry_network)),
         ));
     }
+    if m.encrypt {
+        blocks.push(recovery(m));
+    }
     blocks.push(confirm.into());
     Body {
         title,
@@ -137,4 +145,59 @@ pub fn body(m: &Model) -> Body<'_> {
         blocks,
         scroll: true,
     }
+}
+
+/// The recovery key, shown once: its groups on the inset ground in the data
+/// face at reading size, wrapping by group so it fits any width, then the
+/// plain line about it and the tick that arms the install.
+fn recovery(m: &Model) -> El<'_, Message> {
+    // The dashes are part of the key: it is typed back exactly as shown.
+    let parts_n = m.recovery_key.as_str().split('-').count();
+    let groups = Row::with_children(m.recovery_key.as_str().split('-').enumerate().map(|(i, g)| {
+        El::from(
+            text(if i + 1 < parts_n {
+                format!("{g}-")
+            } else {
+                g.to_owned()
+            })
+            .font(font::DATA_MEDIUM)
+            .size(size::PROMPT)
+            .color(color::text()),
+        )
+    }))
+    .spacing(space::CARD)
+    .width(Length::Fill)
+    .wrap()
+    .vertical_spacing(space::CHIP_GAP);
+    let key = inset(
+        column![micro_label("Recovery key"), groups]
+            .spacing(space::CARD)
+            .width(Length::Fill),
+    )
+    .padding(space::CARD);
+
+    let saved = m.recovery_saved;
+    let tick = row![
+        parts::mono(
+            if saved { "[x]" } else { "[ ]" },
+            if saved {
+                color::text()
+            } else {
+                color::text_tertiary()
+            },
+        ),
+        parts::strong("I have saved this key"),
+    ]
+    .spacing(space::CHIP_GAP)
+    .align_y(Alignment::Center);
+    column![
+        key,
+        container(parts::body(
+            "It unlocks the disk if you forget the passphrase. Type it with the dashes. It is not shown again."
+        ))
+        .padding([0.0, space::CARD]),
+        parts::pick(tick, saved, false, Some(Message::RecoverySaved(!saved))),
+    ]
+    .spacing(space::CHIP_GAP)
+    .into()
 }

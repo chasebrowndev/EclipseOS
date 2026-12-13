@@ -43,6 +43,10 @@ pub const NAMES: &[&str] = &[
     "disk-small",
     "disk-all-small",
     "disk-more",
+    "disk-encrypt",
+    "passphrase",
+    "passphrase-typed",
+    "passphrase-invalid",
     "identity",
     "identity-invalid",
     "identity-retry",
@@ -63,6 +67,8 @@ pub const NAMES: &[&str] = &[
     "apps-full",
     "review",
     "review-armed",
+    "review-encrypt",
+    "review-encrypt-saved",
     "review-agentic",
     "install",
     "install-confirm",
@@ -79,6 +85,28 @@ fn walk(m: &mut Model, to: Step, snapshot_online: bool) {
 /// [`walk`], choosing `profile` on the way through the profile step.
 fn walk_as(m: &mut Model, to: Step, snapshot_online: bool, profile: Profile) {
     m.update(Message::Begin);
+    advance(m, to, snapshot_online, profile);
+}
+
+/// A made-up recovery key's bytes: fixed, never real randomness.
+fn fixed_entropy() -> Option<[u8; 20]> {
+    Some([
+        0x3a, 0x91, 0xc4, 0x07, 0xe2, 0x58, 0xbd, 0x16, 0x7f, 0xa0, 0x4c, 0xd9, 0x25, 0x8e, 0xf3, 0x61, 0x0b,
+        0xb7, 0x92, 0x4e,
+    ])
+}
+
+/// [`walk_as`] with "Encrypt this disk" ticked on the way past the Disk step,
+/// using the fixed fake key.
+fn walk_encrypted(m: &mut Model, to: Step) {
+    m.entropy = fixed_entropy;
+    m.update(Message::Begin);
+    advance(m, Step::Disk, true, Profile::Standard);
+    m.update(Message::ToggleEncrypt(true));
+    advance(m, to, true, Profile::Standard);
+}
+
+fn advance(m: &mut Model, to: Step, snapshot_online: bool, profile: Profile) {
     loop {
         match m.step {
             Step::Keyboard => {
@@ -103,6 +131,10 @@ fn walk_as(m: &mut Model, to: Step, snapshot_online: bool, profile: Profile) {
             }
             Step::Profile => {
                 m.update(Message::Profile(profile));
+            }
+            Step::Passphrase => {
+                m.update(Message::DiskPass(Secret::new("harbour lamp 4711".into())));
+                m.update(Message::DiskPass2(Secret::new("harbour lamp 4711".into())));
             }
             Step::Identity => {
                 m.update(Message::Username("chase".into()));
@@ -186,6 +218,29 @@ pub fn fixture(name: &str) -> Option<Model> {
             walk(&mut m, Step::Disk, true);
             m.update(Message::More(true));
         }
+        "disk-encrypt" => {
+            walk_encrypted(&mut m, Step::Disk);
+            m.update(Message::More(true));
+        }
+        "passphrase" | "passphrase-typed" | "passphrase-invalid" => {
+            // Stop on the step before the fields are filled in for the walk.
+            m.entropy = fixed_entropy;
+            m.update(Message::Begin);
+            advance(&mut m, Step::Disk, true, Profile::Standard);
+            m.update(Message::ToggleEncrypt(true));
+            m.update(Message::Next);
+            match name {
+                "passphrase-typed" => {
+                    m.update(Message::DiskPass(Secret::new("harbour lamp 4711".into())));
+                    m.update(Message::DiskPass2(Secret::new("harbour lamp 4711".into())));
+                }
+                "passphrase-invalid" => {
+                    m.update(Message::DiskPass(Secret::new("harbour lamp 4711".into())));
+                    m.update(Message::DiskPass2(Secret::new("harbour lamp 471".into())));
+                }
+                _ => {}
+            }
+        }
         "identity" => {
             walk(&mut m, Step::Identity, true);
             m.update(Message::Hostname("lighthouse".into()));
@@ -250,6 +305,14 @@ pub fn fixture(name: &str) -> Option<Model> {
             m.choices = Choices::for_profile(Profile::Full);
         }
         "review" => walk(&mut m, Step::Review, true),
+        "review-encrypt" | "review-encrypt-saved" => {
+            walk_encrypted(&mut m, Step::Review);
+            if name.ends_with("saved") {
+                m.update(Message::RecoverySaved(true));
+            }
+            let id = m.disk.clone().unwrap_or_default();
+            m.update(Message::Confirm(id));
+        }
         "review-armed"
         | "review-agentic"
         | "install"
@@ -406,6 +469,7 @@ mod tests {
                 n if n.starts_with("timezone") => Step::Timezone,
                 n if n.starts_with("network") => Step::Network,
                 n if n.starts_with("disk") => Step::Disk,
+                n if n.starts_with("passphrase") => Step::Passphrase,
                 n if n.starts_with("identity") => Step::Identity,
                 n if n.starts_with("profile") => Step::Profile,
                 "mode" => Step::Mode,
@@ -413,7 +477,12 @@ mod tests {
                 n if n.starts_with("components") => Step::Components,
                 n if n.starts_with("appearance") => Step::Appearance,
                 n if n.starts_with("apps") => Step::Apps,
-                "review" | "review-armed" | "review-agentic" | "review-light" => Step::Review,
+                "review"
+                | "review-armed"
+                | "review-agentic"
+                | "review-light"
+                | "review-encrypt"
+                | "review-encrypt-saved" => Step::Review,
                 _ => Step::Install,
             };
             assert_eq!(m.step, want, "{name}");

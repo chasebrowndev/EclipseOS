@@ -17,8 +17,8 @@
 //! root, and it never is the default. It touches no disk and no network.
 
 use ec_setup_plan::{
-    check_password, valid_by_id, valid_hostname, valid_keymap, valid_username, Disk, Partition, Plan,
-    Progress, Request, Stage,
+    check_passphrase, check_password, valid_by_id, valid_hostname, valid_keymap, valid_recovery_key,
+    valid_username, Disk, Partition, Plan, Progress, Request, Stage,
 };
 use iced::futures::channel::mpsc;
 use std::io::{BufRead, BufReader, Write};
@@ -228,7 +228,13 @@ fn run_real(request: Request, tx: mpsc::UnboundedSender<HelperEvent>) {
 }
 
 fn run_fake(cfg: FakeCfg, request: Request, tx: mpsc::UnboundedSender<HelperEvent>) {
-    let script = fake_script(&cfg, &request.plan, &request.password);
+    let script = fake_script(
+        &cfg,
+        &request.plan,
+        &request.password,
+        &request.passphrase,
+        &request.recovery_key,
+    );
     drop(request);
     let failed = script.last().is_some_and(|p| p.failed);
     for p in script {
@@ -242,10 +248,26 @@ fn run_fake(cfg: FakeCfg, request: Request, tx: mpsc::UnboundedSender<HelperEven
     let _ = tx.unbounded_send(HelperEvent::Ended { clean: !failed });
 }
 
+/// The real helper's rule for the disk secrets: an encrypted plan needs a valid
+/// passphrase and recovery key, and nothing else may carry either.
+fn secrets_match_plan(encrypt: bool, passphrase: &str, recovery_key: &str) -> bool {
+    if encrypt {
+        check_passphrase(passphrase) && valid_recovery_key(recovery_key)
+    } else {
+        passphrase.is_empty() && recovery_key.is_empty()
+    }
+}
+
 /// The whole simulated run, as data. Validates like the real helper would (a
 /// bad plan fails at `validate`, before anything "happens"), then walks every
 /// stage with realistic, fixed-vocabulary messages.
-pub fn fake_script(cfg: &FakeCfg, plan: &Plan, password: &str) -> Vec<Progress> {
+pub fn fake_script(
+    cfg: &FakeCfg,
+    plan: &Plan,
+    password: &str,
+    passphrase: &str,
+    recovery_key: &str,
+) -> Vec<Progress> {
     let ev = |stage: Stage, pct: u8, msg: &str| Progress {
         stage,
         pct,
@@ -264,6 +286,7 @@ pub fn fake_script(cfg: &FakeCfg, plan: &Plan, password: &str) -> Vec<Progress> 
         || !valid_username(&plan.username)
         || !valid_keymap(&plan.keymap)
         || !check_password(password)
+        || !secrets_match_plan(plan.encrypt, passphrase, recovery_key)
     {
         return vec![fail(Stage::Validate, 0, "the plan was refused")];
     }
@@ -373,6 +396,7 @@ mod tests {
             profile: Profile::Standard,
             candidates: vec!["ec-hyperion-bar".into()],
             agents: false,
+            encrypt: false,
         }
     }
 
@@ -388,7 +412,7 @@ mod tests {
 
     #[test]
     fn the_fake_run_walks_every_stage_in_order_and_ends_done() {
-        let s = fake_script(&FakeCfg::default(), &plan(), "hunter22");
+        let s = fake_script(&FakeCfg::default(), &plan(), "hunter22", "", "");
         assert!(s.iter().all(|p| !p.failed));
         let last = s.last().unwrap();
         assert_eq!((last.stage, last.pct), (Stage::Done, 100));
@@ -424,7 +448,7 @@ mod tests {
     #[test]
     fn the_failing_variant_stops_at_the_named_stage() {
         let cfg = parse_fake_arg("--fake-helper=fail-at-pacstrap").unwrap();
-        let s = fake_script(&cfg, &plan(), "hunter22");
+        let s = fake_script(&cfg, &plan(), "hunter22", "", "");
         let last = s.last().unwrap();
         assert!(last.failed);
         assert_eq!(last.stage, Stage::Pacstrap);
@@ -436,16 +460,35 @@ mod tests {
     fn the_fake_refuses_a_bad_plan_like_the_real_helper_would() {
         let mut p = plan();
         p.username = "root".into();
-        let s = fake_script(&FakeCfg::default(), &p, "hunter22");
+        let s = fake_script(&FakeCfg::default(), &p, "hunter22", "", "");
         assert_eq!(s.len(), 1);
         assert!(s[0].failed && s[0].stage == Stage::Validate);
-        let s = fake_script(&FakeCfg::default(), &plan(), "a\nb");
+        let s = fake_script(&FakeCfg::default(), &plan(), "a\nb", "", "");
         assert!(s[0].failed);
     }
 
     #[test]
+    fn the_fake_checks_the_disk_secrets_like_the_real_helper() {
+        let key = ec_setup_plan::recovery_key_from(&[7; 20]);
+        let run = |encrypt: bool, pass: &str, key: &str| {
+            let mut p = plan();
+            p.encrypt = encrypt;
+            fake_script(&FakeCfg::default(), &p, "hunter22", pass, key)[0].failed
+        };
+        assert!(!run(true, "a long enough pass", &key));
+        assert!(run(true, "short", &key), "passphrase too short");
+        assert!(run(true, "line\nbreak is bad", &key));
+        assert!(run(true, "a long enough pass", "not-a-key"));
+        assert!(run(true, "a long enough pass", ""));
+        assert!(run(true, "", ""));
+        assert!(!run(false, "", ""));
+        assert!(run(false, "a long enough pass", ""), "secrets without encrypt");
+        assert!(run(false, "", &key), "secrets without encrypt");
+    }
+
+    #[test]
     fn no_message_carries_the_password_or_the_plan() {
-        let s = fake_script(&FakeCfg::default(), &plan(), "hunter22-secret");
+        let s = fake_script(&FakeCfg::default(), &plan(), "hunter22-secret", "", "");
         for p in s {
             assert!(!p.msg.contains("hunter22"));
             assert!(!p.msg.contains("chase"));
@@ -463,6 +506,8 @@ mod tests {
             Request {
                 plan: plan(),
                 password: Zeroizing::new("hunter22".into()),
+                passphrase: Default::default(),
+                recovery_key: Default::default(),
             },
         );
         let events: Vec<HelperEvent> = iced::futures::executor::block_on(rx.collect());

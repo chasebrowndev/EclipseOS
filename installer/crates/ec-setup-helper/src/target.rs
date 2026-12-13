@@ -30,6 +30,7 @@ pub enum TargetFile {
     Vconsole,
     ZramGenerator,
     MkinitcpioNvidia,
+    MkinitcpioEncrypt,
     NvidiaPmModprobe,
     NvidiaPmUdev,
     InstallLog,
@@ -37,7 +38,7 @@ pub enum TargetFile {
     SyncDbSig,
 }
 
-pub const ALL: [TargetFile; 18] = [
+pub const ALL: [TargetFile; 19] = [
     TargetFile::Hostname,
     TargetFile::LocaleGen,
     TargetFile::LocaleConf,
@@ -51,6 +52,7 @@ pub const ALL: [TargetFile; 18] = [
     TargetFile::Vconsole,
     TargetFile::ZramGenerator,
     TargetFile::MkinitcpioNvidia,
+    TargetFile::MkinitcpioEncrypt,
     TargetFile::NvidiaPmModprobe,
     TargetFile::NvidiaPmUdev,
     TargetFile::InstallLog,
@@ -75,6 +77,7 @@ impl TargetFile {
             TargetFile::Vconsole => "etc/vconsole.conf",
             TargetFile::ZramGenerator => "etc/systemd/zram-generator.conf",
             TargetFile::MkinitcpioNvidia => "etc/mkinitcpio.conf.d/eclipseos-nvidia.conf",
+            TargetFile::MkinitcpioEncrypt => "etc/mkinitcpio.conf.d/eclipseos-encrypt.conf",
             TargetFile::NvidiaPmModprobe => "etc/modprobe.d/eclipseos-nvidia-pm.conf",
             TargetFile::NvidiaPmUdev => "etc/udev/rules.d/80-eclipseos-nvidia-pm.rules",
             TargetFile::InstallLog => "var/log/eclipseos-install/install.log",
