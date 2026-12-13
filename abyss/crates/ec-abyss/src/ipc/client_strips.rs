@@ -566,6 +566,20 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_window_leaves_no_handle_behind() {
+        let mut h = harness();
+        let (_c, w, _me) = mapped(&mut h);
+        let handle = h.state.ipc.handle_for(&w);
+        assert_eq!(h.state.ipc.window_for(handle), Some(w.clone()));
+        // Closing mints a handle for a window nobody had named, to announce
+        // it; neither that one nor the earlier one may outlive the window.
+        crate::shell::unmap_window(&mut h.state, &w);
+        assert_eq!(h.state.ipc.existing_handle(&w), None);
+        assert!(h.state.ipc.window_for(handle).is_none());
+        assert!(h.state.ipc.handles.is_empty());
+    }
+
+    #[test]
     fn a_second_connection_takes_over_and_the_first_leaving_does_not_clear_it() {
         let mut h = harness();
         let (_c, w, me) = mapped(&mut h);
