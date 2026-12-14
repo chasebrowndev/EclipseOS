@@ -492,6 +492,19 @@ fn hold_ms_keeps_the_button_down_until_it_is_released_or_cancelled() {
 }
 
 #[test]
+fn a_scripted_key_reports_the_chord_it_sent() {
+    let mut h = harness();
+    let r = call(
+        &mut h,
+        "press_key",
+        json!({"key": "l", "modifiers": ["ctrl", "shift"]}),
+    )
+    .unwrap();
+    assert_eq!(r, json!({"key": "l", "modifiers": ["ctrl", "shift"]}));
+    assert!(call(&mut h, "press_key", json!({"key": "l", "modifiers": ["hyper"]})).is_err());
+}
+
+#[test]
 fn drag_parameters_are_validated_before_anything_moves() {
     let mut h = harness();
     let at = h.state.pointer_location;
