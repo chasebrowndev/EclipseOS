@@ -166,23 +166,14 @@ fn far_edge<'a>(app: &crate::app::App, sheet: Element<'a, Message, Theme>) -> El
         .into()
 }
 
-/// The ground of a pill with a panel `extent` tall out of it: it fills a top
-/// bar's surface, which is exactly that tall, and stands on a bottom bar's
-/// far edge at that height, the surface being taller.
+/// The ground of a pill with a panel `extent` tall out of it. The surface is
+/// taller than that while a panel animates (`app::top_surface_h` on a top
+/// bar, `app::surface_h` on a bottom one), so the ground stands on the bar's
+/// own edge at exactly that height and the rest stays transparent.
 fn ground<'a>(app: &crate::app::App, shape: SheetShape, extent: f32) -> Element<'a, Message, Theme> {
-    let ground = parts::shaped_sheet(shape, app.blur);
-    if app.edge == crate::conn::BarPosition::Top {
-        return ground;
-    }
-    container(
-        container(ground)
-            .width(Length::Fill)
-            .height(Length::Fixed(bar::PILL_H + extent)),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .align_y(Alignment::End)
-    .into()
+    // One canvas that always fills the surface, tracing the sheet at its
+    // current height: see `parts::shaped_sheet_held`.
+    parts::shaped_sheet_held(shape, app.blur, bar::PILL_H + extent)
 }
 
 /// The bar shrunk to a thin capsule on an output nobody is looking at.
@@ -422,7 +413,7 @@ fn search_cell(bar: &crate::app::Bar, hints: bool) -> Element<'_, Message, Theme
         .width(Length::Fixed(bar::TASK_MIN))
         .height(Length::Fill);
     if let Some(starting) = &bar.menu.starting {
-        return starting_cell(starting, mark.into(), width);
+        return starting_cell(starting, mark.into(), width, bar.menu.strip_alpha());
     }
     let field = text_input("search applications", &bar.menu.query)
         .id(crate::menu::INPUT_ID)
@@ -481,6 +472,7 @@ fn starting_cell<'a>(
     starting: &crate::menu::Starting,
     mark: Element<'a, Message, Theme>,
     width: f32,
+    alpha: f32,
 ) -> Element<'a, Message, Theme> {
     let line = |s: String, font: iced::Font, tint: Color| {
         text(s)
@@ -491,18 +483,22 @@ fn starting_cell<'a>(
     };
     let content = row![
         mark,
-        parts::spinner(starting.wait.phase(), color::text_secondary()),
-        line("Starting".to_owned(), font::UI, color::text_secondary()),
+        parts::spinner(starting.wait.phase(), color::text_secondary().scale_alpha(alpha)),
+        line(
+            "Starting".to_owned(),
+            font::UI,
+            color::text_secondary().scale_alpha(alpha)
+        ),
         line(
             format!("{}\u{2026}", parts::elide(&starting.name, bar::MENU_NAME_CHARS)),
             font::UI_MEDIUM,
-            color::accent_text(),
+            color::accent_text().scale_alpha(alpha),
         ),
         Space::new().width(Length::Fill),
         text("esc")
             .size(size::MONO)
             .font(font::DATA)
-            .color(color::text_tertiary()),
+            .color(color::text_tertiary().scale_alpha(alpha)),
         Space::new().width(Length::Fixed(bar::CELL_X)),
     ]
     .spacing(space::CHIP_GAP)
@@ -553,7 +549,17 @@ fn start_sheet<'a>(
         .width(Length::Fill)
         .height(Length::Fixed(bar::PILL_H));
     let hints = app.show_key_hints;
-    let panel = container(start_panel(on, hints))
+    // The rows arrive over the last of the slide and leave over the first of
+    // the close (`motion::content_alpha` on the reveal), so the panel's glass
+    // rolls out first and is furnished second.
+    let rows = ec_ui::widget::Dissolve::new(
+        start_panel(on, hints),
+        on.menu.panel_alpha(),
+        color::base(),
+        color::sheet_tint(),
+    )
+    .radius(app.bar_radius);
+    let panel = container(rows)
         .width(Length::Fixed(bar::PANEL_W))
         .height(Length::Fixed(on.menu.extent(hints) as f32))
         .align_y(if top { Alignment::Start } else { Alignment::End })
@@ -1964,7 +1970,16 @@ fn drawer_sheet<'a>(
     // The panel's body is always laid out at full height and cut by the
     // container, so the rows never reflow while the sheet opens: they are
     // uncovered, from the pill's side outward.
-    let body = container(parts::drawer_body(head, rows))
+    // The rows come in over the last of the slide and go over the first of
+    // the close (`motion::content_alpha`), a function of the reveal alone.
+    let rows = ec_ui::widget::Dissolve::new(
+        parts::drawer_body(head, rows),
+        on.drawer.content_alpha(),
+        color::base(),
+        color::sheet_tint(),
+    )
+    .radius(app.bar_radius);
+    let body = container(rows)
         .width(Length::Fixed(on.drawer.width()))
         .height(Length::Fixed(height));
     let panel = container(body)
@@ -1987,7 +2002,18 @@ fn drawer_sheet<'a>(
         .align_y(if top { Alignment::Start } else { Alignment::End });
     let ground = ground(app, shape, extent);
     if joined {
-        let (pill_layer, panel_layer) = drawer_glass(app, anchor, on.drawer.width(), extent, top, false);
+        let (pill_layer, panel_layer) = drawer_glass(
+            app,
+            anchor,
+            on.drawer.width(),
+            extent,
+            top,
+            // A panel flush with either end of the pill shares that end's
+            // corner with it (the clamp puts a calendar at the pill's right
+            // end), so it is tucked like the launcher's: the two corner arcs
+            // coincide, where a radius-deep tuck leaves a notch between them.
+            anchor <= SIDE_FLUSH_EPS || anchor + on.drawer.width() >= on.width - SIDE_FLUSH_EPS,
+        );
         return stack![ground, pill_layer, panel_layer, col]
             .width(Length::Fill)
             .height(Length::Fill)
@@ -2003,6 +2029,10 @@ fn drawer_sheet<'a>(
 /// (see `drawer_glass`). Past `(PILL_H - TASK_H) / 2 = 3`, so the pill's cells
 /// are not inside the panel.
 const LAUNCHER_TUCK_GAP: f32 = 5.0;
+
+/// How near a drawer's side must be to the pill's end to count as flush with
+/// it, logical px (`panel_left` rounds to whole px).
+const SIDE_FLUSH_EPS: f32 = 0.5;
 
 /// A drawer half's own compositor pane, or the bare content when the glass is
 /// the joined shape's (ADR 0130). With joins the pill and the panel are drawn
@@ -2038,7 +2068,7 @@ fn drawer_glass<'a>(
     panel_w: f32,
     extent: f32,
     top: bool,
-    straight_left: bool,
+    flush: bool,
 ) -> (Element<'a, Message, Theme>, Element<'a, Message, Theme>) {
     let joint = ec_ui::glass::Joint::default();
     let pill = ec_ui::widget::glass_card_linked(
@@ -2064,7 +2094,7 @@ fn drawer_glass<'a>(
     // become the panel's cell, not the pill's, and change its look. It also
     // keeps the pill, not the panel, the nearer member along the top, so the
     // pill keeps its own rim there.
-    let tuck = if straight_left {
+    let tuck = if flush {
         bar::PILL_H - LAUNCHER_TUCK_GAP
     } else {
         app.bar_radius.min(bar::PILL_H)

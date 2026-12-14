@@ -5230,15 +5230,43 @@ pub struct SheetShape {
 /// corners — and filled once, in the bar's own tint. With blur off it is the
 /// darker fallback ground with the hairline traced along the same outline.
 pub fn shaped_sheet<'a, Message: 'a>(shape: SheetShape, blur: bool) -> Element<'a, Message, Theme> {
-    iced::widget::canvas(ShapedSheet { shape, blur })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    iced::widget::canvas(ShapedSheet {
+        shape,
+        blur,
+        height: None,
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// [`shaped_sheet`] traced `height` tall from the bar's edge inside a canvas
+/// that always fills its parent. It is a widget parameter and not a wrapper
+/// container of that height because a canvas whose own bounds change every
+/// frame (a panel sliding shut on a surface that is held at full height) left
+/// the frames' old rims on the surface; with fixed bounds the same shape is
+/// redrawn in place and nothing is left behind.
+pub fn shaped_sheet_held<'a, Message: 'a>(
+    shape: SheetShape,
+    blur: bool,
+    height: f32,
+) -> Element<'a, Message, Theme> {
+    iced::widget::canvas(ShapedSheet {
+        shape,
+        blur,
+        height: Some(height),
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 struct ShapedSheet {
     shape: SheetShape,
     blur: bool,
+    /// The sheet's height from the bar's edge, when it is less than the
+    /// canvas's own.
+    height: Option<f32>,
 }
 
 impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
@@ -5254,7 +5282,11 @@ impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
     ) -> Vec<iced::widget::canvas::Geometry> {
         use iced::widget::canvas;
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let path = sheet_outline(self.shape, bounds.width, bounds.height);
+        let h = self.height.map_or(bounds.height, |h| h.min(bounds.height));
+        let path = sheet_outline(self.shape, bounds.width, h);
+        // A bottom bar's sheet grows up from the canvas's bottom edge.
+        let dy = held_offset(self.shape.edge, bounds.height, h);
+        frame.translate(iced::Vector::new(0.0, dy));
         let fill = if self.blur {
             color::bar_tint()
         } else {
@@ -5274,7 +5306,7 @@ impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
                     pill_h: self.shape.pill_h - 2.0 * inset,
                     ..self.shape
                 };
-                let inner = sheet_outline(shape, bounds.width - 2.0 * inset, bounds.height - 2.0 * inset);
+                let inner = sheet_outline(shape, bounds.width - 2.0 * inset, h - 2.0 * inset);
                 frame.with_save(|frame| {
                     frame.translate(iced::Vector::new(inset, inset));
                     frame.fill(&inner, fill);
@@ -5292,6 +5324,16 @@ impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
             );
         }
         vec![frame.into_geometry()]
+    }
+}
+
+/// How far down a sheet `h` tall sits inside a canvas `box_h` tall: nothing
+/// on a top bar, which grows down from the canvas's top, and the whole slack
+/// on a bottom bar, which grows up from its bottom.
+pub fn held_offset(edge: SheetEdge, box_h: f32, h: f32) -> f32 {
+    match edge {
+        SheetEdge::Top => 0.0,
+        SheetEdge::Bottom => (box_h - h).max(0.0),
     }
 }
 
@@ -5954,6 +5996,16 @@ pub fn icon_chip<'a, Message: Clone + 'a>(
 
 #[cfg(test)]
 mod tests {
+    /// A sheet held in a surface-sized canvas sits at the top of it on a top
+    /// bar and at the bottom on a bottom bar, whatever height it is drawn at.
+    #[test]
+    fn a_held_sheet_hangs_from_its_own_edge() {
+        assert_eq!(held_offset(SheetEdge::Top, 300.0, 120.0), 0.0);
+        assert_eq!(held_offset(SheetEdge::Bottom, 300.0, 120.0), 180.0);
+        assert_eq!(held_offset(SheetEdge::Bottom, 300.0, 300.0), 0.0);
+        assert_eq!(held_offset(SheetEdge::Bottom, 100.0, 120.0), 0.0);
+    }
+
     use super::*;
 
     /// The outline's vertices (each segment's end point), in path order.
