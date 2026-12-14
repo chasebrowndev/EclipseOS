@@ -180,8 +180,33 @@ fn click_at(state: &mut AbyssState, params: &Value) -> Reply {
             .filter(|c| (1..=3).contains(c))
             .ok_or_else(|| RpcError::invalid_params("count is 1 to 3"))? as u32,
     };
+    let hit = hit_at(state, (x, y).into());
     state.inject_click((x, y).into(), button, count);
-    Ok(json!({}))
+    Ok(json!({ "hit": hit }))
+}
+
+/// What a scripted pointer event at `at` lands on: `{"window": handle|null,
+/// "app_id", "title", "surface_x", "surface_y"}`, or `null` when no client
+/// surface is there (the desktop, or compositor-drawn chrome). Resolved before
+/// the event is sent, so a click that closes the window still names it. A
+/// trusted prompt on screen takes the event instead, and says so.
+fn hit_at(state: &mut AbyssState, at: smithay::utils::Point<f64, smithay::utils::Logical>) -> Value {
+    if state.trusted_ui.active() {
+        return json!({"trusted_ui": true});
+    }
+    let Some((surface, origin)) = state.surface_under(at) else {
+        return Value::Null;
+    };
+    let window = crate::shell::window_for_surface(state, &surface);
+    let (app_id, title) = window.as_ref().map(identity_of).unwrap_or((None, None));
+    let handle = window.as_ref().map(|w| state.ipc.handle_for(w));
+    json!({
+        "window": handle,
+        "app_id": app_id,
+        "title": title,
+        "surface_x": at.x - origin.x,
+        "surface_y": at.y - origin.y,
+    })
 }
 
 fn scroll_at(state: &mut AbyssState, params: &Value) -> Reply {
@@ -192,8 +217,9 @@ fn scroll_at(state: &mut AbyssState, params: &Value) -> Reply {
     if dx.abs() > 100.0 || dy.abs() > 100.0 {
         return Err(RpcError::invalid_params("dx and dy are at most 100 detents"));
     }
+    let hit = hit_at(state, (x, y).into());
     state.inject_scroll((x, y).into(), dx, dy);
-    Ok(json!({}))
+    Ok(json!({ "hit": hit }))
 }
 
 /// Press at `(x, y)`, move to `(to_x, to_y)` in `steps` (default 8, at most

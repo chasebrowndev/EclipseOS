@@ -505,6 +505,31 @@ fn a_scripted_key_reports_the_chord_it_sent() {
 }
 
 #[test]
+fn a_scripted_click_and_scroll_name_the_window_they_land_on() {
+    let mut h = harness();
+    let mut c = Client::connect(&mut h);
+    let (_, w) = de_window(&mut h, &mut c);
+    let geo = h.state.space.element_geometry(&w).expect("mapped");
+    let mid = (
+        f64::from(geo.loc.x + geo.size.w / 2),
+        f64::from(geo.loc.y + geo.size.h / 2),
+    );
+    let r = call(&mut h, "click_at", json!({"x": mid.0, "y": mid.1})).unwrap();
+    let handle = h
+        .state
+        .ipc
+        .existing_handle(&w)
+        .expect("the report minted a handle");
+    assert_eq!(r["hit"]["window"], json!(handle), "{r}");
+    assert!(r["hit"]["surface_x"].as_f64().unwrap() > 0.0);
+    let r = call(&mut h, "scroll_at", json!({"x": mid.0, "y": mid.1, "dy": 1})).unwrap();
+    assert_eq!(r["hit"]["window"], json!(handle), "{r}");
+    // Off every window: nothing is hit, and the call still succeeds.
+    let r = call(&mut h, "click_at", json!({"x": -50, "y": -50})).unwrap();
+    assert!(r["hit"].is_null(), "{r}");
+}
+
+#[test]
 fn drag_parameters_are_validated_before_anything_moves() {
     let mut h = harness();
     let at = h.state.pointer_location;
