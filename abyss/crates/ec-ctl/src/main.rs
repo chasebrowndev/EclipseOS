@@ -59,6 +59,10 @@ ec-ctl — control the abyss compositor
                                       press at X1 Y1, move to X2 Y2, release; with
                                       --hold-ms the button stays down that long
                                       (also ctrl|alt|shift|logo, held throughout)
+  ec-ctl key --down KEY [MOD...] [--timeout MS]
+                                 hold the chord down while this command runs (10 s
+                                 by default, 120 s at most); killing it, or
+                                 ec-ctl key --up KEY, lets go at once
   ec-ctl type TEXT               scripted typing
   ec-ctl key NAME [ctrl|alt|shift|logo...]
                                       scripted key press by keysym name
@@ -214,8 +218,21 @@ fn main() -> ExitCode {
     if method == "subscribe" {
         return watch(stream, params);
     }
+    let hold_for = (method == "press_key" && params["action"] == "down")
+        .then(|| params["timeout_ms"].as_u64().unwrap_or(10_000));
+    // `call` closes its stream when it returns; this copy keeps the
+    // connection (and so the held key) open.
+    let holder = hold_for.and_then(|_| stream.try_clone().ok());
     match call(stream, &method, params) {
         Ok(result) => {
+            if let (Some(ms), Some(_keep)) = (hold_for, holder) {
+                // The compositor lets the key go when this connection closes
+                // or the timeout passes, whichever is first: stay connected for
+                // the timeout, so killing this process releases it early.
+                println!("{result}");
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                return ExitCode::SUCCESS;
+            }
             match table.filter(|_| !raw) {
                 Some(t) => print_table(t, &result),
                 None => println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default()),
@@ -514,14 +531,35 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
         "preview-hide" => ("hide_window_preview".into(), Value::Null, None),
         "type" => ("type_text".into(), json!({"text": args[1..].join(" ")}), None),
         "key" => {
-            if a(1).is_empty() {
-                return Err("key needs a keysym name".into());
+            let mut action = "press";
+            let mut timeout = None;
+            let mut rest = Vec::new();
+            let mut it = args[1..].iter();
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "--down" => action = "down",
+                    "--up" => action = "up",
+                    "--timeout" => {
+                        timeout = Some(
+                            it.next()
+                                .and_then(|v| v.parse::<u64>().ok())
+                                .ok_or("--timeout needs milliseconds")?,
+                        )
+                    }
+                    _ => rest.push(arg.clone()),
+                }
             }
-            (
-                "press_key".into(),
-                json!({"key": a(1), "modifiers": args[2..].to_vec()}),
-                None,
-            )
+            let Some(key) = rest.first() else {
+                return Err("key needs a keysym name".into());
+            };
+            let mut p = json!({"key": key, "modifiers": rest[1..].to_vec()});
+            if action != "press" {
+                p["action"] = json!(action);
+            }
+            if let Some(t) = timeout {
+                p["timeout_ms"] = json!(t);
+            }
+            ("press_key".into(), p, None)
         }
         "workspace" => ("switch_workspace".into(), json!({"workspace": num(1)?}), None),
         "move" => (
@@ -1038,6 +1076,23 @@ mod tests {
     fn parsed(words: &[&str], flags: &Flags) -> Result<Parsed, String> {
         let args: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
         parse(&args, flags)
+    }
+
+    #[test]
+    fn key_hold_flags_map_to_press_key_actions() {
+        let f = Flags::default();
+        let (m, p, _) = parsed(&["key", "--down", "l", "ctrl", "--timeout", "500"], &f).unwrap();
+        assert_eq!(m, "press_key");
+        assert_eq!(
+            p,
+            json!({"key": "l", "modifiers": ["ctrl"], "action": "down", "timeout_ms": 500})
+        );
+        let (_, p, _) = parsed(&["key", "--up", "l"], &f).unwrap();
+        assert_eq!(p["action"], json!("up"));
+        let (_, p, _) = parsed(&["key", "l", "ctrl"], &f).unwrap();
+        assert!(p.get("action").is_none());
+        assert!(parsed(&["key", "--down"], &f).is_err());
+        assert!(parsed(&["key", "--down", "l", "--timeout", "soon"], &f).is_err());
     }
 
     #[test]

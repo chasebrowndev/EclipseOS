@@ -387,6 +387,7 @@ fn accept(state: &mut AbyssState, stream: UnixStream) {
         Err(e) => {
             tracing::warn!(%e, "inserting a control client source");
             state.ipc.conns.retain(|c| c.id != id);
+            state.release_held_keys_of(id);
         }
     }
 }
@@ -500,6 +501,7 @@ fn readable(state: &mut AbyssState, id: u64, stream: &UnixStream) -> PostAction 
         .unwrap_or(true);
     if closed || dead {
         state.ipc.conns.retain(|c| c.id != id);
+        state.release_held_keys_of(id);
         disown_annotations(state, id);
         tracing::info!(conn = id, "control client disconnected");
         return PostAction::Remove;
@@ -642,6 +644,7 @@ fn reap(state: &mut AbyssState) {
             state.loop_handle.remove(t);
         }
         state.ipc.conns.retain(|c| c.id != id);
+        state.release_held_keys_of(id);
         disown_annotations(state, id);
         tracing::info!(conn = id, "control client disconnected");
     }

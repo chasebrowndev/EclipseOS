@@ -38,6 +38,20 @@ pub struct DragHold {
     window: Option<smithay::desktop::Window>,
 }
 
+/// Keys held down for a control client (`press_key` with `action: "down"`).
+/// The modifiers and the key, in press order; let go in reverse.
+#[derive(Debug)]
+pub struct HeldKeys {
+    conn: u64,
+    codes: Vec<Keycode>,
+    deadline: std::time::Instant,
+    token: RegistrationToken,
+}
+
+/// Longest a scripted key may be held, and the default.
+pub const HOLD_MAX_MS: u64 = 120_000;
+pub const HOLD_DEFAULT_MS: u64 = 10_000;
+
 /// A key, and the Shift that must be held to get its keysym.
 #[derive(Clone, Copy)]
 struct KeySeq {
@@ -468,9 +482,9 @@ impl AbyssState {
         Ok(n)
     }
 
-    /// Scripted key by keysym name (`Return`, `Escape`, `a`), with optional
-    /// held modifiers (`ctrl`, `alt`, `shift`, `logo`).
-    pub fn inject_key(&mut self, name: &str, mods: &[&str]) -> Result<(), &'static str> {
+    /// The keycodes that type `name` with `mods` held, in press order: the
+    /// modifiers, then the key's own Shift if it needs one, then the key.
+    fn resolve_chord(&mut self, name: &str, mods: &[&str]) -> Result<Vec<Keycode>, &'static str> {
         let sym = smithay::input::keyboard::xkb::keysym_from_name(
             name,
             smithay::input::keyboard::xkb::KEYSYM_NO_FLAGS,
@@ -479,7 +493,7 @@ impl AbyssState {
         if sym == 0 {
             return Err("unknown key name");
         }
-        let mut held = Vec::with_capacity(mods.len());
+        let mut codes = Vec::with_capacity(mods.len() + 2);
         for m in mods {
             let msym = match *m {
                 "ctrl" => 0xffe3,
@@ -488,11 +502,117 @@ impl AbyssState {
                 "logo" | "super" => 0xffeb,
                 _ => return Err("unknown modifier"),
             };
-            held.push(find_key(self, msym).ok_or("modifier has no key")?.key);
+            codes.push(find_key(self, msym).ok_or("modifier has no key")?.key);
         }
         let seq = find_key(self, sym).ok_or("key is not on the active layout")?;
-        self.send_seq(seq, &held);
+        codes.extend(seq.shift);
+        codes.push(seq.key);
+        let mut seen = Vec::with_capacity(codes.len());
+        codes.retain(|c| {
+            let fresh = !seen.contains(c);
+            seen.push(*c);
+            fresh
+        });
+        Ok(codes)
+    }
+
+    /// Scripted key by keysym name (`Return`, `Escape`, `a`), with optional
+    /// held modifiers (`ctrl`, `alt`, `shift`, `logo`).
+    pub fn inject_key(&mut self, name: &str, mods: &[&str]) -> Result<(), &'static str> {
+        use smithay::backend::input::KeyState;
+        let codes = self.resolve_chord(name, mods)?;
+        let time = self.start_time.elapsed().as_millis() as u32;
+        super::idle::on_activity(self);
+        for code in &codes {
+            self.keyboard_key(*code, KeyState::Pressed, time);
+        }
+        for code in codes.iter().rev() {
+            self.keyboard_key(*code, KeyState::Released, time);
+        }
         Ok(())
+    }
+
+    /// Press the chord and keep it down for control connection `conn`, until
+    /// [`Self::release_held_keys_if`] lets it go: an `up`, the connection
+    /// closing, the session locking, or `timeout_ms` passing. A key already
+    /// held is refused rather than pressed twice.
+    pub fn inject_key_down(
+        &mut self,
+        conn: u64,
+        name: &str,
+        mods: &[&str],
+        timeout_ms: u64,
+    ) -> Result<(), &'static str> {
+        use smithay::backend::input::KeyState;
+        let codes = self.resolve_chord(name, mods)?;
+        if self
+            .held_keys
+            .iter()
+            .any(|h| h.codes.iter().any(|c| codes.contains(c)))
+        {
+            return Err("a key in that chord is already held");
+        }
+        let timeout = std::time::Duration::from_millis(timeout_ms);
+        let token = self
+            .loop_handle
+            .insert_source(Timer::from_duration(timeout), |_, _, state| {
+                let now = std::time::Instant::now();
+                state.release_held_keys_if(|h| h.deadline <= now);
+                TimeoutAction::Drop
+            })
+            .map_err(|_| "could not arm the hold timeout")?;
+        let time = self.start_time.elapsed().as_millis() as u32;
+        super::idle::on_activity(self);
+        for code in &codes {
+            self.keyboard_key(*code, KeyState::Pressed, time);
+        }
+        self.held_keys.push(HeldKeys {
+            conn,
+            codes,
+            deadline: std::time::Instant::now() + timeout,
+            token,
+        });
+        Ok(())
+    }
+
+    /// Let go of the chord that includes `name`'s key. Returns whether one
+    /// was held. Releasing is always safe, so any connection may do it.
+    pub fn inject_key_up(&mut self, name: &str) -> Result<bool, &'static str> {
+        let sym = smithay::input::keyboard::xkb::keysym_from_name(
+            name,
+            smithay::input::keyboard::xkb::KEYSYM_NO_FLAGS,
+        )
+        .raw();
+        if sym == 0 {
+            return Err("unknown key name");
+        }
+        let key = find_key(self, sym).ok_or("key is not on the active layout")?.key;
+        let before = self.held_keys.len();
+        self.release_held_keys_if(|h| h.codes.contains(&key));
+        Ok(self.held_keys.len() < before)
+    }
+
+    /// Release (as scripted input, last pressed first) every held chord that
+    /// `pred` selects, and drop its timer.
+    pub fn release_held_keys_if(&mut self, pred: impl Fn(&HeldKeys) -> bool) {
+        use smithay::backend::input::KeyState;
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_keys).into_iter().partition(pred);
+        self.held_keys = kept;
+        for held in gone {
+            self.loop_handle.remove(held.token);
+            let time = self.start_time.elapsed().as_millis() as u32;
+            self.with_origin(super::Origin::Scripted, |s| {
+                for code in held.codes.iter().rev() {
+                    s.keyboard_key(*code, KeyState::Released, time);
+                }
+            });
+            tracing::info!("scripted held key released");
+        }
+    }
+
+    /// Control connection `conn` is gone: nothing it held may stay down.
+    pub fn release_held_keys_of(&mut self, conn: u64) {
+        self.release_held_keys_if(|h| h.conn == conn);
     }
 
     fn send_seq(&mut self, seq: KeySeq, held: &[Keycode]) {
