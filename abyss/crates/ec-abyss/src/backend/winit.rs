@@ -13,7 +13,11 @@ use smithay::{
         calloop::{generic::Generic, EventLoop, Interest, Mode as CalloopMode, PostAction},
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::Display,
-        winit::{dpi::LogicalSize, window::WindowAttributes},
+        winit::{
+            dpi::LogicalSize,
+            platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11},
+            window::WindowAttributes,
+        },
     },
     utils::Transform,
     wayland::{
@@ -63,8 +67,12 @@ pub fn run(config: Config, stats: bool, session: bool) -> Result<()> {
 
     let attrs = WindowAttributes::default()
         .with_inner_size(LogicalSize::new(1280.0, 800.0))
-        .with_title("abyss")
+        .with_title("abyss (nested)")
         .with_visible(true);
+    // A host compositor (or a screenshot of it) must be able to tell this
+    // window from the session it runs in: the app id is `ec-abyss-nested`.
+    let attrs = WindowAttributesExtWayland::with_name(attrs, "ec-abyss-nested", "ec-abyss-nested");
+    let attrs = WindowAttributesExtX11::with_name(attrs, "ec-abyss-nested", "ec-abyss-nested");
     let (mut backend, winit_loop) =
         winit::init_from_attributes::<GlesRenderer>(attrs).map_err(|e| anyhow::anyhow!("winit init: {e}"))?;
 
