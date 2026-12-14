@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 
 mod migrate;
 mod progress;
+mod wait;
 
 const USAGE: &str = "\
 ec-ctl — control the abyss compositor
@@ -61,6 +62,11 @@ ec-ctl — control the abyss compositor
                                       (also ctrl|alt|shift|logo, held throughout)
   (click, scroll and drag also take --physical [--output NAME]: X Y are the pixels
    of that output's frame, as in a screenshot, not logical pixels)
+  ec-ctl wait window|gone [--app-id ID] [--title TEXT] [--timeout MS]
+  ec-ctl wait stable [--for MS] [--timeout MS]
+                                 block until a window appears or goes, or the screen
+                                 stops changing (prints the last capture; needs
+                                 misc { scripted-input }); exit 1 on timeout
   ec-ctl type TEXT               scripted typing
   ec-ctl key NAME [ctrl|alt|shift|logo...]
                                       scripted key press by keysym name
@@ -181,6 +187,21 @@ fn main() -> ExitCode {
     // `progress` talks to the per-user progress feed, not the compositor.
     if args[0] == "progress" {
         return progress::run(&args[1..]);
+    }
+
+    // `wait` polls the compositor until a condition holds.
+    if args[0] == "wait" {
+        let path = socket.unwrap_or_else(default_socket);
+        return match wait::run(&args[1..], &path) {
+            Ok(out) => {
+                println!("{out}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("ec-ctl: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
 
     // `config migrate` never touches the socket: it edits the files in place,
