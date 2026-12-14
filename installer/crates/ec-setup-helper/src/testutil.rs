@@ -216,7 +216,11 @@ pub fn make_live(p: &Paths) {
          #en_US.UTF-8 UTF-8\n#de_DE.UTF-8 UTF-8\n#de_DE ISO-8859-1\n",
     )
     .unwrap();
-    std::fs::write(&p.live_pacman_conf, "[options]\nHoldPkg = pacman glibc\n").unwrap();
+    std::fs::write(
+        &p.live_pacman_conf,
+        "[options]\nHoldPkg = pacman glibc\n\n#[multilib]\n#Include = /etc/pacman.d/mirrorlist\n",
+    )
+    .unwrap();
     std::fs::create_dir_all(&p.repo).unwrap();
     std::fs::write(&p.pkg_list, "# base\n\nbase\nlinux\nlimine\neclipseos-meta\n").unwrap();
     std::fs::write(&p.packaging_key, b"KEYDATA").unwrap();

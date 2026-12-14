@@ -98,9 +98,13 @@ pub fn preflight(env: &Env, v: &Validated, plan: &Plan) -> Result<Prepared> {
     let text = fs::read_to_string(&p.pkg_list).map_err(io("read package list"))?;
     let mut pkgs = stages::package_set(stages::parse_pkg_list(&text)?, &v.entries, plan.agents);
 
+    let multilib = crate::catalog::needs_multilib(&v.entries);
     let machine = hw::detect(p);
     if machine.mem_kib < MIN_MEM_KIB {
         return Err(Error::Refused("not enough memory"));
+    }
+    if multilib {
+        pkgs.extend(machine.gaming_packages().into_iter().map(str::to_owned));
     }
     for extra in machine.packages() {
         if !pkgs.iter().any(|q| q == extra) {
@@ -167,7 +171,7 @@ pub fn preflight(env: &Env, v: &Validated, plan: &Plan) -> Result<Prepared> {
     }
     // Everything the install will download must resolve now: after the erase
     // there is no going back to the old system.
-    stages::install_pacman_conf(env)?;
+    stages::install_pacman_conf(env, multilib)?;
     let conf = &p.install_pacman_conf;
     let pacman = |args: &[&str]| {
         Cmd::new(Tool::Pacman)
@@ -200,6 +204,7 @@ pub fn preflight(env: &Env, v: &Validated, plan: &Plan) -> Result<Prepared> {
         ucode: machine.ucode(),
         nvidia: machine.nvidia_open(),
         nvidia_pm: machine.hybrid_nvidia(),
+        multilib,
         stale_mounts,
         warnings,
     })
@@ -303,7 +308,7 @@ impl Run<'_, '_> {
             Ok(())
         })?;
         self.stage(Stage::Configure, 75, "configuring the system", |_| {
-            stages::configure(env, &req.plan, prep.nvidia, prep.nvidia_pm)
+            stages::configure(env, &req.plan, prep.nvidia, prep.nvidia_pm, prep.multilib)
         })?;
         self.stage(Stage::Bootloader, 85, "installing the bootloader", |_| {
             stages::bootloader(env, &layout, prep.ucode, prep.nvidia)
@@ -410,7 +415,11 @@ mod tests {
                         "#en_US.UTF-8 UTF-8\n#de_DE.UTF-8 UTF-8\n",
                     )
                     .unwrap();
-                    fs::write(target.join("etc/pacman.conf"), "[options]\n").unwrap();
+                    fs::write(
+                        target.join("etc/pacman.conf"),
+                        "[options]\n\n#[multilib]\n#Include = /etc/pacman.d/mirrorlist\n",
+                    )
+                    .unwrap();
                     fs::write(target.join("etc/passwd"), "root:x:0:0::/root:/bin/bash\n").unwrap();
                     Ok(Vec::new())
                 }
@@ -956,6 +965,85 @@ mod tests {
             .exists());
         let conf = fs::read_to_string(target.join("boot/limine.conf")).unwrap();
         assert!(!conf.contains("nvidia"));
+    }
+
+    fn add_amd(p: &Paths) {
+        let d = p.sys_pci.join("0000:03:00.0");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("class"), "0x030000\n").unwrap();
+        fs::write(d.join("vendor"), "0x1002\n").unwrap();
+    }
+
+    #[test]
+    fn the_gaming_entry_enables_multilib_and_adds_the_matching_32_bit_driver() {
+        let (_t, p) = live();
+        add_amd(&p);
+        let (target, conf) = (p.target.clone(), p.install_pacman_conf.clone());
+        let r = machine_runner(&p);
+        let mut q = req();
+        q.plan.candidates.push("app-gaming".into());
+        let mut out = Vec::new();
+        assert!(
+            apply(&env(p, &r, &AllowConfirm, None), &q, &mut out),
+            "{:?}",
+            progress(&out).last()
+        );
+        // The install's conf and the target's both carry [multilib].
+        assert!(fs::read_to_string(&conf)
+            .unwrap()
+            .contains("\n[multilib]\nInclude"));
+        let tc = fs::read_to_string(target.join("etc/pacman.conf")).unwrap();
+        assert!(tc.contains("\n[multilib]\nInclude"), "{tc}");
+        // Resolved before the erase and installed in the one pacstrap.
+        let log = r.log.borrow();
+        for tool in [Tool::Pacman, Tool::Pacstrap] {
+            let c = log
+                .iter()
+                .rfind(|l| l.tool == tool && l.args.iter().any(|a| a == "steam"))
+                .unwrap_or_else(|| panic!("{tool:?} lacks steam"));
+            for want in [
+                "gamescope",
+                "gamemode",
+                "mangohud",
+                "lib32-mesa",
+                "lib32-vulkan-radeon",
+            ] {
+                assert!(c.args.iter().any(|a| a == want), "{tool:?} {want}");
+            }
+            assert!(!c.args.iter().any(|a| a == "lib32-nvidia-utils"));
+        }
+    }
+
+    #[test]
+    fn without_the_gaming_entry_multilib_stays_off() {
+        let (_t, p) = live();
+        add_amd(&p);
+        let (target, conf) = (p.target.clone(), p.install_pacman_conf.clone());
+        let r = machine_runner(&p);
+        let mut out = Vec::new();
+        assert!(apply(&env(p, &r, &AllowConfirm, None), &req(), &mut out));
+        assert!(!fs::read_to_string(&conf).unwrap().contains("\n[multilib]"));
+        assert!(!fs::read_to_string(target.join("etc/pacman.conf"))
+            .unwrap()
+            .contains("\n[multilib]"));
+        assert!(!r
+            .log
+            .borrow()
+            .iter()
+            .any(|l| l.args.iter().any(|a| a == "steam" || a.starts_with("lib32-"))));
+    }
+
+    #[test]
+    fn a_medium_without_a_multilib_section_refuses_gaming_before_the_erase() {
+        let (_t, p) = live();
+        fs::write(&p.live_pacman_conf, "[options]\n").unwrap();
+        let r = machine_runner(&p);
+        let mut q = req();
+        q.plan.candidates.push("app-gaming".into());
+        let mut out = Vec::new();
+        assert!(!apply(&env(p, &r, &AllowConfirm, None), &q, &mut out));
+        assert_eq!(progress(&out).last().unwrap().stage, Stage::Preflight);
+        assert!(!r.issued(Tool::Sgdisk));
     }
 
     #[test]
