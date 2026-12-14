@@ -564,6 +564,11 @@ pub struct Bar {
     pub width: f32,
     /// The surface has been configured. A fold is pushed to it only after.
     pub mapped: bool,
+    /// The height last sent to the compositor by [`push_size`], so a size is
+    /// only sent when it is a different one. Zero until the first send, which
+    /// the first config load makes: the surface's glass panes are only right
+    /// from the configure that send causes, so it is kept, once.
+    pub asked_h: std::cell::Cell<u32>,
     /// Where the bar is between shown, folded and hidden.
     pub fold: FoldState,
     /// The live eye's own layer surface, while there is one. See
@@ -593,6 +598,7 @@ impl Bar {
             cursor: iced::Point::ORIGIN,
             width: 0.0,
             mapped: false,
+            asked_h: std::cell::Cell::new(0),
             fold: FoldState::default(),
             eye_surface: None,
             widget_inputs: Vec::new(),
@@ -2988,25 +2994,20 @@ fn fold(app: &App, bar: &mut Bar) -> Task<Message> {
 /// the surface is configured: [`Message::Sized`] pushes the state it reached
 /// by then.
 ///
-/// A bottom bar's size is not the fold's to ask for ([`surface_h`]), so the
-/// fold never re-asks it there; whoever changes what the size is made of
-/// ([`push_size`]) does.
+/// A bar's size is not the fold's to ask for ([`surface_h`]), so the fold
+/// never re-asks it; whoever changes what the size is made of ([`push_size`])
+/// does.
 fn push_geometry(app: &App, bar: &Bar) -> Task<Message> {
     let g = bar.fold.geometry(app.edge);
     if !bar.mapped {
         return Task::none();
     }
     let id = bar.id;
-    let size = match app.edge {
-        BarPosition::Top => push_size(app, bar),
-        BarPosition::Bottom => Task::none(),
-    };
     Task::batch([
         Task::done(Message::AnchorChange {
             id,
             anchor: bar_anchor(app.edge),
         }),
-        size,
         Task::done(Message::MarginChange { id, margin: g.margin }),
         Task::done(Message::ExclusiveZoneChange {
             id,
@@ -3017,33 +3018,28 @@ fn push_geometry(app: &App, bar: &Bar) -> Task<Message> {
 
 /// The height the bar's layer surface is asked for.
 ///
-/// A top bar's surface is the fold's sheet plus however much of the start
-/// menu's panel or a drawer is out, and follows both as they move. A panel
+/// Asked for once, at the most the sheet and a panel together ever reach, and
+/// never again while a panel slides or the bar folds. Both edges: a surface
+/// that changes size every step of a slide makes iced reconfigure its wgpu
+/// surface every step, and Mesa's Wayland WSI opens a handful of
+/// `wl_registry` objects per configure that the compositor can only free when
+/// the client exits (about 290 kB per drawer open and close, measured).
+///
+/// The compositor also lays a layer out by the size it was last asked for the
+/// moment that is committed, but draws the buffer it was last given, from the
+/// box's top: on a bottom-anchored surface that is the wrong end, so each
+/// resize shows the pill displaced by the size change until the frame sized
+/// to the new box arrives — a wobble for every step of a slide, both ways.
+///
+/// What the human sees is the input region instead ([`sync_region`]): the
+/// sheet, and the panel out of it, on the surface's anchored edge. A panel
 /// never adds to the exclusive zone — it floats over the windows, it does not
 /// push them.
-///
-/// A bottom bar's surface is asked for once, at the most the sheet and a
-/// panel together ever reach, and never again while either moves. The
-/// compositor lays a layer out by the size it was last asked for the moment
-/// that is committed, but draws the buffer it was last given, from the box's
-/// top: on a bottom-anchored surface that is the wrong end, so each resize
-/// shows the pill displaced by the size change until the frame sized to the
-/// new box arrives — a wobble for every step of a slide, both ways. With a
-/// size that never changes the buffer and the box always agree, and the
-/// sheet is shaped by the input region instead ([`sync_region`]).
 fn surface_h(app: &App, bar: &Bar) -> u32 {
-    match app.edge {
-        BarPosition::Top => {
-            bar.fold.geometry(app.edge).height + bar.menu.extent(app.show_key_hints) + drawer_extent(app, bar)
-        }
-        BarPosition::Bottom => {
-            FoldState::with_air(bar.fold.air).sheet_height()
-                + panel_reach(app).max(bar.drawer.height.ceil() as u32)
-        }
-    }
+    FoldState::with_air(bar.fold.air).sheet_height() + panel_reach(app).max(bar.drawer.height.ceil() as u32)
 }
 
-/// The tallest panel a bottom bar's surface is made to hold: the start menu
+/// The tallest panel a bar's surface is made to hold: the start menu
 /// fully out, or the drawers' reserve. A drawer that needs more than the
 /// reserve (a very long list) raises the surface once, by [`surface_h`].
 fn panel_reach(app: &App) -> u32 {
@@ -3055,26 +3051,29 @@ fn panel_reach(app: &App) -> u32 {
     menu.max(ec_ui::tokens::drawer::RESERVE_H as u32)
 }
 
-/// The surface's height alone. See [`surface_h`].
+/// The surface's height alone, when it is not the one last asked for. See
+/// [`surface_h`]: a slide step or a fold step leaves it where it was, and
+/// asking again would be a `set_size` for nothing.
 fn push_size(app: &App, bar: &Bar) -> Task<Message> {
     if !bar.mapped {
         return Task::none();
     }
+    let height = surface_h(app, bar);
+    if bar.asked_h.replace(height) == height {
+        return Task::none();
+    }
     Task::done(Message::SizeChange {
         id: bar.id,
-        size: (0, surface_h(app, bar)),
+        size: (0, height),
     })
 }
 
-/// What a slide step of a panel changes: a top bar's surface, a bottom bar's
-/// region.
+/// What a slide step of a panel changes: the region, and only a surface that
+/// a drawer taller than the reserve has to raise. The region goes first, so
+/// the glass has its shape before the surface grows.
 fn size_and_region(app: &App, bar: &mut Bar) -> Task<Message> {
     let region = sync_region(app, bar);
-    let size = match app.edge {
-        BarPosition::Top => push_size(app, bar),
-        BarPosition::Bottom => Task::none(),
-    };
-    Task::batch([size, region])
+    Task::batch([region, push_size(app, bar)])
 }
 
 /// Apply `ui.show-key-hints`, live. The panel's full height depends on it,
@@ -3120,50 +3119,33 @@ pub const CENTERED: &str = "--centered";
 /// last covering subtract (`render::blur::Shape::from_region`). Any height is
 /// therefore safe to send at.
 ///
-/// On a top bar the boxes do not depend on the height (`menu::region_top`,
-/// `drawer::region_top`), so the send in [`toggle_start`] or [`toggle_drawer`]
-/// holds for the whole slide and nothing is sent again. A bar that has never
-/// had a panel out sends nothing and keeps the plain whole-surface shape.
-///
-/// A bottom bar's boxes are the sheet and the panel on the surface's far edge
-/// (`menu::region_bottom`, `drawer::region_bottom`), so they follow the fold
-/// and the slides: this is called on every step of either, and the surface
-/// holds still ([`surface_h`]). The region is always there, since the surface
-/// is taller than the sheet.
+/// The boxes are the sheet and the panel on the surface's anchored edge
+/// (`menu::region_top`/`region_bottom`, `drawer::region_top`/`region_bottom`),
+/// so they follow the fold and the slides: this is called on every step of
+/// either, and the surface holds still ([`surface_h`]). The region is always
+/// there, since the surface is taller than the sheet.
 fn sync_region(app: &App, bar: &mut Bar) -> Task<Message> {
     let top = app.edge == BarPosition::Top;
     // A drawer owns the region while it is out, and until the start menu
     // takes it over: the last send was its.
     let drawer = bar.drawer.open || (!bar.menu.open && bar.drawer.region.is_some());
-    let rects = if top {
-        if drawer {
-            if bar.drawer.region.is_none() && !bar.drawer.open {
-                return Task::none();
-            }
-            let left = bar.drawer.anchor_x().round() as i32;
-            let w = bar.drawer.width().round() as i32;
-            crate::drawer::region_top(left, w)
+    let surface = surface_h(app, bar);
+    let sheet = bar.fold.geometry(app.edge).height;
+    let drawer_out = drawer_extent(app, bar);
+    let rects = if drawer && drawer_out > 0 {
+        let left = bar.drawer.anchor_x().round() as i32;
+        let w = bar.drawer.width().round() as i32;
+        if top {
+            crate::drawer::region_top(left, w, drawer_out)
         } else {
-            if !bar.menu.open && bar.menu.region.is_none() {
-                return Task::none();
-            }
-            crate::menu::region_top(app.bar_radius)
+            crate::drawer::region_bottom(left, w, surface, drawer_out)
         }
     } else {
-        let surface = surface_h(app, bar);
-        let sheet = bar.fold.geometry(app.edge).height;
-        let drawer_out = drawer_extent(app, bar);
-        if drawer && drawer_out > 0 {
-            let left = bar.drawer.anchor_x().round() as i32;
-            let w = bar.drawer.width().round() as i32;
-            crate::drawer::region_bottom(left, w, surface, drawer_out)
+        let extent = bar.menu.extent(app.show_key_hints);
+        if top {
+            crate::menu::region_top(app.bar_radius, surface, sheet, extent)
         } else {
-            crate::menu::region_bottom(
-                app.bar_radius,
-                surface,
-                sheet,
-                bar.menu.extent(app.show_key_hints),
-            )
+            crate::menu::region_bottom(app.bar_radius, surface, sheet, extent)
         }
     };
     let sent = if drawer {
@@ -7082,21 +7064,39 @@ mod fold_tests {
         assert!(a.bars[&second].menu.region.as_ref().unwrap().len() >= 2);
     }
 
-    /// A top bar's boxes do not depend on the height, so the region sent as
-    /// the menu opens holds for the whole slide: nothing is sent per step.
+    /// A top bar holds its size like a bottom bar, and the region follows the
+    /// menu's slide from the top edge, one send per step.
     #[test]
-    fn a_top_bar_sends_once_and_holds_through_the_slide() {
+    fn a_top_bar_holds_its_size_and_moves_its_region_through_the_menu_slide() {
         let mut a = app();
         a.edge = BarPosition::Top;
+        a.bar.launcher = LauncherStyle::Menu;
         let id = bar_on(&mut a, "DP-1", 0);
-        a.bars.get_mut(&id).unwrap().menu.open = true;
+        let steady = surface_h(&a, &a.bars[&id]);
+        // The first ask is always sent; after it a step sends nothing.
+        assert_eq!(push_size(&a, &a.bars[&id]).units(), 1);
+        assert!(steady > bar::PILL_H as u32, "room for the panel");
+        // The closed bar already has its region: the surface is taller than
+        // its pill.
         let t = with_bar(&mut a, id, sync_region).unwrap();
         assert_eq!(t.units(), 1);
-        for v in [0.2, 0.5, 0.9, 1.0] {
+        a.bars.get_mut(&id).unwrap().menu.open = true;
+        for v in [0.1, 0.4, 0.8, 1.0, 0.6, 0.2, 0.0] {
             a.bars.get_mut(&id).unwrap().menu.reveal.snap(v);
+            assert_eq!(surface_h(&a, &a.bars[&id]), steady, "reveal={v}");
+            let extent = a.bars[&id].menu.extent(a.show_key_hints);
             let t = with_bar(&mut a, id, sync_region).unwrap();
-            assert_eq!(t.units(), 0, "reveal={v}");
+            assert_eq!(t.units(), 1, "reveal={v}");
+            let want = crate::menu::region_top(a.bar_radius, steady, bar::PILL_H as u32, extent);
+            assert_eq!(a.bars[&id].menu.region.as_ref(), Some(&want));
+            // No set_size for the step: the size was asked for once.
+            assert_eq!(push_size(&a, &a.bars[&id]).units(), 0, "reveal={v}");
         }
+        // And a fold step moves the region, not the size.
+        let b = a.bars.get_mut(&id).unwrap();
+        b.fold.target = FoldTarget::Folded;
+        b.fold.height = 12;
+        assert_eq!(surface_h(&a, &a.bars[&id]), steady);
     }
 
     /// A bottom bar never re-asks its size, whatever the menu, a drawer or
@@ -7165,24 +7165,43 @@ mod fold_tests {
         }
     }
 
-    /// A top bar's surface is still the sheet and the panel's extent.
+    /// A drawer sliding on a top bar moves the region from the top edge and
+    /// leaves the surface alone.
     #[test]
-    fn a_top_bars_surface_follows_the_panel() {
+    fn a_top_bar_holds_its_size_through_a_drawer_slide() {
         let mut a = app();
         a.edge = BarPosition::Top;
         let id = bar_on(&mut a, "DP-1", 0);
-        let closed = surface_h(&a, &a.bars[&id]);
-        a.bars.get_mut(&id).unwrap().menu.reveal.snap(1.0);
-        assert!(surface_h(&a, &a.bars[&id]) > closed);
-    }
-
-    /// A top bar whose panels have never been out sends nothing.
-    #[test]
-    fn a_top_bar_that_never_opened_a_panel_sends_no_region() {
-        let mut a = app();
-        a.edge = BarPosition::Top;
-        let id = bar_on(&mut a, "DP-1", 0);
-        let t = with_bar(&mut a, id, sync_region).unwrap();
-        assert_eq!(t.units(), 0);
+        let steady = surface_h(&a, &a.bars[&id]);
+        // The first ask is always sent; after it a step sends nothing.
+        assert_eq!(push_size(&a, &a.bars[&id]).units(), 1);
+        let now = Instant::now();
+        let full = drawer_full(&a, crate::drawer::DrawerKind::Wifi) as f32;
+        a.bars
+            .get_mut(&id)
+            .unwrap()
+            .drawer
+            .open(crate::drawer::DrawerKind::Wifi, 300.0, full, now);
+        for frac in [0.2, 0.5, 1.0, 0.5, 0.2] {
+            a.bars.get_mut(&id).unwrap().drawer.reveal.snap(full * frac);
+            assert_eq!(surface_h(&a, &a.bars[&id]), steady, "frac={frac}");
+            assert_eq!(push_size(&a, &a.bars[&id]).units(), 0, "frac={frac}");
+            let t = with_bar(&mut a, id, sync_region).unwrap();
+            assert_eq!(t.units(), 1, "frac={frac}");
+            let b = &a.bars[&id];
+            let pill = b
+                .drawer
+                .region
+                .as_ref()
+                .unwrap()
+                .iter()
+                .find(|r| r.2 == crate::menu::BIG)
+                .unwrap();
+            assert_eq!(
+                (pill.1, pill.3),
+                (0, bar::PILL_H as i32),
+                "the pill stays on the top edge"
+            );
+        }
     }
 }

@@ -150,30 +150,31 @@ fn surface(app: &crate::app::App, id: iced::window::Id) -> Element<'_, Message, 
     far_edge(app, bar_row(app, bar))
 }
 
-/// A bottom bar's sheet on its surface's bottom edge. The surface is taller
-/// than the sheet at rest (`app::surface_h`: it is sized once, for the sheet
-/// and the largest panel together), and the part the sheet is not on is
-/// transparent and, with the input region, not there. A top bar's surface is
-/// the sheet, so there is nothing to place.
+/// The sheet on its surface's anchored edge. The surface is taller than the
+/// sheet at rest (`app::surface_h`: it is sized once, for the sheet and the
+/// largest panel together), and the part the sheet is not on is transparent
+/// and, with the input region, not there.
 fn far_edge<'a>(app: &crate::app::App, sheet: Element<'a, Message, Theme>) -> Element<'a, Message, Theme> {
-    if app.edge == crate::conn::BarPosition::Top {
-        return sheet;
-    }
     container(sheet)
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_y(Alignment::End)
+        .align_y(edge_alignment(app))
         .into()
 }
 
-/// The ground of a pill with a panel `extent` tall out of it: it fills a top
-/// bar's surface, which is exactly that tall, and stands on a bottom bar's
-/// far edge at that height, the surface being taller.
+/// Which end of the surface the sheet stands on.
+fn edge_alignment(app: &crate::app::App) -> Alignment {
+    if app.edge == crate::conn::BarPosition::Top {
+        Alignment::Start
+    } else {
+        Alignment::End
+    }
+}
+
+/// The ground of a pill with a panel `extent` tall out of it: it stands on the
+/// surface's anchored edge at that height, the surface being taller.
 fn ground<'a>(app: &crate::app::App, shape: SheetShape, extent: f32) -> Element<'a, Message, Theme> {
     let ground = parts::shaped_sheet(shape, app.blur);
-    if app.edge == crate::conn::BarPosition::Top {
-        return ground;
-    }
     container(
         container(ground)
             .width(Length::Fill)
@@ -181,7 +182,7 @@ fn ground<'a>(app: &crate::app::App, shape: SheetShape, extent: f32) -> Element<
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .align_y(Alignment::End)
+    .align_y(edge_alignment(app))
     .into()
 }
 
@@ -563,9 +564,8 @@ fn start_sheet<'a>(
     } else {
         Column::new().push(panel).push(pill)
     };
-    // A top bar's surface is the sheet and the panel's extent, so the ground
-    // fills it. A bottom bar's is taller (`app::surface_h`) and the sheet
-    // stands on its bottom edge: the body is pinned there, and the ground is
+    // The surface is taller than the sheet (`app::surface_h`) and the sheet
+    // stands on its anchored edge: the body is pinned there, and the ground is
     // as tall as the pill and the panel's extent.
     let ground = ground(app, shape, on.menu.extent(hints) as f32);
     let body = container(body)
