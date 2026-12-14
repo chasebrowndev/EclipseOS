@@ -160,9 +160,47 @@ fn f64_param(params: &Value, name: &str) -> Result<f64, RpcError> {
         .ok_or_else(|| RpcError::invalid_params(&format!("{name} must be a number")))
 }
 
+/// A point named by `xk`/`yk`. Logical global pixels, unless `physical` is
+/// true: then they are pixels of `output`'s frame (the focused output when it
+/// is not named), the units a screenshot is in, converted with the scale the
+/// renderer uses.
+fn point_param(state: &AbyssState, params: &Value, xk: &str, yk: &str) -> Result<(f64, f64), RpcError> {
+    let (x, y) = (f64_param(params, xk)?, f64_param(params, yk)?);
+    let obj = params_obj(params);
+    match obj.get("physical") {
+        None => return Ok((x, y)),
+        Some(v) if v.as_bool().is_some() => {
+            if !v.as_bool().unwrap_or(false) {
+                return Ok((x, y));
+            }
+        }
+        Some(_) => return Err(RpcError::invalid_params("physical must be a boolean")),
+    }
+    let output = match obj.get("output") {
+        None => crate::shell::focused_output(state).or_else(|| state.space.outputs().next().cloned()),
+        Some(v) => {
+            let name = v
+                .as_str()
+                .ok_or_else(|| RpcError::invalid_params("output must be a name"))?;
+            state.space.outputs().find(|o| o.name() == name).cloned()
+        }
+    }
+    .ok_or_else(|| RpcError::invalid_params("no such output"))?;
+    let geo = state
+        .space
+        .output_geometry(&output)
+        .ok_or_else(|| RpcError::invalid_params("output is not in the space"))?;
+    let (lx, ly) = physical_to_logical(output.current_scale().fractional_scale(), x, y);
+    Ok((f64::from(geo.loc.x) + lx, f64::from(geo.loc.y) + ly))
+}
+
+fn physical_to_logical(scale: f64, x: f64, y: f64) -> (f64, f64) {
+    (x / scale, y / scale)
+}
+
 fn click_at(state: &mut AbyssState, params: &Value) -> Reply {
-    only_keys(params, &["x", "y", "button", "count"])?;
-    let (x, y) = (f64_param(params, "x")?, f64_param(params, "y")?);
+    only_keys(params, &["x", "y", "button", "count", "physical", "output"])?;
+    let (x, y) = point_param(state, params, "x", "y")?;
     let button = match params_obj(params)
         .get("button")
         .and_then(Value::as_str)
@@ -210,8 +248,8 @@ fn hit_at(state: &mut AbyssState, at: smithay::utils::Point<f64, smithay::utils:
 }
 
 fn scroll_at(state: &mut AbyssState, params: &Value) -> Reply {
-    only_keys(params, &["x", "y", "dx", "dy"])?;
-    let (x, y) = (f64_param(params, "x")?, f64_param(params, "y")?);
+    only_keys(params, &["x", "y", "dx", "dy", "physical", "output"])?;
+    let (x, y) = point_param(state, params, "x", "y")?;
     let dx = f64_param(params, "dx").unwrap_or(0.0);
     let dy = f64_param(params, "dy").unwrap_or(0.0);
     if dx.abs() > 100.0 || dy.abs() > 100.0 {
@@ -241,10 +279,12 @@ fn drag_at(state: &mut AbyssState, params: &Value) -> Reply {
             "steps",
             "modifiers",
             "hold_ms",
+            "physical",
+            "output",
         ],
     )?;
-    let from = (f64_param(params, "x")?, f64_param(params, "y")?);
-    let to = (f64_param(params, "to_x")?, f64_param(params, "to_y")?);
+    let from = point_param(state, params, "x", "y")?;
+    let to = point_param(state, params, "to_x", "to_y")?;
     let obj = params_obj(params);
     let button = match obj.get("button").and_then(Value::as_str).unwrap_or("left") {
         "left" => 0x110,
@@ -2320,5 +2360,16 @@ mod tests {
         crate::config::watch::reload_now(&mut h.state);
         assert!(h.state.config_error.is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod physical_tests {
+    #[test]
+    fn physical_pixels_divide_by_the_scale() {
+        let (x, y) = super::physical_to_logical(2.0, 100.0, 50.0);
+        assert_eq!((x, y), (50.0, 25.0));
+        let (x, _) = super::physical_to_logical(1.898438, 2880.0, 0.0);
+        assert!((x - 1517.0).abs() < 0.1, "{x}");
     }
 }

@@ -492,6 +492,36 @@ fn hold_ms_keeps_the_button_down_until_it_is_released_or_cancelled() {
 }
 
 #[test]
+fn a_physical_click_lands_where_the_same_logical_one_does() {
+    let mut h = harness();
+    let mut c = Client::connect(&mut h);
+    let (_, w) = de_window(&mut h, &mut c);
+    let geo = h.state.space.element_geometry(&w).expect("mapped");
+    let out = h.state.space.outputs().next().cloned().expect("an output");
+    let o = h.state.space.output_geometry(&out).expect("in space").loc;
+    let scale = out.current_scale().fractional_scale();
+    let (lx, ly) = (geo.loc.x + geo.size.w / 2, geo.loc.y + geo.size.h / 2);
+    call(
+        &mut h,
+        "click_at",
+        json!({"x": f64::from(lx - o.x) * scale, "y": f64::from(ly - o.y) * scale,
+               "physical": true, "output": out.name()}),
+    )
+    .unwrap();
+    let at = h.state.pointer_location;
+    assert!(
+        (at.x - f64::from(lx)).abs() < 0.01 && (at.y - f64::from(ly)).abs() < 0.01,
+        "{at:?} vs {lx},{ly}"
+    );
+    assert!(call(
+        &mut h,
+        "click_at",
+        json!({"x": 1, "y": 1, "physical": true, "output": "nope"})
+    )
+    .is_err());
+}
+
+#[test]
 fn a_scripted_key_reports_the_chord_it_sent() {
     let mut h = harness();
     let r = call(

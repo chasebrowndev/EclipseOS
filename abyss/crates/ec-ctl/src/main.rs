@@ -59,6 +59,8 @@ ec-ctl — control the abyss compositor
                                       press at X1 Y1, move to X2 Y2, release; with
                                       --hold-ms the button stays down that long
                                       (also ctrl|alt|shift|logo, held throughout)
+  (click, scroll and drag also take --physical [--output NAME]: X Y are the pixels
+   of that output's frame, as in a screenshot, not logical pixels)
   ec-ctl type TEXT               scripted typing
   ec-ctl key NAME [ctrl|alt|shift|logo...]
                                       scripted key press by keysym name
@@ -129,6 +131,10 @@ fn main() -> ExitCode {
             flags.dry_run = true;
             false
         }
+        "--physical" => {
+            flags.physical = true;
+            false
+        }
         _ => true,
     });
     if let Some(i) = args.iter().position(|a| a == "--file") {
@@ -138,6 +144,18 @@ fn main() -> ExitCode {
         }
         flags.file = Some(args.remove(i + 1));
         args.remove(i);
+    }
+    // `screenshot` has its own `--output`; elsewhere it names the frame that
+    // `--physical` coordinates are pixels of.
+    if args[0] != "screenshot" {
+        if let Some(i) = args.iter().position(|a| a == "--output") {
+            if i + 1 >= args.len() {
+                eprintln!("--output needs an output name");
+                return ExitCode::FAILURE;
+            }
+            flags.output = Some(args.remove(i + 1));
+            args.remove(i);
+        }
     }
     if let Some(i) = args.iter().position(|a| a == "--only") {
         if i + 1 >= args.len() {
@@ -233,6 +251,16 @@ fn main() -> ExitCode {
     }
 }
 
+/// `--physical [--output NAME]` on a pointer command.
+fn pixel_units(p: &mut Value, flags: &Flags) {
+    if flags.physical {
+        p["physical"] = json!(true);
+        if let Some(o) = &flags.output {
+            p["output"] = json!(o);
+        }
+    }
+}
+
 fn default_socket() -> String {
     if let Some(dir) = std::env::var_os("ECLIPSE_SOCKET_DIR").filter(|d| !d.is_empty()) {
         return format!("{}/abyss.sock", dir.to_string_lossy());
@@ -250,6 +278,11 @@ struct Flags {
     dry_run: bool,
     file: Option<String>,
     only: Option<String>,
+    /// click/scroll/drag: coordinates are output frame pixels (what a
+    /// screenshot shows), not logical pixels.
+    physical: bool,
+    /// With `--physical`: which output's frame; the focused one by default.
+    output: Option<String>,
 }
 
 /// Which columns a listing prints. Anything not here falls back to JSON.
@@ -441,6 +474,7 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
             if !a(4).is_empty() {
                 p["count"] = json!(num(4)?);
             }
+            pixel_units(&mut p, flags);
             ("click_at".into(), p, None)
         }
         "scroll" => {
@@ -448,11 +482,9 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
                 a(i).parse::<f64>()
                     .map_err(|_| format!("expected a number, got {:?}", a(i)))
             };
-            (
-                "scroll_at".into(),
-                json!({"x": f(1)?, "y": f(2)?, "dx": f(3)?, "dy": f(4)?}),
-                None,
-            )
+            let mut p = json!({"x": f(1)?, "y": f(2)?, "dx": f(3)?, "dy": f(4)?});
+            pixel_units(&mut p, flags);
+            ("scroll_at".into(), p, None)
         }
         "drag" => {
             let f = |i: usize| -> Result<f64, String> {
@@ -479,6 +511,7 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
             if !mods.is_empty() {
                 p["modifiers"] = Value::Array(mods);
             }
+            pixel_units(&mut p, flags);
             ("drag_at".into(), p, None)
         }
         "desktops" => ("get_desktop_grid".into(), Value::Null, None),
@@ -1038,6 +1071,20 @@ mod tests {
     fn parsed(words: &[&str], flags: &Flags) -> Result<Parsed, String> {
         let args: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
         parse(&args, flags)
+    }
+
+    #[test]
+    fn physical_flags_reach_the_pointer_commands() {
+        let f = Flags {
+            physical: true,
+            output: Some("DP-1".into()),
+            ..Flags::default()
+        };
+        let (_, p, _) = parsed(&["click", "10", "20"], &f).unwrap();
+        assert_eq!(p["physical"], json!(true));
+        assert_eq!(p["output"], json!("DP-1"));
+        let (_, p, _) = parsed(&["click", "10", "20"], &Flags::default()).unwrap();
+        assert!(p.get("physical").is_none());
     }
 
     #[test]
