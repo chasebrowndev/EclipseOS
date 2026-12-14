@@ -281,7 +281,9 @@ fn press_key(state: &mut AbyssState, params: &Value) -> Reply {
             .ok_or_else(|| RpcError::invalid_params("modifiers must be an array of strings"))?,
     };
     state.inject_key(key, &mods).map_err(RpcError::invalid_params)?;
-    Ok(json!({}))
+    // What went through the seat, so a caller can confirm the chord: the
+    // modifiers were pressed before the key and released after it.
+    Ok(json!({"key": key, "modifiers": mods}))
 }
 
 // ---------------------------------------------------------------- helpers
