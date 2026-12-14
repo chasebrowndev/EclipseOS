@@ -210,6 +210,14 @@ impl IpcState {
         self.chips.remove(&handle);
     }
 
+    /// The window is gone: drop its handle. The table holds a `Window` clone,
+    /// which keeps the whole surface tree alive, and the sweep in `gc` only runs
+    /// on a window listing, so without this every window closed while nothing
+    /// listed windows stayed resident (about 24 kB each).
+    pub fn forget_window(&mut self, window: &Window) {
+        self.handles.retain(|(_, w)| w != window);
+    }
+
     /// The pid `SO_PEERCRED` gave for connection `id`.
     pub(crate) fn peer_pid(&self, id: u64) -> Option<i32> {
         self.conns.iter().find(|c| c.id == id).map(|c| c.peer.pid)
