@@ -1087,28 +1087,10 @@ pub mod secret {
     pub const CHEVRON_STROKE: f32 = 1.25;
 }
 
-/// The lock screen (`ec-lock`, ADR 0095): a clock over one card on an opaque
-/// ground. The surface is full-screen and opaque, so the depth is the card's
-/// fill, rim and drop, never translucency.
+/// The password field's parts (`ec-ui`'s dots and caret, `ec-lock`'s view and
+/// Settings' lock preview). The lock's tiled layout numbers are in
+/// `ec_glance::cells::lock`.
 pub mod lock {
-    /// The time: the one numeral on the screen, far past `BIG_NUMBER`
-    /// because it is read from across a room.
-    pub const CLOCK: f32 = 120.0;
-    /// Air between the time and the date under it.
-    pub const DATE_GAP: f32 = 2.0;
-    /// Air between the clock group and the card.
-    pub const CLOCK_GAP: f32 = 48.0;
-    pub const CARD_W: f32 = 420.0;
-    pub const CARD_PAD: f32 = 28.0;
-    pub const CARD_RADIUS: f32 = 28.0;
-    /// The card's drop: soft and short, a sheet resting on the ground.
-    pub const CARD_SHADOW_Y: f32 = 18.0;
-    pub const CARD_SHADOW_BLUR: f32 = 44.0;
-    /// The account's initial disc.
-    pub const AVATAR: f32 = 64.0;
-    /// The field is one height in every state, so nothing moves when it
-    /// changes from dots to "Checking" to "Unlocking".
-    pub const FIELD_H: f32 = 50.0;
     /// The message line under the field, one height in every state.
     pub const NOTE_H: f32 = 16.0;
     /// One typed character.
