@@ -12,7 +12,7 @@ use ec_ui::widget::{self as parts, ShellFrame};
 
 use super::{Parts, Spans};
 use crate::app::{App, Drawer, Message};
-use crate::view::{elide, Sheet, DRAWER_CHARS};
+use crate::view::Sheet;
 
 pub fn spans(_app: &App) -> Spans {
     Spans {
@@ -96,24 +96,38 @@ pub(crate) fn sheet(app: &App) -> Sheet {
                 Some(level) => format!("connected \u{b7} {level}%"),
                 None => "connected".to_owned(),
             };
-            s.current(parts::drawer_current(
-                device_mark(d.kind, drawer::CURRENT_MARK, color::text_secondary()),
-                &elide(&d.name, DRAWER_CHARS),
-                &state,
-                color::connected(),
-                Some(("Disconnect", Message::BtDisconnect(d.addr.clone()))),
-            ));
+            let fit = parts::Fit::current(&d.name, Some("Disconnect"));
+            s.block(
+                parts::drawer_current(
+                    device_mark(d.kind, drawer::CURRENT_MARK, color::text_secondary()),
+                    &fit,
+                    &state,
+                    color::connected(),
+                    Some(("Disconnect", Message::BtDisconnect(d.addr.clone()))),
+                ),
+                fit.current_h(),
+            );
         }
         if !connected.is_empty() && !paired.is_empty() {
             s.rule();
         }
         for d in &paired {
-            s.row(parts::drawer_choice(
-                device_mark(d.kind, drawer::MARK, color::text_tertiary()),
-                &elide(&d.name, DRAWER_CHARS),
-                d.battery.map(|level| parts::drawer_figure(&format!("{level}%"))),
-                Some(Message::BtConnect(d.addr.clone())),
-            ));
+            let figure = d.battery.map(|level| format!("{level}%"));
+            let fit = parts::Fit::choice(
+                &d.name,
+                figure
+                    .as_ref()
+                    .map_or(parts::Trail::None, |f| parts::Trail::Figure(f.chars().count())),
+            );
+            s.block(
+                parts::drawer_choice(
+                    device_mark(d.kind, drawer::MARK, color::text_tertiary()),
+                    &fit,
+                    figure.as_deref().map(parts::drawer_figure),
+                    Some(Message::BtConnect(d.addr.clone())),
+                ),
+                fit.row_h(),
+            );
         }
         if connected.is_empty() && paired.is_empty() {
             s.row(parts::drawer_note("no paired devices"));
@@ -144,12 +158,16 @@ pub(crate) fn sheet(app: &App) -> Sheet {
                 .take(drawer::MAX_ROWS)
                 .collect();
             for d in &nearby {
-                s.row(parts::drawer_choice(
-                    device_mark(d.kind, drawer::MARK, color::text_tertiary()),
-                    &elide(&d.name, DRAWER_CHARS),
-                    None,
-                    Some(Message::BtConnect(d.addr.clone())),
-                ));
+                let fit = parts::Fit::choice(&d.name, parts::Trail::None);
+                s.block(
+                    parts::drawer_choice(
+                        device_mark(d.kind, drawer::MARK, color::text_tertiary()),
+                        &fit,
+                        None,
+                        Some(Message::BtConnect(d.addr.clone())),
+                    ),
+                    fit.row_h(),
+                );
             }
             if nearby.is_empty() {
                 s.row(parts::drawer_note("searching\u{2026}"));

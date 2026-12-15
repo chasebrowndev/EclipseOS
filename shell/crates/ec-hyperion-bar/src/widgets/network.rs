@@ -12,7 +12,7 @@ use ec_ui::widget::{self as parts, ShellFrame};
 
 use super::{Parts, Spans};
 use crate::app::{App, Drawer, Message};
-use crate::view::{elide, Sheet, DRAWER_CHARS, DRAWER_ERR_CHARS};
+use crate::view::{elide, Sheet, DRAWER_ERR_CHARS};
 
 pub fn spans(_app: &App) -> Spans {
     Spans {
@@ -108,17 +108,21 @@ pub(crate) fn sheet(app: &App) -> Sheet {
                 _ => None,
             });
         if let Some(ssid) = &current {
-            s.current(parts::drawer_current(
-                parts::mark(
-                    crate::icons::symbolic(glyph(&app.network)),
-                    drawer::CURRENT_MARK,
+            let fit = parts::Fit::current(ssid, Some("Disconnect"));
+            s.block(
+                parts::drawer_current(
+                    parts::mark(
+                        crate::icons::symbolic(glyph(&app.network)),
+                        drawer::CURRENT_MARK,
+                        color::connected(),
+                    ),
+                    &fit,
+                    "connected",
                     color::connected(),
+                    Some(("Disconnect", Message::WifiDisconnect)),
                 ),
-                &elide(ssid, DRAWER_CHARS),
-                "connected",
-                color::connected(),
-                Some(("Disconnect", Message::WifiDisconnect)),
-            ));
+                fit.current_h(),
+            );
         }
         let others: Vec<_> = app
             .radios
@@ -141,7 +145,15 @@ pub(crate) fn sheet(app: &App) -> Sheet {
                     color::text_tertiary(),
                 )
             });
-            let name = elide(&n.ssid, DRAWER_CHARS);
+            let connecting = app.radios.connecting.as_deref() == Some(n.ssid.as_str());
+            let name = parts::Fit::choice(
+                &n.ssid,
+                match (connecting, n.secured) {
+                    (true, _) => parts::Trail::Pending("Connecting\u{2026}".chars().count()),
+                    (false, true) => parts::Trail::Mark,
+                    (false, false) => parts::Trail::None,
+                },
+            );
             // The leading mark is the access point's signal, on the ink ramp:
             // strength is a reading, not a state, so it never takes a colour.
             let signal = || {
@@ -153,20 +165,16 @@ pub(crate) fn sheet(app: &App) -> Sheet {
             };
             // The list stays clickable while it scans; only the row being
             // joined is spoken for.
-            if app.radios.connecting.as_deref() == Some(n.ssid.as_str()) {
-                s.row(parts::drawer_pending(
-                    signal(),
-                    &name,
-                    "Connecting\u{2026}",
-                    phase,
-                ));
+            if connecting {
+                s.block(
+                    parts::drawer_pending(signal(), &name, "Connecting\u{2026}", phase),
+                    name.row_h(),
+                );
             } else {
-                s.row(parts::drawer_choice(
-                    signal(),
-                    &name,
-                    lock,
-                    Some(Message::WifiConnect(n.ssid.clone())),
-                ));
+                s.block(
+                    parts::drawer_choice(signal(), &name, lock, Some(Message::WifiConnect(n.ssid.clone()))),
+                    name.row_h(),
+                );
             }
             // Why the join failed hangs under the row it was about.
             if let Some((_, why)) = app.radios.join_error.as_ref().filter(|(ssid, _)| ssid == &n.ssid) {

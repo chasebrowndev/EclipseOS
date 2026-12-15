@@ -2204,8 +2204,6 @@ pub fn tray_menu_height(entries: &[crate::radio::MenuEntry]) -> u32 {
     (lines + 2.0 * menu::PAD).ceil() as u32
 }
 
-/// How much of a network's name a drawer row will show.
-pub(crate) const DRAWER_CHARS: usize = 14;
 /// The longest failure reason an inline drawer error shows before it elides.
 pub(crate) const DRAWER_ERR_CHARS: usize = 34;
 
