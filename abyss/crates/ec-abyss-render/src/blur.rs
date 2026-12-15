@@ -2807,17 +2807,20 @@ uniform float blur_offset;
 uniform vec4 clamp_uv; // min.xy, max.xy of the glass region in this source's uv
 uniform vec4 clamp_uv2; // a second box (equal to the first: one box)
 
-// The box this fragment's taps are held to: the second box for a fragment
-// inside it and outside the first, the first for every other. It follows the
-// fragment, not each tap, so whatever lies in or beside the first box is
-// blurred from the first box alone: a bar's pill is blurred the same with a
-// drawer's panel (the second box) out as without, and only the panel's own
-// texels are blurred over it.
+// The box this fragment's taps are held to: the nearer of the two (the first
+// for a fragment inside it or a tie). It follows the fragment, not each tap, so
+// whatever lies in the first box is blurred from the first box alone: a bar's
+// pill is blurred the same with a drawer's panel (the second box) out as
+// without. A fragment outside both is the glass's refraction reach, which
+// shows the backdrop just beyond an edge: it takes the nearer box, so the
+// panel's sides and bottom read the window under the panel, not the pill's
+// wallpaper.
 vec4 g_clamp;
 void pick_clamp(vec2 here) {
-    bool in_first = all(equal(clamp(here, clamp_uv.xy, clamp_uv.zw), here));
-    bool in_second = all(equal(clamp(here, clamp_uv2.xy, clamp_uv2.zw), here));
-    g_clamp = (!in_first && in_second) ? clamp_uv2 : clamp_uv;
+    // In texels (`halfpixel` is half a texel in uv), not uv: a source is far taller in uv than wide.
+    vec2 da = (here - clamp(here, clamp_uv.xy, clamp_uv.zw)) / halfpixel;
+    vec2 db = (here - clamp(here, clamp_uv2.xy, clamp_uv2.zw)) / halfpixel;
+    g_clamp = dot(db, db) < dot(da, da) ? clamp_uv2 : clamp_uv;
 }
 
 vec4 tap(vec2 uv) {
@@ -2883,9 +2886,10 @@ uniform vec4 clamp_uv2; // a second box (equal to the first: one box)
 // blurred from the first box alone, whatever the second one is.
 vec4 g_clamp;
 void pick_clamp(vec2 here) {
-    bool in_first = all(equal(clamp(here, clamp_uv.xy, clamp_uv.zw), here));
-    bool in_second = all(equal(clamp(here, clamp_uv2.xy, clamp_uv2.zw), here));
-    g_clamp = (!in_first && in_second) ? clamp_uv2 : clamp_uv;
+    // In texels (`halfpixel` is half a texel in uv), not uv: a source is far taller in uv than wide.
+    vec2 da = (here - clamp(here, clamp_uv.xy, clamp_uv.zw)) / halfpixel;
+    vec2 db = (here - clamp(here, clamp_uv2.xy, clamp_uv2.zw)) / halfpixel;
+    g_clamp = dot(db, db) < dot(da, da) ? clamp_uv2 : clamp_uv;
 }
 
 vec4 tap(vec2 uv) {
@@ -3248,7 +3252,7 @@ mod tests {
         for src in [DOWN_SRC, UP_SRC] {
             assert!(src.contains("pick_clamp(v_coords);"));
             assert!(src.contains("uniform vec4 clamp_uv2;"));
-            assert!(src.contains("(!in_first && in_second) ? clamp_uv2 : clamp_uv"));
+            assert!(src.contains("dot(db, db) < dot(da, da) ? clamp_uv2 : clamp_uv"));
         }
     }
 
