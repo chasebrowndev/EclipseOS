@@ -4,9 +4,10 @@
 //!
 //! `get_desktop_grid` says how many `rows` × `columns` of desktops there are
 //! and which is active on each output. Desktops are numbered row-major from 1,
-//! and that number is what `switch_workspace` takes. A single-row grid keeps
-//! the pager's old square tiles; a taller one packs `rows` rows of narrower,
-//! shorter tiles into the height of one task chip, so the pill never grows.
+//! and that number is what `switch_workspace` takes. Tiles that fit one line keep
+//! the pager's full square size whatever the grid's rows; only when the drawn
+//! desktops wrap onto more lines are those lines packed as narrower, shorter
+//! tiles into the height of one task chip, so the pill never grows.
 //!
 //! [`Grid`] is the one place the geometry lives: the view lays tiles out from
 //! it and [`Grid::index_at`] reads the same numbers back, so what is drawn
@@ -54,83 +55,91 @@ impl Grid {
         self.rows * self.columns
     }
 
-    /// The air between two tiles: across, then down.
-    pub fn gap(&self) -> (f32, f32) {
-        if self.rows == 1 {
+    /// How many lines `shown` drawn tiles wrap into: at least one.
+    pub fn rows_for(&self, shown: usize) -> usize {
+        shown.div_ceil(self.columns).clamp(1, self.rows.max(1))
+    }
+
+    /// The air between two tiles: across, then down. Depends on how many tiles
+    /// are drawn, not on the grid's configured rows: a single drawn line is the
+    /// plain pager.
+    pub fn gap(&self, shown: usize) -> (f32, f32) {
+        if self.rows_for(shown) == 1 {
             (bar::GAP, 0.0)
         } else {
             (bar::PAGER_GRID_GAP, bar::PAGER_GRID_GAP)
         }
     }
 
-    /// One tile's width and height.
-    pub fn tile(&self) -> (f32, f32) {
-        if self.rows == 1 {
+    /// One tile's width and height when `shown` tiles are drawn. One line uses
+    /// the full single-row tile even on a many-row grid; only a wrap packs
+    /// the rows actually needed into the height of one task chip.
+    pub fn tile(&self, shown: usize) -> (f32, f32) {
+        let rows = self.rows_for(shown);
+        if rows == 1 {
             return (bar::PAGER_W, bar::PAGER_H);
         }
-        let rows = self.rows as f32;
-        let h = (bar::TASK_H - self.gap().1 * (rows - 1.0)) / rows;
+        let rows = rows as f32;
+        let h = (bar::TASK_H - self.gap(shown).1 * (rows - 1.0)) / rows;
         (bar::PAGER_GRID_W, h.floor())
     }
 
-    /// The whole grid's width and height.
+    /// The whole grid's width and height with every desktop drawn.
     pub fn size(&self) -> (f32, f32) {
-        let ((w, h), (gx, gy)) = (self.tile(), self.gap());
-        let (c, r) = (self.columns as f32, self.rows as f32);
-        (c * w + (c - 1.0) * gx, r * h + (r - 1.0) * gy)
+        self.size_shown(self.count())
     }
 
-    /// The desktop (1-based, row-major) drawn at `row`, `col`. The view builds
-    /// its tiles (and each tile's `Switch`) from this, so the click path and
-    /// [`Grid::index_at`] share one numbering.
+    /// The desktop (1-based, row-major) drawn at `row`, `col`.
     pub fn index_of(&self, row: usize, col: usize) -> usize {
         row * self.columns + col + 1
     }
 
-    /// The width and height of a grid that draws only `shown` of its tiles, in
-    /// the wrapped layout `slot_rect` places them: `min(shown, columns)` across,
-    /// as many rows down as that needs. Zero tiles is zero air.
+    /// The width and height of the pager drawing `shown` tiles, in the wrapped
+    /// layout `slot_rect` places them: `min(shown, columns)` across, as many
+    /// rows down as that needs. Zero tiles is zero air.
     pub fn size_shown(&self, shown: usize) -> (f32, f32) {
         if shown == 0 {
             return (0.0, 0.0);
         }
-        let ((w, h), (gx, gy)) = (self.tile(), self.gap());
+        let ((w, h), (gx, gy)) = (self.tile(shown), self.gap(shown));
         let cols = shown.min(self.columns) as f32;
-        let rows = shown.div_ceil(self.columns) as f32;
+        let rows = self.rows_for(shown) as f32;
         (cols * w + (cols - 1.0) * gx, rows * h + (rows - 1.0) * gy)
     }
 
-    /// Where the `slot`th drawn tile (0-based, in the order [`shown`] gives)
-    /// sits: `(x, y, width, height)` from the top-left, wrapping at `columns`.
-    /// Every desktop drawn is the same tile it is on the full grid.
-    pub fn slot_rect(&self, slot: usize) -> (f32, f32, f32, f32) {
+    /// Where the `slot`th of `shown` drawn tiles (0-based, in the order
+    /// [`shown`] gives) sits: `(x, y, width, height)` from the top-left,
+    /// wrapping at `columns`.
+    pub fn slot_rect(&self, slot: usize, shown: usize) -> (f32, f32, f32, f32) {
         let (row, col) = (slot / self.columns, slot % self.columns);
-        let ((w, h), (gx, gy)) = (self.tile(), self.gap());
+        let ((w, h), (gx, gy)) = (self.tile(shown), self.gap(shown));
         (col as f32 * (w + gx), row as f32 * (h + gy), w, h)
     }
 
-    /// Where the tile of desktop `index` (1-based, row-major) sits on the full
-    /// grid: `(x, y, width, height)` from the grid's top-left.
-    pub fn rect_of(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
-        if index == 0 || index > self.count() {
-            return None;
-        }
-        Some(self.slot_rect(index - 1))
+    /// Where desktop `index` sits in the pager drawing the desktops `drawn`
+    /// (the list [`shown`] gave): `None` when it is not drawn.
+    pub fn rect_of(&self, index: usize, drawn: &[usize]) -> Option<(f32, f32, f32, f32)> {
+        let slot = drawn.iter().position(|&d| d == index)?;
+        Some(self.slot_rect(slot, drawn.len()))
     }
 
-    /// The desktop under `(x, y)`, from the grid's top-left. `None` in the air
-    /// between tiles and outside the grid.
-    pub fn index_at(&self, x: f32, y: f32) -> Option<usize> {
-        let ((w, h), (gx, gy)) = (self.tile(), self.gap());
+    /// The desktop under `(x, y)`, from the top-left of the pager drawing
+    /// `drawn`. `None` in the air between tiles and outside the pager.
+    pub fn index_at(&self, x: f32, y: f32, drawn: &[usize]) -> Option<usize> {
+        let n = drawn.len();
+        let ((w, h), (gx, gy)) = (self.tile(n), self.gap(n));
         if x < 0.0 || y < 0.0 {
             return None;
         }
         let (col, row) = ((x / (w + gx)).floor() as usize, (y / (h + gy)).floor() as usize);
-        if col >= self.columns || row >= self.rows {
+        if col >= self.columns {
             return None;
         }
         let (in_x, in_y) = (x - col as f32 * (w + gx), y - row as f32 * (h + gy));
-        (in_x < w && in_y < h).then_some(row * self.columns + col + 1)
+        if in_x >= w || in_y >= h {
+            return None;
+        }
+        drawn.get(row * self.columns + col).copied()
     }
 }
 
@@ -150,13 +159,38 @@ pub fn scroll_step(notches: i32) -> Option<ec_ipc::desktop::Direction> {
 mod tests {
     use super::*;
 
+    fn all(g: &Grid) -> Vec<usize> {
+        (1..=g.count()).collect()
+    }
+
     #[test]
     fn a_single_row_keeps_the_square_tiles() {
         let g = Grid::new(1, 4);
-        assert_eq!(g.tile(), (bar::PAGER_W, bar::PAGER_H));
+        assert_eq!(g.tile(4), (bar::PAGER_W, bar::PAGER_H));
         let (w, h) = g.size();
         assert_eq!(h, bar::PAGER_H);
         assert_eq!(w, 4.0 * bar::PAGER_W + 3.0 * bar::GAP);
+    }
+
+    #[test]
+    fn two_rows_with_one_line_shown_use_the_full_tile() {
+        let g = Grid::new(2, 5);
+        for n in 1..=5 {
+            assert_eq!(g.tile(n), (bar::PAGER_W, bar::PAGER_H), "n={n}");
+            assert_eq!(g.gap(n), (bar::GAP, 0.0));
+            assert_eq!(g.size_shown(n).1, bar::PAGER_H);
+        }
+    }
+
+    #[test]
+    fn more_than_columns_shown_packs_wrapped_rows() {
+        let g = Grid::new(2, 5);
+        for n in 6..=10 {
+            let (w, h) = g.tile(n);
+            assert_eq!(w, bar::PAGER_GRID_W);
+            assert!(h < bar::PAGER_H, "n={n}");
+            assert!(g.size_shown(n).1 <= bar::TASK_H, "n={n}");
+        }
     }
 
     #[test]
@@ -170,27 +204,28 @@ mod tests {
     #[test]
     fn every_desktop_is_hit_at_the_middle_of_its_own_tile() {
         let g = Grid::new(2, 5);
-        for i in 1..=g.count() {
-            let (x, y, w, h) = g.rect_of(i).expect("tile");
-            assert_eq!(g.index_at(x + w / 2.0, y + h / 2.0), Some(i));
-            // Both corners, inside the tile, are the same desktop.
-            assert_eq!(g.index_at(x + 0.5, y + 0.5), Some(i));
-            assert_eq!(g.index_at(x + w - 0.5, y + h - 0.5), Some(i));
+        // Both a single line and a wrapped set of drawn desktops.
+        for drawn in [vec![1, 4, 7], vec![2, 3], all(&g)] {
+            for &i in &drawn {
+                let (x, y, w, h) = g.rect_of(i, &drawn).expect("tile");
+                assert_eq!(g.index_at(x + w / 2.0, y + h / 2.0, &drawn), Some(i));
+                assert_eq!(g.index_at(x + 0.5, y + 0.5, &drawn), Some(i));
+                assert_eq!(g.index_at(x + w - 0.5, y + h - 0.5, &drawn), Some(i));
+            }
         }
     }
 
-    /// The numbering the view draws and clicks with is the numbering the
-    /// geometry hits: tile (row, col) sits where `rect_of` says its desktop is.
     #[test]
     fn the_drawn_tile_is_the_hit_tile() {
         let g = Grid::new(3, 4);
+        let drawn = all(&g);
         for r in 0..g.rows {
             for c in 0..g.columns {
                 let i = g.index_of(r, c);
-                let (x, y, w, h) = g.rect_of(i).expect("tile");
-                assert_eq!(g.index_at(x + w / 2.0, y + h / 2.0), Some(i));
-                assert_eq!(x, c as f32 * (w + g.gap().0));
-                assert_eq!(y, r as f32 * (h + g.gap().1));
+                let (x, y, w, h) = g.rect_of(i, &drawn).expect("tile");
+                assert_eq!(g.index_at(x + w / 2.0, y + h / 2.0, &drawn), Some(i));
+                assert_eq!(x, c as f32 * (w + g.gap(drawn.len()).0));
+                assert_eq!(y, r as f32 * (h + g.gap(drawn.len()).1));
             }
         }
     }
@@ -198,32 +233,35 @@ mod tests {
     #[test]
     fn desktops_run_along_the_row_then_down() {
         let g = Grid::new(2, 5);
-        let (x, y, _, _) = g.rect_of(6).expect("tile");
-        // The sixth is the first of the second row.
+        let drawn = all(&g);
+        let (x, y, _, _) = g.rect_of(6, &drawn).expect("tile");
         assert_eq!(x, 0.0);
         assert!(y > 0.0);
-        assert_eq!(g.rect_of(5).map(|r| r.1), Some(0.0));
+        assert_eq!(g.rect_of(5, &drawn).map(|r| r.1), Some(0.0));
     }
 
     #[test]
     fn the_air_between_tiles_and_outside_the_grid_hits_nothing() {
         let g = Grid::new(2, 5);
-        let (x, y, w, h) = g.rect_of(1).expect("tile");
-        assert_eq!(g.index_at(x + w + 0.5, y + 1.0), None, "gap across");
-        assert_eq!(g.index_at(x + 1.0, y + h + 0.5), None, "gap down");
-        assert_eq!(g.index_at(-1.0, 1.0), None);
+        let drawn = all(&g);
+        let (x, y, w, h) = g.rect_of(1, &drawn).expect("tile");
+        assert_eq!(g.index_at(x + w + 0.5, y + 1.0, &drawn), None, "gap across");
+        assert_eq!(g.index_at(x + 1.0, y + h + 0.5, &drawn), None, "gap down");
+        assert_eq!(g.index_at(-1.0, 1.0, &drawn), None);
         let (gw, gh) = g.size();
-        assert_eq!(g.index_at(gw + 1.0, 1.0), None);
-        assert_eq!(g.index_at(1.0, gh + 1.0), None);
-        assert_eq!(g.rect_of(0), None);
-        assert_eq!(g.rect_of(11), None);
+        assert_eq!(g.index_at(gw + 1.0, 1.0, &drawn), None);
+        assert_eq!(g.index_at(1.0, gh + 1.0, &drawn), None);
+        assert_eq!(g.rect_of(0, &drawn), None);
+        assert_eq!(g.rect_of(11, &drawn), None);
+        // A tile not drawn is not hit, even where it would sit on the full grid.
+        assert_eq!(g.index_at(x + w + bar::GAP + 1.0, 1.0, &[1]), None);
     }
 
     #[test]
     fn a_degenerate_grid_is_one_desktop() {
         let g = Grid::new(0, 0);
         assert_eq!(g.count(), 1);
-        assert_eq!(g.index_at(1.0, 1.0), Some(1));
+        assert_eq!(g.index_at(1.0, 1.0, &[1]), Some(1));
     }
 
     #[test]
@@ -253,7 +291,7 @@ mod tests {
             for n in 1..=g.count() {
                 let (mut right, mut bottom) = (0.0f32, 0.0f32);
                 for slot in 0..n {
-                    let (x, y, w, h) = g.slot_rect(slot);
+                    let (x, y, w, h) = g.slot_rect(slot, n);
                     right = right.max(x + w);
                     bottom = bottom.max(y + h);
                 }
@@ -270,13 +308,12 @@ mod tests {
         }
     }
 
-    /// Survivors wrap at `columns`: the sixth drawn tile starts the second line.
     #[test]
     fn survivors_wrap_at_the_grids_columns() {
         let g = Grid::new(2, 5);
-        let (x, y, _, _) = g.slot_rect(5);
+        let (x, y, _, _) = g.slot_rect(5, 6);
         assert_eq!(x, 0.0);
         assert!(y > 0.0);
-        assert_eq!(g.size_shown(3).1, g.tile().1, "three survivors are one line");
+        assert_eq!(g.size_shown(3).1, g.tile(3).1, "three survivors are one line");
     }
 }

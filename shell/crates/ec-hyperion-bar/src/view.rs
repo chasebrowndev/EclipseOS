@@ -896,10 +896,11 @@ fn grid_pager<'a>(
 ) -> Element<'a, Message, Theme> {
     let out = grid_output(desktops, on);
     let active = out.map(|o| o.active);
-    let (tile_w, tile_h) = g.tile();
-    let (gap_x, gap_y) = g.gap();
+    let drawn = grid_shown(g, desktops, on);
+    let (tile_w, tile_h) = g.tile(drawn.len());
+    let (gap_x, gap_y) = g.gap(drawn.len());
     let mut col = Column::new().spacing(gap_y);
-    for line in grid_shown(g, desktops, on).chunks(g.columns) {
+    for line in drawn.chunks(g.columns) {
         let mut row = Row::new().spacing(gap_x);
         for &index in line {
             row = row.push(tile_sized(
