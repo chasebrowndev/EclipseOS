@@ -7,6 +7,7 @@
 //! already do. Keeping them here rather than in each app is what stops the
 //! third settings pane from inventing its own padding.
 
+use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, image, row, rule, stack, svg, text, Column, Row, Space};
 use iced::{alignment::Horizontal, alignment::Vertical};
 use iced::{Alignment, Color, ContentFit, Element, Length, Theme};
@@ -741,6 +742,179 @@ impl<Message> iced::widget::canvas::Program<Message> for ProgressRing {
     }
 }
 
+/// How many lines a drawer name may take before it is elided.
+pub const DRAWER_NAME_LINES: usize = 2;
+/// Average advance of the UI face as a fraction of its size.
+///
+/// iced has no measuring hook the view can call before layout, and the popup's
+/// pixel height is fixed at creation, so how many lines a name wraps to is an
+/// estimate made from the characters. It errs wide (a wider average advance
+/// than the face's real ~0.5 em): a row an estimate makes a line too tall
+/// leaves a little air, one made a line too short would clip.
+const UI_EM: f32 = 0.56;
+/// The semibold face of the hero's name runs a little wider.
+const UI_SEMIBOLD_EM: f32 = 0.6;
+/// The mono data face's advance as a fraction of its size.
+const DATA_EM: f32 = 0.6;
+/// iced's default line height, as a multiple of the text size.
+const LINE_EM: f32 = 1.3;
+/// The width a drawer's rows have: the panel less its padding on both sides.
+const ROW_W: f32 = drawer::W - 2.0 * drawer::PAD;
+
+/// What sits to the right of a drawer row's name, so the name can be given
+/// all the rest of the row and no more.
+#[derive(Clone, Copy, Debug)]
+pub enum Trail {
+    /// Nothing: the name runs to the row's padding.
+    None,
+    /// A [`drawer::MARK`]-sized mark (the lock).
+    Mark,
+    /// A mono figure of this many characters ([`drawer_figure`]).
+    Figure(usize),
+    /// A pending row's mono note of this many characters, and its spinner.
+    Pending(usize),
+}
+
+impl Trail {
+    fn width(self) -> f32 {
+        match self {
+            Trail::None => 0.0,
+            Trail::Mark => drawer::MARK + drawer::MARK_GAP,
+            Trail::Figure(n) => n as f32 * size::MICRO * DATA_EM + drawer::MARK_GAP,
+            Trail::Pending(n) => n as f32 * size::MICRO * DATA_EM + drawer::SPIN + 2.0 * drawer::MARK_GAP,
+        }
+    }
+}
+
+/// A drawer row's name, fitted: the text to draw, how many lines it takes
+/// and so how tall its row is.
+///
+/// A name is no longer cut at a fixed character count. It gets the whole
+/// width the row has left once its mark and trailing cell are paid for, wraps
+/// by words (and breaks an unbroken string), and is elided only past
+/// [`DRAWER_NAME_LINES`]. The row's height follows the line count, and the
+/// sheet that sizes the popup reads the same [`Fit::row_h`] / [`Fit::current_h`]
+/// the row is drawn with, so the two cannot disagree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fit {
+    text: String,
+    lines: usize,
+    /// One line's height at the row's name size.
+    pitch: f32,
+}
+
+impl Fit {
+    /// A pickable or pending row's name, beside `trail`.
+    pub fn choice(name: &str, trail: Trail) -> Self {
+        let room = ROW_W - 2.0 * drawer::ROW_X - drawer::MARK - drawer::MARK_GAP - trail.width();
+        Self::sized(name, room, size::BODY_SMALL, UI_EM)
+    }
+
+    /// The hero row's name, beside an action pill labelled `action`.
+    pub fn current(name: &str, action: Option<&str>) -> Self {
+        let pill = action.map_or(0.0, |a| {
+            a.chars().count() as f32 * size::BODY_SMALL * UI_EM + 2.0 * drawer::ROW_X
+        });
+        let room = ROW_W - 2.0 * drawer::ROW_X - drawer::MARK - drawer::MARK_GAP - pill;
+        Self::sized(name, room, size::BODY, UI_SEMIBOLD_EM)
+    }
+
+    fn sized(name: &str, room: f32, size: f32, em: f32) -> Self {
+        let per_line = ((room / (size * em)).floor() as usize).max(1);
+        let (text, lines) = wrap(name, per_line, DRAWER_NAME_LINES);
+        Self {
+            text,
+            lines,
+            pitch: size * LINE_EM,
+        }
+    }
+
+    /// The text to draw: the name, with an ellipsis if it ran past the cap.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// How many lines the name is expected to take.
+    pub fn lines(&self) -> usize {
+        self.lines
+    }
+
+    /// The height of a [`drawer_choice`] / [`drawer_pending`] row for this
+    /// name: [`drawer::ROW_H`], and a line more for each line past the first.
+    pub fn row_h(&self) -> f32 {
+        drawer::ROW_H + (self.lines - 1) as f32 * self.pitch
+    }
+
+    /// The height of a [`drawer_current`] hero for this name.
+    pub fn current_h(&self) -> f32 {
+        drawer::CURRENT_H + (self.lines - 1) as f32 * self.pitch
+    }
+}
+
+/// A name taken as it is: one line, whatever the caller already decided.
+impl From<&str> for Fit {
+    fn from(s: &str) -> Self {
+        Self {
+            text: s.to_owned(),
+            lines: 1,
+            pitch: size::BODY_SMALL * LINE_EM,
+        }
+    }
+}
+
+impl From<&String> for Fit {
+    fn from(s: &String) -> Self {
+        Self::from(s.as_str())
+    }
+}
+
+impl From<&Fit> for Fit {
+    fn from(f: &Fit) -> Self {
+        f.clone()
+    }
+}
+
+/// Greedy word wrap of `text` at `per_line` characters, breaking a word that
+/// is longer than a line. Returns the text to draw (cut, with an ellipsis, if
+/// it needs more than `max_lines`) and its line count.
+fn wrap(text: &str, per_line: usize, max_lines: usize) -> (String, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut pos = 0;
+    while pos < n {
+        if chars[pos] == ' ' && !spans.is_empty() {
+            pos += 1;
+            continue;
+        }
+        if n - pos <= per_line {
+            spans.push((pos, n));
+            break;
+        }
+        // The last space that still leaves the line within `per_line`.
+        match (pos + 1..=pos + per_line).rev().find(|&i| chars[i] == ' ') {
+            Some(i) => {
+                spans.push((pos, i));
+                pos = i + 1;
+            }
+            None => {
+                spans.push((pos, pos + per_line));
+                pos += per_line;
+            }
+        }
+    }
+    if spans.len() <= max_lines {
+        return (text.to_owned(), spans.len().max(1));
+    }
+    let (start, end) = spans[max_lines - 1];
+    let keep = end.min(start + per_line.saturating_sub(1));
+    let mut out: String = chars[..keep].iter().collect();
+    let trimmed = out.trim_end().len();
+    out.truncate(trimmed);
+    out.push('\u{2026}');
+    (out, max_lines)
+}
+
 /// The hero row of a radio drawer: the one network or device the radio is
 /// on, two lines tall, with the verb that ends it at the right.
 ///
@@ -752,22 +926,27 @@ impl<Message> iced::widget::canvas::Program<Message> for ProgressRing {
 /// composition rules exist to stop.
 pub fn drawer_current<'a, Message: Clone + 'a>(
     mark: Element<'a, Message, Theme>,
-    name: &str,
+    name: impl Into<Fit>,
     state: &str,
     state_tint: Color,
     action: Option<(&str, Message)>,
 ) -> Element<'a, Message, Theme> {
+    let name = name.into();
+    let height = name.current_h();
     let lines = column![
-        text(name.to_string())
+        text(name.text)
             .font(font::UI_SEMIBOLD)
             .size(size::BODY)
+            .wrapping(Wrapping::WordOrGlyph)
+            .width(Length::Fill)
             .color(color::text()),
         text(state.to_string())
             .font(font::DATA)
             .size(size::MICRO)
             .color(state_tint),
     ]
-    .spacing(drawer::LINE_GAP);
+    .spacing(drawer::LINE_GAP)
+    .width(Length::Fill);
     // The larger mark eats into its own gap, not the name's position: the
     // name stays on the list's gridline (`ROW_X + MARK + MARK_GAP`) so the
     // choices below hang off it.
@@ -781,7 +960,6 @@ pub fn drawer_current<'a, Message: Clone + 'a>(
             drawer::MARK + drawer::MARK_GAP - drawer::CURRENT_MARK
         )),
         lines,
-        Space::new().width(Length::Fill),
     ]
     .align_y(Alignment::Center);
     if let Some((label, msg)) = action {
@@ -817,7 +995,7 @@ pub fn drawer_current<'a, Message: Clone + 'a>(
         .inert(),
     )
     .width(Length::Fill)
-    .height(Length::Fixed(drawer::HEAD_SWITCH_H))
+    .height(Length::Fixed(height))
     .padding([drawer::ROW_INSET, 0.0])
     .into()
 }
@@ -832,21 +1010,24 @@ pub fn drawer_current<'a, Message: Clone + 'a>(
 /// gridline as the hero row's so the list hangs off the hero.
 pub fn drawer_choice<'a, Message: Clone + 'a>(
     mark: Element<'a, Message, Theme>,
-    label: &str,
+    label: impl Into<Fit>,
     trailing: Option<Element<'a, Message, Theme>>,
     on_press: Option<Message>,
 ) -> Element<'a, Message, Theme> {
+    let label = label.into();
+    let height = label.row_h();
     let mut r = row![
         container(mark)
             .width(Length::Fixed(drawer::MARK))
             .height(Length::Fixed(drawer::MARK))
             .align_x(Alignment::Center)
             .align_y(Alignment::Center),
-        text(label.to_string())
+        text(label.text)
             .font(font::UI)
             .size(size::BODY_SMALL)
+            .wrapping(Wrapping::WordOrGlyph)
+            .width(Length::Fill)
             .color(color::text()),
-        Space::new().width(Length::Fill),
     ]
     .spacing(drawer::MARK_GAP)
     .align_y(Alignment::Center);
@@ -860,10 +1041,13 @@ pub fn drawer_choice<'a, Message: Clone + 'a>(
     let b = EasedCell::new(face, drawer_lift, theme::CellTone::Plain, drawer::RADIUS_ROW)
         .width(Length::Fill)
         .height(Length::Fill);
-    slot(match on_press {
-        Some(m) => b.on_press(m).into(),
-        None => b.inert().into(),
-    })
+    slot_h(
+        match on_press {
+            Some(m) => b.on_press(m).into(),
+            None => b.inert().into(),
+        },
+        height,
+    )
 }
 
 /// An on/off row of a drawer: a mark, a label and a [`crate::widget::Toggle`]
@@ -903,12 +1087,17 @@ pub fn drawer_switch_row<'a, Message: 'a>(
     )
 }
 
-/// A row's slot: [`drawer::ROW_H`] tall, with the row's lozenge inset on the
-/// vertical so neighbours never touch. The sheet's arithmetic reads the slot.
 fn slot<'a, Message: 'a>(body: Element<'a, Message, Theme>) -> Element<'a, Message, Theme> {
+    slot_h(body, drawer::ROW_H)
+}
+
+/// A row's slot: `height` tall ([`drawer::ROW_H`] for a one-line row), with
+/// the row's lozenge inset on the vertical so neighbours never touch. The
+/// sheet's arithmetic reads the slot.
+fn slot_h<'a, Message: 'a>(body: Element<'a, Message, Theme>, height: f32) -> Element<'a, Message, Theme> {
     container(body)
         .width(Length::Fill)
-        .height(Length::Fixed(drawer::ROW_H))
+        .height(Length::Fixed(height))
         .padding([drawer::ROW_INSET, 0.0])
         .into()
 }
@@ -922,11 +1111,13 @@ fn slot<'a, Message: 'a>(body: Element<'a, Message, Theme>) -> Element<'a, Messa
 /// not answer the pointer. `phase` is the spinner's, in revolutions.
 pub fn drawer_pending<'a, Message: Clone + 'a>(
     mark: Element<'a, Message, Theme>,
-    label: &str,
+    label: impl Into<Fit>,
     note: &str,
     phase: f32,
 ) -> Element<'a, Message, Theme> {
-    slot(
+    let label = label.into();
+    let height = label.row_h();
+    slot_h(
         EasedCell::new(
             container(
                 row![
@@ -935,11 +1126,12 @@ pub fn drawer_pending<'a, Message: Clone + 'a>(
                         .height(Length::Fixed(drawer::MARK))
                         .align_x(Alignment::Center)
                         .align_y(Alignment::Center),
-                    text(label.to_string())
+                    text(label.text)
                         .font(font::UI)
                         .size(size::BODY_SMALL)
+                        .wrapping(Wrapping::WordOrGlyph)
+                        .width(Length::Fill)
                         .color(color::text()),
-                    Space::new().width(Length::Fill),
                     text(note.to_string())
                         .font(font::DATA)
                         .size(size::MICRO)
@@ -961,6 +1153,7 @@ pub fn drawer_pending<'a, Message: Clone + 'a>(
         .height(Length::Fill)
         .inert()
         .into(),
+        height,
     )
 }
 
@@ -6143,6 +6336,58 @@ mod tests {
         let pts = vertices(shape, w, h);
         // The arc ends on the pill's bottom edge, short of the bar's end.
         assert!(at(&pts, w - r, pill_h), "pill corner arc lost: {pts:?}");
+    }
+
+    /// A name that fits keeps its row; the cap of 14 characters is gone.
+    #[test]
+    fn a_name_that_fits_is_one_row() {
+        let f = Fit::choice("HCPS Device Printer", Trail::Mark);
+        assert_eq!(f.lines(), 1);
+        assert_eq!(f.text(), "HCPS Device Printer");
+        assert_eq!(f.row_h(), drawer::ROW_H);
+    }
+
+    /// A long name wraps to a second line, and the row grows by that line so
+    /// the sheet's height sum and the drawn row agree.
+    #[test]
+    fn a_long_name_wraps_and_the_row_grows() {
+        let f = Fit::choice("Eclipse Headquarters Guest Network", Trail::Mark);
+        assert_eq!(f.lines(), 2);
+        assert_eq!(f.text(), "Eclipse Headquarters Guest Network");
+        assert_eq!(f.row_h(), drawer::ROW_H + size::BODY_SMALL * LINE_EM);
+        let hero = Fit::current("Eclipse Headquarters Guest Network", Some("Disconnect"));
+        assert_eq!(hero.lines(), 2);
+        assert_eq!(hero.current_h(), drawer::CURRENT_H + size::BODY * LINE_EM);
+    }
+
+    /// Past two lines the name is elided, and never takes a third.
+    #[test]
+    fn a_name_past_two_lines_is_elided() {
+        let name = "word ".repeat(40);
+        let f = Fit::choice(&name, Trail::None);
+        assert_eq!(f.lines(), DRAWER_NAME_LINES);
+        assert!(f.text().ends_with('\u{2026}'));
+        assert!(f.text().chars().count() < name.chars().count());
+    }
+
+    /// An unbroken string has no word boundary to wrap at; it breaks on the
+    /// glyph instead of overflowing, and is elided past the cap.
+    #[test]
+    fn an_unbroken_name_breaks_on_the_glyph() {
+        let (t, n) = wrap(&"x".repeat(30), 20, 2);
+        assert_eq!((t.as_str(), n), ("x".repeat(30).as_str(), 2));
+        let (t, n) = wrap(&"x".repeat(100), 20, 2);
+        assert_eq!(n, 2);
+        assert!(t.ends_with('\u{2026}') && t.chars().count() <= 40);
+    }
+
+    /// A trailing cell takes room from the name, not from the row.
+    #[test]
+    fn a_trailing_cell_narrows_the_name() {
+        let name = "A reasonably long network name here";
+        let bare = Fit::choice(name, Trail::None);
+        let pending = Fit::choice(name, Trail::Pending(11));
+        assert!(pending.lines() >= bare.lines());
     }
 
     #[test]

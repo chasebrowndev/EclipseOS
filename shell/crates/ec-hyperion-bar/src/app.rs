@@ -4828,6 +4828,8 @@ fn radio(app: &mut App, feed: crate::radio::Feed) -> Task<Message> {
     app.radios.note(&feed);
     match feed {
         Feed::WifiEnabled(_) | Feed::Joined(_) | Feed::JoinFailed { .. } => {}
+        // A debug preview's fixture room is not replaced by the live scan.
+        Feed::Networks(_) if cfg!(debug_assertions) && std::env::var_os("HYPERION_PREVIEW").is_some() => {}
         Feed::Networks(networks) => app.radios.networks = networks,
         Feed::Bluetooth(picture) => app.radios.bluetooth = picture,
         // A preview's fixture tray is the thing being screenshotted: the
