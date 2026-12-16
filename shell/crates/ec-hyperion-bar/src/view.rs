@@ -91,12 +91,13 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, canvas, container, image, mouse_area, row, stack, svg, text, text_input, Column, Row, Space,
+    button, canvas, container, image, mouse_area, row, scrollable, stack, svg, text, text_input, Column, Row,
+    Space,
 };
 use iced::{Alignment, Color, Element, Length, Theme};
 
 use ec_ui::theme::{self, CellTone};
-use ec_ui::tokens::{bar, color, drawer, font, menu, pane, radius, size, space};
+use ec_ui::tokens::{bar, color, drawer, font, group_list, menu, pane, radius, size, space};
 use ec_ui::widget::{self as parts, CardLink, ClipEdge, SheetEdge, SheetShape};
 
 use crate::app::Message;
@@ -125,7 +126,6 @@ fn surface(app: &crate::app::App, id: iced::window::Id) -> Element<'_, Message, 
                 crate::app::Kind::Menu { handle, items } => context_menu(*handle, items, app.menu_radius),
                 crate::app::Kind::Drawer { which, .. } => drawer_view(app, *which),
                 crate::app::Kind::TrayMenu { id, entries } => tray_menu(id, entries, app.menu_radius),
-                crate::app::Kind::Group { key, .. } => group_view(app, popup.owner, key),
             };
         }
         _ => {}
@@ -1256,6 +1256,8 @@ pub fn drawer_span(
         crate::app::Drawer::Progress => widget_span(app, on, &WidgetId::Progress),
         crate::app::Drawer::Power => widget_span(app, on, &WidgetId::Power),
         crate::app::Drawer::History => widget_span(app, on, &WidgetId::History),
+        // A group's panel hangs from its chip, which `open_group` measured.
+        crate::app::Drawer::Group => None,
         crate::app::Drawer::Overflow => {
             let (_, right) = widget_span(app, on, &WidgetId::Tray)?;
             let right = right - bar::WIDGET_X;
@@ -1451,8 +1453,13 @@ fn chip_face(
     // Gold for focus, white for on screen, dimmed for put away. A chip whose
     // app is starting is the one live thing on the strip, so it wears the
     // accent on its words, as the start menu's strip does.
-    let (tint, face, icon_alpha) = if accent || spin.is_some() {
+    // A group that holds the focused window keeps the focused glass and its
+    // weight, but its words stay white: the group list's focused title is the
+    // one gold on screen while it is open, and two yellows read as two states.
+    let (tint, face, icon_alpha) = if spin.is_some() || (accent && count <= 1) {
         (color::accent_text(), font::UI_MEDIUM, alpha)
+    } else if accent {
+        (color::text(), font::UI_MEDIUM, alpha)
     } else if crate::pins::is_idle(w) {
         // A pinned app with no window is not put away, it is waiting: the app's
         // own colours at full strength, the label a step quieter. The ghost
@@ -1716,7 +1723,12 @@ fn menu_mark(item: crate::app::Item) -> Element<'static, Message, Theme> {
 /// `secret` window is handed [`Icon::Placeholder`] by `Icons::for_window`
 /// before it ever gets here.
 fn icon_view(icon: Icon, alpha: f32) -> Element<'static, Message, Theme> {
-    let square = Length::Fixed(size::ICON);
+    icon_view_sized(icon, size::ICON, alpha)
+}
+
+/// [`icon_view`] at `side` px square: a group's list sets its icons by density.
+fn icon_view_sized(icon: Icon, side: f32, alpha: f32) -> Element<'static, Message, Theme> {
+    let square = Length::Fixed(side);
     match icon {
         Icon::Svg(path) => svg(svg::Handle::from_path(path))
             .width(square)
@@ -1883,13 +1895,19 @@ impl Sheet {
     }
 }
 
-/// A group list's width: fixed at popup creation.
-pub const GROUP_W: u32 = ec_ui::tokens::group::W as u32;
-
 /// The popup height `which` needs right now. `app::open_drawer` sizes the
 /// surface from this and `app::reflow` reopens it when it changes; both read
 /// the same [`Sheet`] the view draws.
 pub fn drawer_height(app: &crate::app::App, which: crate::app::Drawer) -> u32 {
+    // The group's cards are sized when it opens, from state that does not
+    // need the bar (this is asked while the bar is lifted out of the map, as
+    // the frame clock steps its slide).
+    if which == crate::app::Drawer::Group {
+        return app
+            .group
+            .as_ref()
+            .map_or((group_list::HEAD_H + 2.0 * drawer::PAD) as u32, |g| g.geom.height);
+    }
     sheet(app, which).height.ceil() as u32
 }
 
@@ -1905,6 +1923,7 @@ fn sheet(app: &crate::app::App, which: crate::app::Drawer) -> Sheet {
         crate::app::Drawer::Progress => crate::widgets::progress::sheet(app),
         crate::app::Drawer::Power => crate::widgets::power::sheet(app),
         crate::app::Drawer::History => crate::widgets::history::sheet(app),
+        crate::app::Drawer::Group => group_sheet(app),
     }
 }
 
@@ -1933,6 +1952,7 @@ fn drawer_sheet<'a>(
         Some(crate::drawer::DrawerKind::Progress) => crate::app::Drawer::Progress,
         Some(crate::drawer::DrawerKind::Power) => crate::app::Drawer::Power,
         Some(crate::drawer::DrawerKind::History) => crate::app::Drawer::History,
+        Some(crate::drawer::DrawerKind::Group) => crate::app::Drawer::Group,
         _ => crate::app::Drawer::Network,
     };
     let anchor = on.drawer.anchor_x();
@@ -2144,99 +2164,320 @@ fn drawer_view(app: &crate::app::App, which: crate::app::Drawer) -> Element<'sta
     parts::drawer_frame(app.menu_radius, head, rows)
 }
 
-/// The window list of a group chip (`mode "de"`): one row per window of the
-/// application, the title at the left and its state at the right.
+/// The name a group's head gives its application: the last component of the
+/// app id, capitalised (`org.eclipseos.apotheosis` reads `Apotheosis`). The
+/// desktop entry's own name would be better, but reading it is file I/O the
+/// bar does not do on a click.
+pub(crate) fn app_name(app_id: &str) -> String {
+    let last = app_id.rsplit('.').next().unwrap_or(app_id).trim();
+    let mut chars = last.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => "Window".to_owned(),
+    }
+}
+
+/// The head's count reading.
+fn count_text(n: usize) -> String {
+    format!("{n} windows")
+}
+
+/// One window of a group's cards: the row the list's behaviour is decided on,
+/// and what the card shows beyond it.
+pub(crate) struct GroupItem {
+    pub row: crate::group::Row,
+    pub icon: Icon,
+    pub state: Option<ec_ui::widget::WindowState>,
+}
+
+/// A group as its drawer shows it: the head's application and its windows.
+pub(crate) struct GroupList {
+    /// The head's name, from [`app_name`] of the representative's app id.
+    pub name: String,
+    pub icon: Icon,
+    pub items: Vec<GroupItem>,
+}
+
+/// A window state's mark on its card: the state's symbolic icon, in its ink.
+/// A theme missing the icon gets the placeholder square, which keeps the slot.
+fn state_badge(state: ec_ui::widget::WindowState) -> Option<Element<'static, Message, Theme>> {
+    let (name, ink) = parts::window_state_icon(state)?;
+    Some(parts::mark(crate::icons::symbolic(name), group_list::BADGE, ink))
+}
+
+/// How many characters of a title a card's header holds, for `card_w`.
+pub(crate) fn title_chars(card_w: f32) -> usize {
+    let room = card_w
+        - 2.0 * group_list::CARD_PAD
+        - group_list::CARD_ICON
+        - 2.0 * drawer::MARK_GAP
+        - group_list::CLOSE;
+    (room / group_list::CHAR_W).floor().max(4.0) as usize
+}
+
+/// The group of `key` on `bar`'s strip, as its drawer shows it. `None` when the
+/// group is gone or is one window.
+pub(crate) fn list_of(app: &crate::app::App, bar: &crate::app::Bar, key: &str) -> Option<GroupList> {
+    let group = strip_groups(app, bar)
+        .into_iter()
+        .find(|g| crate::group::key_of(g.rep).as_deref() == Some(key) && g.members.len() > 1)?;
+    let rows = crate::group::rows(&group, |m| focused(app, m));
+    let items = rows
+        .into_iter()
+        .zip(group.members.iter())
+        .map(|(row, w)| {
+            let playing = !app.streams.is_empty()
+                && w.pid
+                    .is_some_and(|pid| !crate::audio::streams_for(&app.streams, pid).is_empty());
+            let state = if app.urgent.contains(&w.handle) {
+                Some(ec_ui::widget::WindowState::Attention)
+            } else if playing {
+                Some(ec_ui::widget::WindowState::Playing)
+            } else if row.minimized {
+                Some(ec_ui::widget::WindowState::Minimized)
+            } else if row.focused {
+                Some(ec_ui::widget::WindowState::Focused)
+            } else {
+                None
+            };
+            GroupItem {
+                icon: app.icons.for_window(w),
+                state,
+                row,
+            }
+        })
+        .collect();
+    Some(GroupList {
+        name: app_name(&group.rep.app_id),
+        icon: app.icons.for_window(group.rep),
+        items,
+    })
+}
+
+/// The room a group drawer may take on `bar`, logical px: the surface's width,
+/// and the output's height less a bar's worth at each end.
+pub(crate) fn group_room(bar: &crate::app::Bar, output_h: Option<f32>) -> (f32, f32) {
+    (bar.width, output_h.map_or(900.0, |h| h - 2.0 * bar::HEIGHT))
+}
+
+/// A debug-only preview (`HYPERION_PREVIEW_THUMBS`): fill every slot with a flat
+/// colour stand-in for the compositor's thumbnail, so a layout capture reads as
+/// what the cards look like with their live thumbnails drawn. Release builds
+/// never have it.
+fn thumb_standin() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("HYPERION_PREVIEW_THUMBS").is_some()
+}
+
+/// `HYPERION_PREVIEW_UNDRAWN=<card>` (debug only, with the stand-ins): that
+/// card is one the compositor did not draw, so its placeholder shows.
+fn preview_undrawn(i: usize) -> bool {
+    cfg!(debug_assertions)
+        && std::env::var("HYPERION_PREVIEW_UNDRAWN")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            == Some(i)
+}
+
+/// A thumbnail slot's filler for window `i`: a quiet glass slot with the
+/// application's icon (a window the compositor did not draw: protected, or no
+/// compositor at all), or in the preview a flat colour for each window.
+fn slot_filler(icon: Icon, i: usize, alpha: f32) -> Element<'static, Message, Theme> {
+    if thumb_standin() && !preview_undrawn(i) {
+        let tints = [
+            color::connected(),
+            color::ok(),
+            color::accent(),
+            color::danger(),
+            color::neutral(),
+        ];
+        let tint = tints[i % tints.len()].scale_alpha(0.55 * alpha);
+        return container(Space::new())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_t: &Theme| container::Style {
+                background: Some(iced::Background::Color(tint)),
+                border: iced::border::rounded(group_list::THUMB_RADIUS),
+                ..container::Style::default()
+            })
+            .into();
+    }
+    container(icon_view_sized(icon, group_list::PLACEHOLDER_ICON, alpha))
+        .center(Length::Fill)
+        .style(move |_t: &Theme| container::Style {
+            background: Some(iced::Background::Color(color::cell())),
+            border: iced::Border {
+                color: color::cell_rim(),
+                width: ec_ui::tokens::space::HAIRLINE,
+                radius: group_list::THUMB_RADIUS.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// The scrolling region's widget id, so the keyboard can scroll it.
+pub(crate) const GROUP_LIST: &str = "eclipse-group-list";
+
+/// The group drawer's sheet (`mode "de"`): the head, and under it the windows
+/// as glass cards, each a header line over a 16:10 slot the compositor draws
+/// the live thumbnail in.
 ///
 /// ## Shape
 ///
-/// The context menu's rows, under the drawers' micro head that names the
-/// application and how many windows it has. Each row is a window, not a verb:
-/// its title (a `secret` window's is the placeholder, from
-/// [`crate::model::Window::label`]) and a mono state, and a click brings that
-/// window forward. Right-click asks the compositor for that window's menu.
+/// A drawer, so the glass is the compositor's: the bar's pill and this panel
+/// are one joined shape (see [`drawer_sheet`]), and each card is a glass cell of
+/// the family the power drawer's rows are. Three silhouettes, no two alike: the
+/// head strip (a small tracked label and a count), the cards (rounded glass
+/// with a header and a picture), and inside each the picture's own 16:10
+/// rectangle, which is the compositor's. One to four windows are one row;
+/// more wrap to a grid of three columns that scrolls past two rows, with the
+/// next row peeking under the edge.
+///
+/// The thumbnails are drawn *over* the cards by the compositor and are
+/// input-transparent, so a card's hover ground lives in its padding and its
+/// header; a window the compositor did not draw (protected) shows the
+/// application's icon on a quiet glass slot instead.
 ///
 /// ## The accent ledger
 ///
-/// The focused window's row is the popup's one yellow, on its title, as the
-/// focused chip's label is on the strip. A minimized one is dimmed.
-pub(crate) fn group_sheet(app: &crate::app::App, owner: iced::window::Id, key: &str) -> Sheet {
-    let rows = app
+/// The focused window's *title* is the drawer's one yellow, as the focused
+/// chip's label is on the strip. The focused card's glass is the focused-chip
+/// glass and no chip, icon or cross is accented.
+pub(crate) fn group_sheet(app: &crate::app::App) -> Sheet {
+    let empty = || Sheet::new(Space::new().into(), group_list::HEAD_H);
+    let Some(open) = app.group.as_ref() else {
+        return empty();
+    };
+    let Some(list) = app
         .bars
-        .get(&owner)
-        .map(|bar| group_rows(app, bar, key))
-        .unwrap_or_default();
-    let head = parts::drawer_sheet_head(&format!("{key} \u{b7} {}", rows.len()));
-    let mut s = Sheet::new(head, drawer::HEAD_H);
-    let cap = ec_ui::tokens::group::MAX_ROWS;
-    for (i, r) in rows.iter().take(cap).enumerate() {
-        s.row(group_row(r, i));
+        .get(&open.owner)
+        .and_then(|bar| list_of(app, bar, &open.key))
+    else {
+        return empty();
+    };
+    let g = open.geom;
+    let n = list.items.len();
+    let chars = title_chars(g.card_w);
+    let count = count_text(n);
+    let name_room = g.width
+        - 2.0 * drawer::ROW_X
+        - group_list::HEAD_ICON
+        - 2.0 * drawer::MARK_GAP
+        - count.chars().count() as f32 * group_list::HEAD_CHAR_W;
+    let name_chars = (name_room / group_list::HEAD_CHAR_W).floor().max(4.0) as usize;
+    let head = parts::group_head(
+        icon_view_sized(list.icon.clone(), group_list::HEAD_ICON, 1.0),
+        &elide(&list.name, name_chars),
+        &count,
+    );
+
+    let mut grid = Column::new().spacing(group_list::CARD_GAP);
+    for (r, chunk) in list.items.chunks(g.cols).enumerate() {
+        let mut line = Row::new().spacing(group_list::CARD_GAP);
+        for (c, item) in chunk.iter().enumerate() {
+            let i = r * g.cols + c;
+            let h = item.row.handle;
+            let msgs = row_messages(&item.row, i);
+            let alpha = if item.row.minimized { color::DIM } else { 1.0 };
+            let undrawn = open.drawn.as_ref().is_none_or(|d| !d.contains(&h));
+            let slot: Element<'static, Message, Theme> = if undrawn || thumb_standin() {
+                slot_filler(item.icon.clone(), i, alpha)
+            } else {
+                Space::new().into()
+            };
+            line = line.push(parts::window_card(parts::WindowCard {
+                icon: icon_view_sized(item.icon.clone(), group_list::CARD_ICON, alpha),
+                cross: parts::mark(
+                    crate::icons::symbolic("window-close"),
+                    group_list::CROSS,
+                    color::text_secondary(),
+                ),
+                title: elide(&item.row.title, chars),
+                badge: item.state.and_then(state_badge),
+                focused: item.row.focused,
+                minimized: item.row.minimized,
+                selected: open.highlight == Some(h),
+                hot: open.hot == Some(h) || open.highlight == Some(h),
+                slot,
+                width: g.card_w,
+                slot_w: g.slot_w,
+                slot_h: g.slot_h,
+                on_press: msgs.press,
+                on_middle: msgs.middle,
+                on_right: msgs.right,
+                on_close: msgs.close,
+                on_enter: msgs.enter,
+            }));
+        }
+        grid = grid.push(line);
     }
-    if rows.len() > cap {
-        s.row(parts::drawer_note(&format!("+{} more", rows.len() - cap)));
-    }
+    // A rail only where there is something to scroll: a grid that fits is a
+    // plain column, so no scroller can show on cards that do not move.
+    let region: Element<'static, Message, Theme> = if g.scrolls {
+        // `scroll_region` places the cards' glass panes by the scroll offset and
+        // cuts them to the viewport; without it they stay where they were laid out.
+        ec_ui::glass::scroll_region(
+            scrollable(container(grid).padding(iced::Padding {
+                right: g.rail(),
+                ..iced::Padding::ZERO
+            }))
+            .id(iced::widget::Id::new(GROUP_LIST))
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new()
+                    .width(drawer::METER_H)
+                    .scroller_width(drawer::METER_H),
+            ))
+            .style(ec_ui::theme::eclipse_scrollable)
+            .on_scroll(|v| Message::GroupScroll(v.absolute_offset().y))
+            .width(Length::Fill)
+            .height(Length::Fixed(g.view_h)),
+        )
+    } else {
+        container(grid)
+            .width(Length::Fill)
+            .height(Length::Fixed(g.view_h))
+            .into()
+    };
+    // Leaving the grid, as a whole, clears the hover; moving between its cards
+    // is not leaving, because a card's own enter says which one is under it.
+    let region = mouse_area(region).on_exit(Message::GroupRowHover(None));
+    let mut s = Sheet::new(head, group_list::HEAD_H);
+    s.block(region.into(), g.view_h);
     s
 }
 
-/// The popup height a group's list needs: the same [`Sheet`] the view draws.
-pub(crate) fn group_height(app: &crate::app::App, owner: iced::window::Id, key: &str) -> u32 {
-    group_sheet(app, owner, key).height.ceil() as u32
+/// What each of a window row's targets sends. One function so the wiring (a
+/// middle press closes, the cross closes, a right press asks for the menu) is
+/// the same for the view and for the tests that pin it.
+pub(crate) struct RowMessages {
+    pub press: Message,
+    pub middle: Message,
+    pub right: Message,
+    pub close: Message,
+    pub enter: Message,
 }
 
-fn group_view(app: &crate::app::App, owner: iced::window::Id, key: &str) -> Element<'static, Message, Theme> {
-    let Sheet { head, rows, .. } = group_sheet(app, owner, key);
-    parts::drawer_frame(app.menu_radius, head, rows)
+/// The messages of `row`, the `index`th of its list.
+pub(crate) fn row_messages(row: &crate::group::Row, index: usize) -> RowMessages {
+    let h = row.handle;
+    RowMessages {
+        press: press(row),
+        middle: Message::GroupClose(h),
+        right: Message::GroupMenu(h, index),
+        close: Message::GroupClose(h),
+        enter: Message::GroupRowHover(Some(h)),
+    }
 }
 
-fn group_row(r: &crate::group::Row, index: usize) -> Element<'static, Message, Theme> {
+/// What a row's press does: the same as a chip's click on its window. A focused
+/// window's press changes nothing and closes the list, as a chip's does.
+pub(crate) fn press(row: &crate::group::Row) -> Message {
     use crate::group::Activate;
-    let (tint, face) = if r.focused {
-        (color::accent_text(), font::UI_MEDIUM)
-    } else if r.minimized {
-        (color::text_tertiary(), font::UI)
-    } else {
-        (color::text(), font::UI)
-    };
-    let state = if r.focused {
-        "focused"
-    } else if r.minimized {
-        "minimized"
-    } else {
-        ""
-    };
-    let face = container(
-        row![
-            text(elide(&r.title, ec_ui::tokens::group::TITLE_CHARS))
-                .size(size::BODY_SMALL)
-                .color(tint)
-                .font(face)
-                .wrapping(Wrapping::None),
-            Space::new().width(Length::Fill),
-            text(state)
-                .size(size::MICRO)
-                .font(font::DATA)
-                .color(color::text_tertiary()),
-        ]
-        .spacing(menu::MARK_GAP)
-        .align_y(Alignment::Center),
-    )
-    .height(Length::Fill)
-    .align_y(Alignment::Center)
-    .padding([0.0, menu::ROW_X]);
-    let click = match crate::group::activation(r) {
+    match crate::group::activation(row) {
         Activate::Focus(h) => Message::Focus(h),
         Activate::Restore(h) => Message::ToggleMinimize(h),
         Activate::Nothing => Message::Dismiss,
-    };
-    mouse_area(
-        button(face)
-            .width(Length::Fill)
-            .height(Length::Fixed(drawer::ROW_H))
-            .padding(0)
-            .style(menu_row_style(false))
-            .on_press(click),
-    )
-    .on_right_press(Message::GroupMenu(r.handle, index))
-    .into()
+    }
 }
 
 /// A tray item's own menu: its entries, in its order, on the context menu's
@@ -2364,6 +2605,16 @@ pub fn style(_app: &crate::app::App, theme: &Theme) -> iced::theme::Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The title has the line: the header gives it everything but the icon,
+    /// the gaps and one close-sized slot, whatever the window's state is.
+    #[test]
+    fn a_title_gets_the_header_not_the_state() {
+        let chars = title_chars(group_list::CARD_W);
+        assert!(chars >= 16, "{chars}");
+        // A narrower card keeps the floor.
+        assert!(title_chars(group_list::CARD_W_MIN) >= 4);
+    }
 
     /// The popup is sized before layout, so the sum has to be the drawing.
     #[test]
