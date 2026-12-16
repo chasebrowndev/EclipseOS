@@ -40,6 +40,10 @@ ec-ctl — control the abyss compositor
   ec-ctl preview HANDLE X Y W H  show a window's hover preview beside the rectangle
                                       X Y W H (mode \"de\" only)
   ec-ctl preview-hide            take the hover preview down
+  ec-ctl thumbs HANDLE X Y W H [dim D] [HANDLE X Y W H [dim D] ...] [clip X Y W H]
+                                      show live window thumbnails, each fitted into its
+                                      slot, cut to the clip (mode \"de\" only)
+  ec-ctl thumbs-hide             take the group thumbnails down
   ec-ctl move HANDLE N           move a window to workspace N
   ec-ctl output ID overscan SPEC set overscan: N, or top=N,left=N,...
   ec-ctl output ID calibrate [commit|cancel]
@@ -644,6 +648,51 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
             )
         }
         "preview-hide" => ("hide_window_preview".into(), Value::Null, None),
+        "thumbs" => {
+            let f = |s: &str| -> Result<f64, String> {
+                s.parse::<f64>()
+                    .map_err(|_| format!("expected a number, got {s:?}"))
+            };
+            let rect = |w: &[String]| -> Result<Value, String> {
+                Ok(json!({"x": f(&w[0])?, "y": f(&w[1])?, "width": f(&w[2])?, "height": f(&w[3])?}))
+            };
+            let mut rest = &args[1..];
+            let mut cards = Vec::new();
+            let mut clip = None;
+            while !rest.is_empty() {
+                if rest[0] == "clip" {
+                    if rest.len() != 5 {
+                        return Err("clip needs X Y W H".into());
+                    }
+                    clip = Some(rect(&rest[1..5])?);
+                    break;
+                }
+                if rest.len() < 5 {
+                    return Err("each card needs HANDLE X Y W H".into());
+                }
+                let handle = rest[0]
+                    .parse::<u64>()
+                    .map_err(|_| format!("expected a window handle, got {:?}", rest[0]))?;
+                let mut card = rect(&rest[1..5])?;
+                card["handle"] = json!(handle);
+                rest = &rest[5..];
+                if rest.first().is_some_and(|w| w == "dim") {
+                    let d = rest.get(1).ok_or("dim needs a number from 0 to 1")?;
+                    card["dim"] = json!(f(d)?);
+                    rest = &rest[2..];
+                }
+                cards.push(card);
+            }
+            if cards.is_empty() {
+                return Err("thumbs needs at least one HANDLE X Y W H".into());
+            }
+            let mut p = json!({ "cards": cards });
+            if let Some(clip) = clip {
+                p["clip"] = clip;
+            }
+            ("show_window_thumbs".into(), p, None)
+        }
+        "thumbs-hide" => ("hide_window_thumbs".into(), Value::Null, None),
         "screenshot" => screenshot(&args[1..])?,
         "type" => ("type_text".into(), json!({"text": args[1..].join(" ")}), None),
         "key" => {
@@ -1289,6 +1338,32 @@ mod tests {
         assert!(parsed(&["preview", "7", "a", "770", "120", "30"], &f).is_err());
         let (m, p, _) = parsed(&["preview-hide"], &f).unwrap();
         assert_eq!((m.as_str(), p), ("hide_window_preview", Value::Null));
+    }
+
+    #[test]
+    fn thumbs_verbs_map_to_their_methods() {
+        let f = Flags::default();
+        let (m, p, _) = parsed(
+            &[
+                "thumbs", "7", "1", "2", "30", "40", "9", "5", "6", "7", "8", "clip", "0", "0", "100", "90",
+            ],
+            &f,
+        )
+        .unwrap();
+        assert_eq!(m, "show_window_thumbs");
+        assert_eq!(
+            p["cards"][1],
+            json!({"handle": 9, "x": 5.0, "y": 6.0, "width": 7.0, "height": 8.0})
+        );
+        assert_eq!(
+            p["clip"],
+            json!({"x": 0.0, "y": 0.0, "width": 100.0, "height": 90.0})
+        );
+        assert!(parsed(&["thumbs"], &f).is_err());
+        assert!(parsed(&["thumbs", "7", "1", "2", "30"], &f).is_err());
+        assert!(parsed(&["thumbs", "7", "1", "2", "30", "40", "clip", "1"], &f).is_err());
+        let (m, p, _) = parsed(&["thumbs-hide"], &f).unwrap();
+        assert_eq!((m.as_str(), p), ("hide_window_thumbs", Value::Null));
     }
 
     #[test]

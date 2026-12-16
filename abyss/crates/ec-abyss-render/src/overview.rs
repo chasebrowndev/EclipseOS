@@ -25,15 +25,17 @@ use smithay::{
         element::{
             solid::{SolidColorBuffer, SolidColorRenderElement},
             texture::{TextureBuffer, TextureRenderElement},
-            Kind,
+            Element, Id, Kind, RenderElement, UnderlyingStorage,
         },
-        gles::{GlesRenderer, GlesTexture},
+        gles::{GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform},
+        utils::{CommitCounter, DamageSet, OpaqueRegions},
     },
     output::Output,
-    utils::{Logical, Point, Rectangle, Scale, Size},
+    utils::{Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
 };
 
 use crate::{
+    effects::FbMap,
     hud::{band, cov, sd_box, Paint},
     hud_font::Face,
     text::Rgba,
@@ -322,6 +324,49 @@ pub fn cover_in_thumb(src: Rect, cover: Rect, thumb: Rect) -> Option<Rect> {
         .filter(|r| r.size.w > 0 && r.size.h > 0)
 }
 
+/// Where a window of size `src` is drawn in the slot `slot`: scaled to fit it
+/// (up or down) with its aspect kept, and centred. The group popup's thumbnails
+/// are drawn this way, so a slot is a box the thumbnail fills as far as it can.
+pub fn fit_slot(src: Size<i32, Logical>, slot: Rect) -> Rect {
+    let (sw, sh) = (f64::from(src.w.max(1)), f64::from(src.h.max(1)));
+    let s = (f64::from(slot.size.w.max(1)) / sw).min(f64::from(slot.size.h.max(1)) / sh);
+    let w = ((sw * s).round() as i32).clamp(1, slot.size.w.max(1));
+    let h = ((sh * s).round() as i32).clamp(1, slot.size.h.max(1));
+    Rectangle::new(
+        Point::from((
+            slot.loc.x + (slot.size.w - w) / 2,
+            slot.loc.y + (slot.size.h - h) / 2,
+        )),
+        Size::from((w, h)),
+    )
+}
+
+/// The part of `rect` inside `clip` (all of it with no clip); `None` when
+/// nothing of it is left.
+pub fn visible(rect: Rect, clip: Option<Rect>) -> Option<Rect> {
+    let v = match clip {
+        Some(c) => rect.intersection(c)?,
+        None => rect,
+    };
+    (v.size.w > 0 && v.size.h > 0).then_some(v)
+}
+
+/// The sub-rectangle of a buffer `buf` (its logical size) that shows `vis`, a
+/// part of the drawn `rect`.
+fn crop_src(rect: Rect, vis: Rect, buf: Size<f64, Logical>) -> Rectangle<f64, Logical> {
+    let (fx, fy) = (
+        f64::from(rect.size.w.max(1)).recip() * buf.w,
+        f64::from(rect.size.h.max(1)).recip() * buf.h,
+    );
+    Rectangle::new(
+        Point::from((
+            f64::from(vis.loc.x - rect.loc.x) * fx,
+            f64::from(vis.loc.y - rect.loc.y) * fy,
+        )),
+        Size::from((f64::from(vis.size.w) * fx, f64::from(vis.size.h) * fy)),
+    )
+}
+
 // --------------------------------------------------------------------- views
 
 /// What a card shows of its window.
@@ -357,6 +402,25 @@ impl CardView {
     }
 }
 
+/// One live thumbnail of the taskbar's group popup: just the picture, drawn
+/// at `rect` with rounded corners and cut to `clip`; no card, no title.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThumbView {
+    /// The key of its texture in the [`ThumbStore`].
+    pub id: u64,
+    /// Where the whole thumbnail goes (global logical), before the clip.
+    pub rect: Rect,
+    /// The popup's scroll viewport: nothing is drawn outside it.
+    pub clip: Option<Rect>,
+    /// A redacted window: the blank padlock placeholder instead of pixels.
+    pub hidden: bool,
+    /// Opaque covers over what capture would redact (global logical).
+    pub covers: Vec<Rect>,
+    /// Darkening of the thumbnail, `0.0` (none) to `1.0` (black), as a
+    /// multiply on its colour.
+    pub dim: f32,
+}
+
 /// One desktop of the strip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TileView {
@@ -379,7 +443,7 @@ pub struct DragView {
 }
 
 /// Everything one frame of the switcher, the overview or a preview draws.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct OverlayView {
     /// The output it is for, global logical.
     pub output_rect: Rect,
@@ -394,6 +458,10 @@ pub struct OverlayView {
     /// What has been typed, shown as a pill.
     pub filter: Option<String>,
     pub drag: Option<DragView>,
+    /// The group popup's thumbnails.
+    pub thumbs: Vec<ThumbView>,
+    /// Their corner radius, logical px (0 is square).
+    pub thumb_radius: i32,
 }
 
 impl OverlayView {
@@ -432,6 +500,10 @@ enum What {
     /// fill, so the corners match the card behind them.
     Round {
         lift: f32,
+    },
+    /// A redacted thumbnail's placeholder: a rounded blank with a padlock.
+    Lock {
+        radius: i32,
     },
     Panel,
     Strip,
@@ -600,6 +672,13 @@ fn paint(look: &Look) -> crate::text::Raster {
             });
             stroke(&mut p, body, r, d, [1.0, 1.0, 1.0, 0.10]);
         }
+        What::Lock { radius } => {
+            let r = *radius as f32 * d;
+            p.fill(body, r, ground(0.84));
+            p.fill(body, r, [1.0, 1.0, 1.0, HIDDEN_FILL]);
+            stroke(&mut p, body, r, d, [1.0, 1.0, 1.0, 0.08]);
+            lock(&mut p, body, d);
+        }
         What::Panel | What::Strip => {
             let r = if matches!(look.what, What::Panel) {
                 18.0
@@ -627,6 +706,7 @@ fn paint(look: &Look) -> crate::text::Raster {
 enum PieceKey {
     Card(u64),
     Round(u64),
+    Lock(u64),
     Tile(usize),
     Panel,
     Strip,
@@ -644,6 +724,14 @@ struct Piece {
 #[derive(Default)]
 pub struct OverlayCache {
     pieces: HashMap<(Output, PieceKey), Piece>,
+    /// The rounded-corner texture program, compiled the first time a group
+    /// thumbnail needs it; `rounded_failed` keeps a failed compile from being
+    /// retried every frame (the corners are then square).
+    rounded: Option<GlesTexProgram>,
+    rounded_failed: bool,
+    /// The same with a `dim` uniform.
+    dimmed: Option<GlesTexProgram>,
+    dimmed_failed: bool,
 }
 
 impl std::fmt::Debug for OverlayCache {
@@ -668,6 +756,79 @@ impl OverlayCache {
     }
 }
 
+/// A thumbnail texture drawn with the rounded-corner program bound: the
+/// window rounding's mask on a texture element, for the group popup's cards.
+/// Everything but `draw` delegates to the wrapped element; it is never opaque
+/// at its corners and never goes to a plane.
+#[derive(Debug)]
+pub struct RoundedTexture {
+    inner: TextureRenderElement<GlesTexture>,
+    program: GlesTexProgram,
+    uniforms: Vec<Uniform<'static>>,
+}
+
+impl Element for RoundedTexture {
+    fn id(&self) -> &Id {
+        self.inner.id()
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        self.inner.current_commit()
+    }
+
+    fn location(&self, scale: Scale<f64>) -> Point<i32, Physical> {
+        self.inner.location(scale)
+    }
+
+    fn src(&self) -> Rectangle<f64, BufferCoords> {
+        self.inner.src()
+    }
+
+    fn transform(&self) -> Transform {
+        self.inner.transform()
+    }
+
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.inner.geometry(scale)
+    }
+
+    fn damage_since(&self, scale: Scale<f64>, commit: Option<CommitCounter>) -> DamageSet<i32, Physical> {
+        self.inner.damage_since(scale, commit)
+    }
+
+    fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        OpaqueRegions::default()
+    }
+
+    fn alpha(&self) -> f32 {
+        self.inner.alpha()
+    }
+
+    fn kind(&self) -> Kind {
+        self.inner.kind()
+    }
+}
+
+impl RenderElement<GlesRenderer> for RoundedTexture {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, BufferCoords>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), GlesError> {
+        frame.override_default_tex_program(self.program.clone(), self.uniforms.clone());
+        let res = RenderElement::<GlesRenderer>::draw(&self.inner, frame, src, dst, damage, opaque_regions);
+        frame.clear_tex_program_override();
+        res
+    }
+
+    fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        None
+    }
+}
+
 struct Pass<'a> {
     renderer: &'a mut GlesRenderer,
     cache: &'a mut OverlayCache,
@@ -675,6 +836,8 @@ struct Pass<'a> {
     output_loc: Point<i32, Logical>,
     scale: Scale<f64>,
     dev: usize,
+    /// The output's framebuffer map, when its transform lets windows round.
+    fb: Option<FbMap>,
     seen: HashSet<PieceKey>,
     out: Vec<AbyssRenderElement>,
 }
@@ -685,16 +848,124 @@ impl Pass<'_> {
     }
 
     fn texture(&mut self, buffer: &TextureBuffer<GlesTexture>, rect: Rect) {
+        self.texture_in(buffer, rect, rect);
+    }
+
+    /// `buffer` drawn into `rect`, only the part `vis` of it. A piece's buffer
+    /// is `rect.size` in logical units whatever the raster scale.
+    fn texture_in(&mut self, buffer: &TextureBuffer<GlesTexture>, rect: Rect, vis: Rect) {
+        let src = (vis != rect).then(|| {
+            crop_src(
+                rect,
+                vis,
+                Size::from((f64::from(rect.size.w), f64::from(rect.size.h))),
+            )
+        });
         self.out.push(AbyssRenderElement::Texture(
             TextureRenderElement::from_texture_buffer(
-                self.local(rect.loc).to_i32_round::<i32>().to_f64(),
+                self.local(vis.loc).to_i32_round::<i32>().to_f64(),
                 buffer,
                 None,
-                None,
-                Some(rect.size),
+                src,
+                Some(vis.size),
                 Kind::Unspecified,
             ),
         ));
+    }
+
+    /// The rounded-corner program, compiled on first use.
+    fn rounded_program(&mut self) -> Option<GlesTexProgram> {
+        if self.cache.rounded.is_none() && !self.cache.rounded_failed {
+            match crate::effects::compile_rounded(self.renderer) {
+                Ok(p) => self.cache.rounded = Some(p),
+                Err(err) => {
+                    tracing::warn!(?err, "compiling the thumbnail rounding program");
+                    self.cache.rounded_failed = true;
+                }
+            }
+        }
+        self.cache.rounded.clone()
+    }
+
+    /// The rounded-corner program with the `dim` uniform, compiled on first use.
+    fn dimmed_program(&mut self) -> Option<GlesTexProgram> {
+        if self.cache.dimmed.is_none() && !self.cache.dimmed_failed {
+            match crate::effects::compile_rounded_dim(self.renderer) {
+                Ok(p) => self.cache.dimmed = Some(p),
+                Err(err) => {
+                    tracing::warn!(?err, "compiling the dimmed thumbnail program");
+                    self.cache.dimmed_failed = true;
+                }
+            }
+        }
+        self.cache.dimmed.clone()
+    }
+
+    /// One group thumbnail: the texture of window `t.id` (or the padlock
+    /// placeholder), rounded by `radius`, cut to its clip.
+    fn group_thumb(&mut self, t: &ThumbView, thumbs: &ThumbStore, radius: i32) {
+        let Some(vis) = visible(t.rect, t.clip) else {
+            return;
+        };
+        if t.hidden {
+            self.piece_in(PieceKey::Lock(t.id), t.rect, vis, What::Lock { radius });
+            return;
+        }
+        let (Some(buffer), Some((_, _, tex))) = (thumbs.buffer(t.id), thumbs.state_of(t.id)) else {
+            return;
+        };
+        // Opaque covers over what capture would redact, in front of it.
+        for cover in &t.covers {
+            if let Some(c) = cover.intersection(vis) {
+                self.solid(c, COVER);
+            }
+        }
+        let src =
+            (vis != t.rect).then(|| crop_src(t.rect, vis, Size::from((f64::from(tex.w), f64::from(tex.h)))));
+        let element = TextureRenderElement::from_texture_buffer(
+            self.local(vis.loc).to_i32_round::<i32>().to_f64(),
+            buffer,
+            None,
+            src,
+            Some(vis.size),
+            Kind::Unspecified,
+        );
+        let dim = t.dim.clamp(0.0, 1.0);
+        let fb = self.fb.filter(|_| radius > 0 || dim > 0.0);
+        let rounding = match fb {
+            Some(fb) => if dim > 0.0 {
+                self.dimmed_program()
+            } else {
+                self.rounded_program()
+            }
+            .map(|p| (fb, p)),
+            None => None,
+        };
+        let Some((fb, program)) = rounding else {
+            // No program (a rotated output): the same multiply as a black
+            // layer in front of an opaque thumbnail.
+            if dim > 0.0 {
+                self.solid(vis, [0.0, 0.0, 0.0, dim]);
+            }
+            self.out.push(AbyssRenderElement::Texture(element));
+            return;
+        };
+        // The mask is the whole thumbnail's rounded box, so a clipped edge is
+        // cut straight and only a real corner is rounded.
+        let whole = Rectangle::new(
+            self.local(t.rect.loc).to_i32_round(),
+            t.rect.size.to_f64().to_physical(self.scale).to_i32_round(),
+        );
+        let radius = radius as f32 * self.scale.x.max(self.scale.y) as f32;
+        let mut uniforms = crate::effects::rounding_uniforms(whole, fb, radius);
+        if dim > 0.0 {
+            uniforms.push(Uniform::new("dim", dim));
+        }
+        self.out.push(AbyssRenderElement::RoundedTexture(RoundedTexture {
+            inner: element,
+            program,
+            uniforms,
+        }));
     }
 
     fn solid(&mut self, rect: Rect, color: [f32; 4]) {
@@ -715,6 +986,11 @@ impl Pass<'_> {
     /// Draw the piece `key` painted for `what` into `rect`, repainting its
     /// texture only when `what` or the size changed.
     fn piece(&mut self, key: PieceKey, rect: Rect, what: What) {
+        self.piece_in(key, rect, rect, what);
+    }
+
+    /// [`Pass::piece`], drawing only the part `vis` of `rect`.
+    fn piece_in(&mut self, key: PieceKey, rect: Rect, vis: Rect, what: What) {
         if rect.size.w <= 0 || rect.size.h <= 0 {
             return;
         }
@@ -737,7 +1013,7 @@ impl Pass<'_> {
         }
         if let Some(piece) = self.cache.pieces.get(&slot) {
             let buffer = piece.buffer.clone();
-            self.texture(&buffer, rect);
+            self.texture_in(&buffer, rect, vis);
         }
     }
 }
@@ -747,7 +1023,8 @@ fn pill_size(text: &str) -> Size<i32, Logical> {
 }
 
 /// The overlay's elements for `output`, front to back: the drag chip, the
-/// filter, covers, thumbnails, cards, strip tiles, strip, panel, dim. Empty
+/// filter, covers, thumbnails, cards, the group popup's thumbnails, strip
+/// tiles, strip, panel, dim. Empty
 /// when no view is open or it is for another output; the chrome textures are
 /// dropped then. `thumbs` is only read, and only for a `Pixels` card.
 pub fn overlay_elements(
@@ -770,6 +1047,7 @@ pub fn overlay_elements(
         output_loc,
         scale,
         dev: crate::titlebar::raster_scale(scale),
+        fb: crate::effects::output_fb_map(output),
         seen: HashSet::new(),
         out: Vec::new(),
     };
@@ -826,6 +1104,9 @@ pub fn overlay_elements(
                 minimized: card.minimized,
             },
         );
+    }
+    for t in &view.thumbs {
+        pass.group_thumb(t, thumbs, view.thumb_radius);
     }
     for tile in &view.tiles {
         pass.piece(
@@ -1007,6 +1288,27 @@ mod tests {
         assert!(area.contains_rect(preview_layout(src, corner, area).frame));
         let left = r(0, 770, 80, 30);
         assert!(area.contains_rect(preview_layout(src, left, area).frame));
+    }
+
+    #[test]
+    fn a_slot_is_filled_by_the_window_keeping_its_aspect_and_centred() {
+        let slot = r(10, 20, 160, 100);
+        assert_eq!(fit_slot(s(400, 200), slot), r(10, 30, 160, 80));
+        assert_eq!(fit_slot(s(200, 400), slot), r(65, 20, 50, 100));
+        // A small window is scaled up to fill, not left tiny.
+        assert_eq!(fit_slot(s(80, 50), slot), slot);
+    }
+
+    #[test]
+    fn a_clip_cuts_a_card_and_drops_one_wholly_outside() {
+        let card = r(0, 0, 100, 50);
+        assert_eq!(visible(card, None), Some(card));
+        assert_eq!(visible(card, Some(r(40, -10, 100, 30))), Some(r(40, 0, 60, 20)));
+        assert_eq!(visible(card, Some(r(200, 0, 10, 10))), None);
+        // The crop of a 200x100 buffer for that visible part.
+        let src = crop_src(card, r(40, 0, 60, 20), Size::from((200.0, 100.0)));
+        assert_eq!(src.loc, Point::from((80.0, 0.0)));
+        assert_eq!(src.size, Size::from((120.0, 40.0)));
     }
 
     #[test]
