@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 
 mod migrate;
 mod progress;
+mod wait;
 
 const USAGE: &str = "\
 ec-ctl — control the abyss compositor
@@ -55,10 +56,21 @@ ec-ctl — control the abyss compositor
   ec-ctl lock --status           locked, pending, locker_alive
   ec-ctl click X Y [left|right|middle] [COUNT]
   ec-ctl scroll X Y DX DY        scripted pointer input (needs misc { scripted-input })
+  ec-ctl screenshot [--window H | --output NAME | --region X Y W H]
+                    [--out PATH] [--clipboard]
+                                 capture to a PNG and print its path (needs
+                                 misc { scripted-input }); no clipboard unless asked
   ec-ctl drag X1 Y1 X2 Y2 [left|right|middle] [--steps N] [--hold-ms MS]
                                       press at X1 Y1, move to X2 Y2, release; with
                                       --hold-ms the button stays down that long
                                       (also ctrl|alt|shift|logo, held throughout)
+  (click, scroll and drag also take --physical [--output NAME]: X Y are the pixels
+   of that output's frame, as in a screenshot, not logical pixels)
+  ec-ctl wait window|gone [--app-id ID] [--title TEXT] [--timeout MS]
+  ec-ctl wait stable [--for MS] [--timeout MS]
+                                 block until a window appears or goes, or the screen
+                                 stops changing (prints the last capture; needs
+                                 misc { scripted-input }); exit 1 on timeout
   ec-ctl key --down KEY [MOD...] [--timeout MS]
                                  hold the chord down while this command runs (10 s
                                  by default, 120 s at most); killing it, or
@@ -133,6 +145,10 @@ fn main() -> ExitCode {
             flags.dry_run = true;
             false
         }
+        "--physical" => {
+            flags.physical = true;
+            false
+        }
         _ => true,
     });
     if let Some(i) = args.iter().position(|a| a == "--file") {
@@ -142,6 +158,18 @@ fn main() -> ExitCode {
         }
         flags.file = Some(args.remove(i + 1));
         args.remove(i);
+    }
+    // `screenshot` has its own `--output`; elsewhere it names the frame that
+    // `--physical` coordinates are pixels of.
+    if args[0] != "screenshot" {
+        if let Some(i) = args.iter().position(|a| a == "--output") {
+            if i + 1 >= args.len() {
+                eprintln!("--output needs an output name");
+                return ExitCode::FAILURE;
+            }
+            flags.output = Some(args.remove(i + 1));
+            args.remove(i);
+        }
     }
     if let Some(i) = args.iter().position(|a| a == "--only") {
         if i + 1 >= args.len() {
@@ -167,6 +195,21 @@ fn main() -> ExitCode {
     // `progress` talks to the per-user progress feed, not the compositor.
     if args[0] == "progress" {
         return progress::run(&args[1..]);
+    }
+
+    // `wait` polls the compositor until a condition holds.
+    if args[0] == "wait" {
+        let path = socket.unwrap_or_else(default_socket);
+        return match wait::run(&args[1..], &path) {
+            Ok(out) => {
+                println!("{out}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("ec-ctl: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
 
     // `config migrate` never touches the socket: it edits the files in place,
@@ -225,6 +268,22 @@ fn main() -> ExitCode {
     let holder = hold_for.and_then(|_| stream.try_clone().ok());
     match call(stream, &method, params) {
         Ok(result) => {
+            if method == "capture_screenshot" {
+                return match wait_for_shot(&result) {
+                    Ok(path) => {
+                        if raw {
+                            println!("{}", json!({"path": path}));
+                        } else {
+                            println!("{path}");
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("ec-ctl: {e}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             if let (Some(ms), Some(_keep)) = (hold_for, holder) {
                 // The compositor lets the key go when this connection closes
                 // or the timeout passes, whichever is first: stay connected for
@@ -250,6 +309,74 @@ fn main() -> ExitCode {
     }
 }
 
+/// `--physical [--output NAME]` on a pointer command.
+fn pixel_units(p: &mut Value, flags: &Flags) {
+    if flags.physical {
+        p["physical"] = json!(true);
+        if let Some(o) = &flags.output {
+            p["output"] = json!(o);
+        }
+    }
+}
+
+/// The compositor renders on its next frame, so the reply names the file
+/// before it exists. It appears whole (written aside, then renamed).
+fn wait_for_shot(result: &Value) -> Result<String, String> {
+    let path = result["path"].as_str().ok_or("no path in the reply")?;
+    for _ in 0..200 {
+        if std::path::Path::new(path).exists() {
+            return Ok(path.to_owned());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Err(format!("no screenshot appeared at {path} within 10s"))
+}
+
+/// `screenshot [--window H | --output NAME | --region X Y W H] [--out PATH] [--clipboard]`
+fn screenshot(args: &[String]) -> Result<(String, Value, Option<Table>), String> {
+    let mut p = json!({});
+    let mut out = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let mut take = |what: &str| -> Result<String, String> {
+            rest.next()
+                .cloned()
+                .ok_or_else(|| format!("{what} needs a value"))
+        };
+        match arg.as_str() {
+            "--window" => {
+                p["window"] = json!(take("--window")?
+                    .parse::<u64>()
+                    .map_err(|_| "--window needs a window handle".to_string())?)
+            }
+            "--output" => p["output"] = json!(take("--output")?),
+            "--out" => out = Some(take("--out")?),
+            "--clipboard" => p["clipboard"] = json!(true),
+            "--no-clipboard" => {}
+            "--region" => {
+                for k in ["x", "y", "width", "height"] {
+                    p[k] = json!(take("--region")?
+                        .parse::<f64>()
+                        .map_err(|_| "--region needs X Y W H as numbers".to_string())?);
+                }
+            }
+            other => return Err(format!("unexpected screenshot argument {other:?}")),
+        }
+    }
+    let out = match out {
+        Some(o) => std::path::absolute(&o).map_err(|e| format!("--out: {e}"))?,
+        None => {
+            let dir = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into());
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            std::path::PathBuf::from(dir).join(format!("ec-shot-{}-{nanos}.png", std::process::id()))
+        }
+    };
+    p["out"] = json!(out);
+    Ok(("capture_screenshot".into(), p, None))
+}
+
 fn default_socket() -> String {
     if let Some(dir) = std::env::var_os("ECLIPSE_SOCKET_DIR").filter(|d| !d.is_empty()) {
         return format!("{}/abyss.sock", dir.to_string_lossy());
@@ -267,6 +394,11 @@ struct Flags {
     dry_run: bool,
     file: Option<String>,
     only: Option<String>,
+    /// click/scroll/drag: coordinates are output frame pixels (what a
+    /// screenshot shows), not logical pixels.
+    physical: bool,
+    /// With `--physical`: which output's frame; the focused one by default.
+    output: Option<String>,
 }
 
 /// Which columns a listing prints. Anything not here falls back to JSON.
@@ -458,6 +590,7 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
             if !a(4).is_empty() {
                 p["count"] = json!(num(4)?);
             }
+            pixel_units(&mut p, flags);
             ("click_at".into(), p, None)
         }
         "scroll" => {
@@ -465,11 +598,9 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
                 a(i).parse::<f64>()
                     .map_err(|_| format!("expected a number, got {:?}", a(i)))
             };
-            (
-                "scroll_at".into(),
-                json!({"x": f(1)?, "y": f(2)?, "dx": f(3)?, "dy": f(4)?}),
-                None,
-            )
+            let mut p = json!({"x": f(1)?, "y": f(2)?, "dx": f(3)?, "dy": f(4)?});
+            pixel_units(&mut p, flags);
+            ("scroll_at".into(), p, None)
         }
         "drag" => {
             let f = |i: usize| -> Result<f64, String> {
@@ -496,6 +627,7 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
             if !mods.is_empty() {
                 p["modifiers"] = Value::Array(mods);
             }
+            pixel_units(&mut p, flags);
             ("drag_at".into(), p, None)
         }
         "desktops" => ("get_desktop_grid".into(), Value::Null, None),
@@ -529,6 +661,7 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
             )
         }
         "preview-hide" => ("hide_window_preview".into(), Value::Null, None),
+        "screenshot" => screenshot(&args[1..])?,
         "type" => ("type_text".into(), json!({"text": args[1..].join(" ")}), None),
         "key" => {
             let mut action = "press";
@@ -1093,6 +1226,51 @@ mod tests {
         assert!(p.get("action").is_none());
         assert!(parsed(&["key", "--down"], &f).is_err());
         assert!(parsed(&["key", "--down", "l", "--timeout", "soon"], &f).is_err());
+    }
+
+    #[test]
+    fn physical_flags_reach_the_pointer_commands() {
+        let f = Flags {
+            physical: true,
+            output: Some("DP-1".into()),
+            ..Flags::default()
+        };
+        let (_, p, _) = parsed(&["click", "10", "20"], &f).unwrap();
+        assert_eq!(p["physical"], json!(true));
+        assert_eq!(p["output"], json!("DP-1"));
+        let (_, p, _) = parsed(&["click", "10", "20"], &Flags::default()).unwrap();
+        assert!(p.get("physical").is_none());
+    }
+
+    #[test]
+    fn screenshot_maps_to_capture_screenshot() {
+        let f = Flags::default();
+        let (m, p, _) = parsed(
+            &[
+                "screenshot",
+                "--window",
+                "7",
+                "--out",
+                "/tmp/a.png",
+                "--clipboard",
+            ],
+            &f,
+        )
+        .unwrap();
+        assert_eq!(m, "capture_screenshot");
+        assert_eq!(p, json!({"window": 7, "out": "/tmp/a.png", "clipboard": true}));
+        let (_, p, _) = parsed(
+            &["screenshot", "--region", "1", "2", "30", "40", "--out", "/x.png"],
+            &f,
+        )
+        .unwrap();
+        assert_eq!(p["width"], json!(30.0));
+        // No --out: a unique absolute default, and no clipboard key.
+        let (_, p, _) = parsed(&["screenshot"], &f).unwrap();
+        assert!(p["out"].as_str().unwrap().starts_with('/'));
+        assert!(p.get("clipboard").is_none());
+        assert!(parsed(&["screenshot", "--window"], &f).is_err());
+        assert!(parsed(&["screenshot", "--sideways"], &f).is_err());
     }
 
     #[test]

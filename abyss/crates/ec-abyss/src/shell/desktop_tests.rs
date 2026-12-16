@@ -571,6 +571,74 @@ fn hold_parameters_are_validated_and_every_exit_path_releases() {
 }
 
 #[test]
+fn a_physical_click_lands_where_the_same_logical_one_does() {
+    let mut h = harness();
+    let mut c = Client::connect(&mut h);
+    let (_, w) = de_window(&mut h, &mut c);
+    let geo = h.state.space.element_geometry(&w).expect("mapped");
+    let out = h.state.space.outputs().next().cloned().expect("an output");
+    let o = h.state.space.output_geometry(&out).expect("in space").loc;
+    let scale = out.current_scale().fractional_scale();
+    let (lx, ly) = (geo.loc.x + geo.size.w / 2, geo.loc.y + geo.size.h / 2);
+    call(
+        &mut h,
+        "click_at",
+        json!({"x": f64::from(lx - o.x) * scale, "y": f64::from(ly - o.y) * scale,
+               "physical": true, "output": out.name()}),
+    )
+    .unwrap();
+    let at = h.state.pointer_location;
+    assert!(
+        (at.x - f64::from(lx)).abs() < 0.01 && (at.y - f64::from(ly)).abs() < 0.01,
+        "{at:?} vs {lx},{ly}"
+    );
+    assert!(call(
+        &mut h,
+        "click_at",
+        json!({"x": 1, "y": 1, "physical": true, "output": "nope"})
+    )
+    .is_err());
+}
+
+#[test]
+fn a_scripted_key_reports_the_chord_it_sent() {
+    let mut h = harness();
+    let r = call(
+        &mut h,
+        "press_key",
+        json!({"key": "l", "modifiers": ["ctrl", "shift"]}),
+    )
+    .unwrap();
+    assert_eq!(r, json!({"key": "l", "modifiers": ["ctrl", "shift"]}));
+    assert!(call(&mut h, "press_key", json!({"key": "l", "modifiers": ["hyper"]})).is_err());
+}
+
+#[test]
+fn a_scripted_click_and_scroll_name_the_window_they_land_on() {
+    let mut h = harness();
+    let mut c = Client::connect(&mut h);
+    let (_, w) = de_window(&mut h, &mut c);
+    let geo = h.state.space.element_geometry(&w).expect("mapped");
+    let mid = (
+        f64::from(geo.loc.x + geo.size.w / 2),
+        f64::from(geo.loc.y + geo.size.h / 2),
+    );
+    let r = call(&mut h, "click_at", json!({"x": mid.0, "y": mid.1})).unwrap();
+    let handle = h
+        .state
+        .ipc
+        .existing_handle(&w)
+        .expect("the report minted a handle");
+    assert_eq!(r["hit"]["window"], json!(handle), "{r}");
+    assert!(r["hit"]["surface_x"].as_f64().unwrap() > 0.0);
+    let r = call(&mut h, "scroll_at", json!({"x": mid.0, "y": mid.1, "dy": 1})).unwrap();
+    assert_eq!(r["hit"]["window"], json!(handle), "{r}");
+    // Off every window: nothing is hit, and the call still succeeds.
+    let r = call(&mut h, "click_at", json!({"x": -50, "y": -50})).unwrap();
+    assert!(r["hit"].is_null(), "{r}");
+}
+
+#[test]
 fn drag_parameters_are_validated_before_anything_moves() {
     let mut h = harness();
     let at = h.state.pointer_location;

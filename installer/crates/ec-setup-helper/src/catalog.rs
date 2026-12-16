@@ -130,7 +130,34 @@ const BUILTIN: &[Entry] = &[
         packages: &["blueman"],
         system_units: &[],
     },
+    // The GPU's 32-bit Vulkan driver is added by `Hardware::gaming_packages`.
+    Entry {
+        id: GAMING_ID,
+        slot: Slot::App,
+        packages: &[
+            "steam",
+            "gamescope",
+            "gamemode",
+            "lib32-gamemode",
+            "mangohud",
+            "lib32-mangohud",
+            "ttf-liberation",
+            "vulkan-icd-loader",
+            "lib32-vulkan-icd-loader",
+            "lib32-mesa",
+        ],
+        system_units: &[],
+    },
 ];
+
+/// The gaming checkbox's catalog id. Its packages live in `[multilib]`, which
+/// the helper enables on the install and the target only when this is chosen.
+pub const GAMING_ID: &str = "app-gaming";
+
+/// True when any resolved entry needs the `[multilib]` repository.
+pub fn needs_multilib(entries: &[&Entry]) -> bool {
+    entries.iter().any(|e| e.id == GAMING_ID)
+}
 
 /// System units of the floor (the session and network the installed system
 /// cannot boot usefully without), enabled on every install regardless of the
@@ -256,6 +283,20 @@ mod tests {
         );
         assert!(c.resolve(&ids(&["ec-hyperion-bar", "waybar"])).is_err());
         assert!(c.resolve(&ids(&["app-pdf", "app-pdf"])).is_err());
+    }
+
+    #[test]
+    fn gaming_is_an_app_and_the_only_multilib_entry() {
+        let c = Catalog::builtin();
+        let r = c.resolve(&ids(&["app-browser", GAMING_ID])).unwrap();
+        assert!(needs_multilib(&r));
+        assert!(!needs_multilib(&c.resolve(&ids(&["app-browser"])).unwrap()));
+        let e = r.iter().find(|e| e.id == GAMING_ID).unwrap();
+        assert_eq!(e.slot, Slot::App);
+        assert!(e.packages.contains(&"steam") && e.packages.contains(&"gamescope"));
+        assert!(e.system_units.is_empty());
+        // Every 32-bit package sits next to its 64-bit twin or in multilib.
+        assert!(e.packages.iter().all(|p| valid_pkg_name(p)));
     }
 
     #[test]

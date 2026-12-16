@@ -817,7 +817,7 @@ pub fn drawer_current<'a, Message: Clone + 'a>(
         .inert(),
     )
     .width(Length::Fill)
-    .height(Length::Fixed(drawer::CURRENT_H))
+    .height(Length::Fixed(drawer::HEAD_SWITCH_H))
     .padding([drawer::ROW_INSET, 0.0])
     .into()
 }
@@ -1447,6 +1447,24 @@ pub fn drawer_note<'a, Message: 'a>(note: &str) -> Element<'a, Message, Theme> {
     .into()
 }
 
+/// [`drawer_note`] flush with the row's own left edge, for a note that sits
+/// under a full-width control (a segmented selector) rather than under rows
+/// that lead with a mark. A fn and not a flag because the two never mix in one
+/// drawer.
+pub fn drawer_note_flush<'a, Message: 'a>(note: &str) -> Element<'a, Message, Theme> {
+    container(
+        text(note.to_string())
+            .font(font::DATA)
+            .size(size::MONO)
+            .color(color::text_tertiary()),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(drawer::ROW_H))
+    .align_y(Alignment::Center)
+    .padding([0.0, drawer::ROW_X])
+    .into()
+}
+
 /// [`drawer_sheet_head`] with a mono reading at its right ("3 new").
 ///
 /// A widget and not a styled container because the notification drawer's head
@@ -1663,48 +1681,115 @@ pub fn drawer_pills<'a, Message: Clone + 'a>(verbs: Vec<(String, Message)>) -> E
         .into()
 }
 
-/// A drawer's magnitude hero: one big reading over a state line and a detail
-/// line, on the focused-chip glass.
+/// A charging bolt: a filled lightning glyph in `side` px, in the caller's ink.
+///
+/// A widget because the themed icon sets carry no bolt (the nearest is the
+/// Thunderbolt port), and a hand-drawn path beats a placeholder quad. Neutral
+/// ink, flat fill, no glow.
+pub fn bolt<'a, Message: 'a>(side: f32, tint: Color) -> Element<'a, Message, Theme> {
+    iced::widget::canvas(Bolt { tint })
+        .width(Length::Fixed(side))
+        .height(Length::Fixed(side))
+        .into()
+}
+
+struct Bolt {
+    tint: Color,
+}
+
+impl<Message> iced::widget::canvas::Program<Message> for Bolt {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &iced::Renderer,
+        _theme: &Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<iced::widget::canvas::Geometry> {
+        use iced::widget::canvas::{self, Path};
+        // The unit-square outline of the bolt, scaled to the box.
+        const POINTS: [(f32, f32); 6] = [
+            (0.62, 0.0),
+            (0.12, 0.58),
+            (0.46, 0.58),
+            (0.38, 1.0),
+            (0.88, 0.38),
+            (0.54, 0.38),
+        ];
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let path = Path::new(|b| {
+            for (i, (x, y)) in POINTS.iter().enumerate() {
+                let p = iced::Point::new(x * bounds.width, y * bounds.height);
+                if i == 0 {
+                    b.move_to(p);
+                } else {
+                    b.line_to(p);
+                }
+            }
+            b.close();
+        });
+        frame.fill(&path, self.tint);
+        vec![frame.into_geometry()]
+    }
+}
+
+/// A drawer's magnitude hero: one compact band, the reading at the left
+/// (behind a [`bolt`] while `charging`) and
+/// its one detail line ("1 h 20 m left"), right-aligned, at the right, on the
+/// focused-chip glass. [`drawer::HEAD_SWITCH_H`] tall, so the number
+/// carries the band and no space inside it is empty.
 ///
 /// `tint` is the reading's ink: the pane's one live yellow only when the
 /// reading is the live value, danger when it needs the human, the text ink
 /// otherwise. A widget rather than a [`drawer_current`] because the reading is
-/// a number, and a number at [`size::BIG_NUMBER`] is the whole point of the
-/// hero.
+/// a number, set at [`size::PANE_TITLE`] so it is still the thing you see
+/// first.
 pub fn drawer_magnitude<'a, Message: Clone + 'a>(
     number: &str,
     unit: &str,
     tint: Color,
-    state: &str,
+    charging: bool,
     detail: &str,
 ) -> Element<'a, Message, Theme> {
     let reading = row![
         text(number.to_string())
             .font(font::DATA_MEDIUM)
-            .size(size::BIG_NUMBER)
+            .size(size::PANE_TITLE)
             .color(tint),
-        text(unit.to_string())
-            .font(font::DATA)
-            .size(size::BODY_SMALL)
-            .color(color::text_tertiary()),
+        container(
+            text(unit.to_string())
+                .font(font::DATA)
+                .size(size::BODY_SMALL)
+                .color(color::text_tertiary()),
+        )
+        // The smaller face has the shallower descent: lift it onto the
+        // number's baseline.
+        .padding(iced::Padding {
+            bottom: drawer::LINE_GAP,
+            ..iced::Padding::ZERO
+        }),
     ]
     .spacing(drawer::MARK_GAP / 2.0)
     .align_y(Alignment::End);
-    let state_line = row![
-        text(state.to_string())
-            .font(font::UI_MEDIUM)
-            .size(size::BODY_SMALL)
-            .color(color::text_secondary()),
-        Space::new().width(Length::Fill),
-        text(detail.to_string())
-            .font(font::DATA)
-            .size(size::MICRO)
-            .color(color::text_tertiary()),
-    ]
-    .align_y(Alignment::Center);
+    let lines = text(detail.to_string())
+        .font(font::DATA)
+        .size(size::BODY_SMALL)
+        .color(color::text_secondary());
+    let mut band = Row::new()
+        .align_y(Alignment::Center)
+        .spacing(drawer::MARK_GAP / 2.0);
+    if charging {
+        band = band.push(bolt(drawer::MARK, color::text()));
+    }
+    let band = band
+        .push(reading)
+        .push(Space::new().width(Length::Fill))
+        .push(lines);
     container(
         EasedCell::new(
-            container(column![reading, state_line].spacing(drawer::LINE_GAP))
+            container(band)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_y(Alignment::Center)
@@ -1718,7 +1803,7 @@ pub fn drawer_magnitude<'a, Message: Clone + 'a>(
         .inert(),
     )
     .width(Length::Fill)
-    .height(Length::Fixed(drawer::MAGNITUDE_H))
+    .height(Length::Fixed(drawer::HEAD_SWITCH_H))
     .padding([drawer::ROW_INSET, 0.0])
     .into()
 }
@@ -5230,15 +5315,43 @@ pub struct SheetShape {
 /// corners — and filled once, in the bar's own tint. With blur off it is the
 /// darker fallback ground with the hairline traced along the same outline.
 pub fn shaped_sheet<'a, Message: 'a>(shape: SheetShape, blur: bool) -> Element<'a, Message, Theme> {
-    iced::widget::canvas(ShapedSheet { shape, blur })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    iced::widget::canvas(ShapedSheet {
+        shape,
+        blur,
+        height: None,
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// [`shaped_sheet`] traced `height` tall from the bar's edge inside a canvas
+/// that always fills its parent. It is a widget parameter and not a wrapper
+/// container of that height because a canvas whose own bounds change every
+/// frame (a panel sliding shut on a surface that is held at full height) left
+/// the frames' old rims on the surface; with fixed bounds the same shape is
+/// redrawn in place and nothing is left behind.
+pub fn shaped_sheet_held<'a, Message: 'a>(
+    shape: SheetShape,
+    blur: bool,
+    height: f32,
+) -> Element<'a, Message, Theme> {
+    iced::widget::canvas(ShapedSheet {
+        shape,
+        blur,
+        height: Some(height),
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 struct ShapedSheet {
     shape: SheetShape,
     blur: bool,
+    /// The sheet's height from the bar's edge, when it is less than the
+    /// canvas's own.
+    height: Option<f32>,
 }
 
 impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
@@ -5254,7 +5367,11 @@ impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
     ) -> Vec<iced::widget::canvas::Geometry> {
         use iced::widget::canvas;
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let path = sheet_outline(self.shape, bounds.width, bounds.height);
+        let h = self.height.map_or(bounds.height, |h| h.min(bounds.height));
+        let path = sheet_outline(self.shape, bounds.width, h);
+        // A bottom bar's sheet grows up from the canvas's bottom edge.
+        let dy = held_offset(self.shape.edge, bounds.height, h);
+        frame.translate(iced::Vector::new(0.0, dy));
         let fill = if self.blur {
             color::bar_tint()
         } else {
@@ -5274,7 +5391,7 @@ impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
                     pill_h: self.shape.pill_h - 2.0 * inset,
                     ..self.shape
                 };
-                let inner = sheet_outline(shape, bounds.width - 2.0 * inset, bounds.height - 2.0 * inset);
+                let inner = sheet_outline(shape, bounds.width - 2.0 * inset, h - 2.0 * inset);
                 frame.with_save(|frame| {
                     frame.translate(iced::Vector::new(inset, inset));
                     frame.fill(&inner, fill);
@@ -5292,6 +5409,16 @@ impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
             );
         }
         vec![frame.into_geometry()]
+    }
+}
+
+/// How far down a sheet `h` tall sits inside a canvas `box_h` tall: nothing
+/// on a top bar, which grows down from the canvas's top, and the whole slack
+/// on a bottom bar, which grows up from its bottom.
+pub fn held_offset(edge: SheetEdge, box_h: f32, h: f32) -> f32 {
+    match edge {
+        SheetEdge::Top => 0.0,
+        SheetEdge::Bottom => (box_h - h).max(0.0),
     }
 }
 
@@ -5954,6 +6081,16 @@ pub fn icon_chip<'a, Message: Clone + 'a>(
 
 #[cfg(test)]
 mod tests {
+    /// A sheet held in a surface-sized canvas sits at the top of it on a top
+    /// bar and at the bottom on a bottom bar, whatever height it is drawn at.
+    #[test]
+    fn a_held_sheet_hangs_from_its_own_edge() {
+        assert_eq!(held_offset(SheetEdge::Top, 300.0, 120.0), 0.0);
+        assert_eq!(held_offset(SheetEdge::Bottom, 300.0, 120.0), 180.0);
+        assert_eq!(held_offset(SheetEdge::Bottom, 300.0, 300.0), 0.0);
+        assert_eq!(held_offset(SheetEdge::Bottom, 100.0, 120.0), 0.0);
+    }
+
     use super::*;
 
     /// The outline's vertices (each segment's end point), in path order.
