@@ -117,6 +117,8 @@ smithay::backend::renderer::element::render_elements! {
     // element has no underlying storage and never can). Used by the cursor.
     Memory=smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>,
     Rounded=effects::RoundedElement,
+    // A group-popup thumbnail with rounded corners (`overview::RoundedTexture`).
+    RoundedTexture=overview::RoundedTexture,
     Shader=smithay::backend::renderer::gles::element::PixelShaderElement,
     Blur=blur::BlurElement,
     // A tiled window that overhangs its tile, cut back to it (see `window_elements`).
@@ -384,6 +386,15 @@ impl PaneRequest {
             Some((origin, by)) => anim::track::scale_about(r, origin, by),
             None => r,
         }))
+    }
+
+    /// What cuts a pane's box before it is drawn: the surface and, for a
+    /// `CLIPPED` pane, the set's clip.
+    fn drawn_cut(&self) -> glass::Cut {
+        glass::Cut {
+            surface: self.size,
+            clip: self.set.clip,
+        }
     }
 
     /// Pane `pane`'s SHAPE box: what its corner radius, rim and bezel are
@@ -2166,7 +2177,7 @@ fn insert_panes(
             if shapes.of[i] != glass::ALONE {
                 return None;
             }
-            let card_drop = req.sheet && glass::is_card_drop(panes, i);
+            let card_drop = req.sheet && glass::is_card_drop_cut(panes, i, Some(req.drawn_cut()));
             let pane = &glass::drop_neutral(&panes[i], card_drop);
             let mut look = glass::look_on(pane, light > 0.0, req.stacked)?;
             if light == 0.0 && card_drop {
@@ -2188,7 +2199,7 @@ fn insert_panes(
             // A control nested in a card pane is a fill on the card, not glass.
             {
                 if let (Some(parent), Some(cell)) = (
-                    glass::cell_parent_on(panes, i, req.sheet),
+                    glass::cell_parent_on_cut(panes, i, req.sheet, Some(req.drawn_cut())),
                     glass::cell_look(pane, light > 0.0),
                 ) {
                     tuned.rim = lens.rim * cell.rim;
@@ -2385,7 +2396,8 @@ fn insert_panes(
         let rgb = config.appearance.shadow_rgb();
         for (i, pane) in panes.iter().enumerate() {
             let Some(rect) = rect_of(pane).filter(|_| {
-                glass::casts_shadow(pane) && glass::cell_parent_on(panes, i, req.sheet).is_none()
+                glass::casts_shadow(pane)
+                    && glass::cell_parent_on_cut(panes, i, req.sheet, Some(req.drawn_cut())).is_none()
             }) else {
                 continue;
             };

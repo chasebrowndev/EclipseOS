@@ -128,20 +128,29 @@ pub const TABLE: &[Key] = &[
        (`general.hot-corners.*`). Thumbnails are drawn by the compositor and \
        never leave it; a window redacted from capture is a placeholder card \
        with a padlock and no title, and one hidden from capture altogether \
-       has no card. Entering `de` floats every tiled window where it is; \
+       has no card. The taskbar's group list gets live thumbnails of its \
+       windows the same way (`show_window_thumbs` / `hide_window_thumbs`: the \
+       bar names a slot per window and a scroll clip, the compositor draws \
+       each window into its slot above the bar, takes no input, redacts as \
+       above, and drops them after 30 s unless the bar renews them). \
+       Entering `de` floats every tiled window where it is; \
        leaving re-tiles them where they were. Under `de` the taskbar follows \
        the KDE task manager: window chips group by application (a group shows \
        the app and its window count; a click on a group of one acts as on any \
-       chip, on several it lists the windows, and a row brings that window \
-       forward; a pinned app merges with its group, and a `secret` window is \
-       never grouped nor named in the list), a right click on a chip or a \
-       list row opens the compositor's own window menu at the pointer, the \
+       chip, on several it rolls a glass drawer of cards out under the chip, one \
+       per window with its icon, title and a live thumbnail the compositor \
+       draws (a protected window shows its icon instead), and a card brings \
+       that window forward; the arrow keys move between cards, Enter raises, \
+       Delete closes, Escape dismisses; a pinned app merges with its group, \
+       and a `secret` window is never grouped nor named in a card), a right \
+       click on a chip or a card opens the compositor's own window menu at the pointer, the \
        pager is the desktop grid (`general.desktop-rows`) cut to the desktops \
        with windows on them and the active one, which is marked, a click on \
        a tile switches to it and the wheel over \
        the grid steps through the desktops, resting the pointer on a window's \
        chip for about 400 ms shows that window's hover preview (drawn by the \
-       compositor, not for a group of several windows), and the widget area \
+       compositor; a group of several windows shows live thumbnails in its \
+       drawer instead), and the widget area \
        gains a bell that opens the notification history (newest first, \
        dismiss per entry, Clear all, and the action buttons of a notification \
        still on screen; a dot means unseen history). `wm` and `hybrid` keep \
