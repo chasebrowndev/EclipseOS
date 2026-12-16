@@ -231,5 +231,5 @@ text login if the marker exists (reason `greeter`) or the compositor exited non-
 `packaging/test/greeter-fallback.sh`.
 
 **Removed.** `render_config`, `render_style` and `prepare` in `ec-greeter`, `regreet.toml`
-and `regreet.css`, and the lines that installed them. **Still to do:** the live ISO's
-`greetd-live.toml` runs the compositor directly, without `ec-greeter-session`.
+and `regreet.css`, and the lines that installed them. The live ISO's `greetd-live.toml`
+runs `ec-greeter-session` too.
