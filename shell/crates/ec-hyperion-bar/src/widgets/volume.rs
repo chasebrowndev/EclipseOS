@@ -5,6 +5,7 @@
 //!
 //! Neutral throughout: a sink level is state, not the bar's live value.
 
+use ec_ui::icons::{icon as sys_icon, Icon};
 use iced::mouse::ScrollDelta;
 use iced::widget::mouse_area;
 
@@ -107,13 +108,13 @@ pub fn spans(state: &State, _cfg: &Cfg) -> Spans {
 }
 
 /// The theme's speaker at the level's rung.
-fn glyph(sink: &Sink) -> &'static str {
+fn glyph(sink: &Sink) -> Icon {
     match sink.volume {
-        _ if sink.muted => "audio-volume-muted",
-        v if v <= 0.0 => "audio-volume-muted",
-        v if v < 0.34 => "audio-volume-low",
-        v if v < 0.67 => "audio-volume-medium",
-        _ => "audio-volume-high",
+        _ if sink.muted => Icon::VolumeMuted,
+        v if v <= 0.0 => Icon::VolumeMuted,
+        v if v < 0.34 => Icon::VolumeLow,
+        v if v < 0.67 => Icon::VolumeMedium,
+        _ => Icon::VolumeHigh,
     }
 }
 
@@ -151,15 +152,15 @@ pub fn wheel<'a>(
 const DEVICE_CHARS: usize = 26;
 
 /// The theme's glyph for a device's kind.
-fn kind_glyph(kind: DeviceKind) -> &'static str {
+fn kind_glyph(kind: DeviceKind) -> Icon {
     match kind {
-        DeviceKind::Speakers => "audio-speakers",
-        DeviceKind::Headphones => "audio-headphones",
-        DeviceKind::Headset => "audio-headset",
-        DeviceKind::Hdmi => "video-display",
-        DeviceKind::Bluetooth => "bluetooth",
-        DeviceKind::Mic => "audio-input-microphone",
-        DeviceKind::Usb | DeviceKind::Other => "audio-card",
+        DeviceKind::Speakers => Icon::Speakers,
+        DeviceKind::Headphones => Icon::Headphones,
+        DeviceKind::Headset => Icon::Headset,
+        DeviceKind::Hdmi => Icon::Display,
+        DeviceKind::Bluetooth => Icon::Bluetooth,
+        DeviceKind::Mic => Icon::Mic,
+        DeviceKind::Usb | DeviceKind::Other => Icon::AudioCard,
     }
 }
 
@@ -200,22 +201,22 @@ fn section(
     let (volume, muted) = level.unwrap_or((0.0, false));
     let lead = if mic {
         if muted {
-            "microphone-sensitivity-muted"
+            Icon::MicMuted
         } else {
-            "microphone-sensitivity-high"
+            Icon::Mic
         }
     } else if muted || volume <= 0.0 {
-        "audio-volume-muted"
+        Icon::VolumeMuted
     } else if volume < 0.34 {
-        "audio-volume-low"
+        Icon::VolumeLow
     } else if volume < 0.67 {
-        "audio-volume-medium"
+        Icon::VolumeMedium
     } else {
-        "audio-volume-high"
+        Icon::VolumeHigh
     };
     s.row(parts::drawer_level(
-        parts::mark(
-            crate::icons::symbolic(lead),
+        sys_icon(
+            lead,
             drawer::MARK,
             if muted {
                 color::text_tertiary()
@@ -232,11 +233,7 @@ fn section(
     let hero = devices.iter().find(|d| Some(d.name.as_str()) == default);
     if let Some(d) = hero {
         s.current(parts::drawer_current(
-            parts::mark(
-                crate::icons::symbolic(kind_glyph(d.kind)),
-                drawer::CURRENT_MARK,
-                color::text(),
-            ),
+            sys_icon(kind_glyph(d.kind), drawer::CURRENT_MARK, color::text()),
             &elide(&d.description, DEVICE_CHARS),
             kind_label(d.kind),
             color::text_tertiary(),
@@ -249,11 +246,7 @@ fn section(
         .take(drawer::MAX_ROWS)
     {
         s.row(parts::drawer_choice(
-            parts::mark(
-                crate::icons::symbolic(kind_glyph(d.kind)),
-                drawer::MARK,
-                color::text_secondary(),
-            ),
+            sys_icon(kind_glyph(d.kind), drawer::MARK, color::text_secondary()),
             &elide(&d.description, DEVICE_CHARS),
             None,
             Some(pick(d.name.clone())),
@@ -321,8 +314,8 @@ pub(crate) fn sheet(app: &App) -> Sheet {
 pub fn view<'a>(state: &'a State, cfg: &Cfg, frame: ShellFrame) -> Parts<'a> {
     let ink = frame.core_alpha();
     let Some(sink) = state.sink.as_ref() else {
-        let mark = parts::mark(
-            crate::icons::symbolic("audio-volume-muted"),
+        let mark = sys_icon(
+            Icon::VolumeMuted,
             bar::MARK,
             color::text_tertiary().scale_alpha(ink),
         );
@@ -337,8 +330,8 @@ pub fn view<'a>(state: &'a State, cfg: &Cfg, frame: ShellFrame) -> Parts<'a> {
         color::text_secondary()
     };
     let mark = |lit: bool| {
-        parts::mark(
-            crate::icons::symbolic(glyph(sink)),
+        sys_icon(
+            glyph(sink),
             bar::MARK,
             parts::hover_ink(tint, lit).scale_alpha(ink),
         )

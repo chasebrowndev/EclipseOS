@@ -14,6 +14,7 @@
 //! through `ec-abyss-config`, the same parser the compositor uses, and the
 //! approvals store the same way.
 
+use ec_ui::icons::{icon as sys_icon, Icon};
 use std::process::Stdio;
 
 use ec_abyss_config::approvals::{self, Approvals};
@@ -26,7 +27,7 @@ use crate::app::{App, Drawer, Message};
 use crate::view::{elide, Sheet};
 
 /// The cell's glyph: a grid of squares, the usual "more actions" mark.
-const CELL_ICON: &str = "view-app-grid";
+const CELL_ICON: Icon = Icon::AppGrid;
 
 /// How much of an action's label a tile shows. A tile is half the drawer.
 const LABEL_CHARS: usize = 14;
@@ -106,8 +107,8 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
     }
     let ink = frame.core_alpha();
     let mark = |lit: bool| {
-        parts::mark(
-            crate::icons::symbolic(CELL_ICON),
+        sys_icon(
+            CELL_ICON,
             bar::MARK,
             parts::hover_ink(color::text_secondary(), lit).scale_alpha(ink),
         )
@@ -132,11 +133,10 @@ pub(crate) fn sheet(app: &App) -> Sheet {
         .iter()
         .enumerate()
         .map(|(index, slot)| {
-            let mark = parts::mark(
-                slot.action.icon.as_deref().and_then(crate::icons::symbolic),
-                drawer::MARK,
-                color::text_secondary(),
-            );
+            let mark = match slot.action.icon.as_deref() {
+                Some(name) => crate::icons::user_mark(name, drawer::MARK, color::text_secondary()),
+                None => parts::mark(None, drawer::MARK, color::text_secondary()),
+            };
             let label = elide(&slot.action.label, LABEL_CHARS);
             let press = slot.runnable.then_some(Message::QuickAction(index));
             parts::drawer_tile(mark, &label, slot.note, press)

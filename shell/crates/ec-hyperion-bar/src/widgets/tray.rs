@@ -12,6 +12,7 @@
 //! A status widget: it reads `app.radios.tray` and `app.tray`, so it has no
 //! `State` of its own.
 
+use ec_ui::icons::icon as sys_icon;
 use iced::widget::{button, container, image, mouse_area, Row};
 use iced::{Alignment, Color, Element, Length, Theme};
 
@@ -133,6 +134,7 @@ pub(crate) fn tray_mark(icon: &TrayIcon, side: f32, tint: Color) -> Element<'sta
             .height(Length::Fixed(side))
             .opacity(tint.a)
             .into(),
+        TrayIcon::Drawn(icon) => sys_icon(*icon, side, tint),
         TrayIcon::None => parts::mark(None, side, tint),
     }
 }

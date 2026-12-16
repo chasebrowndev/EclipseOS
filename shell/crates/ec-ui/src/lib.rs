@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The Eclipse design system.
 pub mod glass;
+pub mod icons;
 pub mod ipc;
 pub mod markup;
 pub mod motion;

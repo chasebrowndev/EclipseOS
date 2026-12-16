@@ -56,6 +56,8 @@ pub enum TrayIcon {
     /// pixmap already silhouetted (see [`silhouette`]), or a themed PNG,
     /// which this process cannot recolour without decoding it.
     Image(image::Handle),
+    /// One of the drawn system icons (a fixture, or a future built-in item).
+    Drawn(ec_ui::icons::Icon),
     /// Nothing found: the token placeholder, never a hole.
     None,
 }
@@ -278,14 +280,13 @@ impl Radios {
                     id: "org.syncthing".to_owned(),
                     address: "org.syncthing".to_owned(),
                     title: "Syncthing".to_owned(),
-                    icon: crate::icons::symbolic("emblem-synchronizing")
-                        .map_or(TrayIcon::None, TrayIcon::Svg),
+                    icon: TrayIcon::Drawn(ec_ui::icons::Icon::Sync),
                 },
                 TrayItem {
                     id: "org.keepassxc".to_owned(),
                     address: "org.keepassxc".to_owned(),
                     title: "KeePassXC".to_owned(),
-                    icon: crate::icons::symbolic("dialog-password").map_or(TrayIcon::None, TrayIcon::Svg),
+                    icon: TrayIcon::Drawn(ec_ui::icons::Icon::Key),
                 },
                 // No theme icon, only pixels: the path most vendor tray apps
                 // take. A ring with a notch, in a colour the silhouette drops.

@@ -7,6 +7,7 @@
 //! magnitude hero, then the power profile selector driven by
 //! `ec_services::power_profiles`.
 
+use ec_ui::icons::{icon as sys_icon, Icon};
 use std::time::Duration;
 
 use iced::widget::{button, container, text, Row};
@@ -284,11 +285,7 @@ pub(crate) fn sheet(app: &App) -> Sheet {
     if matches!(app.power.reading, Some(PowerState::Ready(_))) {
         s.rule();
         s.row(parts::drawer_switch_row(
-            parts::mark(
-                crate::icons::symbolic("power-profile-performance"),
-                drawer::MARK,
-                color::text_secondary(),
-            ),
+            sys_icon(Icon::Gauge, drawer::MARK, color::text_secondary()),
             "Smart power management",
             parts::Toggle::new(app.smart_power, Message::SmartPowerSet).lensed(),
         ));

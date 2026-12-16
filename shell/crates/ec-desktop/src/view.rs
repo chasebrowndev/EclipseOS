@@ -15,6 +15,7 @@
 
 use std::path::PathBuf;
 
+use ec_ui::icons::Icon;
 use ec_ui::theme::{self, CellTone};
 use ec_ui::tokens::{color, desktop, font, menu, radius, size, space};
 use ec_ui::widget as parts;
@@ -170,24 +171,6 @@ pub fn style(_app: &App, theme: &Theme) -> iced::theme::Style {
     }
 }
 
-/// The letters a missing icon carries: its extension, or what kind of thing it
-/// is. Never the file's name.
-pub fn badge(entry: &Entry) -> String {
-    match entry.kind {
-        Kind::Dir => "DIR".to_owned(),
-        Kind::Launcher => "APP".to_owned(),
-        Kind::Symlink if entry.broken => "LINK".to_owned(),
-        Kind::Symlink if entry.to_dir => "DIR".to_owned(),
-        Kind::Symlink | Kind::File => entry
-            .name
-            .rsplit_once('.')
-            .filter(|(stem, ext)| {
-                !stem.is_empty() && !ext.is_empty() && ext.chars().count() <= desktop::BADGE_CHARS
-            })
-            .map_or_else(|| "FILE".to_owned(), |(_, ext)| ext.to_uppercase()),
-    }
-}
-
 /// One icon in its cell: art over label, or art over the rename field.
 fn tile<'a>(
     app: &'a App,
@@ -198,7 +181,7 @@ fn tile<'a>(
 ) -> El<'a> {
     let file: Option<PathBuf> = app.desktop.icons.get(&entry.name).cloned().flatten();
     let broken = entry.kind == Kind::Symlink && entry.broken;
-    let art = parts::icon_art(file, &badge(entry), alpha, broken);
+    let art = parts::icon_art(file, crate::icons::drawn(entry), alpha, broken);
     let label: El<'a> = match renaming {
         Some(r) => text_input("", &r.text)
             .id(RENAME_ID)
@@ -310,23 +293,23 @@ fn context_menu(rows: &[Row], sort: crate::layout::Sort) -> El<'static> {
     swallow(parts::desk_sheet(menu::W, menu::PAD, list))
 }
 
-/// The mark that leads a verb: its symbolic icon, tertiary ink; red on the
+/// The mark that leads a verb: its drawn icon, tertiary ink; red on the
 /// one that trashes.
 fn verb_mark(verb: Verb) -> El<'static> {
     let (name, tint) = match verb {
-        Verb::Open => ("document-open", color::text_tertiary()),
-        Verb::Rename => ("document-edit", color::text_tertiary()),
-        Verb::Copy => ("edit-copy", color::text_tertiary()),
-        Verb::Trash => ("user-trash", color::danger()),
-        Verb::AllowLaunching => ("emblem-ok", color::text_tertiary()),
-        Verb::NewFolder => ("folder-new", color::text_tertiary()),
-        Verb::NewFile => ("document-new", color::text_tertiary()),
-        Verb::Terminal => ("utilities-terminal", color::text_tertiary()),
-        Verb::Settings => ("preferences-system", color::text_tertiary()),
-        Verb::Sort(_) => ("view-sort-ascending", color::text_tertiary()),
+        Verb::Open => (Icon::Open, color::text_tertiary()),
+        Verb::Rename => (Icon::Edit, color::text_tertiary()),
+        Verb::Copy => (Icon::Copy, color::text_tertiary()),
+        Verb::Trash => (Icon::Trash, color::danger()),
+        Verb::AllowLaunching => (Icon::Check, color::text_tertiary()),
+        Verb::NewFolder => (Icon::FolderNew, color::text_tertiary()),
+        Verb::NewFile => (Icon::DocumentNew, color::text_tertiary()),
+        Verb::Terminal => (Icon::Terminal, color::text_tertiary()),
+        Verb::Settings => (Icon::Gear, color::text_tertiary()),
+        Verb::Sort(_) => (Icon::Sort, color::text_tertiary()),
     };
     let slot = Length::Fixed(menu::MARK);
-    container(parts::mark(crate::icons::symbolic(name), menu::MARK, tint))
+    container(ec_ui::icons::icon(name, menu::MARK, tint))
         .width(slot)
         .height(slot)
         .align_x(Alignment::Center)
@@ -338,33 +321,6 @@ fn verb_mark(verb: Verb) -> El<'static> {
 mod tests {
     use super::*;
     use iced::{Rectangle, Size};
-
-    fn entry(name: &str, kind: Kind) -> Entry {
-        Entry {
-            name: name.to_owned(),
-            path: PathBuf::from("/d").join(name),
-            kind,
-            mime: None,
-            modified: None,
-            size: 0,
-            to_dir: false,
-            broken: false,
-            launcher: None,
-        }
-    }
-
-    #[test]
-    fn a_missing_icon_says_what_it_is_not_what_it_is_called() {
-        assert_eq!(badge(&entry("photo.png", Kind::File)), "PNG");
-        assert_eq!(badge(&entry("notes", Kind::File)), "FILE");
-        assert_eq!(badge(&entry(".bashrc", Kind::File)), "FILE");
-        assert_eq!(badge(&entry("a.verylongext", Kind::File)), "FILE");
-        assert_eq!(badge(&entry("x", Kind::Dir)), "DIR");
-        assert_eq!(badge(&entry("x.desktop", Kind::Launcher)), "APP");
-        let mut l = entry("l", Kind::Symlink);
-        l.broken = true;
-        assert_eq!(badge(&l), "LINK");
-    }
 
     #[test]
     fn the_prompt_hangs_under_its_icon_and_flips_above_at_the_bottom() {

@@ -11,6 +11,7 @@
 //! settings page owns the fix. Discovery runs while the drawer is open and has
 //! no button: nearby devices simply appear.
 
+use ec_ui::icons::{icon as sys_icon, Icon};
 use iced::{Color, Element, Theme};
 
 use ec_services::bluetooth::{DeviceIcon, DeviceState, Health, State};
@@ -47,12 +48,12 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
 /// tint only has to say how loud it is: tertiary when idle or unavailable,
 /// secondary while a device is linked, danger when the human has to act. The
 /// yellow stays on the drawer's switch (see the accent ledger in `view.rs`).
-fn glyph_and_tint(mood: BtMood) -> (&'static str, Color) {
+fn glyph_and_tint(mood: BtMood) -> (Icon, Color) {
     match mood {
-        BtMood::Starting | BtMood::Idle => ("bluetooth-disconnected", color::text_tertiary()),
-        BtMood::Absent | BtMood::Off => ("bluetooth-disabled", color::text_tertiary()),
-        BtMood::Working | BtMood::Connected => ("bluetooth-active", color::text_secondary()),
-        BtMood::NeedsYou => ("bluetooth-active", color::danger()),
+        BtMood::Starting | BtMood::Idle => (Icon::Bluetooth, color::text_tertiary()),
+        BtMood::Absent | BtMood::Off => (Icon::BluetoothOff, color::text_tertiary()),
+        BtMood::Working | BtMood::Connected => (Icon::BluetoothConnected, color::text_secondary()),
+        BtMood::NeedsYou => (Icon::BluetoothConnected, color::danger()),
     }
 }
 
@@ -64,24 +65,20 @@ pub(crate) fn bluetooth_mark(
     lit: bool,
 ) -> Element<'static, Message, Theme> {
     let (name, tint) = glyph_and_tint(mood);
-    parts::mark(
-        crate::icons::symbolic(name),
-        side,
-        parts::hover_ink(tint, lit).scale_alpha(alpha),
-    )
+    sys_icon(name, side, parts::hover_ink(tint, lit).scale_alpha(alpha))
 }
 
 /// A bluetooth device's mark, by what the device is.
 fn device_mark(d: &DeviceState, side: f32, tint: Color) -> Element<'static, Message, Theme> {
     let name = match d.icon() {
-        DeviceIcon::Headphones => "audio-headphones",
-        DeviceIcon::Gamepad => "input-gaming",
-        DeviceIcon::Keyboard => "input-keyboard",
-        DeviceIcon::Mouse => "input-mouse",
-        DeviceIcon::Phone => "phone",
-        DeviceIcon::Other => "bluetooth-active",
+        DeviceIcon::Headphones => Icon::Headphones,
+        DeviceIcon::Gamepad => Icon::Gamepad,
+        DeviceIcon::Keyboard => Icon::Keyboard,
+        DeviceIcon::Mouse => Icon::Mouse,
+        DeviceIcon::Phone => Icon::Phone,
+        DeviceIcon::Other => Icon::Bluetooth,
     };
-    parts::mark(crate::icons::symbolic(name), side, tint)
+    sys_icon(name, side, tint)
 }
 
 /// The words for the one line a device row shows about its state.

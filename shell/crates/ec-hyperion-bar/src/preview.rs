@@ -321,7 +321,7 @@ pub fn widgets(app: &mut App, idle: bool, output: u64) {
             argv: vec!["true".to_owned()],
             interval: Duration::from_secs(600),
         },
-        icon: Some("weather-few-clouds-symbolic".to_owned()),
+        icon: Some("weather-few-clouds".to_owned()),
         on_click: None,
         on_scroll_up: None,
         on_scroll_down: None,
