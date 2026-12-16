@@ -549,6 +549,61 @@ pub mod art {
     pub const MOCK_SIDE: f32 = 0.28;
 }
 
+pub mod group_list {
+    //! The window cards of a group's drawer: each window is a glass card, a
+    //! header line over a 16:10 slot the compositor draws the live thumbnail in.
+
+    /// A card's width at rest, and the narrowest one is squeezed to before the
+    /// grid takes fewer columns.
+    pub const CARD_W: f32 = 196.0;
+    pub const CARD_W_MIN: f32 = 150.0;
+    /// The card's padding on every side: the margin the hover ground shows in
+    /// round the thumbnail, which the compositor draws on top.
+    pub const CARD_PAD: f32 = 8.0;
+    /// The header line: icon, title, and the trailing chip or cross.
+    pub const HEADER_H: f32 = 22.0;
+    /// Air between the header and the thumbnail slot.
+    pub const HEADER_GAP: f32 = 4.0;
+    /// The gap between cards, both ways.
+    pub const CARD_GAP: f32 = 8.0;
+    /// The app icon in a card's header.
+    pub const CARD_ICON: f32 = 16.0;
+    /// The thumbnail slot's width over its height.
+    pub const THUMB_ASPECT: f32 = 1.6;
+    /// The slot's own corner, for the placeholder drawn in it.
+    pub const THUMB_RADIUS: f32 = 6.0;
+    /// The placeholder's app icon, centred in a slot nobody drew into.
+    pub const PLACEHOLDER_ICON: f32 = 32.0;
+    /// Up to this many windows sit in one horizontal row; more wrap to a grid.
+    pub const ONE_ROW_MAX: usize = 4;
+    /// The grid's most columns.
+    pub const MAX_COLS: usize = 3;
+    /// Rows shown before the grid scrolls, and the share of the next one left
+    /// showing under the edge (which says "more" without a gradient).
+    pub const VISIBLE_ROWS: usize = 2;
+    pub const PEEK: f32 = 0.4;
+    /// How far the compositor darkens the thumbnail of a window put away: half,
+    /// so it is still readable and plainly not live.
+    pub const THUMB_DIM_AWAY: f32 = 0.5;
+    /// The thumbnails one `show_window_thumbs` carries at most.
+    pub const MAX_THUMBS: usize = 16;
+    /// Estimated advance of one character of a card's title (Onest at
+    /// [`super::size::BODY_SMALL`]), for eliding it to the width it has.
+    pub const CHAR_W: f32 = 6.6;
+    /// Estimated advance of one character of the head's tracked uppercase name.
+    pub const HEAD_CHAR_W: f32 = 7.6;
+    /// The close cross's mark, inside its [`CLOSE`] square.
+    pub const CROSS: f32 = 12.0;
+    pub const CLOSE: f32 = 22.0;
+    /// A window state's mark at the header's end, inside the [`CLOSE`] square
+    /// the cross takes on hover.
+    pub const BADGE: f32 = 14.0;
+    /// The head strip is the drawer's own head, so a window list and a drawer
+    /// stack the same way; its mark is a drawer's mark.
+    pub const HEAD_H: f32 = super::drawer::HEAD_H;
+    pub const HEAD_ICON: f32 = super::drawer::MARK;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

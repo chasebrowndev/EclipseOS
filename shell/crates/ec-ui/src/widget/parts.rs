@@ -14,7 +14,7 @@ use iced::{Alignment, Color, ContentFit, Element, Length, Theme};
 
 use crate::theme;
 use crate::tokens::{
-    breakpoint, canvas, color, drawer, font, menu, motion, radius, scrollbar, size, space, thumb,
+    breakpoint, canvas, color, drawer, font, group_list, menu, motion, radius, scrollbar, size, space, thumb,
 };
 use crate::widget::{EasedCell, Fold};
 
@@ -1798,6 +1798,264 @@ pub fn drawer_entry<'a, Message: Clone + 'a>(e: EntryRow<'a, Message>) -> Elemen
             .on_exit(e.on_exit)
             .into(),
     )
+}
+
+/// What a window is doing, for the state chip on its row. One chip at most,
+/// in this order of precedence: a window that wants the human is said before
+/// one that is only playing, and so on down to plain focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowState {
+    Attention,
+    Playing,
+    Minimized,
+    Focused,
+}
+
+impl WindowState {
+    /// The chip's words. Short enough that a chip's width is known before it
+    /// is laid out ([`group_list::CHIP_CHAR_W`]).
+    pub fn label(self) -> &'static str {
+        match self {
+            WindowState::Attention => "Attention",
+            WindowState::Playing => "Playing",
+            WindowState::Minimized => "Minimized",
+            WindowState::Focused => "Focused",
+        }
+    }
+}
+
+/// The head of a window list: the application's mark, its name as the
+/// drawers' small tracked label, and a count reading at the right
+/// ("4 windows").
+///
+/// A widget and not a styled container because the drawer's height is
+/// computed before it is drawn, and the one thing that draws the head must be
+/// exactly [`group_list::HEAD_H`] tall whatever the name is. It is
+/// [`drawer_sheet_head_count`] with the application's mark leading the label,
+/// so a window list and a drawer open on the same strip. The caller elides the
+/// name to the width it has.
+pub fn group_head<'a, Message: 'a>(
+    icon: Element<'a, Message, Theme>,
+    name: &str,
+    count: &str,
+) -> Element<'a, Message, Theme> {
+    container(
+        row![
+            container(icon)
+                .width(Length::Fixed(group_list::HEAD_ICON))
+                .height(Length::Fixed(group_list::HEAD_ICON))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+            text(tracked(name))
+                .font(font::DATA_MEDIUM)
+                .size(size::MICRO)
+                .color(color::text_tertiary())
+                .wrapping(text::Wrapping::None),
+            Space::new().width(Length::Fill),
+            text(count.to_string())
+                .font(font::DATA)
+                .size(size::MICRO)
+                .color(color::text_tertiary()),
+        ]
+        .spacing(drawer::MARK_GAP)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(group_list::HEAD_H))
+    .align_y(Alignment::Center)
+    .padding([0.0, drawer::ROW_X])
+    .into()
+}
+
+/// One window of a group, as a card: a header line (icon, title, and one
+/// trailing slot that holds the state chip at rest and the close cross while
+/// the card is hot) over a thumbnail slot.
+///
+/// A widget and not a styled container because a card has four targets in one
+/// ground and the drawer's arithmetic reads its size: the press raises the
+/// window, the middle press closes it, the right press asks for its menu, and
+/// the cross closes it too. The ground is the drawers' own glass cell
+/// ([`EasedCell`], a compositor pane), the same lozenge the power drawer's
+/// rows are, so the cards and the rest of the bar are one material.
+///
+/// The slot is the caller's: the compositor draws the window's live thumbnail
+/// *over* this widget, so whatever is in the slot is what shows for a window
+/// the compositor did not draw (a placeholder), and the hover ground belongs to
+/// the margin ([`group_list::CARD_PAD`]) and the header, never the slot.
+/// Selection (the keyboard's card) is the brighter fill and a crisp rim; the
+/// focused window rests on the focused-chip glass, and only its *title* takes
+/// the accent, so a list has one yellow.
+pub struct WindowCard<'a, Message> {
+    /// The application's icon, [`group_list::CARD_ICON`] square.
+    pub icon: Element<'a, Message, Theme>,
+    /// The close cross's mark, drawn by the caller from the icon theme.
+    pub cross: Element<'a, Message, Theme>,
+    /// The title, already cut to fit.
+    pub title: String,
+    /// What the window is doing, as one small mark ([`group_list::BADGE`]
+    /// square) at the header's end: the title keeps the rest of the line. The
+    /// caller draws it from the icon theme ([`window_state_icon`] names it).
+    pub badge: Option<Element<'a, Message, Theme>>,
+    /// The focused window: its title is the list's one accent.
+    pub focused: bool,
+    /// Put away: the title and the slot's placeholder dim.
+    pub minimized: bool,
+    /// The keyboard's card.
+    pub selected: bool,
+    /// The pointer, or the keyboard, is on this card: the cross takes the
+    /// state chip's place, and a card the pointer is not really over (a
+    /// capture) still draws its hover.
+    pub hot: bool,
+    /// What fills the thumbnail slot under the compositor's drawing.
+    pub slot: Element<'a, Message, Theme>,
+    /// The card's width and its slot's, and the slot's height.
+    pub width: f32,
+    pub slot_w: f32,
+    pub slot_h: f32,
+    pub on_press: Message,
+    pub on_middle: Message,
+    pub on_right: Message,
+    pub on_close: Message,
+    pub on_enter: Message,
+}
+
+/// The freedesktop symbolic icon that stands for a window's state on its card,
+/// and the ink it is drawn in. One small mark per state, so they stay apart
+/// without a word: a speaker for a playing window, the minimize dash for one
+/// put away (dim), a warning for one that wants the human. Focus has no mark:
+/// the gold title and the focused glass already say it.
+pub fn window_state_icon(state: WindowState) -> Option<(&'static str, Color)> {
+    match state {
+        WindowState::Attention => Some(("dialog-warning", color::text())),
+        WindowState::Playing => Some(("audio-volume-high", color::text_secondary())),
+        WindowState::Minimized => Some(("window-minimize", color::text_tertiary())),
+        WindowState::Focused => None,
+    }
+}
+
+/// A card's height for a slot `slot_h` tall.
+pub fn window_card_height(slot_h: f32) -> f32 {
+    2.0 * group_list::CARD_PAD + group_list::HEADER_H + group_list::HEADER_GAP + slot_h
+}
+
+/// One window card. See [`WindowCard`].
+pub fn window_card<'a, Message: Clone + 'a>(c: WindowCard<'a, Message>) -> Element<'a, Message, Theme> {
+    let title_color = if c.focused {
+        color::accent_text()
+    } else if c.minimized {
+        color::text_tertiary()
+    } else {
+        color::text()
+    };
+    let title_face = if c.focused { font::UI_MEDIUM } else { font::UI };
+    let trailing: Element<'a, Message, Theme> = if c.hot {
+        EasedCell::new(
+            container(c.cross).center(Length::Fill),
+            drawer_dismiss,
+            theme::CellTone::Latent,
+            drawer::RADIUS_ROW,
+        )
+        .width(Length::Fixed(group_list::CLOSE))
+        .height(Length::Fixed(group_list::CLOSE))
+        .on_press(c.on_close)
+        .into()
+    } else if let Some(badge) = c.badge {
+        container(badge)
+            .width(Length::Fixed(group_list::BADGE))
+            .height(Length::Fixed(group_list::BADGE))
+            .center(Length::Fill)
+            .into()
+    } else {
+        Space::new().into()
+    };
+    let header = Row::new()
+        .spacing(drawer::MARK_GAP)
+        .align_y(Alignment::Center)
+        .height(Length::Fixed(group_list::HEADER_H))
+        .push(
+            container(c.icon)
+                .width(Length::Fixed(group_list::CARD_ICON))
+                .height(Length::Fixed(group_list::CARD_ICON)),
+        )
+        .push(
+            container(
+                text(c.title)
+                    .font(title_face)
+                    .size(size::BODY_SMALL)
+                    .wrapping(text::Wrapping::None)
+                    .color(title_color),
+            )
+            .width(Length::Fill)
+            .clip(true),
+        )
+        .push(
+            container(trailing)
+                .width(Length::Fixed(group_list::CLOSE))
+                .height(Length::Fixed(group_list::CLOSE))
+                .align_x(Alignment::End)
+                .align_y(Alignment::Center),
+        );
+    let slot = container(c.slot)
+        .width(Length::Fixed(c.slot_w))
+        .height(Length::Fixed(c.slot_h))
+        .clip(true);
+    let face = Column::new()
+        .spacing(group_list::HEADER_GAP)
+        .push(header)
+        .push(slot);
+    let (selected, focused, hot) = (c.selected, c.focused, c.hot);
+    // A window put away is a ghost cell, as a minimized chip is: no fill, only
+    // its faint rim, so the card reads as away before its title is read.
+    let minimized = c.minimized;
+    let tone = if selected || focused {
+        theme::CellTone::Focused
+    } else if minimized {
+        theme::CellTone::Away
+    } else {
+        theme::CellTone::Plain
+    };
+    let cell = EasedCell::new(
+        container(face).padding(group_list::CARD_PAD),
+        move |_t: &Theme, status| card_ground(selected, focused, minimized, hot, status),
+        tone,
+        drawer::RADIUS_HERO,
+    )
+    .width(Length::Fixed(c.width))
+    .height(Length::Fixed(window_card_height(c.slot_h)))
+    .on_press(c.on_press);
+    iced::widget::mouse_area(cell)
+        .on_enter(c.on_enter)
+        .on_middle_press(c.on_middle)
+        .on_right_press(c.on_right)
+        .into()
+}
+
+/// A card's ground: the drawers' lozenge at rest, a step brighter with a
+/// brighter hairline under the pointer; the focused window on the focused-chip
+/// glass; the keyboard's card on the hovered focused glass with its crisp rim.
+/// `hot` is the app's own record that the pointer is on the card (the fact that
+/// shows the cross), so the ground and the cross always agree.
+fn card_ground(
+    selected: bool,
+    focused: bool,
+    minimized: bool,
+    hot: bool,
+    status: button::Status,
+) -> button::Style {
+    let status = match status {
+        button::Status::Active if hot => button::Status::Hovered,
+        other => other,
+    };
+    let (fill, rim) = match (selected, focused, status) {
+        (_, _, button::Status::Pressed) => (color::cell_press(), color::cell_rim_hover()),
+        (true, _, _) => (color::cell_focus_hover(), color::cell_focus_rim_hover()),
+        (false, true, button::Status::Hovered) => (color::cell_focus_hover(), color::cell_focus_rim_hover()),
+        (false, true, _) => (color::cell_focus(), color::cell_focus_rim()),
+        (false, false, button::Status::Hovered) => (color::cell_hover(), color::cell_rim_hover()),
+        (false, false, _) if minimized => (Color::TRANSPARENT, color::cell_rim_away()),
+        (false, false, _) => (color::cell(), color::cell_rim()),
+    };
+    glass_button(fill, rim, drawer::RADIUS_HERO)
 }
 
 /// The lines of a notification's body, revealed under its row, on the name's
@@ -6401,5 +6659,79 @@ mod tests {
         assert!(sheet_fill_needed(false, false, true));
         // Blur off paints the darker fallback ground.
         assert!(sheet_fill_needed(true, true, false));
+    }
+
+    fn fill_of(st: &button::Style) -> Color {
+        match st.background {
+            Some(iced::Background::Color(c)) => c,
+            _ => Color::TRANSPARENT,
+        }
+    }
+
+    #[test]
+    fn a_window_card_is_the_drawers_glass_lozenge_and_brightens_under_the_pointer() {
+        use button::Status::{Active, Hovered, Pressed};
+        let rest = card_ground(false, false, false, false, Active);
+        assert_eq!(fill_of(&rest), color::cell(), "the power drawer's own rest glass");
+        assert_eq!(rest.border.color, color::cell_rim());
+        let hover = card_ground(false, false, false, false, Hovered);
+        assert_eq!(fill_of(&hover), color::cell_hover());
+        assert_eq!(hover.border.color, color::cell_rim_hover());
+        assert_eq!(
+            fill_of(&card_ground(false, false, false, false, Pressed)),
+            color::cell_press()
+        );
+        // The app's `hot` is the same fact as the pointer: the ground agrees with the cross.
+        assert_eq!(
+            fill_of(&card_ground(false, false, false, true, Active)),
+            color::cell_hover()
+        );
+    }
+
+    #[test]
+    fn the_focused_and_selected_cards_are_told_apart_and_neither_is_gold() {
+        use button::Status::Active;
+        let focused = card_ground(false, true, false, false, Active);
+        assert_eq!(fill_of(&focused), color::cell_focus(), "a quiet resting lift");
+        let selected = card_ground(true, false, false, false, Active);
+        assert_eq!(fill_of(&selected), color::cell_focus_hover());
+        assert_ne!(
+            fill_of(&selected),
+            fill_of(&focused),
+            "the keyboard's card reads above the focused one"
+        );
+        assert_ne!(selected.border.color, color::accent_border());
+        assert_ne!(focused.border.color, color::accent_border());
+    }
+
+    #[test]
+    fn a_minimized_card_is_a_ghost_and_each_state_has_its_own_mark() {
+        use button::Status::Active;
+        let away = card_ground(false, false, true, false, Active);
+        assert_eq!(fill_of(&away), Color::TRANSPARENT);
+        assert_eq!(away.border.color, color::cell_rim_away());
+        let marks: Vec<_> = [
+            WindowState::Attention,
+            WindowState::Playing,
+            WindowState::Minimized,
+        ]
+        .into_iter()
+        .map(|s| window_state_icon(s).expect("a mark").0)
+        .collect();
+        assert_eq!(marks.len(), 3);
+        assert!(marks[0] != marks[1] && marks[1] != marks[2] && marks[0] != marks[2]);
+        assert!(
+            window_state_icon(WindowState::Focused).is_none(),
+            "focus is the title's"
+        );
+    }
+
+    #[test]
+    fn a_cards_height_is_its_padding_header_and_slot() {
+        let h = window_card_height(100.0);
+        assert_eq!(
+            h,
+            2.0 * group_list::CARD_PAD + group_list::HEADER_H + group_list::HEADER_GAP + 100.0
+        );
     }
 }

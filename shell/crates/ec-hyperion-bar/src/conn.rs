@@ -246,10 +246,51 @@ pub fn logical_height(row: &Value) -> Option<f32> {
     Some(((if turned { w } else { h }) / scale) as f32)
 }
 
+/// The `show_window_thumbs` params for `thumbs`: each card's handle and its slot
+/// in global logical px, `dim` only on a card that is dimmed (the compositor's
+/// default is none, and it refuses a value out of `0.0..=1.0`), and the clip.
+pub(crate) fn thumbs_params(thumbs: &crate::gpanel::Thumbs) -> Value {
+    let cards: Vec<Value> = thumbs
+        .cards
+        .iter()
+        .map(|c| {
+            let mut card = json!({
+                "handle": c.handle,
+                "x": c.rect.0, "y": c.rect.1, "width": c.rect.2, "height": c.rect.3,
+            });
+            if c.dim > 0.0 {
+                card["dim"] = json!(c.dim.clamp(0.0, 1.0));
+            }
+            card
+        })
+        .collect();
+    let (x, y, width, height) = thumbs.clip;
+    json!({
+        "cards": cards,
+        "clip": {"x": x, "y": y, "width": width, "height": height},
+    })
+}
+
 #[derive(Default)]
 pub struct Conn {
     client: Option<Client>,
     chips: ChipReports,
+    /// Under test: the window calls the bar made, in order, because with no
+    /// compositor answering nothing else can say they were made.
+    #[cfg(test)]
+    pub(crate) sent: Vec<Sent>,
+}
+
+/// A window call recorded under test (see [`Conn::sent`]).
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Sent {
+    Close(u64),
+    ShowCard(u64),
+    HideCard,
+    /// `show_window_thumbs`: the handles in order, and the clip.
+    Thumbs(Vec<u64>, crate::gpanel::Rect),
+    HideThumbs,
 }
 
 impl Conn {
@@ -257,6 +298,8 @@ impl Conn {
         Conn {
             client: None,
             chips: ChipReports::default(),
+            #[cfg(test)]
+            sent: Vec::new(),
         }
     }
 
@@ -361,12 +404,57 @@ impl Conn {
     /// Ask for window `handle`'s hover card beside the chip at `rect`
     /// `(x, y, w, h)`, global logical pixels.
     pub fn show_window_preview(&mut self, handle: u64, rect: (f64, f64, f64, f64)) -> bool {
+        #[cfg(test)]
+        self.sent.push(Sent::ShowCard(handle));
         self.typed(|c| c.show_window_preview(handle, rect.0, rect.1, rect.2, rect.3))
             .unwrap_or(false)
     }
 
+    /// Ask the compositor to draw each window's live thumbnail over its slot
+    /// (`show_window_thumbs`, `de` only): the set replaces the last one, `clip`
+    /// is the visible viewport the cards are cut to. The reply says which
+    /// windows it drew; one that is missing is protected and gets the
+    /// caller's own placeholder. `None` when nothing answers (no compositor, a
+    /// refusal, a compositor that has no such method): the caller treats every
+    /// card as undrawn. Raw call: there is no typed client for it yet.
+    pub fn show_window_thumbs(&mut self, thumbs: &crate::gpanel::Thumbs) -> Option<Vec<u64>> {
+        #[cfg(test)]
+        self.sent.push(Sent::Thumbs(
+            thumbs.cards.iter().map(|c| c.handle).collect(),
+            thumbs.clip,
+        ));
+        let reply = self.call("show_window_thumbs", thumbs_params(thumbs))?;
+        let drawn = reply.get("drawn")?.as_array()?;
+        let drawn: Vec<u64> = drawn.iter().filter_map(Value::as_u64).collect();
+        // A capture against a real compositor (debug builds): what was asked
+        // for and what came back, to check against the compositor's own frame.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("HYPERION_LOG_THUMBS").is_some() {
+            eprintln!(
+                "THUMBS cards={:?} clip={:?} drawn={drawn:?}",
+                thumbs.cards, thumbs.clip
+            );
+        }
+        Some(drawn)
+    }
+
+    /// Take every thumbnail down. Fail-soft like the rest.
+    pub fn hide_window_thumbs(&mut self) {
+        #[cfg(test)]
+        self.sent.push(Sent::HideThumbs);
+        let reply = self.call("hide_window_thumbs", Value::Null);
+        #[cfg(debug_assertions)]
+        if std::env::var_os("HYPERION_LOG_THUMBS").is_some() {
+            eprintln!("HIDE_THUMBS reply={reply:?}");
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = reply;
+    }
+
     /// Take the hover card down.
     pub fn hide_window_preview(&mut self) {
+        #[cfg(test)]
+        self.sent.push(Sent::HideCard);
         self.typed(Client::hide_window_preview);
     }
 
@@ -426,6 +514,8 @@ impl Conn {
     }
 
     pub fn close_window(&mut self, handle: u64) {
+        #[cfg(test)]
+        self.sent.push(Sent::Close(handle));
         self.call("close_window", json!({ "handle": handle }));
     }
 
@@ -864,6 +954,36 @@ pub fn parse_widgets(reply: &Value) -> widgets::Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_minimized_cards_params_carry_dim_and_the_others_omit_it() {
+        use crate::gpanel::{Thumb, Thumbs};
+        let card = |handle, dim| Thumb {
+            handle,
+            rect: (1.0, 2.0, 30.0, 40.0),
+            dim,
+        };
+        let p = thumbs_params(&Thumbs {
+            cards: vec![card(1, 0.0), card(2, ec_ui::tokens::group_list::THUMB_DIM_AWAY)],
+            clip: (5.0, 6.0, 70.0, 80.0),
+        });
+        let cards = p["cards"].as_array().expect("cards");
+        assert!(
+            cards[0].get("dim").is_none(),
+            "a live window omits dim: {}",
+            cards[0]
+        );
+        assert_eq!(cards[1]["dim"], json!(0.5));
+        assert_eq!(
+            cards[0],
+            json!({"handle": 1, "x": 1.0, "y": 2.0, "width": 30.0, "height": 40.0})
+        );
+        assert_eq!(
+            p["clip"],
+            json!({"x": 5.0, "y": 6.0, "width": 70.0, "height": 80.0})
+        );
+    }
+
     use crate::widgets::WidgetId;
     use ec_services::custom::Kind;
 
