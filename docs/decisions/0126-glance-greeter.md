@@ -207,3 +207,29 @@ session whose command takes arguments (`abyss-previous.desktop` as shipped runs
 `abyss-session --previous`) is refused until its command is a plain path, such as a
 wrapper with no arguments. That is deliberate: the rule keeps the command out of the
 argument grammar. `SESSION_CMD` need not be among the entries.
+
+## Amendment 2026-12-15: regreet is dropped, a text login is the last resort
+
+regreet is GTK4, and GTK4 hard-depends on the Adwaita icon theme and fonts. EclipseOS does
+not ship Adwaita (the shell panes draw their own icons, and the cursor and icon themes are
+Eclipse's own), so regreet goes, and with it the last GTK edge of the login path.
+
+**Last resort.** If the glass greeter or the kiosk compositor under it fails, the user gets
+a text login on the VT instead, headed (in the accent colour) by an apology that names what
+failed and asks for a bug report. It is `ec-greeter-tty`, a small client of greetd's
+protocol in `ec-greeter` (`tty.rs`): user name, then whatever PAM asks, secrets without echo,
+then a session (Abyss, and the previous build when one is kept). It logs nothing the user
+types, and the accent is the machine's chosen one, else the shipped seed.
+
+**Knowing what failed.** The kiosk compositor cannot report its client's exit status (it
+only sees the client go), so the one place that can, `ec-greeter-run`, now runs
+`ec-greeter-ui` as a child and, if it is missing, cannot start or dies, leaves a marker in
+the `greeter` user's cache. `ec-greeter-session` is greetd's whole command: it clears the
+marker, runs the compositor as before (under `ec-abyss-launch`, ADR 0101), and then runs the
+text login if the marker exists (reason `greeter`) or the compositor exited non-zero (reason
+`kiosk`). Otherwise it exits 0 and greetd starts the session. Tested in
+`packaging/test/greeter-fallback.sh`.
+
+**Removed.** `render_config`, `render_style` and `prepare` in `ec-greeter`, `regreet.toml`
+and `regreet.css`, and the lines that installed them. **Still to do:** the live ISO's
+`greetd-live.toml` runs the compositor directly, without `ec-greeter-session`.

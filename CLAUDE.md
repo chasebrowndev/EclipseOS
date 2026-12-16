@@ -54,6 +54,7 @@ workspace's steps in that order. Per workspace (`abyss`, `shell`, `installer`,
 - `abyss/ci/doc-refs.sh`
 - the web-ext lint and `packaging/firefox/check-xpi.sh`
 - `packaging/test/update-rollback.sh`
+- `packaging/test/greeter-fallback.sh`
 - `packaging/test/release-preflight.sh`
 
 If you change a step in one place, change it in the other.
