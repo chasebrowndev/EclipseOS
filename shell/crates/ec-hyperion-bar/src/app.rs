@@ -696,8 +696,15 @@ impl Air {
     }
 
     /// The air between the sheet and its screen edge, never negative.
-    fn edge(self) -> u32 {
-        self.y.max(0) as u32
+    pub(crate) fn edge(self) -> u32 {
+        self.top() as u32
+    }
+
+    /// Where the pill's top edge sits: [`bar::RAISE`] closer to the screen
+    /// edge than the outer gap. The pill is that much taller, so its far edge
+    /// and the zone-plus-margin sum are where they were.
+    pub(crate) fn top(self) -> i32 {
+        (self.y - bar::RAISE as i32).max(0)
     }
 }
 
@@ -3668,7 +3675,7 @@ fn eye_placement(
 ) {
     use iced_layershell::reexport::Anchor;
     let left = air.x + bar::EDGE as i32;
-    let off = air.y + ((bar::PILL_H - bar::TASK_H) / 2.0) as i32;
+    let off = air.top() + ((bar::PILL_H - bar::TASK_H) / 2.0) as i32;
     let size = (bar::TASK_MIN as u32, bar::TASK_H as u32);
     match edge {
         BarPosition::Top => (Anchor::Top | Anchor::Left, (off, 0, 0, left), size),
@@ -3886,7 +3893,7 @@ fn report_chips(app: &mut App) {
             continue;
         }
         let air = bar.fold.air;
-        let inset = air.y as f32 + (bar::PILL_H - bar::TASK_H) / 2.0;
+        let inset = air.top() as f32 + (bar::PILL_H - bar::TASK_H) / 2.0;
         let groups = crate::view::strip_groups(app, bar);
         for (g, c) in groups.iter().zip(&bar.layout.chips) {
             // An idle pinned chip has no window to shrink into it.
@@ -4400,8 +4407,8 @@ pub(crate) fn global_point(
 ) -> (f32, f32) {
     let x = frame.0 + air.x as f32 + local.0;
     let y = match edge {
-        BarPosition::Top => frame.1 + air.y as f32 + local.1,
-        BarPosition::Bottom => frame.1 + frame.2 - air.y as f32 - surface_h + local.1,
+        BarPosition::Top => frame.1 + air.top() as f32 + local.1,
+        BarPosition::Bottom => frame.1 + frame.2 - air.top() as f32 - surface_h + local.1,
     };
     (x, y)
 }
@@ -4414,7 +4421,7 @@ pub(crate) fn chip_box(
     frame: (f32, f32, f32),
     span: (f32, f32),
 ) -> (f64, f64, f64, f64) {
-    let inset = air.y as f32 + (bar::PILL_H - bar::TASK_H) / 2.0;
+    let inset = air.top() as f32 + (bar::PILL_H - bar::TASK_H) / 2.0;
     let y = match edge {
         BarPosition::Top => frame.1 + inset,
         BarPosition::Bottom => frame.1 + frame.2 - inset - bar::TASK_H,
@@ -6811,11 +6818,11 @@ pub(crate) mod tests {
             inner: 4,
         };
         let top = global_point(BarPosition::Top, air, 40.0, (0.0, 0.0, 1080.0), (100.0, 20.0));
-        assert_eq!(top, (110.0, 26.0));
+        assert_eq!(top, (110.0, 25.0));
         let bottom = global_point(BarPosition::Bottom, air, 40.0, (0.0, 0.0, 1080.0), (100.0, 20.0));
-        assert_eq!(bottom, (110.0, 1080.0 - 6.0 - 40.0 + 20.0));
+        assert_eq!(bottom, (110.0, 1080.0 - 5.0 - 40.0 + 20.0));
         let second = global_point(BarPosition::Top, air, 40.0, (1920.0, 0.0, 1080.0), (0.0, 0.0));
-        assert_eq!(second, (1930.0, 6.0));
+        assert_eq!(second, (1930.0, 5.0));
     }
 
     /// The chip's box is what `report_chips` sends, with the output's origin.
@@ -6826,7 +6833,7 @@ pub(crate) mod tests {
             y: 6,
             inner: 4,
         };
-        let inset = 6.0 + (bar::PILL_H - bar::TASK_H) / 2.0;
+        let inset = 5.0 + (bar::PILL_H - bar::TASK_H) / 2.0;
         let (x, y, w, h) = chip_box(BarPosition::Top, air, (0.0, 0.0, 1080.0), (50.0, 150.0));
         assert_eq!(
             (x, y, w, h),
@@ -7047,7 +7054,7 @@ mod fold_tests {
         assert_eq!(
             g.margin,
             (
-                bar::MARGIN_Y as i32,
+                (bar::MARGIN_Y - bar::RAISE) as i32,
                 bar::MARGIN_X as i32,
                 0,
                 bar::MARGIN_X as i32
@@ -7067,13 +7074,16 @@ mod fold_tests {
             inner: 12,
         };
         let g = FoldState::with_air(air).geometry(BarPosition::Top);
-        assert_eq!(g.margin, (12, 7, 0, 7));
+        assert_eq!(g.margin, (11, 7, 0, 7));
         assert_eq!(g.zone, bar::PILL_H as i32);
         // Pill → window takes `gaps-in-vertical` in place of the tiling
         // area's `gaps-out-vertical` inset.
         let tight = Air { x: 7, y: 9, inner: 6 };
         let t = FoldState::with_air(tight).geometry(BarPosition::Top);
-        assert_eq!(t.margin.0 + t.zone + tight.y, 9 + bar::PILL_H as i32 + 6);
+        assert_eq!(
+            t.margin.0 + t.zone + tight.y,
+            9 + bar::PILL_H as i32 + 6 - bar::RAISE as i32
+        );
         assert_eq!(
             target_height(&BarConfig::default(), FoldTarget::Shown, air),
             air.shown_height()
@@ -7093,7 +7103,7 @@ mod fold_tests {
         let g = b.fold.geometry(BarPosition::Top);
         assert_eq!(g.height, a.bar.fold_height);
         assert_eq!(g.zone, a.bar.fold_height as i32);
-        assert_eq!((g.margin.0, g.margin.2), (bar::MARGIN_Y as i32, 0));
+        assert_eq!((g.margin.0, g.margin.2), ((bar::MARGIN_Y - bar::RAISE) as i32, 0));
     }
 
     /// The fold is one capsule shrinking in place: every frame of the slide
@@ -7135,7 +7145,7 @@ mod fold_tests {
         });
         let g = b.fold.geometry(BarPosition::Bottom);
         assert_eq!(g.height, a.bar.fold_height);
-        assert_eq!(g.margin, (0, 3, 12, 3));
+        assert_eq!(g.margin, (0, 3, 11, 3));
     }
 
     /// `Hidden` gives the zone up entirely; `Folded` keeps its sliver.
@@ -7148,7 +7158,7 @@ mod fold_tests {
         );
         assert_eq!(
             target_height(&bar, FoldTarget::Folded, Air::default()),
-            bar.fold_height + bar::MARGIN_Y as u32
+            bar.fold_height + (bar::MARGIN_Y - bar::RAISE) as u32
         );
         assert_eq!(
             target_height(&bar, FoldTarget::Shown, Air::default()),

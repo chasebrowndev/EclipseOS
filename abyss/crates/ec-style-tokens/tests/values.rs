@@ -116,9 +116,10 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(size::BIG_NUMBER, 32.0);
     assert_eq!(size::PROMPT, 17.0);
     assert_eq!(size::ICON, 20.0);
-    assert_eq!(bar::HEIGHT, bar::PILL_H + bar::MARGIN_Y);
+    assert_eq!(bar::HEIGHT, bar::PILL_H + bar::MARGIN_Y - bar::RAISE);
     assert_eq!(bar::HAIRLINE, 1.0);
-    assert_eq!(bar::PILL_H, 40.0);
+    assert_eq!(bar::PILL_H, 41.0);
+    assert_eq!(bar::RAISE, 1.0);
     assert_eq!(bar::MARGIN_X, 10.0);
     assert_eq!(bar::MARGIN_Y, 6.0);
     assert_eq!(bar::SHEET_BOTTOM, bar::PILL_H);
@@ -139,7 +140,7 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(bar::SHEET_MARGIN_X, bar::MARGIN_X as i32);
     assert_eq!(
         bar::SHEET_MARGIN_TOP,
-        (bar::MARGIN_Y + bar::PILL_H + bar::MARGIN_X) as i32
+        (bar::MARGIN_Y + bar::PILL_H - bar::RAISE + bar::MARGIN_X) as i32
     );
     assert_eq!(bar::RADIUS_ICON, 6.0);
     assert_eq!(bar::MARK, 14.0);
