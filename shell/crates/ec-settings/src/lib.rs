@@ -36,6 +36,7 @@ pub mod previews;
 pub mod schema;
 pub mod search;
 pub mod search_ui;
+pub mod startup;
 pub mod taskbar;
 pub mod term_edit;
 pub mod term_lists;

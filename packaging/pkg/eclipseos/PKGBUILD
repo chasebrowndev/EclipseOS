@@ -244,6 +244,11 @@ package_eclipseos-desktop() {
     "$pkgdir/usr/lib/eclipse/ec-update-apply"
   install -Dm0644 "$srcdir/$_src/packaging/polkit/org.eclipse.update.apply.policy" \
     "$pkgdir/usr/share/polkit-1/actions/org.eclipse.update.apply.policy"
+  # Startup look (menu, boot text, console palette): Settings pkexecs this to
+  # rewrite limine.conf; the installer runs it in the target chroot.
+  install -Dm0755 "$srcdir/target/release/ec-boot-apply" "$pkgdir/usr/lib/eclipse/ec-boot-apply"
+  install -Dm0644 "$srcdir/$_src/packaging/polkit/org.eclipse.boot.apply.policy" \
+    "$pkgdir/usr/share/polkit-1/actions/org.eclipse.boot.apply.policy"
 }
 
 # The agent stack is one add-on (ADR 0069): installed by the Agentic profile,

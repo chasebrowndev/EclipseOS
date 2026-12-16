@@ -24,6 +24,8 @@ path = "src/main.rs"
 # futures executor, iced fires a compile_error!. See ADR 0039.
 iced = { version = "0.14", default-features = false, features = ["wgpu", "advanced", "wayland", "thread-pool", "svg", "image", "canvas"] }
 ec-ui = { path = "../ec-ui" }
+# The Startup page: the boot config, the helper's path and the console palette.
+ec-boot = { path = "../ec-boot" }
 # The Widgets and Tray pages draw the bar's real symbolic icons and the
 # tray's own, looked up the way the bar looks them up.
 freedesktop-icons = "0.4"

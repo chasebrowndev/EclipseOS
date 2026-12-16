@@ -965,6 +965,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ec-boot"
+version = "0.4.3"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "ec-cheatsheet"
 version = "0.4.3"
 dependencies = [
@@ -1178,6 +1185,7 @@ dependencies = [
  "apoth-action",
  "apoth-config",
  "ec-abyss-config",
+ "ec-boot",
  "ec-config-schema",
  "ec-glance",
  "ec-greeter",
