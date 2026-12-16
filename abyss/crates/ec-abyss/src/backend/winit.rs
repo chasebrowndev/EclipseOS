@@ -51,6 +51,8 @@ pub fn run(config: Config, stats: bool, session: bool) -> Result<()> {
     let mut event_loop: EventLoop<'static, AbyssState> = EventLoop::try_new().context("calloop")?;
     let display: Display<AbyssState> = Display::new().context("wayland display")?;
     let socket = ListeningSocketSource::new_auto().context("bind wayland socket")?;
+    // Nested in a host compositor: ec-ctl must not reach the host's sockets.
+    super::isolate_sockets(socket.socket_name());
     let mut state = AbyssState::new(
         &display,
         event_loop.get_signal(),
