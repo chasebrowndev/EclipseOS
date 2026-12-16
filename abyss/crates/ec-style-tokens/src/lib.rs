@@ -986,8 +986,6 @@ pub mod drawer {
     pub const DETAIL_PAD: f32 = 6.0;
     /// The square of a row's dismiss cross, shown while the pointer is on it.
     pub const DISMISS: f32 = 20.0;
-    /// The battery's magnitude hero: one big reading over a state line.
-    pub const MAGNITUDE_H: f32 = 72.0;
     /// A segmented control's height inside its one [`ROW_H`] block.
     pub const SEGMENT_H: f32 = 24.0;
     /// The air between two segments of one control.
