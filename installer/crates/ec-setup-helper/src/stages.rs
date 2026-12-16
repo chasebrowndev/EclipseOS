@@ -34,6 +34,9 @@ pub struct Prepared {
     pub nvidia: bool,
     /// Hybrid laptop: write the NVIDIA runtime power-management files (ADR 0084).
     pub nvidia_pm: bool,
+    /// The plan chose a catalog entry from `[multilib]`: enable it on the
+    /// install and on the target.
+    pub multilib: bool,
     /// An earlier attempt left mounts at or under the target; they are
     /// unmounted once the erase is confirmed.
     pub stale_mounts: bool,
@@ -168,6 +171,32 @@ pub const ZRAM_CONF: &str = "[zram0]\nzram-size = min(ram / 2, 4096)\ncompressio
 
 /// Uncomment the two pacman options an installed system wants: coloured output
 /// and parallel downloads. `None` when there is nothing to change.
+/// Uncomment the `[multilib]` section (header and its `Include`), as shipped
+/// in Arch's `pacman.conf`. `None` when it is already on or absent.
+pub fn with_multilib(text: &str) -> Option<String> {
+    let mut changed = false;
+    let mut in_section = false;
+    let mut out = String::with_capacity(text.len());
+    for l in text.lines() {
+        let t = l.trim();
+        if t == "#[multilib]" {
+            in_section = true;
+            out.push_str(&t[1..]);
+            changed = true;
+        } else if in_section && t == "#Include = /etc/pacman.d/mirrorlist" {
+            in_section = false;
+            out.push_str(&t[1..]);
+        } else {
+            if t.starts_with('[') || (in_section && !t.starts_with('#') && !t.is_empty()) {
+                in_section = false;
+            }
+            out.push_str(l);
+        }
+        out.push('\n');
+    }
+    changed.then_some(out)
+}
+
 pub fn with_pacman_options(text: &str) -> Option<String> {
     let mut changed = false;
     let mut out = String::with_capacity(text.len());
@@ -730,10 +759,13 @@ fn rotate_live_mirrorlist(env: &Env) {
 /// Attempts at pacstrap before giving up on a download failure.
 pub const PACSTRAP_TRIES: u32 = 3;
 
-pub fn install_pacman_conf(env: &Env) -> Result<()> {
+pub fn install_pacman_conf(env: &Env, multilib: bool) -> Result<()> {
     let p = &env.paths;
     let conf = fs::read_to_string(&p.live_pacman_conf).map_err(io("read pacman.conf"))?;
     let mut conf = with_download_options(&conf);
+    if multilib {
+        conf = with_multilib(&conf).ok_or(Error::Refused("medium pacman.conf has no multilib"))?;
+    }
     // Baked into the medium by packaging/iso/build-iso.sh (D-03): the database is
     // unsigned, the packages in it are signed.
     conf.push_str(&format!(
@@ -760,7 +792,7 @@ pub fn pacstrap(env: &Env, prep: &Prepared, note: &mut dyn FnMut(&str)) -> Resul
     // the target's own keyring (its first `pacman -Syu` needs it).
     r.run(&Cmd::new(Tool::PacmanKey).arg("--add").arg(&p.packaging_key))?;
     r.run(&Cmd::new(Tool::PacmanKey).arg("--lsign-key").arg(&prep.keyid))?;
-    install_pacman_conf(env)?;
+    install_pacman_conf(env, prep.multilib)?;
     let strap = Cmd::new(Tool::Pacstrap)
         .args(["-K", "-C"])
         .arg(&p.install_pacman_conf)
@@ -816,7 +848,7 @@ pub fn pacstrap(env: &Env, prep: &Prepared, note: &mut dyn FnMut(&str)) -> Resul
 
 // ---- Configure ---------------------------------------------------------------
 
-pub fn configure(env: &Env, plan: &Plan, nvidia: bool, nvidia_pm: bool) -> Result<()> {
+pub fn configure(env: &Env, plan: &Plan, nvidia: bool, nvidia_pm: bool, multilib: bool) -> Result<()> {
     let t = &env.paths.target;
     target::write(t, TargetFile::Hostname, format!("{}\n", plan.hostname).as_bytes())?;
     target::link_localtime(t, &plan.timezone)?;
@@ -839,6 +871,11 @@ pub fn configure(env: &Env, plan: &Plan, nvidia: bool, nvidia_pm: bool) -> Resul
         .map_err(|_| Error::Refused("target pacman.conf"))?;
     let pc = with_pacman_options(&pc).unwrap_or(pc);
     let pc = with_eclipseos_include(&pc).unwrap_or(pc);
+    let pc = if multilib {
+        with_multilib(&pc).ok_or(Error::Refused("target pacman.conf has no multilib"))?
+    } else {
+        pc
+    };
     target::write(t, TargetFile::PacmanConf, pc.as_bytes())?;
     // Before `mkinitcpio`, whose `keymap` hook bakes this into the initramfs.
     target::write(
@@ -1141,6 +1178,18 @@ mod tests {
         // A leftover dir with no kernel image is not a kernel.
         fs::create_dir_all(m.join("extramodules-old")).unwrap();
         assert!(nvidia_modules_built(&m));
+    }
+
+    #[test]
+    fn multilib_is_uncommented_once_and_only_that_section() {
+        let conf = "[extra]\nInclude = /etc/pacman.d/mirrorlist\n\n#[multilib-testing]\n#Include = /etc/pacman.d/mirrorlist\n\n#[multilib]\n#Include = /etc/pacman.d/mirrorlist\n\n#[custom]\n#Include = /x\n";
+        let on = with_multilib(conf).unwrap();
+        assert_eq!(
+            on,
+            "[extra]\nInclude = /etc/pacman.d/mirrorlist\n\n#[multilib-testing]\n#Include = /etc/pacman.d/mirrorlist\n\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n\n#[custom]\n#Include = /x\n"
+        );
+        assert!(with_multilib(&on).is_none());
+        assert!(with_multilib("[extra]\nInclude = a\n").is_none());
     }
 
     #[test]

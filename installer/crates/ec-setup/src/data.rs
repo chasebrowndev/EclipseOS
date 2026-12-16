@@ -755,8 +755,8 @@ mod tests {
             "mako",
         ];
         catalog.extend(APPS.iter().map(|a| a.id));
-        assert_eq!(catalog.len(), 16);
-        assert!(catalog.contains(&"app-bluetooth-ui") && catalog.contains(&"app-browser"));
+        assert_eq!(catalog.len(), 17);
+        assert!(catalog.contains(&"app-bluetooth-ui") && catalog.contains(&"app-gaming"));
 
         // Every slot choice but `none` is a catalog id, and nothing else is.
         for s in &SLOTS {
@@ -772,7 +772,7 @@ mod tests {
         ] {
             let mut c = Choices::for_profile(p);
             // Everything ticked, the last non-none choice in every slot.
-            c.apps = [true; 9];
+            c.apps = [true; 10];
             for (i, s) in SLOTS.iter().enumerate() {
                 c.slots[i] = s.choices[s.choices.len() - 2];
             }

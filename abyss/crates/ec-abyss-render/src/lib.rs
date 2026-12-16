@@ -30,6 +30,7 @@ pub mod hud;
 pub mod hud_font;
 pub mod keyed_lens;
 pub mod menu;
+pub mod nib;
 pub mod output_overscan;
 pub mod overscan;
 pub mod overview;
@@ -37,6 +38,7 @@ pub mod palette;
 pub mod partial;
 pub mod popup_shape;
 pub mod prompt;
+pub mod xcursor_gen;
 pub use prompt::{
     prompt_backdrop, prompt_backdrop_release, PromptMember, PROMPT_MIN_PASSES, PROMPT_MIN_TINT_ALPHA,
 };

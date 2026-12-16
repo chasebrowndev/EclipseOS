@@ -10,6 +10,7 @@ pub mod audit;
 pub mod backend;
 pub mod config;
 pub mod contain;
+pub mod cursor_sync;
 pub mod input;
 pub mod ipc;
 pub mod kiosk;

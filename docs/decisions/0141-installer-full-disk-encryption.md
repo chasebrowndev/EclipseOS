@@ -1,4 +1,4 @@
-# 0140 — Installer full-disk encryption: root-only LUKS2, opt-in, recovery key
+# 0141 — Installer full-disk encryption: root-only LUKS2, opt-in, recovery key
 Status: proposed
 Date: 2026-12-13
 Deciders: chase (owner), Claude (advisory)

@@ -260,7 +260,10 @@ impl Radios {
             networks: vec![
                 net("abyss-5g", true, true, true),
                 net("Hollow Point", true, false, false),
+                // Past one line: the drawer wraps these, and elides the last.
+                net("HCPS Device Provisioning Network", true, false, false),
                 net("guest", false, false, false),
+                net("HCPS_Guest_WiFi_Lobby_East_Wing_5GHz_Open", false, false, false),
                 net("NETGEAR-2F", true, false, false),
                 net("xfinitywifi", false, false, false),
             ],

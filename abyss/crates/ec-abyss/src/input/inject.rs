@@ -38,6 +38,23 @@ pub struct DragHold {
     window: Option<smithay::desktop::Window>,
 }
 
+/// Keys held down for a control client (`press_key` with `action: "down"`).
+/// The modifiers and the key, in press order; let go in reverse.
+#[derive(Debug)]
+pub struct HeldKeys {
+    conn: u64,
+    codes: Vec<Keycode>,
+    deadline: std::time::Instant,
+    token: RegistrationToken,
+}
+
+/// Longest a scripted key may be held, and the default.
+pub const HOLD_MAX_MS: u64 = 120_000;
+pub const HOLD_DEFAULT_MS: u64 = 10_000;
+
+/// Event-time spacing between the clicks of a scripted multi-click.
+const CLICK_STEP_MS: u32 = 40;
+
 /// A key, and the Shift that must be held to get its keysym.
 #[derive(Clone, Copy)]
 struct KeySeq {
@@ -299,12 +316,30 @@ impl AbyssState {
     pub fn inject_click(&mut self, location: Point<f64, Logical>, button: u32, count: u32) {
         let time = self.start_time.elapsed().as_millis() as u32;
         self.inject_pointer_absolute(location, time);
-        for _ in 0..count {
-            self.pointer_button(button, ButtonState::Pressed, time);
-            self.pointer_button(button, ButtonState::Released, time);
+        for (at, state) in click_events(time, count) {
+            self.pointer_button(button, state, at);
         }
     }
+}
 
+/// The press and release times of a `count`-click burst starting at `time`.
+fn click_events(time: u32, count: u32) -> Vec<(u32, ButtonState)> {
+    (0..count)
+        .flat_map(|n| {
+            // Every event of a burst used to carry one timestamp, so a client
+            // that times its double-click on event times saw zero-length
+            // presses and zero gaps and counted none. Space them like a hand
+            // would, well inside any double-click interval.
+            let down = time + n * CLICK_STEP_MS;
+            [
+                (down, ButtonState::Pressed),
+                (down + CLICK_STEP_MS / 2, ButtonState::Released),
+            ]
+        })
+        .collect()
+}
+
+impl AbyssState {
     /// Scripted drag (COMP-13 §2.2): hold `mods`, press `button` at `from`,
     /// move to `to` in `steps` equal steps, release. It goes through the entry
     /// points `inject_click` does (`pointer_moved`, `pointer_button`), so a
@@ -468,9 +503,9 @@ impl AbyssState {
         Ok(n)
     }
 
-    /// Scripted key by keysym name (`Return`, `Escape`, `a`), with optional
-    /// held modifiers (`ctrl`, `alt`, `shift`, `logo`).
-    pub fn inject_key(&mut self, name: &str, mods: &[&str]) -> Result<(), &'static str> {
+    /// The keycodes that type `name` with `mods` held, in press order: the
+    /// modifiers, then the key's own Shift if it needs one, then the key.
+    fn resolve_chord(&mut self, name: &str, mods: &[&str]) -> Result<Vec<Keycode>, &'static str> {
         let sym = smithay::input::keyboard::xkb::keysym_from_name(
             name,
             smithay::input::keyboard::xkb::KEYSYM_NO_FLAGS,
@@ -479,7 +514,7 @@ impl AbyssState {
         if sym == 0 {
             return Err("unknown key name");
         }
-        let mut held = Vec::with_capacity(mods.len());
+        let mut codes = Vec::with_capacity(mods.len() + 2);
         for m in mods {
             let msym = match *m {
                 "ctrl" => 0xffe3,
@@ -488,11 +523,117 @@ impl AbyssState {
                 "logo" | "super" => 0xffeb,
                 _ => return Err("unknown modifier"),
             };
-            held.push(find_key(self, msym).ok_or("modifier has no key")?.key);
+            codes.push(find_key(self, msym).ok_or("modifier has no key")?.key);
         }
         let seq = find_key(self, sym).ok_or("key is not on the active layout")?;
-        self.send_seq(seq, &held);
+        codes.extend(seq.shift);
+        codes.push(seq.key);
+        let mut seen = Vec::with_capacity(codes.len());
+        codes.retain(|c| {
+            let fresh = !seen.contains(c);
+            seen.push(*c);
+            fresh
+        });
+        Ok(codes)
+    }
+
+    /// Scripted key by keysym name (`Return`, `Escape`, `a`), with optional
+    /// held modifiers (`ctrl`, `alt`, `shift`, `logo`).
+    pub fn inject_key(&mut self, name: &str, mods: &[&str]) -> Result<(), &'static str> {
+        use smithay::backend::input::KeyState;
+        let codes = self.resolve_chord(name, mods)?;
+        let time = self.start_time.elapsed().as_millis() as u32;
+        super::idle::on_activity(self);
+        for code in &codes {
+            self.keyboard_key(*code, KeyState::Pressed, time);
+        }
+        for code in codes.iter().rev() {
+            self.keyboard_key(*code, KeyState::Released, time);
+        }
         Ok(())
+    }
+
+    /// Press the chord and keep it down for control connection `conn`, until
+    /// [`Self::release_held_keys_if`] lets it go: an `up`, the connection
+    /// closing, the session locking, or `timeout_ms` passing. A key already
+    /// held is refused rather than pressed twice.
+    pub fn inject_key_down(
+        &mut self,
+        conn: u64,
+        name: &str,
+        mods: &[&str],
+        timeout_ms: u64,
+    ) -> Result<(), &'static str> {
+        use smithay::backend::input::KeyState;
+        let codes = self.resolve_chord(name, mods)?;
+        if self
+            .held_keys
+            .iter()
+            .any(|h| h.codes.iter().any(|c| codes.contains(c)))
+        {
+            return Err("a key in that chord is already held");
+        }
+        let timeout = std::time::Duration::from_millis(timeout_ms);
+        let token = self
+            .loop_handle
+            .insert_source(Timer::from_duration(timeout), |_, _, state| {
+                let now = std::time::Instant::now();
+                state.release_held_keys_if(|h| h.deadline <= now);
+                TimeoutAction::Drop
+            })
+            .map_err(|_| "could not arm the hold timeout")?;
+        let time = self.start_time.elapsed().as_millis() as u32;
+        super::idle::on_activity(self);
+        for code in &codes {
+            self.keyboard_key(*code, KeyState::Pressed, time);
+        }
+        self.held_keys.push(HeldKeys {
+            conn,
+            codes,
+            deadline: std::time::Instant::now() + timeout,
+            token,
+        });
+        Ok(())
+    }
+
+    /// Let go of the chord that includes `name`'s key. Returns whether one
+    /// was held. Releasing is always safe, so any connection may do it.
+    pub fn inject_key_up(&mut self, name: &str) -> Result<bool, &'static str> {
+        let sym = smithay::input::keyboard::xkb::keysym_from_name(
+            name,
+            smithay::input::keyboard::xkb::KEYSYM_NO_FLAGS,
+        )
+        .raw();
+        if sym == 0 {
+            return Err("unknown key name");
+        }
+        let key = find_key(self, sym).ok_or("key is not on the active layout")?.key;
+        let before = self.held_keys.len();
+        self.release_held_keys_if(|h| h.codes.contains(&key));
+        Ok(self.held_keys.len() < before)
+    }
+
+    /// Release (as scripted input, last pressed first) every held chord that
+    /// `pred` selects, and drop its timer.
+    pub fn release_held_keys_if(&mut self, pred: impl Fn(&HeldKeys) -> bool) {
+        use smithay::backend::input::KeyState;
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_keys).into_iter().partition(pred);
+        self.held_keys = kept;
+        for held in gone {
+            self.loop_handle.remove(held.token);
+            let time = self.start_time.elapsed().as_millis() as u32;
+            self.with_origin(super::Origin::Scripted, |s| {
+                for code in held.codes.iter().rev() {
+                    s.keyboard_key(*code, KeyState::Released, time);
+                }
+            });
+            tracing::info!("scripted held key released");
+        }
+    }
+
+    /// Control connection `conn` is gone: nothing it held may stay down.
+    pub fn release_held_keys_of(&mut self, conn: u64) {
+        self.release_held_keys_if(|h| h.conn == conn);
     }
 
     fn send_seq(&mut self, seq: KeySeq, held: &[Keycode]) {
@@ -563,3 +704,77 @@ fn client_touch(
 
 /// How far to walk a client's object id space looking for its `wl_touch`.
 const MAX_CLIENT_OBJECT_ID: u32 = 1024;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::focus::state_tests::harness;
+
+    /// Item 3 of the nested-session report: `;` typed as `;:`. Every printable
+    /// ASCII character must resolve to one key (and Shift only where the
+    /// layout needs it), and the pair must produce that very character.
+    #[test]
+    fn every_printable_ascii_character_resolves_to_exactly_its_key() {
+        let mut h = harness();
+        for c in (0x20u8..0x7f).map(char::from) {
+            let sym = Keysym::from_char(c).raw();
+            let seq = find_key(&mut h.state, sym).unwrap_or_else(|| panic!("no key for {c:?}"));
+            let kbd = h.state.seat.get_keyboard().unwrap();
+            let produced = kbd.with_xkb_state(&mut h.state, |ctx| {
+                let xkb = ctx.xkb().lock().unwrap();
+                // SAFETY: the keymap reference does not outlive the guard.
+                let keymap = unsafe { xkb.keymap() };
+                let level = u32::from(seq.shift.is_some());
+                keymap
+                    .key_get_syms_by_level(seq.key, xkb.active_layout().0, level)
+                    .to_vec()
+            });
+            assert!(produced.contains(&Keysym::new(sym)), "{c:?} -> {produced:?}");
+        }
+    }
+
+    /// Item 4: modifiers dropped. While the key goes down the compositor's
+    /// own modifier state must show every held modifier.
+    #[test]
+    fn a_held_modifier_is_down_when_the_key_is_pressed() {
+        let mut h = harness();
+        let kbd = h.state.seat.get_keyboard().unwrap();
+        for (name, sym) in [
+            ("ctrl", 0xffe3),
+            ("alt", 0xffe9),
+            ("shift", 0xffe1),
+            ("logo", 0xffeb),
+        ] {
+            let code = find_key(&mut h.state, sym).expect(name).key;
+            h.state
+                .keyboard_key(code, smithay::backend::input::KeyState::Pressed, 1);
+            let m = kbd.modifier_state();
+            let down = match name {
+                "ctrl" => m.ctrl,
+                "alt" => m.alt,
+                "shift" => m.shift,
+                _ => m.logo,
+            };
+            h.state
+                .keyboard_key(code, smithay::backend::input::KeyState::Released, 2);
+            assert!(
+                down,
+                "{name} was not in the modifier state after its key went down"
+            );
+            let m = kbd.modifier_state();
+            assert!(!(m.ctrl || m.alt || m.shift || m.logo), "{name} stuck");
+        }
+    }
+
+    #[test]
+    fn a_multi_click_spreads_its_events_over_time() {
+        let ev = click_events(1000, 3);
+        assert_eq!(ev.len(), 6);
+        let times: Vec<u32> = ev.iter().map(|e| e.0).collect();
+        assert!(times.windows(2).all(|w| w[0] < w[1]), "{times:?}");
+        // Presses and releases alternate; the whole burst fits any
+        // double-click interval (GTK and Qt default to 400-500 ms).
+        assert!(ev.iter().step_by(2).all(|e| e.1 == ButtonState::Pressed));
+        assert!(times[5] - times[0] < 200);
+    }
+}

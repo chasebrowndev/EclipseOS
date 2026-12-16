@@ -10,8 +10,8 @@
 use std::os::unix::io::OwnedFd;
 
 use smithay::{
-    desktop::Window,
-    utils::{Logical, Rectangle, Size},
+    desktop::{Space, Window},
+    utils::{Logical, Point, Rectangle, Size},
     wayland::selection::{
         data_device::{
             clear_data_device_selection, current_data_device_selection_userdata,
@@ -187,6 +187,15 @@ fn is_popup_type(surface: &X11Surface) -> bool {
     popup_type(surface.window_type())
 }
 
+/// Map a menu, tooltip or override-redirect window at `loc` and raise it,
+/// without activating it. `Space` deactivates every other element when it
+/// activates one, and a menu that deactivates its owner makes Avalonia and Qt
+/// close it at once.
+fn map_unmanaged(space: &mut Space<Window>, element: &Window, loc: Point<i32, Logical>) {
+    space.map_element(element.clone(), loc, false);
+    space.raise_element(element, false);
+}
+
 /// Remove `surface` from a parked-request list; true if it was there.
 fn take(list: &mut Vec<X11Surface>, surface: &X11Surface) -> bool {
     let before = list.len();
@@ -263,8 +272,7 @@ impl XwmHandler for AbyssState {
             // Brings smithay's stored geometry in line with `requested`.
             let _ = window.configure(requested);
             self.xwayland.unmanaged.push(window);
-            self.space.map_element(element.clone(), requested.loc, true);
-            self.space.raise_element(&element, true);
+            map_unmanaged(&mut self.space, &element, requested.loc);
             return;
         }
         // Decide the state before placing, so the first configure the client
@@ -328,8 +336,7 @@ impl XwmHandler for AbyssState {
         }
         let element = Window::new_x11_window(window.clone());
         self.xwayland.unmanaged.push(window);
-        self.space.map_element(element.clone(), geo.loc, true);
-        self.space.raise_element(&element, true);
+        map_unmanaged(&mut self.space, &element, geo.loc);
     }
 
     fn unmapped_window(&mut self, _xwm: XwmId, window: X11Surface) {
@@ -387,8 +394,7 @@ impl XwmHandler for AbyssState {
             // A popup-type window mapped outside the layout: it positions itself.
             Some(element) if self.xwayland.unmanaged.contains(&window) => {
                 let want = requested_rect(current, x, y, w, h);
-                self.space.map_element(element.clone(), want.loc, true);
-                self.space.raise_element(element, true);
+                map_unmanaged(&mut self.space, element, want.loc);
                 want
             }
             Some(element) => {
@@ -548,8 +554,7 @@ impl XwmHandler for AbyssState {
         let Some(element) = window_for(self, &window) else {
             return;
         };
-        self.space.map_element(element.clone(), geometry.loc, true);
-        self.space.raise_element(&element, true);
+        map_unmanaged(&mut self.space, &element, geometry.loc);
     }
 
     /// Interactive move/resize from the client's own titlebar (ADR 0026): the
@@ -673,6 +678,43 @@ mod tests {
 
     fn r(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
         Rectangle::new((x, y).into(), Size::from((w, h)))
+    }
+
+    #[test]
+    fn mapping_an_unmanaged_window_leaves_the_owner_activated() {
+        use crate::shell::focus::state_tests::{client::Client, harness};
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+
+        let mut h = harness();
+        let mut c = Client::connect(&mut h);
+        let mut open = |h: &mut _| {
+            let t = c.create_toplevel(h);
+            c.commit(h, &t.surface);
+            c.attach(h, &t.surface);
+        };
+        open(&mut h);
+        let owner = h.state.space.elements().next().cloned().expect("owner");
+        open(&mut h);
+        let popup = h
+            .state
+            .space
+            .elements()
+            .find(|w| **w != owner)
+            .cloned()
+            .expect("popup");
+        let activated = |w: &Window| {
+            w.toplevel()
+                .expect("toplevel")
+                .with_pending_state(|s| s.states.contains(State::Activated))
+        };
+        owner.set_activated(true);
+        assert!(activated(&owner));
+
+        map_unmanaged(&mut h.state.space, &popup, (5, 5).into());
+        assert!(activated(&owner), "mapping the popup deactivated its owner");
+        // Mapped with `activate = true` the owner would have lost it.
+        h.state.space.map_element(popup.clone(), (5, 5), true);
+        assert!(!activated(&owner));
     }
 
     #[test]

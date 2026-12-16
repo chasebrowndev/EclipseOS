@@ -249,7 +249,7 @@ pub mod bar {
     /// air: the pill plus [`MARGIN_Y`] above it. The exclusive zone itself
     /// is [`PILL_H`] alone — layer-shell adds the edge margin, and the
     /// compositor adds `gaps-in` below, the bar being a neighbour.
-    pub const HEIGHT: f32 = PILL_H + MARGIN_Y;
+    pub const HEIGHT: f32 = PILL_H + MARGIN_Y - RAISE;
     /// The thickness of an edge marker on the bar. The bar itself no longer
     /// draws a rule top or bottom — see [`PILL_H`].
     pub const HAIRLINE: f32 = 1.0;
@@ -261,7 +261,11 @@ pub mod bar {
     /// and `docs/STYLE.md` never asked for them: every surface it describes is
     /// a rounded, bordered, softly-lit panel. The margins below are what turns
     /// the strip into a frame around that panel.
-    pub const PILL_H: f32 = 40.0;
+    pub const PILL_H: f32 = 41.0;
+    /// How far the pill's top edge sits closer to its screen edge than the
+    /// compositor's outer gap, in logical px. [`PILL_H`] is that much taller,
+    /// so the pill's far edge (and the zone windows tile against) stays put.
+    pub const RAISE: f32 = 1.0;
     /// Air between the bar's sheet and the edges of the strip it reserves.
     ///
     /// Applied as layer-shell margin, never as padding inside the surface:
@@ -319,7 +323,7 @@ pub mod bar {
     pub const SHEET_MARGIN_X: i32 = MARGIN_X as i32;
     /// A sheet's top margin under the bar: the capsule's bottom edge plus
     /// [`MARGIN_X`], so the air above the sheet matches the air beside it.
-    pub const SHEET_MARGIN_TOP: i32 = (MARGIN_Y + PILL_H + MARGIN_X) as i32;
+    pub const SHEET_MARGIN_TOP: i32 = (MARGIN_Y + PILL_H - RAISE + MARGIN_X) as i32;
     /// The rounded square a stand-in icon is drawn into, matching the
     /// reference panes' 6px-on-18px placeholder squares.
     pub const RADIUS_ICON: f32 = 6.0;
@@ -986,8 +990,6 @@ pub mod drawer {
     pub const DETAIL_PAD: f32 = 6.0;
     /// The square of a row's dismiss cross, shown while the pointer is on it.
     pub const DISMISS: f32 = 20.0;
-    /// The battery's magnitude hero: one big reading over a state line.
-    pub const MAGNITUDE_H: f32 = 72.0;
     /// A segmented control's height inside its one [`ROW_H`] block.
     pub const SEGMENT_H: f32 = 24.0;
     /// The air between two segments of one control.
@@ -1087,28 +1089,10 @@ pub mod secret {
     pub const CHEVRON_STROKE: f32 = 1.25;
 }
 
-/// The lock screen (`ec-lock`, ADR 0095): a clock over one card on an opaque
-/// ground. The surface is full-screen and opaque, so the depth is the card's
-/// fill, rim and drop, never translucency.
+/// The password field's parts (`ec-ui`'s dots and caret, `ec-lock`'s view and
+/// Settings' lock preview). The lock's tiled layout numbers are in
+/// `ec_glance::cells::lock`.
 pub mod lock {
-    /// The time: the one numeral on the screen, far past `BIG_NUMBER`
-    /// because it is read from across a room.
-    pub const CLOCK: f32 = 120.0;
-    /// Air between the time and the date under it.
-    pub const DATE_GAP: f32 = 2.0;
-    /// Air between the clock group and the card.
-    pub const CLOCK_GAP: f32 = 48.0;
-    pub const CARD_W: f32 = 420.0;
-    pub const CARD_PAD: f32 = 28.0;
-    pub const CARD_RADIUS: f32 = 28.0;
-    /// The card's drop: soft and short, a sheet resting on the ground.
-    pub const CARD_SHADOW_Y: f32 = 18.0;
-    pub const CARD_SHADOW_BLUR: f32 = 44.0;
-    /// The account's initial disc.
-    pub const AVATAR: f32 = 64.0;
-    /// The field is one height in every state, so nothing moves when it
-    /// changes from dots to "Checking" to "Unlocking".
-    pub const FIELD_H: f32 = 50.0;
     /// The message line under the field, one height in every state.
     pub const NOTE_H: f32 = 16.0;
     /// One typed character.
