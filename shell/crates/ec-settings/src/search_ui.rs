@@ -72,28 +72,6 @@ impl Search {
         !self.query.trim().is_empty()
     }
 
-    /// The settings most recently opened from the search, newest first, as
-    /// `(label, path)`: the overview's "Recently opened". Empty with the
-    /// history off or cleared. Config keys and pages only; the Terminal's
-    /// and the bespoke panes' entries are left out because only a key or a
-    /// page is a place a button can take you.
-    pub fn recent(&self, n: usize) -> Vec<(String, String)> {
-        if !self.frecency {
-            return Vec::new();
-        }
-        let mut seen: Vec<(u64, &SearchEntry)> = self
-            .entries
-            .iter()
-            .filter(|e| !e.is_bespoke() && !e.path.starts_with(search::TERMINAL))
-            .filter_map(|e| self.usage.get(&e.path).map(|u| (u.last_used, e)))
-            .collect();
-        seen.sort_by_key(|b| std::cmp::Reverse(b.0));
-        seen.into_iter()
-            .take(n)
-            .map(|(_, e)| (e.label.clone(), e.path.clone()))
-            .collect()
-    }
-
     /// Rebuild the index from a fresh schema reply, keeping the query.
     pub fn reindex(&mut self, rows: &[Key]) {
         self.entries = search::index(rows, place);

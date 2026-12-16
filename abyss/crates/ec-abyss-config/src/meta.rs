@@ -1196,6 +1196,32 @@ pub const META: &[Meta] = &[
             "search",
         )
     },
+    // power
+    Meta {
+        pane_label: None,
+        caption: Some("Switches power profile automatically: by game, and on low battery."),
+        ..m("power.smart", "Smart power management", "session", "power")
+    },
+    Meta {
+        pane_label: None,
+        caption: None,
+        ..m("power.gaming-profile", "While gaming", "session", "power")
+    },
+    Meta {
+        pane_label: None,
+        caption: None,
+        ..m("power.idle-profile", "Otherwise", "session", "power")
+    },
+    Meta {
+        pane_label: None,
+        caption: Some("Applies while unplugged."),
+        ..m("power.low-battery-percent", "Low battery at", "session", "power")
+    },
+    Meta {
+        pane_label: None,
+        caption: None,
+        ..m("power.low-battery-profile", "On low battery", "session", "power")
+    },
     // misc
     m(
         "misc.render-device",
@@ -1272,6 +1298,7 @@ pub const NODE_FALLBACK: &[(&str, &str, &str)] = &[
     ("setup", "system/setup", "setup"),
     ("ui", "system/general", "general"),
     ("settings", "system/general", "search"),
+    ("power", "session", "power"),
     ("clipboard", "privacy", "clipboard"),
     ("capture", "privacy", "capture"),
     ("oracle-eyes", "oracle-eyes/model-capture", "timing"),

@@ -16,6 +16,17 @@ use crate::model::{Trust, Window};
 /// from ever being sent to the compositor as if it were a window.
 const IDLE: u64 = 1 << 63;
 
+/// What a pinned chip says while its app is starting and has no window yet.
+pub const STARTING_LABEL: &str = "Starting\u{2026}";
+
+/// A pinned app that was clicked and has no window yet.
+#[derive(Debug, Clone)]
+pub struct Launch {
+    /// The list id of the pin.
+    pub id: String,
+    pub wait: ec_services::window_wait::Wait,
+}
+
 /// One pinned app whose desktop entry exists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pinned {
@@ -23,27 +34,40 @@ pub struct Pinned {
     pub id: String,
     /// What the chip draws when the app has no window.
     pub idle: Window,
+    /// The same chip while its app starts: the same handle, so the strip sees
+    /// one chip changing its words (and so its width) rather than one leaving
+    /// and another arriving, but labelled [`STARTING_LABEL`].
+    pub starting: Window,
 }
 
 impl Pinned {
     pub fn new(id: &str, name: &str) -> Self {
+        let idle = Window {
+            handle: IDLE | (fnv(id) & !IDLE),
+            // The id doubles as the icon key: `icons::resolve` finds the
+            // entry's `Icon=` from it, as it does for a window's app_id.
+            app_id: id.to_owned(),
+            title: name.to_owned(),
+            workspace: None,
+            output: None,
+            focused: false,
+            // The minimized-chip treatment: dimmed, no fill.
+            minimized: true,
+            pid: None,
+            program: None,
+            trust: Trust::Normal,
+        };
+        // Not "put away": a chip that is starting is the one thing on the
+        // strip that is busy, so it wears the plain cell, not the ghost rim.
+        let starting = Window {
+            title: STARTING_LABEL.to_owned(),
+            minimized: false,
+            ..idle.clone()
+        };
         Pinned {
             id: id.to_owned(),
-            idle: Window {
-                handle: IDLE | (fnv(id) & !IDLE),
-                // The id doubles as the icon key: `icons::resolve` finds the
-                // entry's `Icon=` from it, as it does for a window's app_id.
-                app_id: id.to_owned(),
-                title: name.to_owned(),
-                workspace: None,
-                output: None,
-                focused: false,
-                // The minimized-chip treatment: dimmed, no fill.
-                minimized: true,
-                pid: None,
-                program: None,
-                trust: Trust::Normal,
-            },
+            idle,
+            starting,
         }
     }
 }
@@ -52,6 +76,12 @@ fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+/// Whether `w` is a pinned chip whose app is starting (see
+/// [`Pinned::starting`]). It is still [`is_idle`]: there is no window yet.
+pub fn is_starting(w: &Window) -> bool {
+    is_idle(w) && w.title == STARTING_LABEL
 }
 
 /// Whether `w` is an idle pinned chip rather than a compositor window.
@@ -93,7 +123,10 @@ pub fn resolve(ids: &[String], entries: &[Entry]) -> Vec<Pinned> {
 /// The strip's order: one chip per pin, in list order — the first running
 /// window of the app if there is one, else the idle chip — then every window
 /// that did not merge, in the order it arrived.
-pub fn order<'a>(pins: &'a [Pinned], windows: Vec<&'a Window>) -> Vec<&'a Window> {
+///
+/// `starting` lists the pin ids whose app was just launched; their idle chip
+/// is the [`Pinned::starting`] one. A pin with a window is never starting.
+pub fn order<'a>(pins: &'a [Pinned], windows: Vec<&'a Window>, starting: &[String]) -> Vec<&'a Window> {
     let mut taken = vec![false; windows.len()];
     let mut out: Vec<&Window> = Vec::with_capacity(pins.len() + windows.len());
     for pin in pins {
@@ -106,6 +139,7 @@ pub fn order<'a>(pins: &'a [Pinned], windows: Vec<&'a Window>) -> Vec<&'a Window
                 taken[i] = true;
                 out.push(w);
             }
+            None if starting.iter().any(|s| s.eq_ignore_ascii_case(&pin.id)) => out.push(&pin.starting),
             None => out.push(&pin.idle),
         }
     }
@@ -172,6 +206,23 @@ mod tests {
         v.iter().map(|s| (*s).to_owned()).collect()
     }
 
+    /// A starting pin keeps its handle, so the strip animates one chip's
+    /// words and width; and once a window of the app exists the window wins.
+    #[test]
+    fn a_starting_pin_is_the_same_chip_with_other_words() {
+        let pins = resolve(&ids(&["firefox"]), &[entry("firefox.desktop", "Firefox")]);
+        let starting = ids(&["Firefox"]);
+        let strip = order(&pins, vec![], &starting);
+        assert_eq!(strip.len(), 1);
+        assert!(is_starting(strip[0]) && is_idle(strip[0]));
+        assert_eq!(strip[0].handle, pins[0].idle.handle);
+        assert!(!is_starting(&pins[0].idle));
+        let w = win(9, "firefox");
+        let strip = order(&pins, vec![&w], &starting);
+        assert_eq!(strip[0].handle, 9, "the window replaces the chip, no duplicate");
+        assert_eq!(strip.len(), 1);
+    }
+
     #[test]
     fn an_idle_chip_can_never_be_mistaken_for_a_window() {
         let p = Pinned::new("firefox", "Firefox");
@@ -204,7 +255,7 @@ mod tests {
             ],
         );
         let (a, b, c, d) = (win(1, "kitty"), win(2, "foot"), win(3, "Firefox"), win(4, "foot"));
-        let strip = order(&pins, vec![&a, &b, &c, &d]);
+        let strip = order(&pins, vec![&a, &b, &c, &d], &[]);
         let got: Vec<u64> = strip.iter().map(|w| w.handle).collect();
         // steam idle, firefox -> 3, foot -> its first window (2), then the
         // rest in arrival order: kitty and the second foot.
@@ -215,7 +266,7 @@ mod tests {
     #[test]
     fn with_no_pins_the_strip_is_untouched() {
         let (a, b) = (win(1, "foot"), win(2, "kitty"));
-        let strip = order(&[], vec![&a, &b]);
+        let strip = order(&[], vec![&a, &b], &[]);
         assert_eq!(strip.iter().map(|w| w.handle).collect::<Vec<_>>(), [1, 2]);
     }
 

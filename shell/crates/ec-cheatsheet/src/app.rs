@@ -19,6 +19,10 @@ pub enum Message {
     /// The compositor's theme moved and the palette was re-applied (ADR 0084);
     /// nothing to do but let the view rebuild.
     ThemeChanged,
+    /// The glass capability flipped (`decoration.blur.mode`). Nothing to do:
+    /// the message itself redraws the sheet so it picks up the new ground
+    /// (GLASS-04).
+    GlassCapability,
     /// Escape, or the bind pressed again.
     Close,
     /// A chord row was pressed. Rows answer the pointer and do nothing else.
@@ -66,7 +70,7 @@ impl App {
 
 pub fn update(_app: &mut App, message: Message) -> Task<Message> {
     match message {
-        Message::ThemeChanged | Message::Ignore => {}
+        Message::ThemeChanged | Message::GlassCapability | Message::Ignore => {}
         Message::Close => return iced::exit(),
         // `to_layer_message` injects layer-control variants; the sheet has a
         // fixed size for its whole short life and sends none of them.
@@ -90,5 +94,6 @@ pub fn subscription(_app: &App) -> Subscription<Message> {
             _ => None,
         }),
         ec_ui::ipc::theme_subscription(|| Message::ThemeChanged),
+        ec_ui::glass::capability_changes(|| Message::GlassCapability),
     ])
 }

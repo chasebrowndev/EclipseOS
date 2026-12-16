@@ -365,6 +365,64 @@ impl Default for SettingsApp {
     }
 }
 
+/// A power profile the taskbar may ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerChoice {
+    PowerSaver,
+    Balanced,
+    Performance,
+}
+
+impl PowerChoice {
+    pub const NAMES: &'static [&'static str] = &["power-saver", "balanced", "performance"];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "power-saver" => Self::PowerSaver,
+            "balanced" => Self::Balanced,
+            "performance" => Self::Performance,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PowerSaver => "power-saver",
+            Self::Balanced => "balanced",
+            Self::Performance => "performance",
+        }
+    }
+}
+
+/// `power { smart; gaming-profile; idle-profile; low-battery-percent;
+/// low-battery-profile }`: the taskbar's smart power management. Stored
+/// only; the taskbar reads it over `get_config`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Power {
+    /// Switch profile automatically, by game and on low battery.
+    pub smart: bool,
+    /// Profile while a game window is open.
+    pub gaming_profile: PowerChoice,
+    /// Profile when neither a game nor a low battery asks for another.
+    pub idle_profile: PowerChoice,
+    /// Unplugged battery percentage at or below which the low profile applies.
+    pub low_battery_percent: u8,
+    /// Profile on low battery. Outranks the gaming profile.
+    pub low_battery_profile: PowerChoice,
+}
+
+impl Default for Power {
+    fn default() -> Self {
+        Self {
+            smart: true,
+            gaming_profile: PowerChoice::Performance,
+            idle_profile: PowerChoice::Balanced,
+            low_battery_percent: 25,
+            low_battery_profile: PowerChoice::PowerSaver,
+        }
+    }
+}
+
 /// `bar { tray { pinned …; hidden … } }`. Ids only — the compositor neither
 /// knows nor checks which applets or tray items exist; the bar resolves them.
 /// Built-in applet ids are `network`, `bluetooth`, `battery`, `volume`; a

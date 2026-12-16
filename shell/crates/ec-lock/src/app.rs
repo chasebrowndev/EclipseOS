@@ -123,6 +123,10 @@ pub enum Message {
     SurfaceUp,
     /// The compositor's theme moved and the palette was re-applied (ADR 0084).
     ThemeChanged,
+    /// The glass capability flipped (`decoration.blur.mode`). Nothing to do:
+    /// the message itself redraws every lock surface so it picks up the new
+    /// ground (GLASS-04).
+    GlassCapability,
     /// PAM answered attempt `.0`.
     Checked(u64, Verdict),
     /// A frame of the entrance motion. Drawing state only.
@@ -143,6 +147,7 @@ impl fmt::Debug for Message {
             Message::Tick => f.write_str("Tick"),
             Message::SurfaceUp => f.write_str("SurfaceUp"),
             Message::ThemeChanged => f.write_str("ThemeChanged"),
+            Message::GlassCapability => f.write_str("GlassCapability"),
             Message::Checked(a, v) => f.debug_tuple("Checked").field(a).field(v).finish(),
             Message::Frame(_) => f.write_str("Frame"),
             Message::Glance(_) => f.write_str("Glance"),
@@ -285,7 +290,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::Tick => app.clock = clock::now(app.clock_format),
         Message::SurfaceUp => app.machine.surfaces_up(),
-        Message::ThemeChanged => {}
+        Message::ThemeChanged | Message::GlassCapability => {}
         Message::Frame(at) => app.face.frame(at),
         Message::Glance(snap) => app.face.set_glance(snap),
         Message::Checked(attempt, verdict) => {
@@ -305,6 +310,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         iced::event::listen_with(input),
         ticks(),
         ec_ui::ipc::theme_subscription(|| Message::ThemeChanged),
+        ec_ui::glass::capability_changes(|| Message::GlassCapability),
         face::subscription(&app.face),
     ])
 }

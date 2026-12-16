@@ -26,7 +26,7 @@ pub fn spans(_app: &App) -> Spans {
 pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
     Parts {
         core: super::press(
-            network_mark(&app.network, bar::MARK, frame.core_alpha()),
+            |lit| network_mark(&app.network, bar::MARK, frame.core_alpha(), lit),
             bar::MARK,
             Message::Open(Drawer::Network),
         ),
@@ -69,7 +69,12 @@ fn signal_glyph(strength: u8) -> &'static str {
 /// White ink only (the accent ledger in `view.rs`): a link is up or down, and
 /// the rung of the cone already says how strong it is. `alpha` fades it with
 /// its cell.
-pub(crate) fn network_mark(network: &Network, side: f32, alpha: f32) -> Element<'static, Message, Theme> {
+pub(crate) fn network_mark(
+    network: &Network,
+    side: f32,
+    alpha: f32,
+    lit: bool,
+) -> Element<'static, Message, Theme> {
     let tint = match network {
         Network::Offline => color::text_tertiary(),
         _ => color::text_secondary(),
@@ -77,7 +82,7 @@ pub(crate) fn network_mark(network: &Network, side: f32, alpha: f32) -> Element<
     parts::mark(
         crate::icons::symbolic(glyph(network)),
         side,
-        tint.scale_alpha(alpha),
+        parts::hover_ink(tint, lit).scale_alpha(alpha),
     )
 }
 

@@ -232,3 +232,44 @@ pub fn set_discrete_apps(list: &[String]) -> Result<(), String> {
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
+
+/// The motion the sheet folds on: the compositor's `layer-close` event, which
+/// already has the preset, the speed and `animations.reduce-motion` applied (a
+/// `none` style or a zero duration is [`Motion::SNAP`]). With no compositor to
+/// ask there is no window to wait for either, so it snaps; a compositor that
+/// predates `animations` gets the shipped default.
+///
+/// Always [`Motion::DEFAULT`] under `cfg(test)`.
+pub fn fetch_motion() -> ec_ui::motion::Motion {
+    use ec_ui::motion::Motion;
+    #[cfg(test)]
+    return Motion::DEFAULT;
+    #[cfg(not(test))]
+    {
+        let Ok(mut client) = ec_ipc::Client::connect() else {
+            return Motion::SNAP;
+        };
+        ec_ui::ipc::fetch_animation(&mut client, "layer-close").map_or(Motion::DEFAULT, |e| e.motion)
+    }
+}
+
+/// The compositor's window handles now, for `app::run`'s "Starting" wait.
+/// Always `None` under `cfg(test)`: a unit test must not read a live session.
+pub fn window_handles() -> Option<std::collections::BTreeSet<u64>> {
+    #[cfg(test)]
+    return None;
+    #[cfg(not(test))]
+    ec_services::window_wait::window_handles()
+}
+
+/// Blocks until a window outside `before` exists; see
+/// [`ec_services::window_wait::wait_for_new_window`]. Never called in tests.
+pub fn wait_for_new_window(before: &std::collections::BTreeSet<u64>) -> bool {
+    #[cfg(test)]
+    return {
+        let _ = before;
+        false
+    };
+    #[cfg(not(test))]
+    ec_services::window_wait::wait_for_new_window(before)
+}

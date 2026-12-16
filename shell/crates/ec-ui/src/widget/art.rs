@@ -84,6 +84,18 @@ pub enum Glyph {
     Cube,
     Eye,
     Prompt,
+    /// The Bluetooth rune: the radio's section, and the bar's mark by proxy.
+    Bluetooth,
+    /// Over-ear or earbud audio.
+    Headphones,
+    /// A game controller.
+    Gamepad,
+    /// A keyboard: a body with its rows of keys and a space bar.
+    Keyboard,
+    /// A handset: an upright body with a speaker slit and a home dot.
+    Phone,
+    /// An arrow pointing up: a shaft and a chevron head, in line. "Update".
+    ArrowUp,
 }
 
 impl Glyph {
@@ -114,6 +126,12 @@ impl Glyph {
         Glyph::Cube,
         Glyph::Eye,
         Glyph::Prompt,
+        Glyph::Bluetooth,
+        Glyph::Headphones,
+        Glyph::Gamepad,
+        Glyph::Keyboard,
+        Glyph::Phone,
+        Glyph::ArrowUp,
     ];
 }
 
@@ -368,6 +386,10 @@ pub fn parts(glyph: Glyph, side: f32) -> Vec<Part> {
             let body = b.arc(0.5, 0.88, 0.34, PI, TAU, true);
             b.shell(body);
         }
+        Glyph::ArrowUp => {
+            b.line(&[(0.5, 0.86), (0.5, 0.16)]);
+            b.line(&[(0.24, 0.42), (0.5, 0.16), (0.76, 0.42)]);
+        }
         Glyph::Cube => {
             let hex = [
                 (0.5, 0.1),
@@ -397,6 +419,43 @@ pub fn parts(glyph: Glyph, side: f32) -> Vec<Part> {
             b.rect(0.08, 0.16, 0.84, 0.68, 0.1);
             b.line(&[(0.26, 0.38), (0.4, 0.5), (0.26, 0.62)]);
             b.line(&[(0.48, 0.64), (0.68, 0.64)]);
+        }
+        Glyph::Bluetooth => {
+            // The rune: a stem, with the two arms crossing it at the top.
+            b.line(&[
+                (0.28, 0.34),
+                (0.72, 0.66),
+                (0.5, 0.84),
+                (0.5, 0.16),
+                (0.72, 0.34),
+                (0.28, 0.66),
+            ]);
+        }
+        Glyph::Headphones => {
+            // A headband over the top, and two ear cups at its ends.
+            let band = b.arc(0.5, 0.56, 0.34, PI, TAU, false);
+            b.push(band, Ink::Line);
+            b.rect(0.12, 0.5, 0.16, 0.36, 0.06);
+            b.rect(0.72, 0.5, 0.16, 0.36, 0.06);
+        }
+        Glyph::Gamepad => {
+            b.rect(0.08, 0.3, 0.84, 0.42, 0.2);
+            b.line(&[(0.3, 0.44), (0.3, 0.6)]);
+            b.line(&[(0.22, 0.52), (0.38, 0.52)]);
+            b.dot(0.68, 0.47, 0.04);
+            b.dot(0.76, 0.57, 0.04);
+        }
+        Glyph::Keyboard => {
+            b.rect(0.06, 0.24, 0.88, 0.52, 0.1);
+            b.line(&[(0.2, 0.4), (0.26, 0.4)]);
+            b.line(&[(0.42, 0.4), (0.48, 0.4)]);
+            b.line(&[(0.64, 0.4), (0.7, 0.4)]);
+            b.line(&[(0.3, 0.6), (0.7, 0.6)]);
+        }
+        Glyph::Phone => {
+            b.rect(0.28, 0.08, 0.44, 0.84, 0.12);
+            b.line(&[(0.44, 0.2), (0.56, 0.2)]);
+            b.dot(0.5, 0.78, 0.035);
         }
     }
     b.parts
@@ -650,6 +709,6 @@ mod tests {
     fn glyphs_are_distinct_pictures() {
         let shape = |g: Glyph| parts(g, 64.0).len();
         assert!(Glyph::ALL.iter().any(|g| shape(*g) != shape(Glyph::Overview)));
-        assert_eq!(Glyph::ALL.len(), 26);
+        assert_eq!(Glyph::ALL.len(), 32);
     }
 }

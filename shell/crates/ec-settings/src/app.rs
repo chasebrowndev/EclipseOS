@@ -30,6 +30,7 @@ use ec_ui::widget::{
 
 mod display;
 
+use crate::bluetooth::{self, Bt};
 use crate::conn::{Conn, Problem};
 use crate::network::{self, Net};
 use crate::output::{Edge, Inset, Output};
@@ -72,6 +73,10 @@ pub enum Message {
     /// The compositor's theme moved and the palette was re-applied (ADR 0084);
     /// nothing to do but let the views rebuild.
     ThemeChanged,
+    /// The glass capability flipped (`decoration.blur.mode`). Nothing to do:
+    /// the message itself redraws the window so it picks up the new ground
+    /// (GLASS-04).
+    GlassCapability,
     /// A section's head in the sidebar: fold it if it is the open one,
     /// otherwise open it on its first page.
     Section(Section),
@@ -132,8 +137,27 @@ pub enum Message {
     NetReady(network::Handle),
     NetDown(String),
     Net(ec_services::status::Event),
+    /// An update check result or apply event from the overview's feed.
+    Updates(ec_services::updates::Update),
+    /// The feed's command channel is open.
+    UpdateReady(crate::overview::CmdTx),
+    /// Whether logind offers Reboot.
+    UpdateReboot(bool),
+    /// The running upgrade's fraction from the service; `None` is unknown.
+    UpdateProgress(Option<f32>),
+    /// The banner's "Update & reboot", its Confirm and its Cancel.
+    UpdateAsk,
+    UpdateConfirm,
+    UpdateCancel,
+    /// Cancel the running download, and the service's refusal of it.
+    UpdateCancelRun,
+    UpdateCancelRefused,
+    /// "Change notes": the release notes page, in the browser.
+    UpdateNotes,
     ForgetWifi(String),
-    ForgetDevice(String),
+    /// The Bluetooth page: its feed's ticks, the radio switch, and the rows'
+    /// commands (`crate::bluetooth`).
+    Bt(bluetooth::Msg),
     /// Select a tray entry, or clear the selection if it is the one selected.
     TraySelect(String),
     /// The live tray ids from `tray::feed`; `None` when it could not start.
@@ -195,6 +219,13 @@ pub struct Locus {
 ///   `pane:taskbar.widgets`): the page the part after `pane:` names, read
 ///   as `section.page`, no row.
 pub fn locate(target: &str) -> Option<Locus> {
+    // The Bluetooth entry's old id: a frecency record or a link may still name it.
+    if target == "pane:network.bluetooth" {
+        return Some(Locus {
+            page: Page::Bluetooth,
+            row: None,
+        });
+    }
     if let Some(place) = target.strip_prefix(BESPOKE) {
         let path = place.replacen('.', "/", 1);
         return Page::from_arg(&path).map(|page| Locus { page, row: None });
@@ -323,6 +354,8 @@ pub struct App {
     pub(crate) banner: Option<Problem>,
     restart_pending: bool,
     pub(crate) net: Net,
+    /// The Bluetooth page's picture and its pending commands.
+    pub(crate) bt: Bt,
     /// The tray entry the move pills act on.
     pub(crate) tray_sel: Option<String>,
     /// Each live tray app's icon, as the feed resolved it.
@@ -397,6 +430,8 @@ pub struct App {
     pub(crate) show_nav: bool,
     /// What the overview says about this machine.
     pub(crate) sys: crate::overview::Sys,
+    /// The overview's update state and its "Update & reboot" steps.
+    pub(crate) upgrade: crate::overview::Upgrade,
     /// The control the keyboard is on, or none: the ring the views draw.
     pub(crate) focus: Option<crate::focus::Focus>,
     /// What the last `view` established for the keys (window shape, whether
@@ -454,6 +489,7 @@ impl App {
             banner: None,
             restart_pending: false,
             net: Net::default(),
+            bt: Bt::default(),
             tray_sel: None,
             tray_art: Vec::new(),
             undo: crate::undo::Stack::default(),
@@ -482,6 +518,7 @@ impl App {
             advanced: false,
             show_nav: false,
             sys: crate::overview::Sys::read(),
+            upgrade: crate::overview::Upgrade::default(),
             focus: None,
             facts: std::cell::Cell::new(crate::focus::Facts::default()),
         };
@@ -897,6 +934,8 @@ fn boot_inner(page: Page) -> (App, Task<Message>) {
         crate::login_screen::refresh_pictures(&mut app.login)
     } else if page == Page::LockScreen {
         crate::login_screen::lock::reload(&mut app)
+    } else if page == Page::Wallpaper {
+        crate::wallpaper::thumb_task(&mut app)
     } else {
         Task::none()
     };
@@ -964,6 +1003,10 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
     if app.page.section() == Section::Taskbar {
         crate::taskbar::sync(app, std::time::Instant::now());
     }
+    // And the lock picture's thumbnail follows whatever the compositor reports.
+    if app.page == Page::Wallpaper {
+        return Task::batch([task, crate::wallpaper::thumb_task(app)]);
+    }
     task
 }
 
@@ -975,6 +1018,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
             return Task::none();
         }
+        Message::GlassCapability => return Task::none(),
         Message::Section(s) => {
             if app.open == Some(s) && s.expands() {
                 // Folding leaves the page where it is: closing a list is
@@ -1255,8 +1299,46 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::NetReady(h) => app.net.ready(h),
         Message::NetDown(why) => app.net.down(why),
         Message::Net(ev) => app.net.apply(ev),
+        Message::Updates(u) => app.upgrade.fold(u),
+        Message::UpdateReady(c) => app.upgrade.ready(c),
+        Message::UpdateReboot(ok) => {
+            app.upgrade.reboot_offered = ok;
+            // Debug builds only: show the running banner without running anything.
+            #[cfg(debug_assertions)]
+            if let Ok(v) = std::env::var("SETTINGS_PREVIEW_UPDATE") {
+                // `running`, `running:0.4` (the fraction), and
+                // `running:0.4:download` / `running:0.8:install` (the phase).
+                if let Some(rest) = v.strip_prefix("running") {
+                    let mut it = rest.split(':').skip(1);
+                    app.upgrade.apply = crate::overview::Apply::Running;
+                    app.upgrade.fold_progress(it.next().and_then(|f| f.parse().ok()));
+                    app.upgrade.phase = match it.next() {
+                        Some("download") => Some(ec_services::updates::Phase::Downloading),
+                        Some("install") => Some(ec_services::updates::Phase::Installing),
+                        _ => None,
+                    };
+                }
+            }
+        }
+        Message::UpdateProgress(p) => app.upgrade.fold_progress(p),
+        Message::UpdateAsk => app.upgrade.ask(),
+        Message::UpdateCancel => app.upgrade.cancel(),
+        Message::UpdateCancelRun => {
+            // Sent to the feed thread, which owns the handle; never from `view`.
+            let _ = app.upgrade.cancel_run();
+        }
+        Message::UpdateCancelRefused => app.upgrade.cancel_refused(),
+        Message::UpdateNotes => {
+            if let Some(url) = app.upgrade.notes_url() {
+                crate::overview::open_url(url);
+            }
+        }
+        Message::UpdateConfirm => {
+            // The state machine starts it once; the service's ticket is the second guard.
+            let _ = app.upgrade.confirmed();
+        }
         Message::ForgetWifi(ssid) => app.net.forget_wifi(ssid),
-        Message::ForgetDevice(addr) => app.net.forget_device(addr),
+        Message::Bt(msg) => app.bt.apply(msg),
 
         Message::TraySelect(id) => {
             app.tray_sel = (app.tray_sel.as_deref() != Some(id.as_str())).then_some(id);
@@ -1309,6 +1391,7 @@ fn go(app: &mut App, page: Page) -> Task<Message> {
     app.show_nav = false;
     if changed {
         app.advanced = false;
+        app.upgrade.leave();
         if page == Page::Overview {
             app.sys = crate::overview::Sys::read();
         }
@@ -1555,6 +1638,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([
         subscription_inner(app),
         ec_ui::ipc::theme_subscription(|| Message::ThemeChanged),
+        ec_ui::glass::capability_changes(|| Message::GlassCapability),
     ])
 }
 
@@ -1582,6 +1666,16 @@ fn subscription_inner(app: &App) -> Subscription<Message> {
     // Overview, whose Network cell would otherwise read "reading" forever.
     if matches!(app.page, Page::Network | Page::Overview) {
         subs.push(network::feed());
+    }
+    // The update check runs while the Overview shows it, and while an
+    // upgrade it started is still running, so its outcome is not lost.
+    if app.page == Page::Overview || app.upgrade.busy() {
+        subs.push(crate::overview::feed());
+    }
+    // The Bluetooth page's feed runs only while the page is shown: it reads the
+    // daemon's picture and holds the discovery lease for as long as it is.
+    if app.page == Page::Bluetooth {
+        subs.push(bluetooth::feed());
     }
     if app.page.section() == Section::Taskbar {
         subs.push(crate::tray::feed());
@@ -1715,6 +1809,7 @@ pub fn view(app: &App) -> Element<'_, Message, Theme> {
             size.width < ec_ui::tokens::art::NARROW_W,
         )
     }))
+    .lens(app.glass_radius, ec_ui::tokens::pane::WINDOW_LENS_BEZEL)
     .into()
 }
 
@@ -1857,6 +1952,8 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
             let (state, measure) = app.net.chip();
             controls.push(status_chip(&state, &measure));
         }
+        // The header is the title and the radio's switch: the list says the rest.
+        Section::Bluetooth => controls.push(bluetooth::switch(&app.bt)),
         Section::Display => {
             let (state, measure) = display::status(app);
             controls.push(status_chip(&state, &measure));
@@ -1920,6 +2017,7 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
         Page::Overview => blocks.extend(crate::overview::blocks(app)),
         Page::Display => blocks.extend(display::blocks(app)),
         Page::Network => blocks.extend(network::blocks(&app.net, app.glass_radius, app.hairline_cards)),
+        Page::Bluetooth => blocks.extend(bluetooth::blocks(&app.bt, app.glass_radius, app.hairline_cards)),
         Page::Addons => blocks.extend(crate::addons::blocks(app)),
         // A status grid, then the rows: two silhouettes, not two panels of rows.
         Page::OeGeneral => {
@@ -1951,12 +2049,14 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
         Page::LoginScreen => blocks.extend(crate::login_screen::blocks(app)),
         // The displays, then the picked display's card. "All displays" keeps
         // the page's own global rows.
+        // The lock picture goes under the desktop picture, for every choice.
         Page::Wallpaper => {
             blocks.push(crate::wallpaper::hero(app));
             match app.wall.card_for() {
                 Some(name) => blocks.push(crate::wallpaper::card(app, name)),
                 None => blocks.push(schema_page(app)),
             }
+            blocks.push(crate::wallpaper::lock_block(app));
         }
         Page::LockScreen => blocks.extend(crate::login_screen::lock::blocks(app)),
         p if p.is_terminal() => blocks.extend(crate::terminal::blocks(app, p)),
@@ -2046,7 +2146,7 @@ fn narrow_list<'a>(
     )
     .padding(
         iced::Padding::from([space::PANE_Y_COMPACT, space::SIDEBAR_X])
-            .right(space::SIDEBAR_X + 3.0 * space::SCROLLBAR_W),
+            .right(space::SIDEBAR_X + ec_ui::tokens::scrollbar::CONTENT_GAP),
     )
     .width(Length::Fill)
     .height(Length::Fill)
@@ -2128,6 +2228,8 @@ fn schema_page(app: &App) -> Element<'_, Message, Theme> {
                 crate::gpu::MODE | crate::gpu::SECONDARY => app.discrete_gpu.is_some(),
                 crate::gpu::APPS => false,
                 crate::maximize::TOGGLE | crate::maximize::EXEMPT => false,
+                // The lock picture has its own block on the Wallpaper page.
+                crate::wallpaper::LOCK_PATH => false,
                 _ => true,
             }
     };

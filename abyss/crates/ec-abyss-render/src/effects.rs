@@ -1011,6 +1011,7 @@ float shade;
 float smoke;
 float rim;
 float g_s_eff;    // the nearest member's effective size, harmonic mean of its sides
+float g_s_min;    // the smallest member's effective size: the shape's size class (see below)
 
 // `join_g` at one member's own fillet and corner radius.
 void join_member(inout vec3 a, inout vec2 ga, vec3 b, vec2 gb, float fillet_k, float radius_k) {
@@ -1020,6 +1021,11 @@ void join_member(inout vec3 a, inout vec2 ga, vec3 b, vec2 gb, float fillet_k, f
     if (fillet_k > 0.0) {
         float h = max(fillet_k - abs(a.x - b.x), 0.0) / fillet_k;
         float gap = min(length(a.yz - b.yz) / max(radius_k, 1.0), 1.0);
+        // A concave corner is where the two outlines meet across each other;
+        // where they run the same way (above a panel tucked under the pill's
+        // edge) the member is only overlap, and the bite would swell the
+        // pill's own edge. `glass::fillet_across` mirrors this.
+        gap *= 1.0 - smoothstep(0.1, 0.45, dot(ga, gb));
         gm += (gap * h * 0.5) * ((bm ? ga : gb) - gm);
         m.x -= gap * h * h * fillet_k * 0.25;
     }
@@ -1033,7 +1039,7 @@ void join_member(inout vec3 a, inout vec2 ga, vec3 b, vec2 gb, float fillet_k, f
 float shape_sdg(vec2 f, out vec2 g) {
     vec3 a = vec3(0.0);
     vec2 ga = vec2(0.0);
-    float best = 1e9;
+    g_s_min = 1e9;
     vec4 sel_box = vec4(0.0);
     vec4 sel_dat = vec4(0.0);
     vec4 sel_look = vec4(0.0);
@@ -1050,18 +1056,31 @@ float shape_sdg(vec2 f, out vec2 g) {
         vec2 arc = min(max(f, b.xy + r), b.xy + b.zw - r);
         vec2 s = vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
         vec2 gi = ((q.x > 0.0 && q.y > 0.0) ? normalize(q) : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0))) * s;
+        g_s_min = min(g_s_min, 2.0 * b.z * b.w / max(b.z + b.w, 1.0));
         vec3 c = vec3(d, arc);
         if (i == 0) {
             a = c;
             ga = gi;
-        } else {
-            join_member(a, ga, c, gi, dat.x, dat.y);
-        }
-        if (d < best) {
-            best = d;
             sel_box = b;
             sel_dat = dat;
             sel_look = jlook[i];
+        } else {
+            // The look follows the shape's own blend: the share of this member
+            // eases in over the same width as the fillet's smooth-min (`h` in
+            // `join_member`), so strength, bevel, lift, shade, smoke and rim
+            // never step at the bisector of the concave round (`member_blend`
+            // in glass.rs mirrors it). Fillet 0: a hard switch at equal distance.
+            // Where the two outlines run the same way (the bar's top edge over
+            // a panel tucked under it) the member is overlap, so its share does
+            // not ease in there: the width shrinks with `fillet_across`.
+            float fw = dat.x * (1.0 - smoothstep(0.1, 0.45, dot(ga, gi)));
+            float w = fw > 0.0 ? smoothstep(-fw, fw, a.x - d) : step(0.0, a.x - d);
+            sel_dat = mix(sel_dat, dat, w);
+            sel_look = mix(sel_look, jlook[i], w);
+            if (w > 0.5) {
+                sel_box = b;
+            }
+            join_member(a, ga, c, gi, dat.x, dat.y);
         }
     }
     strength = sel_dat.w;
@@ -1175,6 +1194,7 @@ uniform float shade_ref;  // physical px of the reference control size (40 logic
 uniform float smoke;      // 0..1 weight of the smoke and adaptive tint; 1 normal, less on stacked glass
 #endif
 uniform vec4 body_tint;   // a trusted prompt's fixed palette tint (straight rgb, alpha = weight); 0 elsewhere
+uniform float rim_neutral; // 0..1 share of the backdrop-coloured rim band replaced by neutral white; 0 (unset) everywhere but a lens drop
 uniform float sharp_damp; // 0..1 share of the bevel's lightly blurred half held back; 0 (unset) everywhere but a trusted prompt
 
 const vec2 LIGHT = vec2(-0.70710678, -0.70710678); // top-left, y down
@@ -1192,7 +1212,7 @@ const float LINE_BR = 0.035;
 const float EDGE_DARK = 0.26;
 const float EDGE_DARK_L = 0.12;
 const float LINE_IN = 0.34;
-const float RIM_SAT = 0.0;          // rim colour: saturation of the sharp backdrop. 0: a neutral rim (its brightness follows the backdrop, its hue never does; glassy, not glowy)
+// RIM_SAT (rim colour: saturation of the sharp backdrop) comes from `shade_consts`.
 const float RIM_GAIN = 1.7;         // and its brightening, then clamped
 const float RIM_SHARP = 1.05;       // weight (before the light lobes) in the dark scheme: soft, subtle
 const float RIM_SHARP_L = 1.0;      // and in the light one: a crisp edge
@@ -1217,6 +1237,10 @@ const vec3 LENS_FILL_D = vec3(0.17, 0.17, 0.18);
 const vec3 LENS_FILL_L = vec3(1.0, 0.995, 0.985);
 const float LENS_FILL_AMT_D = 0.10;
 const float LENS_FILL_AMT_L = 0.75;
+// How far up toward its more lit edge a corner the light misses is filled (1: level with it).
+const float CORNER_FILL = 0.9;
+// Share of the bevel the normal's corner is rounded to at least (see `main`).
+const float NORMAL_ROUND = 1.0;
 // Darkening of the 1 px seam where the bezel meets the window.
 const float SEAM = 0.1;
 // The light twins: bright frosted glass with the dark ink drawn on it. Each is
@@ -1281,6 +1305,9 @@ float rounded_sd(vec2 f) {
 #endif
 
 #if defined(SHAPED) || defined(JOINED)
+// Floor of the field's slope when `d` is rescaled to pixels: the slope only
+// drops below 1 inside a fillet, to about 0.7 at its deepest.
+const float SLOPE_MIN = 0.5;
 // Outward normal of the shape, y down, from the analytic gradient.
 vec2 shape_normal(vec2 g) {
     g = to_phys(g);
@@ -1297,6 +1324,11 @@ void main() {
 #if defined(SHAPED) || defined(JOINED)
     vec2 sg;
     float d = shape_sdg(gl_FragCoord.xy, sg);
+    // The smooth-min's bite makes the field's slope less than 1 inside the
+    // concave round (`sg` is that slope's gradient, unnormalised), so a band or
+    // an edge ramp measured in `d` would run wider there, and the rim thin out
+    // and darken. `d / |grad d|` is the distance in real pixels to first order.
+    d /= max(length(sg), SLOPE_MIN);
 #else
     float r = min(radius, min(half_size.x, half_size.y));
     vec2 q = abs(p) - half_size + r;
@@ -1387,6 +1419,7 @@ void main() {
         return;
     }
 
+    float corner = 0.0;  // lit-lobe weight added where a corner dips below its lit edge, 0 elsewhere
 #if defined(SHAPED) || defined(JOINED)
     vec2 grad = shape_normal(sg);
 #elif defined(KEYED_LENS)
@@ -1403,6 +1436,32 @@ void main() {
         grad = vec2(0.0, 1.0);
     }
     grad *= s;
+    // Where the bevel is wider than the corner radius the distance field's
+    // contours turn into square corners with a diagonal ridge, and the normal
+    // (the bend and the lit rim follow it) flips across that ridge: a dark
+    // crease from the corner. The normal of a box rounded to the bevel instead
+    // turns smoothly; `d` stays the true distance.
+    float nr = min(max(r, NORMAL_ROUND * ((inner > 0.0 && opaque > 0.5) ? inner : bevel)), min(half_size.x, half_size.y));
+    vec2 nq = abs(p) - half_size + nr;
+    if (nq.x > 0.0 && nq.y > 0.0) {
+        grad = normalize(nq) * s;
+    } else if (nq.x > nq.y) {
+        grad = vec2(s.x, 0.0);
+    } else {
+        grad = vec2(0.0, s.y);
+    }
+    // The corners the light misses (top-right, bottom-left) dip below their
+    // edges: fill them up toward the more lit edge, at the corner's 45 degrees
+    // most. A corner already lit (top-left, bottom-right) gets nothing.
+    {
+        vec2 ex = vec2(s.x, 0.0);
+        vec2 ey = vec2(0.0, s.y);
+        float fx = 0.35 + max(dot(ex, LIGHT), 0.0) + 0.5 * max(dot(ex, -LIGHT), 0.0);
+        float fy = 0.35 + max(dot(ey, LIGHT), 0.0) + 0.5 * max(dot(ey, -LIGHT), 0.0);
+        float fc = 0.35 + max(dot(grad, LIGHT), 0.0) + 0.5 * max(dot(grad, -LIGHT), 0.0);
+        float at45 = clamp(2.0 * min(abs(grad.x), abs(grad.y)), 0.0, 1.0);
+        corner = at45 * max(CORNER_FILL * max(fx, fy) - fc, 0.0);
+    }
 #endif
 
     // A bezel bends across its own width only.
@@ -1527,7 +1586,10 @@ void main() {
 #endif
 #ifdef JOINED
         // A joined member reads by its own size: the nearest member's (`shape_sdg`).
-        s_eff = g_s_eff;
+        // The edge band and rim follow the shape's size class, the smallest
+        // member (the bar's pill), not the member's own size: a drawer panel
+        // joined to the pill then has the pill's edge, not a matte card's.
+        s_eff = g_s_min;
 #endif
 #ifdef SHAPED
         // A joined shape reads by its smallest box, not its bounding box: a
@@ -1556,7 +1618,7 @@ void main() {
         // One lit edge: a soft gradient that falls off over the outer half of
         // the band from the hairline (drawn below), lit like it. No separate line.
         float fall = 1.0 - clamp(-d / (0.5 * sw), 0.0, 1.0);
-        float lit = LINE_IN * (0.35 + max(dot(grad, LIGHT), 0.0) + 0.5 * max(dot(grad, -LIGHT), 0.0));
+        float lit = LINE_IN * (0.35 + max(dot(grad, LIGHT), 0.0) + 0.5 * max(dot(grad, -LIGHT), 0.0) + corner);
         vec3 ltint = rim_color.rgb / max(rim_color.a, 0.0001);
         c = mix(c, ltint, clamp(fall * fall * lit * rim_color.a * rs * sk, 0.0, 1.0));
         // The rim carries the backdrop's own colour: the sharp backdrop, brighter and
@@ -1567,8 +1629,9 @@ void main() {
         // glass shows a clearly visible rim even over a dark backdrop).
         vec3 rb = mix(vec3(dot(rim_sh, LUMA)), rim_sh, RIM_SAT) * RIM_GAIN;
         rb = mix(rb, vec3(0.95), scheme_light * RIM_WHITE_L);
+        rb = mix(rb, vec3(0.95), rim_neutral);
         float crisp = 1.0 - smoothstep(0.0, RIM_CRISP_PX, -d);
-        float dirl = clamp(0.35 + max(dot(grad, LIGHT), 0.0) + 0.5 * max(dot(grad, -LIGHT), 0.0), 0.0, 1.2);
+        float dirl = clamp(0.35 + max(dot(grad, LIGHT), 0.0) + 0.5 * max(dot(grad, -LIGHT), 0.0) + corner, 0.0, 1.2);
         float rw = mix(RIM_SHARP * fall * fall, RIM_SHARP_L * crisp, scheme_light) * dirl * rs;
         c = mix(c, max(c, clamp(rb, 0.0, 1.0)), clamp(rw, 0.0, 1.0));
     }
@@ -1579,7 +1642,7 @@ void main() {
         float band = 1.0 - smoothstep(0.0, 1.25, -d);
         float tl = max(dot(grad, LIGHT), 0.0);
         float br = max(dot(grad, -LIGHT), 0.0);
-        float lobe = LINE_BASE + LINE_TL * tl + LINE_BR * br;
+        float lobe = LINE_BASE + LINE_TL * tl + LINE_BR * br + LINE_TL * corner;
         vec3 tint = rim_color.rgb / max(rim_color.a, 0.0001);
         c = mix(c, tint, clamp(band * lobe * rim_color.a * rim * 2.0, 0.0, 1.0));
         // Light only: `white_rim` is 0 on dark (and on a light pane, whose rim is
@@ -1720,7 +1783,7 @@ pub fn compile_hud_glass(renderer: &mut GlesRenderer) -> Result<GlesTexProgram, 
 const JOINED_PER_MEMBER: [&str; 6] = ["strength", "bevel", "rim", "lift", "shade", "smoke"];
 
 /// The glass program's uniforms, in the order [`glass_uniforms`] sets them.
-const GLASS_UNIFORMS: [(&str, UniformType); 22] = [
+const GLASS_UNIFORMS: [(&str, UniformType); 23] = [
     ("win_rect", UniformType::_4f),
     ("radius", UniformType::_1f),
     ("px_uv", UniformType::_2f),
@@ -1743,6 +1806,7 @@ const GLASS_UNIFORMS: [(&str, UniformType); 22] = [
     ("shade_ref", UniformType::_1f),
     ("body_tint", UniformType::_4f),
     ("sharp_damp", UniformType::_1f),
+    ("rim_neutral", UniformType::_1f),
 ];
 
 /// The joined program's uniforms: the element's shared glass uniforms (the
@@ -1825,6 +1889,7 @@ pub fn joined_uniforms_into(
         Uniform::new("shade_ref", common.shade_ref),
         Uniform::new("body_tint", [0.0f32; 4]),
         Uniform::new("sharp_damp", 0.0f32),
+        Uniform::new("rim_neutral", 0.0f32),
         Uniform::new("jcount", n as f32),
     ]);
     let mut boxes = [[0.0f32; 4]; crate::glass::MAX_SHAPE_PANES];
@@ -1912,10 +1977,17 @@ pub const SHADE_P: f32 = 0.4;
 pub const SHADE_Q: f32 = 0.4;
 /// Narrowest the band goes, logical px.
 pub const SHADE_MIN: f32 = 2.0;
+/// How much of the sharp backdrop's colour the lit rim band keeps: 0 a neutral
+/// grey (brightness only), 1 the backdrop's own saturation, above 1 more
+/// saturated. Apple Liquid Glass brightens and saturates the backdrop in the
+/// band, so the rim carries the wallpaper's hue (owner, 2026-12-09, reversing
+/// the 2026-11-27 neutral rim). A lens drop opts out through `rim_neutral`.
+/// Mirrored into the shader by [`shade_consts`].
+pub const RIM_SAT: f32 = 1.5;
 
 fn shade_consts() -> String {
     format!(
-        "const float SHADE_REF = {SHADE_REF:?};\nconst float SHADE_BASE = {SHADE_BASE:?};\nconst float SHADE_P = {SHADE_P:?};\nconst float SHADE_Q = {SHADE_Q:?};\nconst float SHADE_MIN = {SHADE_MIN:?};\n"
+        "const float SHADE_REF = {SHADE_REF:?};\nconst float SHADE_BASE = {SHADE_BASE:?};\nconst float SHADE_P = {SHADE_P:?};\nconst float SHADE_Q = {SHADE_Q:?};\nconst float SHADE_MIN = {SHADE_MIN:?};\nconst float RIM_SAT = {RIM_SAT:?};\n"
     )
 }
 
@@ -1962,6 +2034,14 @@ pub fn set_body_tint(uniforms: &mut [Uniform<'static>], tint: [f32; 4]) {
 pub fn set_sharp_damp(uniforms: &mut [Uniform<'static>], damp: f32) {
     for u in uniforms.iter_mut().filter(|u| u.name == "sharp_damp") {
         u.value = smithay::backend::renderer::gles::UniformValue::_1f(damp);
+    }
+}
+
+/// Set the `rim_neutral` uniform (a lens drop's: the share of the rim band's
+/// backdrop colour replaced by neutral white), if `uniforms` has one.
+pub fn set_rim_neutral(uniforms: &mut [Uniform<'static>], share: f32) {
+    for u in uniforms.iter_mut().filter(|u| u.name == "rim_neutral") {
+        u.value = smithay::backend::renderer::gles::UniformValue::_1f(share);
     }
 }
 
@@ -2239,6 +2319,7 @@ pub fn glass_uniforms_capped_into(
         Uniform::new("shade_ref", 0.0f32),
         Uniform::new("body_tint", [0.0f32; 4]),
         Uniform::new("sharp_damp", 0.0f32),
+        Uniform::new("rim_neutral", 0.0f32),
     ]);
 }
 
@@ -3177,7 +3258,7 @@ mod tests {
         set.sort();
         compiled.sort();
         assert_eq!(set, compiled);
-        assert_eq!(compiled.len(), 16 + 1 + 3 * crate::glass::MAX_SHAPE_PANES);
+        assert_eq!(compiled.len(), 17 + 1 + 3 * crate::glass::MAX_SHAPE_PANES);
         // The per-member names are the joined program's, not the element's.
         for name in JOINED_PER_MEMBER {
             assert!(!compiled.iter().any(|n| n == name), "{name} is per member");
@@ -3776,6 +3857,18 @@ mod tests {
         }
     }
 
+    /// The rim band keeps the backdrop's hue (a saturating mix, not the neutral
+    /// 0 of the 2026-11-27 rule); a regression to 0 greys every rim.
+    #[test]
+    fn the_rim_band_keeps_the_backdrops_hue() {
+        const { assert!(RIM_SAT >= 1.0) };
+        assert!(
+            !GLASS_BODY.contains("const float RIM_SAT"),
+            "RIM_SAT comes from shade_consts"
+        );
+        assert!(shade_consts().contains("const float RIM_SAT"));
+    }
+
     #[test]
     fn the_shader_carries_the_mirrored_constants() {
         let c = shade_consts();
@@ -3785,6 +3878,7 @@ mod tests {
             ("SHADE_P", SHADE_P),
             ("SHADE_Q", SHADE_Q),
             ("SHADE_MIN", SHADE_MIN),
+            ("RIM_SAT", RIM_SAT),
         ] {
             assert!(c.contains(&format!("const float {name} = {v:?};")), "{name}");
         }

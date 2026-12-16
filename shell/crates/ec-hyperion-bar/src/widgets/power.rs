@@ -187,6 +187,9 @@ impl Menu {
                 Event::Started { then, .. } => self.apply = Apply::Running(then),
                 Event::Refused { reason } | Event::Failed { reason } => self.apply = Apply::Failed(reason),
                 Event::Installed { then } => self.apply = Apply::Installed(then),
+                // The bar never offers Cancel, so it only has to stay coherent.
+                Event::Phase(_) => {}
+                Event::Cancelled => self.apply = Apply::Idle,
             },
         }
     }
@@ -299,11 +302,13 @@ pub fn spans(_app: &App) -> Spans {
 
 pub fn view(_app: &App, frame: ShellFrame) -> Parts<'_> {
     let ink = frame.core_alpha();
-    let mark = parts::mark(
-        crate::icons::symbolic(CELL_ICON),
-        bar::MARK,
-        color::text_secondary().scale_alpha(ink),
-    );
+    let mark = |lit: bool| {
+        parts::mark(
+            crate::icons::symbolic(CELL_ICON),
+            bar::MARK,
+            parts::hover_ink(color::text_secondary(), lit).scale_alpha(ink),
+        )
+    };
     Parts {
         core: super::press(mark, bar::MARK, Message::Open(Drawer::Power)),
         revealed: None,

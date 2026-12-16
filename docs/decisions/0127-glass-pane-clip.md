@@ -1,5 +1,5 @@
 # 0127 — Glass pane clip (eclipse_glass_v1 version 2)
-Status: proposed
+Status: accepted
 Date: 2026-11-19
 Deciders: chase (owner), Claude (advisory)
 

@@ -11,6 +11,8 @@ use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
 use super::{signal_rule, uncached, watch_system, Update};
+use crate::bluetooth::bus::Bus;
+use crate::bluetooth::pair::pair_device;
 
 pub(super) const BLUEZ: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
@@ -50,7 +52,7 @@ pub enum BtKind {
 }
 
 impl BtKind {
-    fn from_icon(icon: &str) -> Self {
+    pub(crate) fn from_icon(icon: &str) -> Self {
         if icon.starts_with("audio") {
             Self::Audio
         } else if icon.starts_with("input") {
@@ -168,21 +170,12 @@ pub(super) fn disconnect(connection: &Connection, addr: &str) -> Result<(), Stri
 }
 
 /// Pair, trust, connect — what a human means by clicking an unpaired device.
-/// Trust is what lets it reconnect later without asking again. Pair blocks
-/// until the agent has had its answer, which may be a human typing a PIN.
+/// Trust is what lets it reconnect later without asking again, so a trust
+/// write that fails fails the pairing. Pair blocks until the agent has had its
+/// answer, which may be a human typing a PIN. The sequence lives in
+/// `bluetooth::pair`, shared with `ec-bluetoothd`.
 pub(super) fn pair(connection: &Connection, addr: &str) -> Result<(), String> {
-    let path = device_path(connection, addr)?;
-    let device = uncached(connection, BLUEZ, path.as_str(), DEVICE).ok_or_else(bluez_down)?;
-    if !device.get_property::<bool>("Paired").unwrap_or(false) {
-        device
-            .call_method("Pair", &())
-            .map_err(|error| error.to_string())?;
-    }
-    let _ = device.set_property("Trusted", true);
-    device
-        .call_method("Connect", &())
-        .map(drop)
-        .map_err(|error| error.to_string())
+    pair_device(&Bus::new(connection), addr).map_err(|error| error.to_string())
 }
 
 /// Remove the device and its bond.

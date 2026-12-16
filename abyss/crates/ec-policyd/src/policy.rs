@@ -68,8 +68,14 @@ impl std::fmt::Display for CompileError {
 pub struct Compiled {
     pub rules: Phases,
     pub classifier: Classifier,
+    /// Hosts private content may go to (S-02 `trusted_endpoint`, ADR 0137 §1).
+    /// Always holds the model provider; the owner adds more.
+    pub trusted_endpoints: Vec<String>,
     pub not_enforced: Vec<String>,
 }
+
+/// The model provider endpoint (I-02): trusted whatever the owner writes.
+pub const PROVIDER_HOST: &str = "api.anthropic.com";
 
 /// Policy directories, system first.
 pub fn sources() -> Vec<PathBuf> {
@@ -137,6 +143,7 @@ pub fn compile(files: &[(String, String)]) -> Result<Compiled, CompileError> {
     let mut c = Compiled {
         rules: Phases::default(),
         classifier: Classifier::default(),
+        trusted_endpoints: vec![PROVIDER_HOST.to_owned()],
         not_enforced: Vec::new(),
     };
     for (file, text) in files {
@@ -194,7 +201,29 @@ pub fn compile(files: &[(String, String)]) -> Result<Compiled, CompileError> {
                         }
                     }
                 }
-                n @ ("irreversible" | "profile" | "dedupe_exclude" | "trusted_endpoint") => c
+                "trusted_endpoint" => {
+                    for h in node.children().map(|c| c.nodes()).unwrap_or_default() {
+                        if h.name().value() != "host" {
+                            return Err(err(
+                                None,
+                                format!("trusted_endpoint takes `host` nodes, not `{}`", h.name().value()),
+                            ));
+                        }
+                        for host in strings(h) {
+                            let host = host.trim().to_ascii_lowercase();
+                            if host.is_empty() || host.contains(['*', '?', '/']) {
+                                return Err(err(
+                                    None,
+                                    format!("trusted_endpoint host `{host}` must be a plain host name"),
+                                ));
+                            }
+                            if !c.trusted_endpoints.contains(&host) {
+                                c.trusted_endpoints.push(host);
+                            }
+                        }
+                    }
+                }
+                n @ ("irreversible" | "profile" | "dedupe_exclude") => c
                     .not_enforced
                     .push(format!("{file}: `{n}` parsed, not yet enforced")),
                 other => return Err(err(None, format!("unknown node `{other}`"))),
@@ -616,6 +645,24 @@ mod tests {
                rule "r" allow { capability "b"; }"#,
             r#"frobnicate "x""#,
             "rule \"r\" deny {",
+        ] {
+            assert!(one(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn trusted_endpoint_hosts_compile_and_the_provider_is_always_trusted() {
+        let c = one(r#"trusted_endpoint { host "Example.org" "b.example.org"; }"#).unwrap();
+        assert_eq!(
+            c.trusted_endpoints,
+            [PROVIDER_HOST, "example.org", "b.example.org"]
+        );
+        assert!(c.not_enforced.is_empty());
+        assert_eq!(one("").unwrap().trusted_endpoints, [PROVIDER_HOST]);
+        for bad in [
+            r#"trusted_endpoint { host "*.example.org"; }"#,
+            r#"trusted_endpoint { host "https://a/b"; }"#,
+            r#"trusted_endpoint { url "a"; }"#,
         ] {
             assert!(one(bad).is_err(), "{bad}");
         }

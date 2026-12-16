@@ -27,14 +27,14 @@ pub enum Focus {
     Section(Section),
     /// A sub-page row under the open section.
     Page(Page),
-    /// The Overview's scheme card `n` (light, dark, automatic).
-    Scheme(usize),
-    /// The Overview's "more appearance settings" door.
-    More,
-    /// The Overview's quick switch `n`.
-    Quick(usize),
-    /// The Overview's "Jump to" row `n`.
-    Door(usize),
+    /// The Overview's "Update & reboot", and its Confirm and Cancel.
+    UpdateAsk,
+    UpdateConfirm,
+    UpdateCancel,
+    /// The Overview's Cancel for a running download.
+    UpdateCancelRun,
+    /// The Overview's "Change notes".
+    UpdateNotes,
     /// The page's "Advanced" disclosure.
     Advanced,
 }
@@ -76,11 +76,18 @@ pub fn nav_items(open: Option<Section>) -> Vec<Focus> {
 /// The shown page's controls, in reading order.
 pub fn content_items(app: &App) -> Vec<Focus> {
     let mut out = Vec::new();
-    if app.page == Page::Overview {
-        out.extend((0..3).map(Focus::Scheme));
-        out.push(Focus::More);
-        out.extend((0..crate::overview::quick_keys(app).len()).map(Focus::Quick));
-        out.extend((0..crate::overview::DOORS.len()).map(Focus::Door));
+    if app.page == Page::Overview && app.upgrade.can_update() {
+        if app.upgrade.confirm {
+            out.extend([Focus::UpdateConfirm, Focus::UpdateCancel]);
+        } else {
+            out.push(Focus::UpdateAsk);
+        }
+    }
+    if app.page == Page::Overview && !app.upgrade.confirm && app.upgrade.notes_url().is_some() {
+        out.push(Focus::UpdateNotes);
+    }
+    if app.page == Page::Overview && app.upgrade.can_cancel() {
+        out.push(Focus::UpdateCancelRun);
     }
     if app.facts.get().advanced {
         out.push(Focus::Advanced);
@@ -137,23 +144,17 @@ pub fn step(order: &[Focus], at: Option<Focus>, key: Key) -> Option<Focus> {
 }
 
 /// What pressing `focus` sends: what a click on it sends.
-pub fn press(focus: Focus, app: &App) -> Option<Message> {
+pub fn press(focus: Focus, _app: &App) -> Option<Message> {
     Some(match focus {
         Focus::Back => Message::Back,
         Focus::Section(s) if s.expands() => Message::Section(s),
         Focus::Section(s) => Message::Open(s.first()),
         Focus::Page(p) => Message::Open(p),
-        Focus::Scheme(n) => {
-            let value = ["light", "dark", "auto"].get(n)?;
-            Message::Chose(crate::schema::COLOR_SCHEME.to_owned(), (*value).to_owned())
-        }
-        Focus::More => Message::Open(Page::Blur),
-        Focus::Quick(n) => {
-            let (path, _, _) = *crate::overview::quick_keys(app).get(n)?;
-            let on = app.key(path).is_some_and(|k| k.as_bool());
-            Message::Toggled(path.to_owned(), !on)
-        }
-        Focus::Door(n) => Message::Open(*crate::overview::DOORS.get(n)?),
+        Focus::UpdateAsk => Message::UpdateAsk,
+        Focus::UpdateConfirm => Message::UpdateConfirm,
+        Focus::UpdateCancel => Message::UpdateCancel,
+        Focus::UpdateNotes => Message::UpdateNotes,
+        Focus::UpdateCancelRun => Message::UpdateCancelRun,
         Focus::Advanced => Message::Advanced,
     })
 }
@@ -271,7 +272,6 @@ mod tests {
     #[test]
     fn the_arrows_walk_the_sidebar_and_nothing_else() {
         let mut o = nav_items(Some(Section::Windows));
-        o.push(Focus::Scheme(0));
         o.push(Focus::Advanced);
         let first_page = Focus::Page(Page::Layout);
         assert_eq!(
@@ -285,14 +285,14 @@ mod tests {
         // Past the last row the ring stays on it; off the sidebar the key is the page's.
         let last_nav = *nav_items(Some(Section::Windows)).last().unwrap();
         assert_eq!(step(&o, Some(last_nav), Key::Down), Some(last_nav));
-        assert_eq!(step(&o, Some(Focus::Scheme(0)), Key::Down), None);
+        assert_eq!(step(&o, Some(Focus::Advanced), Key::Down), None);
         assert_eq!(step(&o, None, Key::Down), None);
     }
 
     #[test]
     fn a_ring_on_a_control_that_left_the_page_restarts_at_the_ends() {
         let o = vec![Focus::Advanced];
-        assert_eq!(step(&o, Some(Focus::Quick(7)), Key::Next), Some(Focus::Advanced));
+        assert_eq!(step(&o, Some(Focus::Back), Key::Next), Some(Focus::Advanced));
     }
 
     #[test]
@@ -301,7 +301,6 @@ mod tests {
         let m = |f| press(f, &app);
         assert!(matches!(m(Focus::Back), Some(Message::Back)));
         assert!(matches!(m(Focus::Advanced), Some(Message::Advanced)));
-        assert!(matches!(m(Focus::More), Some(Message::Open(Page::Blur))));
         assert!(matches!(
             m(Focus::Page(Page::Gaps)),
             Some(Message::Open(Page::Gaps))
@@ -315,16 +314,6 @@ mod tests {
             m(Focus::Section(Section::Display)),
             Some(Message::Open(Page::Display))
         ));
-        match m(Focus::Scheme(1)) {
-            Some(Message::Chose(path, v)) => {
-                assert_eq!((path.as_str(), v.as_str()), (crate::schema::COLOR_SCHEME, "dark"))
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(m(Focus::Scheme(3)).is_none());
-        assert!(matches!(m(Focus::Door(0)), Some(Message::Open(_))));
-        assert!(m(Focus::Door(99)).is_none());
-        assert!(m(Focus::Quick(99)).is_none());
     }
 
     #[test]
@@ -338,7 +327,6 @@ mod tests {
         let wide = order(&app);
         assert_eq!(wide[0], Focus::Section(Section::Overview));
         assert_eq!(*wide.last().unwrap(), Focus::Advanced);
-        assert!(wide.contains(&Focus::Scheme(0)) && wide.contains(&Focus::Door(0)));
         // Narrow, on a page: the way back, then the page; the rail is not on screen.
         let mut app = app;
         app.facts.set(Facts {

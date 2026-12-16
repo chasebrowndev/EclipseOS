@@ -414,6 +414,10 @@ pub enum Message {
     /// The compositor's theme moved and the palette was re-applied (ADR 0084);
     /// nothing to do but let the views rebuild.
     ThemeChanged,
+    /// The glass capability flipped (`decoration.blur.mode`). Nothing to do:
+    /// the message itself redraws every toast surface so it picks up the new
+    /// ground (GLASS-04).
+    GlassCapability,
     /// Drain the bus and retire anything out of time.
     Tick,
     /// One frame of a card's entrance or exit. Sent only while one plays.
@@ -875,7 +879,7 @@ fn release_held(app: &mut App) {
 
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
     match message {
-        Message::ThemeChanged => return Task::none(),
+        Message::ThemeChanged | Message::GlassCapability => return Task::none(),
         Message::Frame => {
             app.advance(Instant::now());
             app.settle_drawer();
@@ -1174,6 +1178,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([
         subscription_inner(app),
         ec_ui::ipc::theme_subscription(|| Message::ThemeChanged),
+        ec_ui::glass::capability_changes(|| Message::GlassCapability),
     ])
 }
 

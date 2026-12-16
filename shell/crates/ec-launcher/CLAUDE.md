@@ -19,4 +19,12 @@ Read the root `CLAUDE.md` first. Governing spec: DP-4 (`docs/design/DP-4-desktop
 - No literal colour, radius or size: `ec_ui::tokens` is the only source,
   and `ec_ui::widget` is the composition vocabulary. See
   `docs/STYLE.md` and `docs/COMPOSITION.md` before writing a view.
+- **Resident mode** (`--resident`, started by the bar ~3s after its first
+  update): hidden, GPU warm. A 1x1 transparent `ec-launcher-host` surface
+  keeps the wgpu device alive (iced_layershell drops it with the last
+  window); the launcher's own surface is created per show and removed on
+  hide. Requests are one line (`toggle`/`show`) on
+  `$XDG_RUNTIME_DIR/ec-launcher-<WAYLAND_DISPLAY>.sock` (`resident.rs`); the
+  bar carries a copy of the path logic. Nothing polls while hidden. No
+  resident answering = the one-shot path, unchanged.
 - Every `.rs` starts with `// SPDX-License-Identifier: AGPL-3.0-only`.

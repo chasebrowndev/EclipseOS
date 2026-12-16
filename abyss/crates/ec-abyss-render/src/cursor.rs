@@ -2,10 +2,12 @@
 //! Pointer rendering (COMP-02 §2). A client that sets its own cursor surface
 //! gets that surface drawn at its hotspot; everything else — named shapes from
 //! `wp_cursor_shape_v1`, and clients that never set one — gets the built-in
-//! arrow below. There is deliberately no xcursor theme loader: a theme is a
-//! filesystem dependency in the render path, and the trusted pointer must be
-//! drawable whatever the user's theme directory happens to contain. The arrow's
-//! fill is the shared accent (see [`set_accent`]) with a legibility floor.
+//! arrow below. An xcursor theme ([`crate::cursor_theme`]) may replace the named
+//! shapes, but it is decoded once at startup and handed in through
+//! [`Fallback::with_theme`], so the render path never reads the disk; any shape
+//! the theme lacks, and every shape when there is no theme, is the built-in
+//! arrow, so the pointer is drawable whatever the theme directory holds. The
+//! arrow's fill is the shared accent (see [`set_accent`]) with a legibility floor.
 
 use smithay::{
     backend::{
@@ -23,11 +25,15 @@ use smithay::{
     wayland::compositor::with_states,
 };
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU32, Ordering},
+    sync::Arc,
+};
 
 use ec_theme::Rgba;
 
-use crate::AbyssRenderElement;
+use crate::{cursor_theme::Theme, AbyssRenderElement};
 
 /// The built-in arrow, one character per pixel: `o` outline, `x` fill.
 const ARROW: [&str; 19] = [
@@ -124,7 +130,16 @@ const _: () = assert!(ARROW_W <= MIN_CURSOR_PLANE && ARROW_H <= MIN_CURSOR_PLANE
 pub struct Fallback(
     Option<(u32, MemoryRenderBuffer)>,
     [Option<(u32, MemoryRenderBuffer)>; 4],
+    Themed,
 );
+
+/// The decoded xcursor theme and its uploaded buffers, keyed by shape and the
+/// nominal size picked, so each image is built once.
+#[derive(Default)]
+struct Themed {
+    theme: Option<Arc<Theme>>,
+    buffers: HashMap<(CursorIcon, u32), MemoryRenderBuffer>,
+}
 
 impl std::fmt::Debug for Fallback {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -133,6 +148,47 @@ impl std::fmt::Debug for Fallback {
 }
 
 impl Fallback {
+    /// A fallback that draws named shapes from `theme` where it has them.
+    pub fn with_theme(theme: Arc<Theme>) -> Self {
+        Self(
+            None,
+            Default::default(),
+            Themed {
+                theme: (!theme.is_empty()).then_some(theme),
+                buffers: HashMap::new(),
+            },
+        )
+    }
+
+    /// A fallback over the theme the backend installed, or the built-in arrow
+    /// alone when none was. Screen capture uses this so a copy that asks for the
+    /// cursor shows the same pointer as the screen.
+    pub fn with_shared_theme() -> Self {
+        crate::cursor_theme::shared().map_or_else(Self::default, Self::with_theme)
+    }
+
+    /// The themed buffer and hotspot (device px) for `icon` at `scale`, or
+    /// `None` when there is no theme or it lacks the shape.
+    fn themed(
+        &mut self,
+        icon: CursorIcon,
+        scale: f64,
+    ) -> Option<(&MemoryRenderBuffer, Point<i32, Physical>)> {
+        let Themed { theme, buffers } = &mut self.2;
+        let frame = theme.as_ref()?.frame(icon, scale)?;
+        let buf = buffers.entry((icon, frame.size)).or_insert_with(|| {
+            MemoryRenderBuffer::from_slice(
+                &frame.bgra,
+                Fourcc::Argb8888,
+                (frame.width, frame.height),
+                1,
+                Transform::Normal,
+                None,
+            )
+        });
+        Some((&*buf, Point::from(frame.hot)))
+    }
+
     /// The arrow buffer for the current accent. A new accent builds a fresh
     /// buffer (new id, so the renderer re-uploads and the cursor plane updates);
     /// an unchanged one reuses it with no allocation.
@@ -311,11 +367,31 @@ pub fn elements(
             .map(AbyssRenderElement::Surface)
             .collect()
         }
-        // The resize shapes (a window edge or corner under `mode "de"`) get a
-        // double arrow centred on the pointer. Every other named shape gets the
-        // arrow for now; the shape is advisory and a wrong-looking pointer is
+        // A themed shape is drawn first (its hotspot on the pointer). Without
+        // one, the resize shapes (a window edge or corner under `mode "de"`)
+        // get a double arrow centred on the pointer and every other named
+        // shape gets the arrow; the shape is advisory and a wrong-looking pointer is
         // better than no pointer at all.
         CursorImageStatus::Named(icon) => {
+            if let Some((buffer, hot)) = fallback.themed(*icon, scale.x) {
+                let tip: Point<i32, Physical> = location.to_physical_precise_round(scale);
+                let pos = tip.to_f64() - hot.to_f64();
+                return match MemoryRenderBufferRenderElement::from_buffer(
+                    renderer,
+                    pos,
+                    buffer,
+                    None,
+                    None,
+                    None,
+                    Kind::Cursor,
+                ) {
+                    Ok(element) => vec![AbyssRenderElement::Memory(element)],
+                    Err(err) => {
+                        tracing::error!(?err, "uploading the themed cursor");
+                        Vec::new()
+                    }
+                };
+            }
             let axis = resize_axis(*icon);
             let at = match axis {
                 Some(_) => location - Point::from((GLYPH / 2, GLYPH / 2)).to_f64(),

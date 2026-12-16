@@ -202,7 +202,7 @@ The compositor draws the wallpaper itself (ADR 0104): one picture per output, de
 | `decoration.blur.glass.lens.dispersion` | float 0..1 | `0.7` | live | `glass` lens: colour fringing across the bevel, following the local bend; 0 is none. |
 | `decoration.blur.adaptive.enabled` | bool | `#true` | live | Adaptive glass (ADR 0092): the backdrop's tint follows the brightness of what is behind it, so text stays readable. In a dark scheme a bright backdrop darkens the glass; in a light scheme a dark one lightens it. Measured on the GPU; nothing is read back. |
 | `decoration.blur.adaptive.strength` | float 0..1 | `0.3` | live | How far adaptive glass may move the tint; 0 keeps the fixed tint. |
-| `decoration.blur.frost.tint` | colour `#rrggbb[aa]` | `#1a171266` | live | `frost`: colour mixed over the blurred backdrop; its alpha is how much. |
+| `decoration.blur.frost.tint` | colour `#rrggbb[aa]` | `#17140f66` | live | `frost`: colour mixed over the blurred backdrop; its alpha is how much. |
 | `decoration.surface.tint` | float 0..1 | `0.7` | live | Window tint opacity over the glass. sRGB-intent; clients convert. |
 | `decoration.surface.card-fill` | float 0..0.3 | `0.035` | live | Alpha of a hairline card's white fill. sRGB-intent; clients convert. |
 | `decoration.surface.inset-fill` | float 0..0.3 | `0.05` | live | Alpha of an inset group's white fill. sRGB-intent; clients convert. |
@@ -363,6 +363,16 @@ Legacy forms still load, and `ec-ctl config migrate` rewrites them: `enabled #fa
 | setting | type | default | reload | what it does |
 | --- | --- | --- | --- | --- |
 | `settings.search.frecency` | bool | `#true` | live | Nudge the settings search results you open often up among near ties, and remember which results you opened (never what you typed). |
+
+### `power`
+
+| setting | type | default | reload | what it does |
+| --- | --- | --- | --- | --- |
+| `power.smart` | bool | `#true` | live | Switches power profile automatically: by game, and on low battery. |
+| `power.gaming-profile` | power-saver \| balanced \| performance | `"performance"` | live | The power profile to use while a game window is open. |
+| `power.idle-profile` | power-saver \| balanced \| performance | `"balanced"` | live | The power profile to return to when no game is open and the battery is not low. |
+| `power.low-battery-percent` | int 5..50 | `25` | live | Battery percentage at or below which the low battery profile applies. Applies while unplugged. |
+| `power.low-battery-profile` | power-saver \| balanced \| performance | `"power-saver"` | live | The power profile to use on low battery. Outranks the gaming profile. |
 
 ### `misc`
 

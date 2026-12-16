@@ -781,7 +781,7 @@ fn copy_one(
             .map(|g| g.loc)
             .unwrap_or_default();
         let cursor_pos = state.pointer_location - output_loc.to_f64();
-        let mut fallback = crate::render::cursor::Fallback::default();
+        let mut fallback = crate::render::cursor::Fallback::with_shared_theme();
         let cursor_elements =
             crate::render::cursor::elements(renderer, &state.cursor_status, &mut fallback, cursor_pos, scale);
         elements.splice(0..0, cursor_elements);

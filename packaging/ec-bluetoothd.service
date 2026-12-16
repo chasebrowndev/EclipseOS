@@ -1,0 +1,23 @@
+# The Eclipse Bluetooth healer: keeps trusted devices connected, bounces a
+# stalled audio profile, unblocks or restarts a wedged radio, and serves the
+# picture on org.eclipse.Services.Bluetooth. Installed to
+# /usr/lib/systemd/user/ec-bluetoothd.service.
+#
+# Started by abyss-session.target. Its own unit, not the taskbar's, so healing
+# works with no taskbar installed. It does not replace BlueZ: if the system bus
+# or BlueZ is down it reports that and retries, and BlueZ's own rules still apply.
+[Unit]
+Description=Eclipse Bluetooth healer
+PartOf=graphical-session.target
+After=abyss-session.target
+Requisite=abyss-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ec-bluetoothd
+Restart=on-failure
+RestartSec=5
+Slice=session.slice
+
+[Install]
+WantedBy=abyss-session.target

@@ -8,11 +8,14 @@
 //! third settings pane from inventing its own padding.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, rule, stack, svg, text, Column, Row, Space};
-use iced::{Alignment, Color, Element, Length, Theme};
+use iced::widget::{button, column, container, image, row, rule, stack, svg, text, Column, Row, Space};
+use iced::{alignment::Horizontal, alignment::Vertical};
+use iced::{Alignment, Color, ContentFit, Element, Length, Theme};
 
 use crate::theme;
-use crate::tokens::{breakpoint, canvas, color, drawer, font, menu, motion, radius, size, space};
+use crate::tokens::{
+    breakpoint, canvas, color, drawer, font, menu, motion, radius, scrollbar, size, space, thumb,
+};
 use crate::widget::{EasedCell, Fold};
 
 /// A glass panel. The one container every block on a pane sits in.
@@ -1047,6 +1050,43 @@ pub fn drawer_choice<'a, Message: Clone + 'a>(
     )
 }
 
+/// An on/off row of a drawer: a mark, a label and a [`crate::widget::Toggle`]
+/// at the right.
+///
+/// A widget and not a [`drawer_choice`] with a toggle in it because the
+/// toggle is itself the control: nesting it in a pressable cell would
+/// deliver the click twice. Same [`drawer::ROW_H`] slot and the same
+/// mark rail, so a [`drawer_note`] under it hangs off the label.
+pub fn drawer_switch_row<'a, Message: 'a>(
+    mark: Element<'a, Message, Theme>,
+    label: &str,
+    toggle: impl Into<Element<'a, Message, Theme>>,
+) -> Element<'a, Message, Theme> {
+    slot(
+        container(
+            row![
+                container(mark)
+                    .width(Length::Fixed(drawer::MARK))
+                    .height(Length::Fixed(drawer::MARK))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+                text(label.to_string())
+                    .font(font::UI)
+                    .size(size::BODY_SMALL)
+                    .color(color::text()),
+                Space::new().width(Length::Fill),
+                toggle.into(),
+            ]
+            .spacing(drawer::MARK_GAP)
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fill)
+        .align_y(Alignment::Center)
+        .padding([0.0, drawer::ROW_X])
+        .into(),
+    )
+}
+
 fn slot<'a, Message: 'a>(body: Element<'a, Message, Theme>) -> Element<'a, Message, Theme> {
     slot_h(body, drawer::ROW_H)
 }
@@ -1600,6 +1640,24 @@ pub fn drawer_note<'a, Message: 'a>(note: &str) -> Element<'a, Message, Theme> {
     .into()
 }
 
+/// [`drawer_note`] flush with the row's own left edge, for a note that sits
+/// under a full-width control (a segmented selector) rather than under rows
+/// that lead with a mark. A fn and not a flag because the two never mix in one
+/// drawer.
+pub fn drawer_note_flush<'a, Message: 'a>(note: &str) -> Element<'a, Message, Theme> {
+    container(
+        text(note.to_string())
+            .font(font::DATA)
+            .size(size::MONO)
+            .color(color::text_tertiary()),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(drawer::ROW_H))
+    .align_y(Alignment::Center)
+    .padding([0.0, drawer::ROW_X])
+    .into()
+}
+
 /// [`drawer_sheet_head`] with a mono reading at its right ("3 new").
 ///
 /// A widget and not a styled container because the notification drawer's head
@@ -1816,48 +1874,115 @@ pub fn drawer_pills<'a, Message: Clone + 'a>(verbs: Vec<(String, Message)>) -> E
         .into()
 }
 
-/// A drawer's magnitude hero: one big reading over a state line and a detail
-/// line, on the focused-chip glass.
+/// A charging bolt: a filled lightning glyph in `side` px, in the caller's ink.
+///
+/// A widget because the themed icon sets carry no bolt (the nearest is the
+/// Thunderbolt port), and a hand-drawn path beats a placeholder quad. Neutral
+/// ink, flat fill, no glow.
+pub fn bolt<'a, Message: 'a>(side: f32, tint: Color) -> Element<'a, Message, Theme> {
+    iced::widget::canvas(Bolt { tint })
+        .width(Length::Fixed(side))
+        .height(Length::Fixed(side))
+        .into()
+}
+
+struct Bolt {
+    tint: Color,
+}
+
+impl<Message> iced::widget::canvas::Program<Message> for Bolt {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &iced::Renderer,
+        _theme: &Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<iced::widget::canvas::Geometry> {
+        use iced::widget::canvas::{self, Path};
+        // The unit-square outline of the bolt, scaled to the box.
+        const POINTS: [(f32, f32); 6] = [
+            (0.62, 0.0),
+            (0.12, 0.58),
+            (0.46, 0.58),
+            (0.38, 1.0),
+            (0.88, 0.38),
+            (0.54, 0.38),
+        ];
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let path = Path::new(|b| {
+            for (i, (x, y)) in POINTS.iter().enumerate() {
+                let p = iced::Point::new(x * bounds.width, y * bounds.height);
+                if i == 0 {
+                    b.move_to(p);
+                } else {
+                    b.line_to(p);
+                }
+            }
+            b.close();
+        });
+        frame.fill(&path, self.tint);
+        vec![frame.into_geometry()]
+    }
+}
+
+/// A drawer's magnitude hero: one compact band, the reading at the left
+/// (behind a [`bolt`] while `charging`) and
+/// its one detail line ("1 h 20 m left"), right-aligned, at the right, on the
+/// focused-chip glass. [`drawer::HEAD_SWITCH_H`] tall, so the number
+/// carries the band and no space inside it is empty.
 ///
 /// `tint` is the reading's ink: the pane's one live yellow only when the
 /// reading is the live value, danger when it needs the human, the text ink
 /// otherwise. A widget rather than a [`drawer_current`] because the reading is
-/// a number, and a number at [`size::BIG_NUMBER`] is the whole point of the
-/// hero.
+/// a number, set at [`size::PANE_TITLE`] so it is still the thing you see
+/// first.
 pub fn drawer_magnitude<'a, Message: Clone + 'a>(
     number: &str,
     unit: &str,
     tint: Color,
-    state: &str,
+    charging: bool,
     detail: &str,
 ) -> Element<'a, Message, Theme> {
     let reading = row![
         text(number.to_string())
             .font(font::DATA_MEDIUM)
-            .size(size::BIG_NUMBER)
+            .size(size::PANE_TITLE)
             .color(tint),
-        text(unit.to_string())
-            .font(font::DATA)
-            .size(size::BODY_SMALL)
-            .color(color::text_tertiary()),
+        container(
+            text(unit.to_string())
+                .font(font::DATA)
+                .size(size::BODY_SMALL)
+                .color(color::text_tertiary()),
+        )
+        // The smaller face has the shallower descent: lift it onto the
+        // number's baseline.
+        .padding(iced::Padding {
+            bottom: drawer::LINE_GAP,
+            ..iced::Padding::ZERO
+        }),
     ]
     .spacing(drawer::MARK_GAP / 2.0)
     .align_y(Alignment::End);
-    let state_line = row![
-        text(state.to_string())
-            .font(font::UI_MEDIUM)
-            .size(size::BODY_SMALL)
-            .color(color::text_secondary()),
-        Space::new().width(Length::Fill),
-        text(detail.to_string())
-            .font(font::DATA)
-            .size(size::MICRO)
-            .color(color::text_tertiary()),
-    ]
-    .align_y(Alignment::Center);
+    let lines = text(detail.to_string())
+        .font(font::DATA)
+        .size(size::BODY_SMALL)
+        .color(color::text_secondary());
+    let mut band = Row::new()
+        .align_y(Alignment::Center)
+        .spacing(drawer::MARK_GAP / 2.0);
+    if charging {
+        band = band.push(bolt(drawer::MARK, color::text()));
+    }
+    let band = band
+        .push(reading)
+        .push(Space::new().width(Length::Fill))
+        .push(lines);
     container(
         EasedCell::new(
-            container(column![reading, state_line].spacing(drawer::LINE_GAP))
+            container(band)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_y(Alignment::Center)
@@ -1871,7 +1996,7 @@ pub fn drawer_magnitude<'a, Message: Clone + 'a>(
         .inert(),
     )
     .width(Length::Fill)
-    .height(Length::Fixed(drawer::MAGNITUDE_H))
+    .height(Length::Fixed(drawer::HEAD_SWITCH_H))
     .padding([drawer::ROW_INSET, 0.0])
     .into()
 }
@@ -1968,6 +2093,33 @@ pub fn drawer_figure<'a, Message: 'a>(figure: &str) -> Element<'a, Message, Them
         .size(size::MICRO)
         .color(color::text_tertiary())
         .into()
+}
+
+/// The verb a pickable row will do, drawn as the hero's pill but inert.
+///
+/// A widget, not a styled container at the call site, because a [`drawer_choice`]
+/// is itself the button: a second button inside it would swallow the press.
+/// This is the same glass pill as [`drawer_current`]'s verb, minus the press,
+/// so a row that pairs or connects says so before it is tapped; the row's own
+/// lift is the hover.
+pub fn drawer_verb<'a, Message: 'a>(label: &str) -> Element<'a, Message, Theme> {
+    container(
+        text(label.to_string())
+            .font(font::UI_MEDIUM)
+            .size(size::BODY_SMALL)
+            .color(color::text_secondary()),
+    )
+    .padding([space::ROW_Y / 2.0, drawer::ROW_X])
+    .style(|_t: &Theme| container::Style {
+        background: Some(iced::Background::Color(color::cell())),
+        border: iced::Border {
+            color: color::cell_focus_rim(),
+            width: space::HAIRLINE,
+            radius: radius::PILL.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
 }
 
 /// A quick action's tile: its mark, its label and, under the label, a mono
@@ -2188,11 +2340,11 @@ pub fn cal_day<'a, Message: Clone + 'a>(
     dots: &[Color],
     on_press: Message,
 ) -> Element<'a, Message, Theme> {
-    // A selected day is the glass, which is brighter than the wash behind it:
-    // the tan accent numeral loses its contrast there, so the numeral goes to
-    // primary ink and today is then carried by the ring alone.
-    let today_ink = cell.today && !cell.selected;
-    let ink = if today_ink {
+    // On a joined drawer the selected day is a neutral lens drop of its own
+    // (the compositor draws it as glass, `glass::is_drop`): a slightly clearer
+    // fill and the bar pills' uncoloured rim. STYLE.md: gold on the label only,
+    // so today is the accent text token on it, no ring, no gold fill or glow.
+    let ink = if cell.today {
         color::accent_text()
     } else if cell.in_month {
         color::text()
@@ -2247,24 +2399,8 @@ pub fn cal_day<'a, Message: Clone + 'a>(
     .width(Length::Fixed(mark))
     .height(Length::Fixed(mark))
     .on_press(on_press);
-    // Today is a gold hairline on the same square the selection uses, so the
-    // two never compete as two shapes. A ring is a border, not a fill.
-    let ringed = container(lens)
-        .width(Length::Fixed(mark))
-        .height(Length::Fixed(mark))
-        .style(move |_t: &Theme| container::Style {
-            border: iced::Border {
-                color: if cell.today {
-                    color::accent_border()
-                } else {
-                    Color::TRANSPARENT
-                },
-                width: space::HAIRLINE,
-                radius: cal_mark_radius().into(),
-            },
-            ..container::Style::default()
-        });
-    container(ringed)
+    // Today is the accent label alone: no ring, no gold fill (STYLE.md).
+    container(lens)
         .width(Length::Fixed(drawer::CAL_CELL_W))
         .height(Length::Fixed(drawer::CAL_CELL_H))
         .align_x(Alignment::Center)
@@ -2967,6 +3103,46 @@ pub fn row_caption<'a, Message: 'a>(caption: &str) -> Element<'a, Message, Theme
     .into()
 }
 
+/// A picture's thumbnail at the size [`crate::tokens::thumb`] gives, cropped to
+/// fill it and rounded as an inset is. With no picture to show (none is set,
+/// or it is not decoded yet) it is a glass inset that says `empty` instead, so
+/// the tile keeps its place in the row.
+///
+/// A widget and not a styled container because the picture is an iced image,
+/// whose corners are its own (`border_radius`), not a clip. The tile is fixed
+/// in size on purpose: [`fold`] measures a lead at its natural width, so the
+/// tile sits beside its trail when there is room and stacks above it when
+/// there is not.
+pub fn picture_tile<'a, Message: 'a>(
+    picture: Option<image::Handle>,
+    empty: &str,
+) -> Element<'a, Message, Theme> {
+    let inner: Element<'a, Message, Theme> = match picture {
+        Some(handle) => image(handle)
+            .content_fit(ContentFit::Cover)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .border_radius(radius::INSET)
+            .into(),
+        None => glass_inset(
+            container(
+                text(empty.to_string())
+                    .font(font::UI)
+                    .size(size::BODY_SMALL)
+                    .style(theme::text_tertiary),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(thumb::H))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+        ),
+    };
+    container(inner)
+        .width(Length::Fixed(thumb::W))
+        .height(Length::Fixed(thumb::H))
+        .into()
+}
+
 /// The colour a colour field holds, as a small disc beside the field.
 /// Display only: the field is the editor. The hairline ring keeps a colour
 /// that matches the panel, or a transparent one, from vanishing; the top-edge
@@ -3047,6 +3223,21 @@ pub fn inset_list<'a, Message: 'a>(
         col = col.push(r);
     }
     glass_inset(col)
+}
+
+/// A row that reports the pointer entering and leaving it, so the row's own
+/// secondary control (a "More" pill) can show only while it is hovered. A
+/// `mouse_area` and not a styled container: a container never hears the
+/// pointer, and the row must.
+pub fn hover_area<'a, Message: Clone + 'a>(
+    content: impl Into<Element<'a, Message, Theme>>,
+    on_enter: Message,
+    on_exit: Message,
+) -> Element<'a, Message, Theme> {
+    iced::widget::mouse_area(content)
+        .on_enter(on_enter)
+        .on_exit(on_exit)
+        .into()
 }
 
 /// A pill button. `selected` is the accent state; a group of these is a
@@ -3786,17 +3977,18 @@ pub fn sidebar_with<'a, Message: 'a>(
 
     // The nav scrolls when the tree is taller than the window; the footer
     // stays put under it. A thin rail like the content column's.
-    let nav = iced::widget::scrollable(nav)
-        .id(SIDEBAR_NAV)
-        .direction(iced::widget::scrollable::Direction::Vertical(
-            iced::widget::scrollable::Scrollbar::new()
-                .width(space::SCROLLBAR_W)
-                .scroller_width(space::SCROLLBAR_W)
-                .margin(3),
-        ))
-        .style(theme::eclipse_scrollable)
-        .width(Length::Fill)
-        .height(Length::Fill);
+    let nav =
+        iced::widget::scrollable(container(nav).padding(iced::Padding::ZERO.right(scrollbar::CONTENT_GAP)))
+            .id(SIDEBAR_NAV)
+            .direction(iced::widget::scrollable::Direction::Vertical(
+                iced::widget::scrollable::Scrollbar::new()
+                    .width(space::SCROLLBAR_W)
+                    .scroller_width(space::SCROLLBAR_W)
+                    .margin(3),
+            ))
+            .style(theme::eclipse_scrollable)
+            .width(Length::Fill)
+            .height(Length::Fill);
     // The rows are compositor panes under glass: they follow the scroll.
     let nav = crate::glass::scroll_region(nav);
     // The pinned element sits flush on the nav; the foot is a block away.
@@ -5316,15 +5508,43 @@ pub struct SheetShape {
 /// corners — and filled once, in the bar's own tint. With blur off it is the
 /// darker fallback ground with the hairline traced along the same outline.
 pub fn shaped_sheet<'a, Message: 'a>(shape: SheetShape, blur: bool) -> Element<'a, Message, Theme> {
-    iced::widget::canvas(ShapedSheet { shape, blur })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    iced::widget::canvas(ShapedSheet {
+        shape,
+        blur,
+        height: None,
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// [`shaped_sheet`] traced `height` tall from the bar's edge inside a canvas
+/// that always fills its parent. It is a widget parameter and not a wrapper
+/// container of that height because a canvas whose own bounds change every
+/// frame (a panel sliding shut on a surface that is held at full height) left
+/// the frames' old rims on the surface; with fixed bounds the same shape is
+/// redrawn in place and nothing is left behind.
+pub fn shaped_sheet_held<'a, Message: 'a>(
+    shape: SheetShape,
+    blur: bool,
+    height: f32,
+) -> Element<'a, Message, Theme> {
+    iced::widget::canvas(ShapedSheet {
+        shape,
+        blur,
+        height: Some(height),
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 struct ShapedSheet {
     shape: SheetShape,
     blur: bool,
+    /// The sheet's height from the bar's edge, when it is less than the
+    /// canvas's own.
+    height: Option<f32>,
 }
 
 impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
@@ -5340,13 +5560,39 @@ impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
     ) -> Vec<iced::widget::canvas::Geometry> {
         use iced::widget::canvas;
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let path = sheet_outline(self.shape, bounds.width, bounds.height);
+        let h = self.height.map_or(bounds.height, |h| h.min(bounds.height));
+        let path = sheet_outline(self.shape, bounds.width, h);
+        // A bottom bar's sheet grows up from the canvas's bottom edge.
+        let dy = held_offset(self.shape.edge, bounds.height, h);
+        frame.translate(iced::Vector::new(0.0, dy));
         let fill = if self.blur {
             color::bar_tint()
         } else {
             color::glass_deep_backed()
         };
-        frame.fill(&path, fill);
+        if sheet_fill_needed(crate::surface::is_light(), crate::glass::available(), self.blur) {
+            if self.blur {
+                // The closed bar's tint is a container with a transparent
+                // hairline border, and a container paints its ground inside
+                // its border: the outermost hairline of the rim is never
+                // tinted. The sheet's tint is inset the same, so the rim looks
+                // the same with a drawer out as without one.
+                let inset = space::HAIRLINE;
+                let shape = SheetShape {
+                    panel_w: (self.shape.panel_w - 2.0 * inset).max(0.0),
+                    radius: (self.shape.radius - inset).max(0.0),
+                    pill_h: self.shape.pill_h - 2.0 * inset,
+                    ..self.shape
+                };
+                let inner = sheet_outline(shape, bounds.width - 2.0 * inset, h - 2.0 * inset);
+                frame.with_save(|frame| {
+                    frame.translate(iced::Vector::new(inset, inset));
+                    frame.fill(&inner, fill);
+                });
+            } else {
+                frame.fill(&path, fill);
+            }
+        }
         if !self.blur {
             frame.stroke(
                 &path,
@@ -5357,6 +5603,26 @@ impl<Message> iced::widget::canvas::Program<Message> for ShapedSheet {
         }
         vec![frame.into_geometry()]
     }
+}
+
+/// How far down a sheet `h` tall sits inside a canvas `box_h` tall: nothing
+/// on a top bar, which grows down from the canvas's top, and the whole slack
+/// on a bottom bar, which grows up from its bottom.
+pub fn held_offset(edge: SheetEdge, box_h: f32, h: f32) -> f32 {
+    match edge {
+        SheetEdge::Top => 0.0,
+        SheetEdge::Bottom => (box_h - h).max(0.0),
+    }
+}
+
+/// Whether [`shaped_sheet`] paints its tint. The answer never depends on a
+/// panel being open: the closed bar paints the same tint (`bar_pane_ground`), so
+/// a decision that flipped when a drawer began to open made the whole strip
+/// jump on the first animation frame. Light with the compositor's glass paints
+/// none (its pane carries the frost; a client tint whitened the pill into a
+/// slab); dark, and every fallback, paints the bar's tint.
+pub fn sheet_fill_needed(light: bool, glass: bool, blur: bool) -> bool {
+    !(glass && blur && light)
 }
 
 /// How close the panel's far edge may sit to the pill's end and still count
@@ -6008,6 +6274,16 @@ pub fn icon_chip<'a, Message: Clone + 'a>(
 
 #[cfg(test)]
 mod tests {
+    /// A sheet held in a surface-sized canvas sits at the top of it on a top
+    /// bar and at the bottom on a bottom bar, whatever height it is drawn at.
+    #[test]
+    fn a_held_sheet_hangs_from_its_own_edge() {
+        assert_eq!(held_offset(SheetEdge::Top, 300.0, 120.0), 0.0);
+        assert_eq!(held_offset(SheetEdge::Bottom, 300.0, 120.0), 180.0);
+        assert_eq!(held_offset(SheetEdge::Bottom, 300.0, 300.0), 0.0);
+        assert_eq!(held_offset(SheetEdge::Bottom, 100.0, 120.0), 0.0);
+    }
+
     use super::*;
 
     /// The outline's vertices (each segment's end point), in path order.
@@ -6112,5 +6388,18 @@ mod tests {
         let bare = Fit::choice(name, Trail::None);
         let pending = Fit::choice(name, Trail::Pending(11));
         assert!(pending.lines() >= bare.lines());
+    }
+
+    #[test]
+    fn the_sheet_tints_only_where_the_compositor_does_not_glass_it() {
+        // Light glass with blur: the joined panes are the sheet, no frost under them.
+        assert!(!sheet_fill_needed(true, true, true));
+        // Dark keeps the bar's tint, as the closed bar does.
+        assert!(sheet_fill_needed(false, true, true));
+        // No glass panes (the compositor draws none): the sheet paints itself.
+        assert!(sheet_fill_needed(true, false, true));
+        assert!(sheet_fill_needed(false, false, true));
+        // Blur off paints the darker fallback ground.
+        assert!(sheet_fill_needed(true, true, false));
     }
 }

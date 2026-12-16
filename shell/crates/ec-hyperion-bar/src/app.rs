@@ -20,7 +20,7 @@ use iced_layershell::actions::IcedNewPopupSettings;
 use iced_layershell::reexport::PopupGravity;
 use iced_layershell::to_layer_message;
 
-use ec_services::status::{Battery, Bluetooth, Charge, Network, Update};
+use ec_services::status::{Battery, Charge, Network, Update};
 use ec_ui::tokens::{self, bar, drawer, menu};
 
 use crate::conn::{BarConfig, BarPosition, Conn, LauncherStyle};
@@ -163,6 +163,10 @@ pub enum Message {
     /// The compositor's theme moved and the palette was re-applied (ADR 0084);
     /// nothing to do but let the views rebuild.
     ThemeChanged,
+    /// The glass capability flipped (`decoration.blur.mode`). Nothing to do
+    /// here: the message itself makes every bar redraw and pick up the new
+    /// ground (GLASS-04).
+    GlassCapability,
     /// Something changed; re-read the compositor.
     Refresh,
     /// A workspace pill was clicked. 1-based wire index.
@@ -231,6 +235,9 @@ pub enum Message {
     /// An arrow key on a surface, and which: moves the start menu's
     /// selection by that many rows.
     MenuMove(iced::window::Id, i32),
+    /// A window the compositor did not hold at launch now exists: the start
+    /// menu that was waiting for an app closes.
+    StartWindow(std::collections::BTreeSet<u64>),
     /// Enter in the search field: run the selected entry.
     MenuActivate,
     /// A result row was clicked. An index into the matches.
@@ -247,8 +254,8 @@ pub enum Message {
         fullscreen: bool,
         idle: bool,
     },
-    /// One frame of the fold slide. Only sent while an animation, or a fold
-    /// waiting out its grace window, is live.
+    /// A fold waiting out its grace window with no slide yet to ride the
+    /// frame clock on. Only sent while one is live.
     FoldTick,
     /// Oracle-Eyes' beacon moved (ADR 0055): `(debug, eye)`.
     Eye(bool, crate::eye::Eye),
@@ -267,13 +274,14 @@ pub enum Message {
     WifiDisconnect,
     /// The bluetooth drawer's switch.
     BtPower(bool),
-    /// Start or stop discovery.
-    BtScan,
     /// A device row was clicked: connect a paired device, pair a new one.
     BtConnect(String),
     BtDisconnect(String),
     /// The battery drawer's selector: ask the power-profiles daemon for one.
     PowerSet(ec_services::power_profiles::Profile),
+    /// The battery drawer's "Smart power management" toggle: write
+    /// `power.smart` and follow it.
+    SmartPowerSet(bool),
     /// The power-profiles service said something.
     Power(ec_services::power_profiles::Event),
     /// The progress service's list changed: every job in flight, oldest first.
@@ -335,8 +343,11 @@ pub enum Message {
     CalendarFeed(crate::calendar::Feed),
     /// A widget's grip, by widget key.
     Grip(String, GripEv),
-    /// One frame of the bar's motion. Only sent while something moves.
-    Frame,
+    /// One frame of the bar's motion, stamped with the instant the compositor
+    /// frame was drawn ([`iced::window::frames`]): every animation ticks to it,
+    /// so a late frame catches up instead of skipping a step. Only sent while
+    /// something moves.
+    Frame(Instant),
     /// Debug previews: the next step of `HYPERION_PREVIEW_SCRIPT`.
     Script(u32),
     /// A group chip with several windows was clicked: list them (`mode "de"`).
@@ -384,7 +395,6 @@ pub struct App {
     pub conn: Conn,
     pub snapshot: Snapshot,
     pub network: Network,
-    pub bluetooth: Bluetooth,
     /// `None` on a machine with no battery, and before the first reading. The
     /// bar draws nothing in both cases rather than inventing a 0%.
     pub battery: Option<Battery>,
@@ -437,6 +447,9 @@ pub struct App {
     /// (ADR 0074): the ids that have one, in list order. An id with no entry
     /// is not here and not drawn, but stays in `tray.pinned_apps`.
     pub pins: Vec<crate::pins::Pinned>,
+    /// Pinned apps clicked and still without a window: their chip reads
+    /// "Starting…" until the window is there or the wait runs out.
+    pub starting_pins: Vec<crate::pins::Launch>,
     /// `mode` (ADR 0062), refetched on every `config` event. Decides whether
     /// the task strip draws window chips at all.
     pub mode: crate::model::Mode,
@@ -486,6 +499,11 @@ pub struct App {
     pub calendar: crate::calendar::Calendar,
     /// The battery drawer's view of the power-profiles service.
     pub power: crate::widgets::battery::Power,
+    /// `power.smart`: smart power management (game and low battery).
+    pub smart_power: bool,
+    /// The other four `power.*` settings.
+    pub power_cfg: crate::auto_power::PowerCfg,
+    auto_power_state: crate::auto_power::AutoPower,
     /// `bar { action … }`: the configured quick actions, gated. Read at start
     /// and on every reload, never from a draw.
     pub quick_actions: Vec<crate::widgets::quick_actions::Slot>,
@@ -549,6 +567,9 @@ pub struct Bar {
     pub width: f32,
     /// The surface has been configured. A fold is pushed to it only after.
     pub mapped: bool,
+    /// The height last asked of a top bar's surface ([`push_size`]), so a
+    /// frame that moved only the drawn extent asks nothing.
+    pub asked_h: u32,
     /// Where the bar is between shown, folded and hidden.
     pub fold: FoldState,
     /// The live eye's own layer surface, while there is one. See
@@ -578,6 +599,7 @@ impl Bar {
             cursor: iced::Point::ORIGIN,
             width: 0.0,
             mapped: false,
+            asked_h: 0,
             fold: FoldState::default(),
             eye_surface: None,
             widget_inputs: Vec::new(),
@@ -809,7 +831,12 @@ impl FoldState {
     /// sitting out its grace. Drives whether the tick subscription exists at
     /// all, so a settled bar costs no wakeups.
     pub fn animating(&self) -> bool {
-        !matches!(self.slide, Slide::Rest) || self.pending.is_some()
+        self.sliding() || self.pending.is_some()
+    }
+
+    /// A slide is in flight: it rides the frame clock.
+    pub fn sliding(&self) -> bool {
+        !matches!(self.slide, Slide::Rest)
     }
 }
 
@@ -889,8 +916,9 @@ impl App {
     /// Something in an open drawer is waiting on the radio: a wifi scan, or a
     /// join. The frame clock stays alive for it.
     pub fn spinning(&self) -> bool {
-        (self.radios.wifi_scanning || self.radios.connecting.is_some())
-            && self.bars.values().any(|b| b.drawer.showing())
+        ((self.radios.wifi_scanning || self.radios.connecting.is_some())
+            && self.bars.values().any(|b| b.drawer.showing()))
+            || !self.starting_pins.is_empty()
     }
 
     pub fn new() -> Self {
@@ -913,11 +941,11 @@ impl App {
         let (_, focused) = conn.outputs();
         let widget_cfg = conn.widgets_config();
         let (launcher_menu, hints) = conn.menu_config();
+        let (smart_power, power_cfg) = conn.power_config();
         let mut app = App {
             conn,
             snapshot,
             network: Network::default(),
-            bluetooth: Bluetooth::default(),
             battery: None,
             icons: Icons::new(),
             programs: Programs::new(),
@@ -936,6 +964,7 @@ impl App {
             pending_menu: None,
             tray,
             pins: Vec::new(),
+            starting_pins: Vec::new(),
             mode,
             preview: None,
             menu_preview: None,
@@ -950,6 +979,9 @@ impl App {
             audio: crate::audio::Devices::default(),
             calendar: crate::calendar::Calendar::default(),
             power: crate::widgets::battery::Power::default(),
+            smart_power,
+            power_cfg,
+            auto_power_state: crate::auto_power::AutoPower::default(),
             quick_actions: crate::widgets::quick_actions::load(),
             progress: Vec::new(),
             progress_marks: HashMap::new(),
@@ -1000,13 +1032,30 @@ impl App {
 /// The same holds for every sibling the bar starts — Settings from a drawer's
 /// link, the secret prompt from a secured network — so the slot is keyed by
 /// binary: one of each, never two password prompts stacked.
+/// The siblings the bar has started and not yet reaped, by binary.
 #[cfg(not(test))]
-fn spawn_once(bin: &'static str, args: &[&str]) {
+fn children() -> &'static std::sync::Mutex<std::collections::HashMap<&'static str, std::process::Child>> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-
     static CHILDREN: OnceLock<Mutex<HashMap<&'static str, std::process::Child>>> = OnceLock::new();
-    let mut slots = match CHILDREN.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+    CHILDREN.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Reap every sibling that has exited. A child nobody waits for stays
+/// `<defunct>` under the bar until the next `spawn_once` of the same binary,
+/// which for a launcher that closed is however long until it is next opened.
+#[cfg(not(test))]
+fn reap_children() {
+    let mut slots = match children().lock() {
+        Ok(slots) => slots,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    slots.retain(|_, child| matches!(child.try_wait(), Ok(None)));
+}
+
+#[cfg(not(test))]
+fn spawn_once(bin: &'static str, args: &[&str]) {
+    let mut slots = match children().lock() {
         Ok(slots) => slots,
         Err(poisoned) => poisoned.into_inner(),
     };
@@ -1034,6 +1083,130 @@ fn spawn_once(bin: &'static str, args: &[&str]) {
 #[cfg(test)]
 fn spawn_once(_bin: &'static str, _args: &[&str]) {}
 
+/// Where the resident launcher listens: `ec-launcher`'s `resident::socket_path`,
+/// restated because the bar must not depend on that crate. Change one, change
+/// the other.
+#[cfg(not(test))]
+fn launcher_socket() -> Option<std::path::PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
+    let display = display.rsplit('/').next().unwrap_or("");
+    let mut path = std::path::PathBuf::from(dir);
+    path.push(format!("ec-launcher-{display}.sock"));
+    Some(path)
+}
+
+/// Show or hide the centred launcher.
+///
+/// A resident launcher (`ec-launcher --resident`, started by
+/// [`prewarm_launcher`]) answers on its socket and does the rest: the process,
+/// the GPU device and the pipelines are already there. With none listening —
+/// not started yet, crashed, a stale socket — this is the old path, a one-shot
+/// launcher through [`spawn_once`], and a new resident is armed so the next
+/// open is warm.
+#[cfg(not(test))]
+fn open_launcher() {
+    use std::io::Write;
+    let delivered = launcher_socket()
+        .and_then(|path| std::os::unix::net::UnixStream::connect(path).ok())
+        .and_then(|mut stream| {
+            stream
+                .set_write_timeout(Some(std::time::Duration::from_millis(250)))
+                .ok()?;
+            writeln!(stream, "toggle").ok()
+        })
+        .is_some();
+    if !delivered {
+        spawn_once(LAUNCHER, &[CENTERED]);
+        PREWARM.store(PREWARM_IDLE, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+fn open_launcher() {}
+
+#[cfg(not(test))]
+const PREWARM_IDLE: u8 = 0;
+#[cfg(not(test))]
+const PREWARM_DONE: u8 = 1;
+#[cfg(not(test))]
+static PREWARM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(PREWARM_IDLE);
+
+/// Start the resident launcher once the bar has been up a few seconds, so
+/// the first open after login is no colder than the tenth, and reap exited
+/// children. Called after every message, so it rate-limits itself to one
+/// check a second: no timer of its own, one `waitpid(WNOHANG)` per child per
+/// second at most while the bar is busy, nothing while it is idle.
+///
+/// A resident that dies is noticed here (its slot is reaped) and replaced,
+/// unless it lived under [`RESIDENT_MIN_LIFE`]: one that dies on start-up is
+/// not restarted in a loop, and is only re-armed by [`open_launcher`] falling
+/// back.
+#[cfg(not(test))]
+fn prewarm_launcher() {
+    use std::sync::atomic::Ordering;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    /// Long enough that the bar's own first frames and the compositor's
+    /// start-up burst are not competing with a second wgpu init.
+    const SETTLE: Duration = Duration::from_secs(3);
+    const CHECK_EVERY: Duration = Duration::from_secs(1);
+    static BORN: OnceLock<Instant> = OnceLock::new();
+    static LAST_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
+    static CHILD: Mutex<Option<(std::process::Child, Instant)>> = Mutex::new(None);
+
+    let born = *BORN.get_or_init(Instant::now);
+    let now = Instant::now();
+    if now.duration_since(born) < SETTLE {
+        return;
+    }
+    {
+        let mut last = match LAST_CHECK.lock() {
+            Ok(l) => l,
+            Err(p) => p.into_inner(),
+        };
+        if last.is_some_and(|t| now.duration_since(t) < CHECK_EVERY) {
+            return;
+        }
+        *last = Some(now);
+    }
+    reap_children();
+    let mut slot = match CHILD.lock() {
+        Ok(slot) => slot,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some((child, started)) = slot.as_mut() {
+        if matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        // Exited, and try_wait reaped it. A quick death is not retried here.
+        let lived = now.duration_since(*started);
+        *slot = None;
+        if lived < RESIDENT_MIN_LIFE {
+            PREWARM.store(PREWARM_DONE, Ordering::Relaxed);
+            return;
+        }
+        PREWARM.store(PREWARM_IDLE, Ordering::Relaxed);
+    }
+    if PREWARM.load(Ordering::Relaxed) == PREWARM_DONE {
+        return;
+    }
+    match std::process::Command::new(LAUNCHER).arg("--resident").spawn() {
+        Ok(child) => *slot = Some((child, now)),
+        Err(e) => eprintln!("ec-hyperion-bar: cannot start the resident {LAUNCHER}: {e}"),
+    }
+    PREWARM.store(PREWARM_DONE, Ordering::Relaxed);
+}
+
+/// A resident that exits sooner than this after starting is not restarted
+/// by the bar's own check.
+#[cfg(not(test))]
+const RESIDENT_MIN_LIFE: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[cfg(test)]
+fn prewarm_launcher() {}
+
 /// The Settings binary a drawer's link starts, with the pane as its argument.
 pub const SETTINGS: &str = "ec-settings";
 
@@ -1057,13 +1230,10 @@ fn preview(app: &mut App) {
     };
     app.radios = crate::radio::Radios::preview();
     crate::widgets::battery::preview(&mut app.power);
+    app.smart_power = crate::widgets::battery::preview_auto_power();
     app.network = Network::Wifi {
         id: "abyss-5g".to_owned(),
         strength: 82,
-    };
-    app.bluetooth = Bluetooth {
-        powered: true,
-        connected: 1,
     };
     app.progress = crate::preview::preview_progress(if which == "progress" { "several" } else { "none" });
     crate::widgets::progress::track(&app.progress, &mut app.progress_marks, Instant::now());
@@ -1475,6 +1645,7 @@ pub fn open_bar(app: &mut App, name: String, output_id: u64) -> Task<Message> {
     bar.fold = FoldState::with_air(app.air);
     let geometry = bar.fold.geometry(app.edge);
     let height = surface_h(app, &bar);
+    bar.asked_h = height;
     app.bars.insert(id, bar);
     Task::done(Message::NewLayerShell {
         settings: NewLayerShellSettings {
@@ -1566,6 +1737,11 @@ fn with_bar<R>(app: &mut App, id: Id, f: impl FnOnce(&App, &mut Bar) -> R) -> Op
 /// unconditional pass is simpler than knowing which messages move a cell.
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
     let task = step(app, message, None);
+    let task = Task::batch([task, settle_panels(app)]);
+    if !fixture_or_preview(app) {
+        prewarm_launcher();
+    }
+    sync_bt_lease(app);
     relayout_all(app, Instant::now());
     if let Some(cmd) = viewing_change(app) {
         crate::services::history_act(cmd);
@@ -1588,6 +1764,26 @@ fn viewing_change(app: &mut App) -> Option<crate::services::HistoryCmd> {
 }
 
 /// One message. `at` is the bar it came from, when a view produced it.
+/// Re-ask the surface's size and the input region of every bar whose panels
+/// are at rest.
+///
+/// While a panel moves the frame clock does this each frame, and notices when
+/// the panel stops showing ([`Message::Frame`]). A close under a snapping
+/// motion (`animations.bar-layout.duration-ms 0`, or motion off) lands the
+/// reveal at zero within the message that closed it: no frame ever runs, so
+/// without this the surface stayed at its full height with the last region and
+/// a ghost panel ate the clicks. Both asks dedupe, so a bar that has nothing
+/// to change costs two comparisons, and nothing here starts a clock.
+fn settle_panels(app: &mut App) -> Task<Message> {
+    each_bar(app, |app, bar| {
+        if bar.menu.reveal.animating() || bar.menu.fold.animating() || bar.drawer.reveal.animating() {
+            Task::none()
+        } else {
+            size_and_region(app, bar)
+        }
+    })
+}
+
 fn step(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> {
     let task = step_inner(app, message, at);
     reconcile_hover(app);
@@ -1619,7 +1815,7 @@ fn lone_chip(app: &App, handle: u64) -> bool {
 
 fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> {
     match message {
-        Message::ThemeChanged => return Task::none(),
+        Message::ThemeChanged | Message::GlassCapability => return Task::none(),
         Message::On(id, inner) => {
             let at = owner(app, id);
             return step(app, *inner, at);
@@ -1833,6 +2029,11 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
         }
         Message::LaunchPin(id) => {
             let dismiss = dismiss(app);
+            // Already starting: the chip says so, and a second click must not
+            // start a second copy.
+            if app.starting_pins.iter().any(|l| l.id.eq_ignore_ascii_case(&id)) {
+                return dismiss;
+            }
             // Running on another workspace or output: that window is the
             // answer, a second copy is not.
             let running = app
@@ -1846,7 +2047,16 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
                     app.conn.focus_window(handle);
                     refetch(app);
                 }
-                None => launch_pin(&id),
+                None => {
+                    // Before the launch, so the new window cannot be in it.
+                    let baseline = window_handles();
+                    if launch_pin(&id) {
+                        app.starting_pins.push(crate::pins::Launch {
+                            id,
+                            wait: ec_services::window_wait::Wait::new(baseline, Instant::now()),
+                        });
+                    }
+                }
             }
             return dismiss;
         }
@@ -1971,12 +2181,12 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             // A fold committed before the surface was configured has not
             // reached it yet; the surface is still the one it was asked as.
             let asked = FoldState::with_air(app.air).geometry(app.edge);
-            if let Some(bar) = app
+            let moved = app
                 .bars
                 .get(&id)
-                .filter(|b| first && b.fold.geometry(app.edge) != asked)
-            {
-                tasks.push(push_geometry(app, bar));
+                .is_some_and(|b| first && b.fold.geometry(app.edge) != asked);
+            if moved {
+                tasks.extend(with_bar(app, id, push_geometry));
             }
             if let Some(which) = app.preview.take() {
                 // A popup hangs from its cell, and the cell's place is the
@@ -2011,7 +2221,7 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             return match at {
                 Some(at) if app.bar.launcher == LauncherStyle::Menu => toggle_start(app, at),
                 _ => {
-                    spawn_once(LAUNCHER, &[CENTERED]);
+                    open_launcher();
                     Task::none()
                 }
             };
@@ -2031,7 +2241,7 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             return match on {
                 Some(id) => toggle_start(app, id),
                 None => {
-                    spawn_once(LAUNCHER, &[CENTERED]);
+                    open_launcher();
                     Task::none()
                 }
             };
@@ -2169,6 +2379,24 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             app.calendar.apply(feed);
             return Task::none();
         }
+        // The watch that saw this window belongs to the launches that took
+        // their snapshot then; another launch's wait goes on.
+        Message::StartWindow(baseline) => {
+            let now = Instant::now();
+            app.starting_pins
+                .retain(|l| l.wait.baseline.as_ref() != Some(&baseline));
+            return each_bar(app, |_, bar| {
+                let ours = bar
+                    .menu
+                    .waiting()
+                    .is_some_and(|s| s.wait.baseline.as_ref() == Some(&baseline));
+                if ours {
+                    close_start(bar, now)
+                } else {
+                    Task::none()
+                }
+            });
+        }
         Message::MenuActivate => {
             let Some(at) = at else { return Task::none() };
             let selected = app.bars.get(&at).map_or(0, |b| b.menu.selected);
@@ -2183,7 +2411,6 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
         // outranks a layer surface (a trusted prompt, the lock).
         Message::Unfocused(id) => {
             let now = Instant::now();
-            end_bt_scan(app);
             return with_bar(app, id, |_, bar| {
                 let start = if bar.menu.open {
                     close_start(bar, now)
@@ -2206,8 +2433,13 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
         Message::Status(update) => {
             match update {
                 Update::Network(network) => app.network = network,
-                Update::Bluetooth(bluetooth) => app.bluetooth = bluetooth,
-                Update::Battery(battery) => app.battery = battery,
+                // The Bluetooth daemon's picture (`radio`) is the bluetooth
+                // source now; the status service's summary is not shown.
+                Update::Bluetooth(_) => {}
+                Update::Battery(battery) => {
+                    app.battery = battery;
+                    auto_power_step(app);
+                }
             }
             return reflow(app);
         }
@@ -2301,6 +2533,8 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             // options reach the next open.
             let (launcher_menu, hints) = app.conn.menu_config();
             app.launcher_menu = launcher_menu;
+            (app.smart_power, app.power_cfg) = app.conn.power_config();
+            auto_power_step(app);
             moved = Task::batch([moved, set_key_hints(app, hints)]);
             let air = app.conn.air().filter(|air| *air != app.air);
             let edge_moved = app.bar.position != app.edge;
@@ -2343,6 +2577,7 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
                     bar.motion.set_motion(motion);
                     bar.motion.set_chip_anims(add, remove);
                     bar.menu.reveal.set_motion(motion);
+                    bar.menu.fold.set_motion(motion);
                     bar.drawer.reveal.set_motion(motion);
                 }
                 crate::services::configure(&app.widget_cfg);
@@ -2387,11 +2622,12 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             return Task::none();
         }
         Message::BtPower(on) => {
-            app.bluetooth.powered = on;
-            if !on {
-                app.radios.scanning = false;
+            // The switch is drawn flipped at once; the daemon's next picture
+            // corrects it if it disagrees.
+            if let Some(picture) = app.radios.bluetooth.as_mut() {
+                picture.adapter.powered = on;
             }
-            crate::radio::actions::set_bt_powered(on);
+            crate::radio::bt(ec_services::bluetooth::Command::SetPowered(on));
             return reflow(app);
         }
         // The power drawer. A fixture or a preview is the thing on screen: it
@@ -2447,10 +2683,19 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             }
             return Task::none();
         }
+        Message::SmartPowerSet(on) => {
+            app.smart_power = on;
+            if !fixture_or_preview(app) {
+                app.conn.set_config_bool("power.smart", on);
+            }
+            auto_power_step(app);
+            return Task::none();
+        }
         // A fixture's or a preview's power reading is the thing being screenshotted.
         Message::Power(_) if app.fixture.is_some() || app.preview.is_some() => return Task::none(),
         Message::Power(event) => {
             app.power.apply(event);
+            auto_power_step(app);
             return reflow(app);
         }
         // Debug fixtures own the list, as they own the readings above.
@@ -2486,22 +2731,25 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             }
             return closed;
         }
-        Message::BtScan => {
-            app.radios.scanning = !app.radios.scanning;
-            crate::radio::actions::discover(app.radios.scanning);
-            return reflow(app);
-        }
+        // One tap: a paired device connects; a nearby one is paired first. The
+        // daemon's next picture shows the result, healing included.
         Message::BtConnect(addr) => {
-            let paired = app.radios.devices.iter().any(|d| d.addr == addr && d.paired);
-            if paired {
-                crate::radio::actions::bt_connect(&addr);
+            use ec_services::bluetooth::Command;
+            let paired = app
+                .radios
+                .bluetooth
+                .as_ref()
+                .is_some_and(|s| s.devices.iter().any(|d| d.addr == addr && d.paired));
+            let command = if paired {
+                Command::Connect(addr)
             } else {
-                crate::radio::actions::pair(&addr);
-            }
+                Command::Pair(addr)
+            };
+            crate::radio::bt(command);
             return Task::none();
         }
         Message::BtDisconnect(addr) => {
-            crate::radio::actions::bt_disconnect(&addr);
+            crate::radio::bt(ec_services::bluetooth::Command::Disconnect(addr));
             return Task::none();
         }
         Message::OpenSettings(pane) => {
@@ -2603,27 +2851,30 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             }
             return Task::none();
         }
-        Message::Frame => {
-            let now = Instant::now();
+        Message::Frame(now) => {
             crate::widgets::progress::track(&app.progress, &mut app.progress_marks, now);
             let mut sized = Vec::new();
             let hints = app.show_key_hints;
             for bar in app.bars.values_mut() {
                 bar.motion.tick(now);
-                // The panel's extent is the surface's height: a frame that
-                // moved it by a pixel re-asks the size, and only then.
+                // The panel's extent drives the drawing and the input
+                // region, not the surface's size: a frame that moved it
+                // re-sends the region, and the size only when the surface
+                // itself changed (`push_size` dedupes).
                 let before = bar.menu.extent(hints);
+                let showing = bar.menu.showing();
                 bar.menu.reveal.tick(now);
-                if bar.menu.extent(hints) != before {
+                bar.menu.fold.tick(now);
+                if bar.menu.extent(hints) != before || bar.menu.showing() != showing {
                     sized.push(bar.id);
                 }
             }
             // The drawers: the same rule, with the sheet's own height.
             let mut bars = std::mem::take(&mut app.bars);
             for bar in bars.values_mut() {
-                let before = drawer_extent(app, bar);
+                let before = (drawer_extent(app, bar), bar.drawer.showing());
                 bar.drawer.reveal.tick(now);
-                if drawer_extent(app, bar) != before && !sized.contains(&bar.id) {
+                if (drawer_extent(app, bar), bar.drawer.showing()) != before && !sized.contains(&bar.id) {
                     sized.push(bar.id);
                 }
             }
@@ -2638,12 +2889,33 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
                 .iter()
                 .any(|id| app.bars.get(id).is_some_and(|b| b.menu.open))
                 .then(|| iced::widget::operation::focus(crate::menu::INPUT_ID));
+            // A start menu whose app never showed a window gives up waiting.
+            let expired: Vec<_> = app
+                .bars
+                .values()
+                .filter(|b| b.menu.waiting().is_some_and(|s| s.wait.expired()))
+                .map(|b| b.id)
+                .collect();
+            // A pinned app that never shows a window gives its chip back.
+            app.starting_pins.retain(|l| !l.wait.expired());
+            let closing: Vec<_> = expired
+                .into_iter()
+                .filter_map(|id| with_bar(app, id, |_, bar| close_start(bar, now)))
+                .collect();
             let tasks: Vec<_> = sized
                 .into_iter()
                 .filter_map(|id| with_bar(app, id, size_and_region))
                 .chain(focus)
+                .chain(closing)
                 .collect();
-            return Task::batch(tasks);
+            // The fold's slide rides the same clock.
+            let slides = app.bars.values().any(|b| b.fold.sliding());
+            let fold = if slides {
+                each_bar(app, move |app, bar| fold_and_eye_at(app, bar, now))
+            } else {
+                Task::none()
+            };
+            return Task::batch(tasks.into_iter().chain([fold]));
         }
         Message::Script(n) => {
             // `open-wifi` / `open-bt` roll the drawer out at step 1 and back
@@ -2707,8 +2979,13 @@ fn target_height(bar: &BarConfig, target: FoldTarget, air: Air) -> u32 {
 /// The exclusive zone moves with the size on every frame, not just at the
 /// ends: shrinking only the paint would leave tiled windows avoiding a
 /// full-height bar, and reflowing only at the end is the jump the user saw.
+#[cfg(test)]
 fn fold(app: &App, bar: &mut Bar) -> Task<Message> {
-    let now = std::time::Instant::now();
+    fold_at(app, bar, Instant::now())
+}
+
+/// [`fold`] at the instant of the frame that asked.
+fn fold_at(app: &App, bar: &mut Bar, now: Instant) -> Task<Message> {
     let want = decide(
         &app.bar,
         bar.output_id,
@@ -2762,7 +3039,7 @@ fn fold(app: &App, bar: &mut Bar) -> Task<Message> {
 /// A bottom bar's size is not the fold's to ask for ([`surface_h`]), so the
 /// fold never re-asks it there; whoever changes what the size is made of
 /// ([`push_size`]) does.
-fn push_geometry(app: &App, bar: &Bar) -> Task<Message> {
+fn push_geometry(app: &App, bar: &mut Bar) -> Task<Message> {
     let g = bar.fold.geometry(app.edge);
     if !bar.mapped {
         return Task::none();
@@ -2804,13 +3081,41 @@ fn push_geometry(app: &App, bar: &Bar) -> Task<Message> {
 /// sheet is shaped by the input region instead ([`sync_region`]).
 fn surface_h(app: &App, bar: &Bar) -> u32 {
     match app.edge {
-        BarPosition::Top => {
-            bar.fold.geometry(app.edge).height + bar.menu.extent(app.show_key_hints) + drawer_extent(app, bar)
-        }
+        BarPosition::Top => top_surface_h(
+            bar.fold.geometry(app.edge).height,
+            menu_hold(app, bar),
+            drawer_hold(app, bar),
+        ),
         BarPosition::Bottom => {
             FoldState::with_air(bar.fold.air).sheet_height()
                 + panel_reach(app).max(bar.drawer.height.ceil() as u32)
         }
+    }
+}
+
+/// A top bar's surface height: the sheet plus the room each panel needs
+/// *fully out* ([`menu_hold`], [`drawer_hold`]), nothing for a panel that is
+/// not showing. The animated extent is not in it: it only drives the drawing
+/// and the input region, so the surface is asked for once when a panel opens
+/// and once after it has settled shut, never in between.
+fn top_surface_h(sheet: u32, menu_hold: u32, drawer_hold: u32) -> u32 {
+    sheet + menu_hold + drawer_hold
+}
+
+/// The start menu's panel at full height while it is open or still closing.
+fn menu_hold(app: &App, bar: &Bar) -> u32 {
+    if bar.menu.showing() {
+        bar.menu.full(app.show_key_hints).round() as u32
+    } else {
+        0
+    }
+}
+
+/// The drawer's sheet at full height while it is open or still closing.
+fn drawer_hold(app: &App, bar: &Bar) -> u32 {
+    match bar.drawer.which() {
+        Some(kind) if bar.drawer.showing() => drawer_full(app, kind),
+        _ => 0,
     }
 }
 
@@ -2827,13 +3132,21 @@ fn panel_reach(app: &App) -> u32 {
 }
 
 /// The surface's height alone. See [`surface_h`].
-fn push_size(app: &App, bar: &Bar) -> Task<Message> {
+///
+/// Nothing when the surface was already asked for this height: the panels'
+/// slides move the extent every frame, and the extent is not the size.
+fn push_size(app: &App, bar: &mut Bar) -> Task<Message> {
     if !bar.mapped {
         return Task::none();
     }
+    let height = surface_h(app, bar);
+    if height == bar.asked_h {
+        return Task::none();
+    }
+    bar.asked_h = height;
     Task::done(Message::SizeChange {
         id: bar.id,
-        size: (0, surface_h(app, bar)),
+        size: (0, height),
     })
 }
 
@@ -2841,6 +3154,8 @@ fn push_size(app: &App, bar: &Bar) -> Task<Message> {
 /// region.
 fn size_and_region(app: &App, bar: &mut Bar) -> Task<Message> {
     let region = sync_region(app, bar);
+    // Only asks when the surface's height itself changed: a panel opening,
+    // growing to more content, or settled shut ([`top_surface_h`]).
     let size = match app.edge {
         BarPosition::Top => push_size(app, bar),
         BarPosition::Bottom => Task::none(),
@@ -2891,10 +3206,12 @@ pub const CENTERED: &str = "--centered";
 /// last covering subtract (`render::blur::Shape::from_region`). Any height is
 /// therefore safe to send at.
 ///
-/// On a top bar the boxes do not depend on the height (`menu::region_top`,
-/// `drawer::region_top`), so the send in [`toggle_start`] or [`toggle_drawer`]
-/// holds for the whole slide and nothing is sent again. A bar that has never
-/// had a panel out sends nothing and keeps the plain whole-surface shape.
+/// On a top bar the surface is full height from the moment a panel opens
+/// until it has settled shut ([`top_surface_h`]), so the boxes follow the
+/// animated extent (`menu::region_top`, `drawer::region_top`) like a bottom
+/// bar's: the transparent rest of the surface passes input through. A bar that
+/// has never had a panel out sends nothing and keeps the plain whole-surface
+/// shape.
 ///
 /// A bottom bar's boxes are the sheet and the panel on the surface's far edge
 /// (`menu::region_bottom`, `drawer::region_bottom`), so they follow the fold
@@ -2913,12 +3230,14 @@ fn sync_region(app: &App, bar: &mut Bar) -> Task<Message> {
             }
             let left = bar.drawer.anchor_x().round() as i32;
             let w = bar.drawer.width().round() as i32;
-            crate::drawer::region_top(left, w)
+            let shown = bar.fold.geometry(app.edge).height + drawer_extent(app, bar);
+            crate::drawer::region_top(left, w, shown as i32)
         } else {
             if !bar.menu.open && bar.menu.region.is_none() {
                 return Task::none();
             }
-            crate::menu::region_top(app.bar_radius)
+            let shown = bar.fold.geometry(app.edge).height + bar.menu.extent(app.show_key_hints);
+            crate::menu::region_top(app.bar_radius, shown as i32)
         }
     } else {
         let surface = surface_h(app, bar);
@@ -2974,11 +3293,12 @@ fn toggle_start(app: &mut App, id: Id) -> Task<Message> {
     // Only a bar showing its pill has a button to grow from; a folded or
     // hidden one hands the request to the centred launcher.
     if !app.bars.get(&id).is_some_and(|b| b.fold.pill()) {
-        spawn_once(LAUNCHER, &[CENTERED]);
+        open_launcher();
         return Task::none();
     }
-    // One menu at a time, and never a popup over it.
-    let closed = dismiss(app);
+    // One menu at a time, and never a popup over it. A drawer that is out
+    // makes way without giving the keyboard back (`dismiss_with`).
+    let closed = dismiss_with(app, true, Some(id));
     let term = app.conn.terminal_command();
     let entries = ec_services::apps::scan_with(term.as_deref(), &app.launcher_menu.search);
     let open = with_bar(app, id, |app, bar| {
@@ -3135,18 +3455,15 @@ fn cal_step(app: &mut App, f: impl FnOnce(&mut crate::calendar::Calendar)) {
     }
 }
 
-/// A bluetooth drawer that goes away takes its discovery with it: a scan
-/// nobody can see must not keep the radio searching, nor leave a spinner for
-/// the next time the drawer opens.
-fn end_bt_scan(app: &mut App) {
-    let out = app
+/// The bluetooth drawer holds discovery while it is open, and gives it up the
+/// moment it shuts. Run after every message, so a drawer that closes by any
+/// route (a click, a dismiss, the keyboard going) releases the lease.
+fn sync_bt_lease(app: &App) {
+    let open = app
         .bars
         .values()
         .any(|b| b.drawer.is_open(crate::drawer::DrawerKind::Bluetooth));
-    if out && app.radios.scanning {
-        app.radios.scanning = false;
-        crate::radio::actions::discover(false);
-    }
+    crate::radio::bt_lease(open);
 }
 
 /// Start the drawer's slide back into the pill and give the keyboard back.
@@ -3164,7 +3481,6 @@ fn close_drawer(bar: &mut Bar, now: Instant) -> Task<Message> {
 fn toggle_drawer(app: &mut App, id: Id, drawer: Drawer, kind: crate::drawer::DrawerKind) -> Task<Message> {
     let now = Instant::now();
     if app.bars.get(&id).is_some_and(|b| b.drawer.is_open(kind)) {
-        end_bt_scan(app);
         if kind == crate::drawer::DrawerKind::Power {
             app.power_menu.reset();
         }
@@ -3175,7 +3491,7 @@ fn toggle_drawer(app: &mut App, id: Id, drawer: Drawer, kind: crate::drawer::Dra
         return Task::none();
     }
     let switching = app.bars.get(&id).is_some_and(|b| b.drawer.open);
-    let closed = dismiss_with(app, !switching);
+    let closed = dismiss_with(app, !switching, Some(id));
     if kind == crate::drawer::DrawerKind::Wifi && crate::radio::actions::available() {
         // The picker opening is the moment a fresh list matters.
         app.radios.start_wifi_scan();
@@ -3243,20 +3559,36 @@ fn close_start(bar: &mut Bar, now: Instant) -> Task<Message> {
 /// Run the `index`th match on the bar's menu: close on success, and on a
 /// refusal stay open with the reason on the footer.
 fn run_entry(app: &mut App, at: Id, index: usize) -> Task<Message> {
-    let now = Instant::now();
-    with_bar(app, at, |_, bar| {
+    with_bar(app, at, |app, bar| {
         let menu = &mut bar.menu;
         if !menu.open {
             return Task::none();
         }
         menu.selected = index.min(menu.matched.len().saturating_sub(1));
+        if menu.waiting().is_some() {
+            return Task::none();
+        }
         let Some(entry) = menu.current() else {
             return Task::none();
         };
+        // Before the launch, so the new window cannot be in the snapshot.
+        let baseline = window_handles();
         match launch_entry(entry, menu.term.as_deref()) {
             Ok(()) => {
                 menu.record_launch();
-                close_start(bar, now)
+                // The menu stays, folded into the pill, until the window is
+                // there (`StartWindow`), the wait runs out (`Frame`), or the
+                // human closes it.
+                let name = entry.name.clone();
+                menu.problem = None;
+                menu.starting = Some(crate::menu::Starting {
+                    name,
+                    wait: ec_services::window_wait::Wait::new(baseline, Instant::now()),
+                });
+                // The panel folds into the pill on the menu's own motion;
+                // the frame clock carries it and re-sizes the surface.
+                menu.fold_in(Instant::now());
+                size_and_region(app, bar)
             }
             Err(e) => {
                 menu.problem = Some(format!("cannot start {}: {e}", entry.name));
@@ -3265,6 +3597,15 @@ fn run_entry(app: &mut App, at: Id, index: usize) -> Task<Message> {
         }
     })
     .unwrap_or_else(Task::none)
+}
+
+/// The compositor's window handles, for the start menu's "Starting" wait.
+/// `None` under test: a test must never read a live session.
+fn window_handles() -> Option<std::collections::BTreeSet<u64>> {
+    #[cfg(test)]
+    return None;
+    #[cfg(not(test))]
+    ec_services::window_wait::window_handles()
 }
 
 #[cfg(not(test))]
@@ -3290,15 +3631,20 @@ fn bar_anchor(edge: BarPosition) -> iced_layershell::reexport::Anchor {
 /// A fold step, then the eye brought in line with it: the eye rides only on
 /// a full pill, so a fold drops it and an unfold that lands raises it again.
 fn fold_and_eye(app: &App, bar: &mut Bar) -> Task<Message> {
-    let fold = fold(app, bar);
+    fold_and_eye_at(app, bar, Instant::now())
+}
+
+/// [`fold_and_eye`] at the instant of the frame that asked.
+fn fold_and_eye_at(app: &App, bar: &mut Bar, now: Instant) -> Task<Message> {
+    let fold = fold_at(app, bar, now);
     // The menu grows out of the pill; a bar folding or hiding takes it in.
     let menu = if bar.menu.open && bar.fold.target != FoldTarget::Shown {
-        close_start(bar, Instant::now())
+        close_start(bar, now)
     } else {
         Task::none()
     };
     let drawer = if bar.drawer.open && bar.fold.target != FoldTarget::Shown {
-        close_drawer(bar, Instant::now())
+        close_drawer(bar, now)
     } else {
         Task::none()
     };
@@ -3461,6 +3807,42 @@ fn advance(cfg: &BarConfig, fold: &mut FoldState, now: std::time::Instant) {
     }
 }
 
+/// Run smart power management against the current window list, battery and
+/// power reading, and send the profile it asks for through the usual request
+/// path. Secret windows are never looked at. Does nothing without a ready
+/// power service, or in a fixture or preview.
+fn auto_power_step(app: &mut App) {
+    use ec_services::power_profiles::PowerState;
+    if fixture_or_preview(app) {
+        return;
+    }
+    let Some(PowerState::Ready(snap)) = app.power.reading.as_ref() else {
+        return;
+    };
+    let game_open = app
+        .snapshot
+        .windows
+        .iter()
+        .any(|w| w.trust != crate::model::Trust::Secret && crate::auto_power::is_game(&w.app_id));
+    let battery = app.battery.map(|b| crate::auto_power::BatteryReading {
+        percent: b.percent,
+        discharging: b.state == ec_services::status::Charge::Discharging,
+    });
+    let inputs = crate::auto_power::Inputs {
+        smart: app.smart_power,
+        cfg: app.power_cfg,
+        game_open,
+        active: app.power.shown(snap.active),
+        profiles: &snap.profiles,
+        degraded: snap.degraded.is_some(),
+        battery,
+    };
+    if let Some(profile) = app.auto_power_state.update(inputs) {
+        app.power.ask(profile);
+        crate::services::set_profile(profile);
+    }
+}
+
 /// Re-read the three lists and re-resolve any icon we have not seen.
 fn refetch(app: &mut App) {
     if fixture_pinned() || app.fixture.is_some() {
@@ -3469,6 +3851,7 @@ fn refetch(app: &mut App) {
     app.snapshot = app.conn.snapshot();
     app.icons.warm(&app.snapshot.windows);
     app.programs.fill(&mut app.snapshot.windows);
+    auto_power_step(app);
     app.grid = if app.mode == crate::model::Mode::De {
         app.conn.desktop_grid()
     } else {
@@ -3478,6 +3861,7 @@ fn refetch(app: &mut App) {
 
 /// Re-solve every bar, then open or close the monitor tap for all of them.
 pub fn relayout_all(app: &mut App, now: Instant) {
+    prune_starting(app);
     let _ = each_bar(app, |app, bar| {
         relayout(app, bar, now);
         Task::none()
@@ -3613,13 +3997,23 @@ pub fn relayout(app: &App, bar: &mut Bar, now: Instant) {
                 let text = crate::group::chip_text(w, t.count);
                 (layout::whole_width(&text), layout::whole_width(&text))
             } else {
-                (layout::whole_width(w.label()), layout::whole_width(w.name()))
+                // A starting chip also has the spinner to make room for.
+                let spin = if crate::pins::is_starting(w) {
+                    drawer::SPIN + 2.0 * bar::GAP
+                } else {
+                    0.0
+                };
+                (
+                    layout::whole_width(w.label()) + spin,
+                    layout::whole_width(w.name()),
+                )
             };
             layout::ChipIn {
                 whole,
                 name,
                 minimized: t.minimized,
-                icon_only: crate::pins::is_idle(w),
+                // An idle pin is an icon; one that is starting opens to say so.
+                icon_only: crate::pins::is_idle(w) && !crate::pins::is_starting(w),
             }
         })
         .collect();
@@ -3794,20 +4188,27 @@ fn write_pins(app: &mut App, list: &[String]) {
 
 /// Start a pinned app: the entry `launch` runs for "Open in new window", on
 /// the human's own click, so no capability check or approval gate.
+///
+/// `true` when the app was started, so its chip can say so while it waits
+/// for a window.
 #[cfg(not(test))]
-fn launch_pin(id: &str) {
+fn launch_pin(id: &str) -> bool {
     let entries = ec_services::apps::scan(None);
     let Some(entry) = crate::pins::entry_for(&entries, id) else {
         eprintln!("ec-hyperion-bar: no desktop entry for pinned app {id}");
-        return;
+        return false;
     };
     if let Err(e) = ec_services::apps::launch(entry, None) {
         eprintln!("ec-hyperion-bar: cannot start {}: {e}", entry.id);
+        return false;
     }
+    true
 }
 
 #[cfg(test)]
-fn launch_pin(_id: &str) {}
+fn launch_pin(_id: &str) -> bool {
+    true
+}
 
 /// Close the open popup, whichever bar it hangs from, and forget a menu
 /// still on its way. `RemoveWindow` is the macro's own name for closing a
@@ -3816,17 +4217,17 @@ fn launch_pin(_id: &str) {}
 /// The start menu and any drawer go with it: every path here is the human doing something
 /// else — Escape, a click on bare bar, a chip's action, a popup opening.
 fn dismiss(app: &mut App) -> Task<Message> {
-    dismiss_with(app, true)
+    dismiss_with(app, true, None)
 }
 
 /// [`dismiss`], and with `drawers` false the open drawers stay out. A switch
-/// from one drawer to another keeps the bar's keyboard: the release it would
-/// send is read back as an unfocus, and that closes the drawer just opened.
-fn dismiss_with(app: &mut App, drawers: bool) -> Task<Message> {
+/// on bar `keep` (one drawer to another, a drawer to the start menu or back)
+/// keeps that bar's keyboard: the release a close would send is read back as
+/// an unfocus, and that closes what the switch just opened.
+fn dismiss_with(app: &mut App, drawers: bool, keep: Option<Id>) -> Task<Message> {
     // Whatever the human does next, a hover card is no longer wanted.
     let call = app.hover.dismiss();
     hover_call(app, call);
-    end_bt_scan(app);
     // Only a power drawer that is out closes here; resetting unconditionally
     // would wipe a menu state that is about to be drawn as it opens.
     if app
@@ -3839,13 +4240,24 @@ fn dismiss_with(app: &mut App, drawers: bool) -> Task<Message> {
     let popup = dismiss_popup(app);
     let now = Instant::now();
     let menus = each_bar(app, |_, bar| {
+        let held = keep == Some(bar.id);
         let start = if bar.menu.open {
-            close_start(bar, now)
+            let release = close_start(bar, now);
+            if held {
+                Task::none()
+            } else {
+                release
+            }
         } else {
             Task::none()
         };
         let drawer = if drawers && bar.drawer.open {
-            close_drawer(bar, now)
+            let release = close_drawer(bar, now);
+            if held {
+                Task::none()
+            } else {
+                release
+            }
         } else {
             Task::none()
         };
@@ -4412,8 +4824,7 @@ fn radio(app: &mut App, feed: crate::radio::Feed) -> Task<Message> {
         // A debug preview's fixture room is not replaced by the live scan.
         Feed::Networks(_) if cfg!(debug_assertions) && std::env::var_os("HYPERION_PREVIEW").is_some() => {}
         Feed::Networks(networks) => app.radios.networks = networks,
-        Feed::Devices(devices) => app.radios.devices = devices,
-        Feed::Scanning(on) => app.radios.scanning = on,
+        Feed::Bluetooth(picture) => app.radios.bluetooth = picture,
         // A preview's fixture tray is the thing being screenshotted: the
         // session's live items would replace it on their first update.
         Feed::Tray(_) if cfg!(debug_assertions) && std::env::var_os("HYPERION_PREVIEW").is_some() => {}
@@ -4470,6 +4881,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([
         subscription_inner(app),
         ec_ui::ipc::theme_subscription(|| Message::ThemeChanged),
+        ec_ui::glass::capability_changes(|| Message::GlassCapability),
     ])
 }
 
@@ -4477,22 +4889,30 @@ fn subscription_inner(app: &App) -> Subscription<Message> {
     let mut subs = vec![pointer(), surfaces(), compositor()];
     // Only while something is actually moving: a settled bar has no ticker at
     // all, so the idle cost of the animation is zero.
-    // One clock for every bar, alive while any of them is moving.
-    if app.bars.values().any(|b| b.fold.animating()) {
+    // A fold only waiting out its grace has no frames to ride (the surface
+    // may be hidden and draw none), so it keeps a plain timer; a slide is
+    // carried by the frame clock below.
+    if app.bars.values().any(|b| b.fold.animating() && !b.fold.sliding())
+        && !app.bars.values().any(|b| b.fold.sliding())
+    {
         subs.push(fold_ticks());
     }
     // The bars' own motion clock, on the same rule: frames only while a
     // chip or a widget is moving or a grip is held, on any bar.
-    if app
-        .bars
-        .values()
-        .any(|b| b.motion.animating() || b.menu.reveal.animating() || b.drawer.reveal.animating())
-        || app.spinning()
+    if app.bars.values().any(|b| {
+        b.motion.animating() || b.menu.reveal.animating() || b.drawer.reveal.animating() || b.fold.sliding()
+    }) || app.spinning()
+        || !start_baselines(app).is_empty()
+        || b_fold_animating(app)
         || app.battery_flow().is_some()
         || app.progress_turning()
         || fixture_moves(app)
     {
         subs.push(frames());
+    }
+    // The wait for the window of an app the start menu launched.
+    for baseline in start_baselines(app).into_iter().flatten() {
+        subs.push(Subscription::run_with(baseline, watch_start));
     }
     // The hover debounce's clock, alive only while a chip waits for its card.
     if app.hover.pending() {
@@ -4514,7 +4934,8 @@ fn subscription_inner(app: &App) -> Subscription<Message> {
     Subscription::batch(subs)
 }
 
-/// A frame clock for the fold slide, alive only while [`FoldState::animating`].
+/// A plain timer for a fold sitting out its grace, alive only until a slide
+/// starts (the frame clock carries that).
 fn fold_ticks() -> Subscription<Message> {
     Subscription::run(|| {
         iced::stream::channel(8, async move |mut sender| {
@@ -4550,17 +4971,74 @@ fn fixture_moves(app: &App) -> bool {
 }
 
 /// The bar's motion clock, alive only while something animates.
-fn frames() -> Subscription<Message> {
-    Subscription::run(|| {
-        iced::stream::channel(8, async move |mut sender| {
-            std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_millis(tokens::motion::FRAME_MS));
-                if !send(&mut sender, Message::Frame) {
-                    return;
-                }
-            });
-        })
+/// The window snapshot of every launch being waited on, the start menu's and
+/// each starting pin's. A `None` is a wait with no socket to watch: it only
+/// times out. Empty when nothing is waiting.
+fn start_baselines(app: &App) -> Vec<Option<std::collections::BTreeSet<u64>>> {
+    let menus = app
+        .bars
+        .values()
+        .filter_map(|b| b.menu.waiting())
+        .map(|s| s.wait.baseline.clone());
+    let pins = app.starting_pins.iter().map(|l| l.wait.baseline.clone());
+    let mut all: Vec<_> = menus.chain(pins).collect();
+    all.dedup();
+    all
+}
+
+/// A start menu's fold into the pill is still moving.
+fn b_fold_animating(app: &App) -> bool {
+    app.bars.values().any(|b| b.menu.fold.animating())
+}
+
+/// Drop the starting state of every pin that has its window now: the chip is
+/// the window from here on, and a later close must not bring "Starting…"
+/// back. Runs after every message, so the chip never shows both.
+fn prune_starting(app: &mut App) {
+    if app.starting_pins.is_empty() {
+        return;
+    }
+    let windows = &app.snapshot.windows;
+    app.starting_pins
+        .retain(|l| !windows.iter().any(|w| crate::pins::matches(&l.id, &w.app_id)));
+}
+
+impl App {
+    /// The ids of the pins whose app is starting, for the strip's order.
+    pub fn starting_pin_ids(&self) -> Vec<String> {
+        self.starting_pins.iter().map(|l| l.id.clone()).collect()
+    }
+}
+
+/// Blocks on the compositor's window events until a window outside
+/// `baseline` exists, then tells the bar once.
+fn watch_start(baseline: &std::collections::BTreeSet<u64>) -> impl iced::futures::Stream<Item = Message> {
+    let baseline = baseline.clone();
+    iced::stream::channel(1, async move |mut sender| {
+        std::thread::spawn(move || {
+            if watch_for_window(&baseline) {
+                let _ = send(&mut sender, Message::StartWindow(baseline));
+            }
+        });
     })
+}
+
+fn watch_for_window(baseline: &std::collections::BTreeSet<u64>) -> bool {
+    #[cfg(test)]
+    return {
+        let _ = baseline;
+        false
+    };
+    #[cfg(not(test))]
+    ec_services::window_wait::wait_for_new_window(baseline)
+}
+
+/// The bar's frame clock: one event per frame the surface draws, carrying
+/// the frame's instant. The layer-shell host asks for the next frame after
+/// every message, so while this is subscribed each frame begets the next, and
+/// dropping it (nothing animates) stops the loop.
+fn frames() -> Subscription<Message> {
+    iced::window::frames().map(Message::Frame)
 }
 
 /// Where the pointer (or a finger) is, and on which surface. The only source
@@ -5264,6 +5742,278 @@ pub(crate) mod tests {
         assert!(!is_open(&a), "a cell on another bar closes it");
     }
 
+    /// A start menu with one runnable entry, open on the bar `id`.
+    pub(super) fn menu_with_entry(a: &mut App, id: Id) {
+        let entry = ec_services::apps::Entry {
+            id: "slowpoke.desktop".to_owned(),
+            name: "Slowpoke".to_owned(),
+            comment: None,
+            argv: vec!["/bin/true".to_owned()],
+            terminal: false,
+            keywords: Vec::new(),
+            prefers_discrete_gpu: false,
+        };
+        a.bars
+            .get_mut(&id)
+            .unwrap()
+            .menu
+            .open(vec![entry], None, Default::default(), Instant::now());
+    }
+
+    /// Enter on an entry folds the menu to the "Starting" strip instead of
+    /// closing it, and the panel gives its height back.
+    #[test]
+    fn running_an_entry_folds_the_start_menu_into_starting() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        assert!(a.bars[&one].menu.full(true) > 0.0);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        let menu = &a.bars[&one].menu;
+        assert!(menu.open, "the menu stays while the app starts");
+        assert_eq!(menu.starting.as_ref().map(|s| s.name.as_str()), Some("Slowpoke"));
+        assert_eq!(menu.fold.target(), 1.0, "the panel folds away");
+        // Under test the snapshot is never taken, so only the short wait runs.
+        assert!(menu.starting.as_ref().unwrap().wait.baseline.is_none());
+    }
+
+    /// A second Enter or a click while starting must not launch it again.
+    #[test]
+    fn a_starting_menu_does_not_launch_twice() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        let since = a.bars[&one].menu.starting.as_ref().unwrap().wait.since;
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        let _ = step(&mut a, Message::MenuLaunch(0), Some(one));
+        assert_eq!(a.bars[&one].menu.starting.as_ref().unwrap().wait.since, since);
+    }
+
+    /// The window appearing closes the menu.
+    #[test]
+    fn the_window_appearing_closes_a_starting_menu() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        // Under test no snapshot is taken, so the watch's own set stands in.
+        a.bars
+            .get_mut(&one)
+            .unwrap()
+            .menu
+            .starting
+            .as_mut()
+            .unwrap()
+            .wait
+            .baseline = Some(std::collections::BTreeSet::new());
+        let _ = step(&mut a, Message::StartWindow(Default::default()), None);
+        assert!(!a.bars[&one].menu.open);
+        assert!(a.bars[&one].menu.waiting().is_none());
+    }
+
+    /// Escape closes it at once.
+    #[test]
+    fn escape_closes_a_starting_menu() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        let _ = step(&mut a, Message::Dismiss, None);
+        assert!(!a.bars[&one].menu.open);
+        assert!(a.bars[&one].menu.waiting().is_none());
+    }
+
+    /// A click away still dismisses it.
+    #[test]
+    fn a_click_away_dismisses_a_starting_menu() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        a.bars.get_mut(&one).unwrap().cursor = iced::Point::new(bar::PANEL_W + 40.0, 10.0);
+        let _ = step(&mut a, Message::CellPress(one, None), None);
+        assert!(!a.bars[&one].menu.open);
+    }
+
+    /// An app that never maps a window does not hold the strip forever.
+    #[test]
+    fn a_starting_menu_gives_up_at_the_timeout() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        let _ = step(&mut a, Message::Frame(Instant::now()), None);
+        assert!(a.bars[&one].menu.open, "not yet");
+        let menu = &mut a.bars.get_mut(&one).unwrap().menu;
+        menu.starting.as_mut().unwrap().wait.since = Instant::now() - ec_services::window_wait::FALLBACK;
+        let _ = step(&mut a, Message::Frame(Instant::now()), None);
+        assert!(!a.bars[&one].menu.open);
+    }
+
+    /// The frame clock and the window watch run exactly while a menu waits.
+    #[test]
+    fn the_wait_is_watched_only_while_starting() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        assert!(start_baselines(&a).is_empty());
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        assert!(!start_baselines(&a).is_empty());
+    }
+
+    /// Nothing is instant: the panel folds into the pill over the menu's
+    /// motion, and with motion off it lands at once.
+    #[test]
+    fn the_start_menu_fold_is_animated_and_honours_reduced_motion() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        a.bars.get_mut(&one).unwrap().menu.reveal.snap(1.0);
+        let full = a.bars[&one].menu.extent(true);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        let menu = &mut a.bars.get_mut(&one).unwrap().menu;
+        assert_eq!(menu.extent(true), full, "the first frame has not moved yet");
+        assert!(menu.fold.animating());
+        let later = Instant::now() + std::time::Duration::from_secs(2);
+        menu.fold.tick(later);
+        assert_eq!(menu.extent(true), 0, "it lands folded");
+
+        let mut b = app();
+        let two = bar_on(&mut b, "DP-1", 1);
+        menu_with_entry(&mut b, two);
+        let menu = &mut b.bars.get_mut(&two).unwrap().menu;
+        menu.reveal.snap(1.0);
+        menu.fold.set_motion(ec_ui::motion::Motion::SNAP);
+        let _ = step(&mut b, Message::MenuActivate, Some(two));
+        assert_eq!(b.bars[&two].menu.extent(true), 0, "reduced motion folds at once");
+    }
+
+    /// Closing a starting menu slides it back into the button; the strip's
+    /// words stay until then, and the next opening starts clean.
+    #[test]
+    fn a_starting_menu_keeps_its_strip_while_it_slides_away() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        menu_with_entry(&mut a, one);
+        let _ = step(&mut a, Message::MenuActivate, Some(one));
+        let _ = step(&mut a, Message::Dismiss, None);
+        let menu = &a.bars[&one].menu;
+        assert!(menu.starting.is_some() && menu.waiting().is_none());
+        assert_eq!(menu.fold.target(), 1.0);
+        menu_with_entry(&mut a, one);
+        let menu = &a.bars[&one].menu;
+        assert!(menu.starting.is_none());
+        assert_eq!(menu.fold.value(), 0.0);
+    }
+
+    /// A pinned app with no window, as the strip holds it.
+    fn pinned(a: &mut App, id: &str) {
+        a.pins = crate::pins::resolve(
+            &[id.to_owned()],
+            &[ec_services::apps::Entry {
+                id: format!("{id}.desktop"),
+                name: id.to_owned(),
+                comment: None,
+                argv: vec!["/bin/true".to_owned()],
+                terminal: false,
+                keywords: Vec::new(),
+                prefers_discrete_gpu: false,
+            }],
+        );
+    }
+
+    /// Clicking an idle pin starts its chip's wait, and a second click on the
+    /// same chip is ignored while it lasts.
+    #[test]
+    fn a_pinned_click_starts_a_wait_once() {
+        let mut a = app();
+        pinned(&mut a, "slow");
+        let _ = step(&mut a, Message::LaunchPin("slow".to_owned()), None);
+        assert_eq!(a.starting_pins.len(), 1);
+        let since = a.starting_pins[0].wait.since;
+        let _ = step(&mut a, Message::LaunchPin("Slow".to_owned()), None);
+        assert_eq!(a.starting_pins.len(), 1);
+        assert_eq!(a.starting_pins[0].wait.since, since, "not started twice");
+        assert_eq!(a.starting_pin_ids(), vec!["slow".to_owned()]);
+        assert!(a.spinning(), "the frame clock runs for the spinner");
+        // Another pin is its own chip.
+        let _ = step(&mut a, Message::LaunchPin("other".to_owned()), None);
+        assert_eq!(a.starting_pins.len(), 2);
+    }
+
+    /// The chip is the same chip with other words, and it opens: the solver
+    /// gives a starting pin room to read, which an idle pin never gets.
+    #[test]
+    fn a_starting_pin_opens_and_closes_its_chip() {
+        let mut a = app();
+        let one = bar_on(&mut a, "DP-1", 1);
+        pinned(&mut a, "slow");
+        a.mode = crate::model::Mode::De;
+        relayout_all(&mut a, Instant::now());
+        let idle = a.bars[&one].layout.chips[0].width;
+        let _ = step(&mut a, Message::LaunchPin("slow".to_owned()), None);
+        relayout_all(&mut a, Instant::now());
+        let starting = a.bars[&one].layout.chips[0].width;
+        assert!(starting > idle, "{starting} should be wider than {idle}");
+        let _ = step(&mut a, Message::StartWindow(Default::default()), None);
+        a.starting_pins.clear();
+        relayout_all(&mut a, Instant::now());
+        assert_eq!(a.bars[&one].layout.chips[0].width, idle, "it collapses back");
+    }
+
+    /// The window arriving takes the chip over: no stale "Starting" waits to
+    /// come back when the window later closes.
+    #[test]
+    fn a_window_of_the_app_ends_its_pins_wait() {
+        let mut a = app();
+        pinned(&mut a, "slow");
+        let _ = step(&mut a, Message::LaunchPin("slow".to_owned()), None);
+        prune_starting(&mut a);
+        assert_eq!(a.starting_pins.len(), 1, "no window yet");
+        let mut w = crate::pins::Pinned::new("x", "t").idle;
+        w.handle = 5;
+        w.app_id = "slow".to_owned();
+        a.snapshot.windows.push(w);
+        prune_starting(&mut a);
+        assert!(a.starting_pins.is_empty());
+    }
+
+    /// A watch ends the waits that took its snapshot, and no others.
+    #[test]
+    fn a_new_window_ends_only_the_waits_it_belongs_to() {
+        let mut a = app();
+        pinned(&mut a, "slow");
+        let before: std::collections::BTreeSet<u64> = [1].into();
+        let other: std::collections::BTreeSet<u64> = [1, 2].into();
+        let wait = |b: &std::collections::BTreeSet<u64>| {
+            ec_services::window_wait::Wait::new(Some(b.clone()), Instant::now())
+        };
+        a.starting_pins = vec![
+            crate::pins::Launch {
+                id: "slow".to_owned(),
+                wait: wait(&before),
+            },
+            crate::pins::Launch {
+                id: "later".to_owned(),
+                wait: wait(&other),
+            },
+        ];
+        let _ = step(&mut a, Message::StartWindow(before), None);
+        assert_eq!(a.starting_pin_ids(), vec!["later".to_owned()]);
+    }
+
+    /// A pinned app that never maps a window gives its chip back.
+    #[test]
+    fn a_pins_wait_runs_out() {
+        let mut a = app();
+        pinned(&mut a, "slow");
+        let _ = step(&mut a, Message::LaunchPin("slow".to_owned()), None);
+        a.starting_pins[0].wait.since = Instant::now() - ec_services::window_wait::FALLBACK;
+        let _ = step(&mut a, Message::Frame(Instant::now()), None);
+        assert!(a.starting_pins.is_empty());
+    }
+
     /// A message from inside a popup acts for the bar the popup hangs from,
     /// and a bar that goes takes its popup with it and leaves the rest.
     #[test]
@@ -5396,6 +6146,42 @@ pub(crate) mod tests {
         );
         let _ = open_drawer(&mut a, id, Drawer::Network, true);
         assert!(!a.bars[&id].drawer.open, "the same cell still closes it");
+    }
+
+    /// The start menu over an open drawer, or a drawer over the open start
+    /// menu, takes over at once: the one making way sends no keyboard release,
+    /// whose unfocus would close what just opened. A plain dismiss still gives
+    /// the keyboard back.
+    #[test]
+    fn a_switch_with_the_start_menu_keeps_the_keyboard() {
+        use crate::drawer::DrawerKind;
+        let mut a = app();
+        let id = bar_on(&mut a, "DP-1", 1);
+        let _ = open_drawer(&mut a, id, Drawer::Calendar, true);
+        assert_eq!(
+            dismiss_with(&mut a, true, Some(id)).units(),
+            0,
+            "the drawer makes way quietly"
+        );
+        assert!(!a.bars[&id].drawer.open);
+
+        let _ = open_drawer(&mut a, id, Drawer::Calendar, true);
+        let _ = toggle_start(&mut a, id);
+        assert!(a.bars[&id].menu.open, "the start menu opens over a drawer");
+        assert!(!a.bars[&id].drawer.open, "and the drawer goes");
+
+        let _ = open_drawer(&mut a, id, Drawer::Calendar, true);
+        assert!(
+            a.bars[&id].drawer.is_open(DrawerKind::Calendar),
+            "a drawer opens over the start menu"
+        );
+        assert!(!a.bars[&id].menu.open, "and the start menu goes");
+
+        assert!(
+            dismiss(&mut a).units() > 0,
+            "a plain dismiss gives the keyboard back"
+        );
+        assert!(!a.bars[&id].drawer.open);
     }
 
     /// A content change keeps the open drawer's extent moving.
@@ -6391,20 +7177,25 @@ mod fold_tests {
         assert!(a.bars[&second].menu.region.as_ref().unwrap().len() >= 2);
     }
 
-    /// A top bar's boxes do not depend on the height, so the region sent as
-    /// the menu opens holds for the whole slide: nothing is sent per step.
+    /// A top bar's surface is full height for the whole slide, so its region
+    /// follows the visible panel: one send per step, the panel's box ending
+    /// at the sheet plus the extent.
     #[test]
-    fn a_top_bar_sends_once_and_holds_through_the_slide() {
+    fn a_top_bar_region_follows_the_extent_through_the_slide() {
         let mut a = app();
         a.edge = BarPosition::Top;
         let id = bar_on(&mut a, "DP-1", 0);
         a.bars.get_mut(&id).unwrap().menu.open = true;
         let t = with_bar(&mut a, id, sync_region).unwrap();
         assert_eq!(t.units(), 1);
+        let sheet = a.bars[&id].fold.geometry(a.edge).height;
         for v in [0.2, 0.5, 0.9, 1.0] {
             a.bars.get_mut(&id).unwrap().menu.reveal.snap(v);
             let t = with_bar(&mut a, id, sync_region).unwrap();
-            assert_eq!(t.units(), 0, "reveal={v}");
+            assert_eq!(t.units(), 1, "reveal={v}");
+            let extent = a.bars[&id].menu.extent(a.show_key_hints);
+            let panel = a.bars[&id].menu.region.as_ref().unwrap()[0];
+            assert_eq!(panel.3, (sheet + extent) as i32, "reveal={v}");
         }
     }
 
@@ -6474,15 +7265,179 @@ mod fold_tests {
         }
     }
 
-    /// A top bar's surface is still the sheet and the panel's extent.
+    /// A top bar's surface is the sheet plus the panel fully out while the
+    /// panel is showing, and the sheet alone once it has settled shut.
     #[test]
-    fn a_top_bars_surface_follows_the_panel() {
+    fn a_top_surface_is_full_while_a_panel_shows_and_rest_after() {
+        assert_eq!(top_surface_h(40, 0, 0), 40);
+        assert_eq!(top_surface_h(40, 300, 0), 340);
+        assert_eq!(top_surface_h(40, 0, 200), 240);
+        let mut a = app();
+        a.edge = BarPosition::Top;
+        a.bar.launcher = LauncherStyle::Menu;
+        let id = bar_on(&mut a, "DP-1", 0);
+        let rest = surface_h(&a, &a.bars[&id]);
+        let now = Instant::now();
+        let hints = a.show_key_hints;
+        let rows = a.launcher_menu;
+        a.bars
+            .get_mut(&id)
+            .unwrap()
+            .menu
+            .open(Vec::new(), None, rows, now);
+        let full = surface_h(&a, &a.bars[&id]);
+        assert!(full > rest, "full as soon as it opens, at extent 0");
+        for v in [0.0, 0.3, 0.7, 1.0, 0.5, 0.1] {
+            a.bars.get_mut(&id).unwrap().menu.reveal.snap(v);
+            assert_eq!(surface_h(&a, &a.bars[&id]), full, "reveal={v}");
+        }
+        let b = a.bars.get_mut(&id).unwrap();
+        b.menu.close(now);
+        b.menu.reveal.snap(0.0);
+        assert_eq!(surface_h(&a, &a.bars[&id]), rest, "rest after it settles");
+        let _ = hints;
+    }
+
+    /// A drawer on a top bar: one size ask when it opens, none while it
+    /// slides, the input region following the extent, one ask when it ends.
+    #[test]
+    fn a_top_drawer_asks_its_size_once_and_the_region_follows_the_extent() {
         let mut a = app();
         a.edge = BarPosition::Top;
         let id = bar_on(&mut a, "DP-1", 0);
-        let closed = surface_h(&a, &a.bars[&id]);
-        a.bars.get_mut(&id).unwrap().menu.reveal.snap(1.0);
-        assert!(surface_h(&a, &a.bars[&id]) > closed);
+        a.bars.get_mut(&id).unwrap().mapped = true;
+        let rest = surface_h(&a, &a.bars[&id]);
+        let now = Instant::now();
+        let full = drawer_full(&a, crate::drawer::DrawerKind::Wifi);
+        a.bars
+            .get_mut(&id)
+            .unwrap()
+            .drawer
+            .open(crate::drawer::DrawerKind::Wifi, 300.0, full as f32, now);
+        let t = with_bar(&mut a, id, size_and_region).unwrap();
+        assert_eq!(t.units(), 2, "the size and the region, ahead of the slide");
+        assert_eq!(a.bars[&id].asked_h, rest + full);
+        let sheet = a.bars[&id].fold.geometry(a.edge).height;
+        for frac in [0.2, 0.6, 1.0, 0.6, 0.2] {
+            a.bars
+                .get_mut(&id)
+                .unwrap()
+                .drawer
+                .reveal
+                .snap(full as f32 * frac);
+            let t = with_bar(&mut a, id, size_and_region).unwrap();
+            assert_eq!(t.units(), 1, "frac={frac}: the region only, no resize");
+            let extent = drawer_extent(&a, &a.bars[&id]);
+            let panel = a.bars[&id].drawer.region.as_ref().unwrap()[0];
+            assert_eq!(panel.3, (sheet + extent) as i32, "frac={frac}");
+            assert!(panel.3 as u32 <= rest + full, "frac={frac}");
+        }
+        let b = a.bars.get_mut(&id).unwrap();
+        b.drawer.close(now);
+        b.drawer.reveal.snap(0.0);
+        let t = with_bar(&mut a, id, size_and_region).unwrap();
+        assert_eq!(t.units(), 2, "settled shut: region and the rest size");
+        assert_eq!(a.bars[&id].asked_h, rest);
+        let t = with_bar(&mut a, id, size_and_region).unwrap();
+        assert_eq!(t.units(), 0, "nothing left to say");
+    }
+
+    /// All of a bar's panel motions snapping, as with
+    /// `animations.bar-layout.duration-ms 0`.
+    fn snapping(a: &mut App, id: Id) {
+        let b = a.bars.get_mut(&id).unwrap();
+        b.mapped = true;
+        let m = ec_ui::motion::Motion::SNAP;
+        b.menu.reveal.set_motion(m);
+        b.menu.fold.set_motion(m);
+        b.drawer.reveal.set_motion(m);
+    }
+
+    /// With a snapping motion a close lands inside its own message and no
+    /// frame follows, so the settle step after the message must put the
+    /// surface back to its rest height and the region on the bare pill:
+    /// otherwise a full-height ghost panel keeps the last region and eats
+    /// clicks.
+    #[test]
+    fn a_drawer_closed_under_snap_returns_the_surface_and_region_to_rest() {
+        let mut a = app();
+        a.edge = BarPosition::Top;
+        let id = bar_on(&mut a, "DP-1", 0);
+        snapping(&mut a, id);
+        let rest = surface_h(&a, &a.bars[&id]);
+        let full = drawer_full(&a, crate::drawer::DrawerKind::Wifi);
+        let now = Instant::now();
+        a.bars
+            .get_mut(&id)
+            .unwrap()
+            .drawer
+            .open(crate::drawer::DrawerKind::Wifi, 300.0, full as f32, now);
+        let _ = settle_panels(&mut a);
+        assert_eq!(a.bars[&id].asked_h, rest + full, "out: the full surface");
+        let _ = step(&mut a, Message::Dismiss, None);
+        assert!(!a.bars[&id].drawer.reveal.animating(), "nothing left to clock");
+        let _ = settle_panels(&mut a);
+        let b = &a.bars[&id];
+        assert_eq!(b.asked_h, rest, "the surface is back at rest");
+        let sheet = b.fold.geometry(a.edge).height as i32;
+        let left = b.drawer.anchor_x().round() as i32;
+        let w = b.drawer.width().round() as i32;
+        assert_eq!(
+            b.drawer.region.as_deref(),
+            Some(&crate::drawer::region_top(left, w, sheet)[..]),
+            "the region is the bare pill"
+        );
+    }
+
+    #[test]
+    fn the_start_menu_closed_under_snap_returns_the_surface_and_region_to_rest() {
+        let mut a = app();
+        a.edge = BarPosition::Top;
+        let id = bar_on(&mut a, "DP-1", 0);
+        snapping(&mut a, id);
+        let rest = surface_h(&a, &a.bars[&id]);
+        let rows = a.launcher_menu;
+        a.bars
+            .get_mut(&id)
+            .unwrap()
+            .menu
+            .open(Vec::new(), None, rows, Instant::now());
+        let _ = settle_panels(&mut a);
+        assert!(a.bars[&id].asked_h > rest, "out: the full surface");
+        let _ = step(&mut a, Message::Dismiss, None);
+        let _ = settle_panels(&mut a);
+        let b = &a.bars[&id];
+        assert_eq!(b.asked_h, rest);
+        let sheet = b.fold.geometry(a.edge).height as i32;
+        assert_eq!(
+            b.menu.region.as_deref(),
+            Some(&crate::menu::region_top(a.bar_radius, sheet)[..])
+        );
+    }
+
+    /// The "Starting..." strip folds the panel into the pill; closing it has
+    /// nothing to animate under snap.
+    #[test]
+    fn a_starting_strip_closed_under_snap_returns_the_surface_to_rest() {
+        let mut a = app();
+        a.edge = BarPosition::Top;
+        let id = bar_on(&mut a, "DP-1", 1);
+        snapping(&mut a, id);
+        let rest = surface_h(&a, &a.bars[&id]);
+        crate::app::tests::menu_with_entry(&mut a, id);
+        let _ = step(&mut a, Message::MenuActivate, Some(id));
+        let _ = settle_panels(&mut a);
+        assert!(a.bars[&id].menu.starting.is_some());
+        let _ = step(&mut a, Message::Dismiss, None);
+        let _ = settle_panels(&mut a);
+        let b = &a.bars[&id];
+        assert!(!b.menu.showing());
+        assert_eq!(b.asked_h, rest, "the surface is back at rest");
+        let sheet = b.fold.geometry(a.edge).height as i32;
+        assert_eq!(
+            b.menu.region.as_deref(),
+            Some(&crate::menu::region_top(a.bar_radius, sheet)[..])
+        );
     }
 
     /// A top bar whose panels have never been out sends nothing.

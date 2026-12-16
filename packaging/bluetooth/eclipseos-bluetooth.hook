@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Install to: /usr/share/libalpm/hooks/eclipseos-bluetooth.hook
+#
+# ADR 0136: bluez owns /etc/bluetooth/{main,input}.conf and BlueZ reads no
+# drop-in directory, so set the options we need in place, and set them again
+# whenever bluez (or this package) is installed or upgraded. pacman keeps a
+# modified conf (backup=) and replaces an untouched one; either way the tune
+# script converges, and it never touches a key it does not name.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = bluez
+Target = eclipseos-meta
+
+[Action]
+Description = Tuning BlueZ for seamless connect...
+When = PostTransaction
+Exec = /usr/lib/eclipse/ec-bluetooth-tune

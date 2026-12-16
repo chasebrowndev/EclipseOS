@@ -105,11 +105,13 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
         return Parts::empty();
     }
     let ink = frame.core_alpha();
-    let mark = parts::mark(
-        crate::icons::symbolic(CELL_ICON),
-        bar::MARK,
-        color::text_secondary().scale_alpha(ink),
-    );
+    let mark = |lit: bool| {
+        parts::mark(
+            crate::icons::symbolic(CELL_ICON),
+            bar::MARK,
+            parts::hover_ink(color::text_secondary(), lit).scale_alpha(ink),
+        )
+    };
     Parts {
         core: super::press(mark, bar::MARK, Message::Open(Drawer::QuickActions)),
         revealed: None,

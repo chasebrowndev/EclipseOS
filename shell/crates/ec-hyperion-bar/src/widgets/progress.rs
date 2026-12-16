@@ -198,34 +198,38 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
     };
     let ink = frame.core_alpha();
     let job = &app.progress[0];
-    let gauge = parts::progress_squircle(
-        reading(job, &app.progress_marks, Instant::now()).fill(),
-        app.progress_phase(),
-        bar::PROGRESS_GAUGE,
-        bar::PROGRESS_STROKE,
-        color::text().scale_alpha(ink),
-    );
-    let mut line = Row::new()
-        .spacing(bar::GAP)
-        .align_y(Alignment::Center)
-        .push(gauge)
-        .push(
-            text(face.label)
-                .font(font::UI)
-                .size(size::BODY_SMALL)
-                .wrapping(Wrapping::None)
-                .color(color::text_secondary().scale_alpha(ink)),
+    let fill = reading(job, &app.progress_marks, Instant::now()).fill();
+    let line = |lit: bool| {
+        let gauge = parts::progress_squircle(
+            fill,
+            app.progress_phase(),
+            bar::PROGRESS_GAUGE,
+            bar::PROGRESS_STROKE,
+            color::text().scale_alpha(ink),
         );
-    if let Some(more) = face.more {
-        line = line.push(
-            text(more)
-                .font(font::DATA)
-                .size(size::MONO)
-                .color(color::text_tertiary().scale_alpha(ink)),
-        );
-    }
+        let mut line = Row::new()
+            .spacing(bar::GAP)
+            .align_y(Alignment::Center)
+            .push(gauge)
+            .push(
+                text(face.label.clone())
+                    .font(font::UI)
+                    .size(size::BODY_SMALL)
+                    .wrapping(Wrapping::None)
+                    .color(parts::hover_ink(color::text_secondary(), lit).scale_alpha(ink)),
+            );
+        if let Some(more) = face.more.clone() {
+            line = line.push(
+                text(more)
+                    .font(font::DATA)
+                    .size(size::MONO)
+                    .color(parts::hover_ink(color::text_tertiary(), lit).scale_alpha(ink)),
+            );
+        }
+        line.into()
+    };
     // The face is the press: the glass cell under it answers the pointer.
-    let core = button(line)
+    let core = button(parts::hover_lit(line))
         .padding(iced::Padding::ZERO)
         .style(super::bare)
         .on_press(Message::Open(Drawer::Progress));

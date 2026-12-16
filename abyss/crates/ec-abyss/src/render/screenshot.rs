@@ -36,7 +36,21 @@ use crate::{
 const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const MIME: &str = "image/png";
 
+/// A screenshot asked for over the control socket (`capture_screenshot`).
+pub struct Scripted {
+    /// Where the PNG goes. Written under `<out>.part` and renamed, so a file
+    /// at `out` is always complete.
+    pub out: PathBuf,
+    /// Also offer the PNG as the clipboard selection.
+    pub clipboard: bool,
+    /// Named output, else the one under the pointer (or holding `region`).
+    pub output: Option<String>,
+    /// Global logical rectangle to crop to; the whole output when `None`.
+    pub region: Option<Rectangle<i32, Logical>>,
+}
+
 enum Request {
+    Scripted(Box<Scripted>),
     Full,
     /// Render the frame the region selection will crop.
     Freeze,
@@ -72,9 +86,35 @@ struct Saved {
     region: Rectangle<i32, Logical>,
     scale_milli: u64,
     redacted: Vec<[i32; 4]>,
+    clipboard: bool,
+}
+
+/// Where a finished shot goes.
+struct Sink {
+    out: Option<PathBuf>,
+    clipboard: bool,
+}
+
+impl Sink {
+    /// The Print binds: the Screenshots directory and the clipboard.
+    fn print() -> Self {
+        Sink {
+            out: None,
+            clipboard: true,
+        }
+    }
 }
 
 impl Shot {
+    /// Queue a scripted shot; one at a time. Returns false while another waits.
+    pub fn scripted(&mut self, shot: Scripted) -> bool {
+        if self.request.is_some() {
+            return false;
+        }
+        self.request = Some(Request::Scripted(Box::new(shot)));
+        true
+    }
+
     pub fn full(&mut self) {
         self.request = Some(Request::Full);
     }
@@ -127,11 +167,52 @@ pub fn serve_clipboard(png: Arc<Vec<u8>>, fd: OwnedFd) {
 /// which owns the renderer.
 pub fn service(state: &mut AbyssState, renderer: &mut GlesRenderer) {
     match state.shot.request.take() {
+        Some(Request::Scripted(job)) => {
+            let Scripted {
+                out,
+                clipboard,
+                output,
+                region,
+            } = *job;
+            let output = match &output {
+                Some(name) => state.space.outputs().find(|o| o.name() == *name).cloned(),
+                None => region
+                    .and_then(|r| {
+                        state
+                            .space
+                            .outputs()
+                            .find(|o| state.space.output_geometry(o).is_some_and(|g| g.overlaps(r)))
+                            .cloned()
+                    })
+                    .or_else(|| under_pointer(state)),
+            };
+            match output.map(|o| render(state, renderer, &o)) {
+                Some(Ok(mut frame)) => {
+                    let all = Rectangle::from_size(frame.size);
+                    let px = match region {
+                        Some(r) => crop_px(frame.geo, frame.scale, frame.size, r),
+                        None => Some(all),
+                    };
+                    match px {
+                        Some(px) => {
+                            let sink = Sink {
+                                out: Some(out),
+                                clipboard,
+                            };
+                            save(state, renderer, &mut frame, px, "screenshot-script", sink);
+                        }
+                        None => tracing::warn!("screenshot: region is off the output"),
+                    }
+                }
+                Some(Err(e)) => tracing::warn!(error = %e, "screenshot failed"),
+                None => tracing::warn!("screenshot: no such output"),
+            }
+        }
         Some(Request::Full) => match under_pointer(state) {
             Some(output) => match render(state, renderer, &output) {
                 Ok(mut frame) => {
                     let all = Rectangle::from_size(frame.size);
-                    save(state, renderer, &mut frame, all, "screenshot");
+                    save(state, renderer, &mut frame, all, "screenshot", Sink::print());
                 }
                 Err(e) => tracing::warn!(error = %e, "screenshot failed"),
             },
@@ -153,7 +234,14 @@ pub fn service(state: &mut AbyssState, renderer: &mut GlesRenderer) {
         Some(Request::Crop(rect)) => {
             if let Some(mut frame) = state.shot.frozen.take() {
                 if let Some(px) = crop_px(frame.geo, frame.scale, frame.size, rect) {
-                    save(state, renderer, &mut frame, px, "screenshot-region");
+                    save(
+                        state,
+                        renderer,
+                        &mut frame,
+                        px,
+                        "screenshot-region",
+                        Sink::print(),
+                    );
                 }
             }
         }
@@ -244,6 +332,7 @@ fn save(
     frame: &mut Frozen,
     px: Rectangle<i32, BufferCoord>,
     kind: &'static str,
+    sink: Sink,
 ) {
     let pixels = (|| -> anyhow::Result<Vec<u8>> {
         let fb = Bind::bind(renderer, &mut frame.texture)?;
@@ -286,7 +375,11 @@ fn save(
             }
         };
         let hash = *blake3::hash(&png).as_bytes();
-        let path = match write(&png) {
+        let written = match &sink.out {
+            Some(out) => write_to(out, &png),
+            None => write(&png),
+        };
+        let path = match written {
             Ok(p) => Some(p),
             Err(e) => {
                 tracing::warn!(error = %e, "screenshot: could not write the file");
@@ -302,6 +395,7 @@ fn save(
             region,
             scale_milli,
             redacted,
+            clipboard: sink.clipboard,
         });
     });
 }
@@ -351,6 +445,16 @@ fn write(png: &[u8]) -> anyhow::Result<PathBuf> {
     unreachable!()
 }
 
+/// `png` at `out`, whole or not at all.
+fn write_to(out: &std::path::Path, png: &[u8]) -> anyhow::Result<PathBuf> {
+    let mut part = out.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    std::fs::write(&part, png)?;
+    std::fs::rename(&part, out)?;
+    Ok(out.to_path_buf())
+}
+
 fn stamp() -> String {
     // SAFETY: `localtime_r` writes only into the zeroed `tm` it is given.
     let tm = unsafe {
@@ -372,14 +476,16 @@ fn stamp() -> String {
 
 /// Back on the loop: take the clipboard and say what happened.
 fn finish(state: &mut AbyssState, saved: Saved) {
-    state.shot.clip = Some(saved.png);
-    let seat = state.seat.clone();
-    smithay::wayland::selection::data_device::set_data_device_selection(
-        &state.display_handle,
-        &seat,
-        vec![MIME.to_string()],
-        (),
-    );
+    if saved.clipboard {
+        state.shot.clip = Some(saved.png);
+        let seat = state.seat.clone();
+        smithay::wayland::selection::data_device::set_data_device_selection(
+            &state.display_handle,
+            &seat,
+            vec![MIME.to_string()],
+            (),
+        );
+    }
     match &saved.path {
         Some(p) => tracing::info!(path = %p.display(), "screenshot saved"),
         None => tracing::info!("screenshot on the clipboard only"),
@@ -402,6 +508,28 @@ mod tests {
 
     fn r(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
         Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn a_scripted_file_appears_whole_and_only_one_shot_queues_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("ec-shot-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("a.png");
+        write_to(&out, b"png").unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"png");
+        assert!(!dir.join("a.png.part").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let job = || Scripted {
+            out: PathBuf::from("/x.png"),
+            clipboard: false,
+            output: None,
+            region: None,
+        };
+        let mut shot = Shot::default();
+        assert!(shot.scripted(job()));
+        assert!(!shot.scripted(job()));
+        assert!(shot.wants_service());
     }
 
     #[test]

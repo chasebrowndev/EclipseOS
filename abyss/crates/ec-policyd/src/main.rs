@@ -55,6 +55,8 @@ struct Push {
     /// The encoded `FromPolicyd::Table` message, once a compile has succeeded.
     table: Option<Vec<u8>>,
     version: u64,
+    /// `trusted_endpoint` of the table pushed; the provider before any compile.
+    trusted: Vec<String>,
     conns: Vec<(Weak<OwnedFd>, Role)>,
 }
 
@@ -89,6 +91,7 @@ fn recompile(push: &Mutex<Push>, key: &ed25519_dalek::SigningKey, dirs: &[PathBu
     // Strictly increasing within a run and, by the clock, across restarts:
     // abyss refuses a table that does not move forward (COMP-11 §2).
     let version = now_ms.max(p.version + 1);
+    let trusted = compiled.trusted_endpoints.clone();
     let table = ec_policyd::policy::table(compiled, version);
     let bytes = ec_policy_eval::table::encode(&table);
     if bytes.len() + 128 > link::MAX_MESSAGE {
@@ -98,6 +101,7 @@ fn recompile(push: &Mutex<Push>, key: &ed25519_dalek::SigningKey, dirs: &[PathBu
     let sig = ec_policy_eval::table::sign(key, &bytes);
     let msg = FromPolicyd::Table { table: bytes, sig }.encode();
     p.version = version;
+    p.trusted = trusted;
     p.table = Some(msg.clone());
     for (c, role) in p.live() {
         use rustix::net::{send, SendFlags};
@@ -267,17 +271,19 @@ fn write(
                 }
             }
             Incoming::Message(m, conn) => {
-                let (table_version, agentd_live) = match push.lock() {
+                let (table_version, agentd_live, trusted) = match push.lock() {
                     Ok(mut p) => {
                         let live = p.live().any(|(_, r)| r == Role::Agentd);
-                        (p.version, live)
+                        (p.version, live, p.trusted.clone())
                     }
-                    Err(_) => (0, false),
+                    // No table: only the provider is trusted (fail closed).
+                    Err(_) => (0, false, vec![ec_policyd::policy::PROVIDER_HOST.to_owned()]),
                 };
                 let at = Facts {
                     now_ms: now_ms(),
                     table_version,
                     agentd_live,
+                    trusted: &trusted,
                 };
                 match answer(store, dispatch, m, at) {
                     Ok(out) => route(push, &conn, out),
@@ -326,8 +332,10 @@ fn route(push: &Mutex<Push>, asker: &OwnedFd, out: dispatch::Out) {
 
 /// What an answer depends on besides the store.
 #[derive(Debug, Clone, Copy)]
-struct Facts {
+struct Facts<'a> {
     now_ms: u64,
+    /// `trusted_endpoint` hosts of the table in force.
+    trusted: &'a [String],
     /// The pushed table's version, 0 before the first compile succeeds.
     table_version: u64,
     /// Whether an agentd connection is live: tasks are provisioned only to
@@ -431,7 +439,7 @@ fn answer(
             now_ms,
         )?,
         ToPolicyd::UnpauseTask { req, task, .. } => dispatch.unpause(store, req, &task)?,
-        ToPolicyd::InstallBegin { req, path } => dispatch.install_begin(req, &path, now_ms),
+        ToPolicyd::InstallBegin { req, path } => dispatch.install_begin(req, &path, now_ms, at.trusted),
         ToPolicyd::InstallAnswer { review, approve } => {
             dispatch.install_answer(store, review, approve, now_ms)?
         }

@@ -157,6 +157,12 @@ pub const TABLE: &[Entry] = &[
     // OWNER REVIEW: press, move and release through the path `click_at` takes,
     // same kind and same gate as its neighbours.
     e("drag_at", Kind::ScriptedInput, true),
+    // OWNER REVIEW (TCB): a scripted capture. It renders through
+    // `capture_elements` like the Print bind, so redaction is unchanged, and
+    // is audited as `screenshot-script`. Same kind and gate as the input rows,
+    // because the scripted-input toggle is the owner's "a script drives this
+    // session" switch.
+    e("capture_screenshot", Kind::ScriptedInput, true),
 ];
 
 /// Which config file an operation names (COMP-13 §1.3). Not a path: the
@@ -549,6 +555,17 @@ mod tests {
         ));
         cfg.misc.scripted_input = true;
         assert_eq!(check(&owner(), 1000, &cfg, "drag_at"), Decision::Allow);
+    }
+
+    #[test]
+    fn capture_screenshot_needs_the_scripted_input_toggle() {
+        let mut cfg = Config::default();
+        assert!(matches!(
+            check(&owner(), 1000, &cfg, "capture_screenshot"),
+            Decision::Deny(_)
+        ));
+        cfg.misc.scripted_input = true;
+        assert_eq!(check(&owner(), 1000, &cfg, "capture_screenshot"), Decision::Allow);
     }
 
     #[test]

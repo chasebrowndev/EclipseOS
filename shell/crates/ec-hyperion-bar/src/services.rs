@@ -59,8 +59,59 @@ struct Handles {
     session: Option<(Sender<SessionFeed>, Receiver<SessionFeed>)>,
     /// The notification history thread's commands and reports (`mode "de"`).
     history: Option<(Sender<HistoryCmd>, Receiver<HistoryReport>)>,
+    /// What the polled services last said, so an unchanged reading is not sent.
+    seen: Seen,
     /// What the monitor tap was last asked to be.
     tap: bool,
+}
+
+/// What the bar last drew from the services that report on a clock, whether
+/// or not anything moved. Every message the bar receives ends in a present,
+/// and a present wakes the compositor for a frame, so a reading that would
+/// draw the same picture is dropped here, on the event thread, instead of
+/// being sent: the usage sampler alone was one wakeup a second, and a `load`
+/// widget another, on a bar with nothing moving.
+#[derive(Default)]
+struct Seen {
+    usage: Option<usage::Sample>,
+    /// Per custom widget, its last output; `None` after a failure.
+    custom: std::collections::HashMap<String, Option<custom::Output>>,
+}
+
+impl Seen {
+    /// Whether `s` draws differently from the last sample sent. A meter is
+    /// about 52 points wide, so 100 to 160 pixels at the scales in use; a
+    /// fraction kept to 8 bits moves a bar edge by under a pixel, which is
+    /// the same picture.
+    fn usage_changed(&mut self, s: &usage::Sample) -> bool {
+        let q = |f: f32| (f.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let key = |s: &usage::Sample| (q(s.cpu), s.mem.map(q), s.gpu.map(q), s.disk.map(q));
+        let changed = self.usage.as_ref().is_none_or(|last| key(last) != key(s));
+        if changed {
+            self.usage = Some(*s);
+        }
+        changed
+    }
+
+    /// Whether `out` differs from what widget `name` last showed.
+    fn custom_changed(&mut self, name: &str, out: &custom::Output) -> bool {
+        if self
+            .custom
+            .get(name)
+            .is_some_and(|last| last.as_ref() == Some(out))
+        {
+            return false;
+        }
+        self.custom.insert(name.to_owned(), Some(out.clone()));
+        true
+    }
+
+    /// Whether widget `name` was not already showing a failure.
+    fn custom_failed(&mut self, name: &str) -> bool {
+        self.custom
+            .insert(name.to_owned(), None)
+            .is_none_or(|last| last.is_some())
+    }
 }
 
 fn handles() -> MutexGuard<'static, Handles> {
@@ -186,7 +237,9 @@ pub fn configure(cfg: &widgets::Config) {
 
 /// Everything waiting, as messages. Never blocks.
 pub fn drain() -> Vec<Message> {
-    let h = handles();
+    let mut guard = handles();
+    // Through the guard every field borrows at once; this splits them.
+    let h = &mut *guard;
     let mut out = Vec::new();
     if let Some(m) = h.media.as_ref() {
         while let Some(media::Update::Player(p)) = m.try_recv() {
@@ -244,20 +297,29 @@ pub fn drain() -> Vec<Message> {
     }
     if let Some(u) = h.usage.as_ref() {
         while let Some(usage::Update::Sample(s)) = u.try_recv() {
-            out.push(Message::Widget(Feed::Usage(system_usage::Feed::Sample(s))));
+            if h.seen.usage_changed(&s) {
+                out.push(Message::Widget(Feed::Usage(system_usage::Feed::Sample(s))));
+            }
         }
     }
     if let Some(c) = h.custom.as_ref() {
         while let Some(u) = c.try_recv() {
-            out.push(match u {
-                custom::Update::Output { name, out } => {
-                    Message::Widget(Feed::Custom(name, widgets::custom::Feed::Output(out)))
+            match u {
+                custom::Update::Output { name, out: output } => {
+                    if h.seen.custom_changed(&name, &output) {
+                        out.push(Message::Widget(Feed::Custom(
+                            name,
+                            widgets::custom::Feed::Output(output),
+                        )));
+                    }
                 }
                 // The reason is ours, but still not worth a line per poll.
                 custom::Update::Failed { name, .. } => {
-                    Message::Widget(Feed::Custom(name, widgets::custom::Feed::Failed))
+                    if h.seen.custom_failed(&name) {
+                        out.push(Message::Widget(Feed::Custom(name, widgets::custom::Feed::Failed)));
+                    }
                 }
-            });
+            }
         }
     }
     out
@@ -314,7 +376,7 @@ pub fn calendar_actions() -> Option<calendar::Actions> {
 
 /// A debug preview's fixture stands in for the services. Nothing that reaches
 /// logind, pkexec or pacman starts or acts while one is on screen.
-fn previewing() -> bool {
+pub(crate) fn previewing() -> bool {
     cfg!(debug_assertions) && std::env::var_os("HYPERION_PREVIEW").is_some()
 }
 
@@ -605,5 +667,93 @@ fn history_loop(cmds: &Receiver<HistoryCmd>, out: &Sender<HistoryReport>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod seen_tests {
+    use super::*;
+
+    fn sample(cpu: f32) -> usage::Sample {
+        usage::Sample {
+            cpu,
+            mem: Some(0.28),
+            gpu: Some(0.1),
+            disk: Some(0.94),
+        }
+    }
+
+    fn out(text: &str) -> custom::Output {
+        custom::Output {
+            text: text.into(),
+            detail: Vec::new(),
+            tooltip: None,
+            state: None,
+        }
+    }
+
+    #[test]
+    fn a_usage_sample_that_draws_the_same_is_not_sent_again() {
+        let mut seen = Seen::default();
+        assert!(
+            seen.usage_changed(&sample(0.016)),
+            "the first sample is always sent"
+        );
+        // The jitter of an idle machine: a thousandth of the meter.
+        assert!(!seen.usage_changed(&sample(0.0165)));
+        assert!(!seen.usage_changed(&sample(0.0171)));
+        // Enough to move the bar's edge.
+        assert!(seen.usage_changed(&sample(0.03)));
+    }
+
+    #[test]
+    fn a_source_appearing_or_going_is_a_change() {
+        let mut seen = Seen::default();
+        assert!(seen.usage_changed(&sample(0.5)));
+        let mut s = sample(0.5);
+        s.gpu = None;
+        assert!(seen.usage_changed(&s));
+        assert!(!seen.usage_changed(&s));
+    }
+
+    #[test]
+    fn slow_drift_is_not_swallowed() {
+        let mut seen = Seen::default();
+        let mut sent = 0;
+        for i in 0..100 {
+            // 0.0 to 0.5 in 100 steps, each well under one level.
+            sent += seen.usage_changed(&sample(0.005 * i as f32)) as u32;
+        }
+        assert!(
+            sent >= 60,
+            "compared against the last one sent, so the bar keeps up: {sent}"
+        );
+    }
+
+    #[test]
+    fn a_custom_output_is_sent_when_it_differs_and_per_widget() {
+        let mut seen = Seen::default();
+        assert!(seen.custom_changed("load", &out("1.0")));
+        assert!(!seen.custom_changed("load", &out("1.0")));
+        assert!(seen.custom_changed("load", &out("2.0")));
+        assert!(
+            seen.custom_changed("other", &out("2.0")),
+            "another widget has its own last output"
+        );
+    }
+
+    #[test]
+    fn a_failure_is_reported_once_and_a_recovery_is_sent_even_if_equal() {
+        let mut seen = Seen::default();
+        assert!(seen.custom_changed("load", &out("1.0")));
+        assert!(seen.custom_failed("load"));
+        assert!(
+            !seen.custom_failed("load"),
+            "a failing widget is not re-announced every poll"
+        );
+        assert!(
+            seen.custom_changed("load", &out("1.0")),
+            "back after a failure redraws"
+        );
     }
 }

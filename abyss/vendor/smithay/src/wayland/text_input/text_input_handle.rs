@@ -259,9 +259,25 @@ where
                 pending_state.cursor_rectangle = Some(Rectangle::new((x, y).into(), (width, height).into()));
             }
             zwp_text_input_v3::Request::Commit => {
+                let secret = pending_state.secret;
                 let mut new_state = mem::take(pending_state);
+                // ec-abyss (ADR 0139): the purpose persists across commits; a
+                // password or PIN field never reaches the input method.
+                new_state.secret = new_state
+                    .content_type
+                    .map_or(secret, |(_, purpose)| is_secret_purpose(purpose));
+                pending_state.secret = new_state.secret;
                 let _ = pending_state;
                 let active_text_input_id = &mut guard.active_text_input_id;
+
+                if new_state.secret {
+                    if *active_text_input_id == Some(resource.id()) {
+                        *active_text_input_id = None;
+                        drop(guard);
+                        data.input_method_handle.deactivate_input_method(state);
+                    }
+                    return;
+                }
 
                 if active_text_input_id.is_some() && *active_text_input_id != Some(resource.id()) {
                     debug!("discarding text_input request since we already have an active one");
@@ -360,8 +376,16 @@ struct Instance {
     pending_state: TextInputState,
 }
 
+/// Whether `purpose` marks a field whose content must stay out of an input
+/// method (ec-abyss, ADR 0139).
+fn is_secret_purpose(purpose: ContentPurpose) -> bool {
+    matches!(purpose, ContentPurpose::Password | ContentPurpose::Pin)
+}
+
 #[derive(Debug, Default)]
 struct TextInputState {
+    /// The last content purpose was password or PIN; kept across commits.
+    secret: bool,
     enable: Option<bool>,
     surrounding_text: Option<(String, u32, u32)>,
     content_type: Option<(ContentHint, ContentPurpose)>,

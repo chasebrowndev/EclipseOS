@@ -75,7 +75,13 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
         // every other mark: a row of vendor-coloured logos is the one place
         // a desktop loses its own palette to its guests.
         let press = button(super::fixed(
-            tray_mark(&item.icon, bar::MARK, color::text_secondary().scale_alpha(ink)),
+            parts::hover_lit(|lit| {
+                tray_mark(
+                    &item.icon,
+                    bar::MARK,
+                    parts::hover_ink(color::text_secondary(), lit).scale_alpha(ink),
+                )
+            }),
             bar::TRAY_MARK_W,
         ))
         .width(Length::Fixed(bar::TRAY_MARK_W))
@@ -98,11 +104,13 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
 /// The arrow that opens the overflow drawer.
 fn disclosure(ink: f32) -> Element<'static, Message, Theme> {
     button(
-        container(parts::chevron(
-            bar::ARROW,
-            bar::ARROW_STROKE,
-            color::text_secondary().scale_alpha(ink),
-        ))
+        container(parts::hover_lit(|lit| {
+            parts::chevron(
+                bar::ARROW,
+                bar::ARROW_STROKE,
+                parts::hover_ink(color::text_secondary(), lit).scale_alpha(ink),
+            )
+        }))
         .center(Length::Fill),
     )
     .width(Length::Fixed(bar::ARROW_W))

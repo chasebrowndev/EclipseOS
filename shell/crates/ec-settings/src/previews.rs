@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Live previews: small drawn pictures that move with the setting beside
 //! them. A mini window set that follows the gaps, borders, rounding and
-//! layout; a pane of glass that follows the rim, refraction and tint; and the
-//! light and dark scheme cards.
+//! layout, and a pane of glass that follows the rim, refraction and tint.
 //!
 //! All of them are canvas programs drawn from the schema's current values at
 //! `view` time: no timer, no state, nothing running while the window is idle.
@@ -10,17 +9,14 @@
 //! drawn so that a change from 5 to 20 is visible at a 300px card; the value
 //! beside the picture is the true one. They never carry meaning alone.
 //!
-//! Colours are tokens and the two built-in palettes (`ec_theme::derive` of
-//! the dark and light seeds): the scheme cards must show both schemes whatever
-//! the window is in. Nothing here is gold.
+//! Colours are tokens. Nothing here is gold.
 
 use iced::widget::canvas::{self, gradient::Linear, Frame, Gradient, Path, Stroke};
-use iced::widget::{button, column, text, Row};
+use iced::widget::{column, text};
 use iced::{border, Color, Element, Length, Point, Rectangle, Size, Theme};
 
-use ec_theme::{Palette, DARK_SEEDS, LIGHT_SEEDS};
 use ec_ui::theme;
-use ec_ui::tokens::{art, color, font, radius, size, space};
+use ec_ui::tokens::{art, color, font, size, space};
 
 use crate::app::{App, Message};
 use crate::schema::Control;
@@ -333,176 +329,6 @@ fn caption_card<'a, P: canvas::Program<Message> + 'a>(
         ]
         .spacing(space::ROW_Y),
     )
-}
-
-/// One built-in scheme, drawn as a miniature of a Settings window.
-fn mock(frame: &mut Frame, p: &Palette, w: f32, h: f32) {
-    let c = |x| color::to_iced(x);
-    let r = art::MOCK_R.min(h / 3.0);
-    let body = rrect(Point::ORIGIN, Size::new(w, h), r);
-    frame.fill(&body, c(p.base));
-    let side = w * art::MOCK_SIDE;
-    frame.with_clip(Rectangle::new(Point::ORIGIN, Size::new(side, h)), |f| {
-        f.fill(&body, c(p.surface_1));
-    });
-    let pad = h * 0.1;
-    for i in 0..3 {
-        let y = pad + i as f32 * h * 0.19;
-        let at = Point::new(pad * 0.7, y);
-        let cell = Size::new(side - pad * 1.4, h * 0.12);
-        frame.fill(
-            &rrect(at, cell, 3.0),
-            if i == 0 {
-                c(p.highlight_soft)
-            } else {
-                c(p.lift_soft)
-            },
-        );
-        frame.fill(
-            &rrect(
-                Point::new(at.x + 5.0, y + h * 0.045),
-                Size::new(cell.width * 0.55, h * 0.03),
-                1.5,
-            ),
-            c(p.text_secondary),
-        );
-    }
-    let x = side + pad;
-    frame.fill(
-        &rrect(Point::new(x, pad), Size::new(w * 0.26, h * 0.07), 2.0),
-        c(p.text),
-    );
-    frame.fill(
-        &rrect(Point::new(x, pad + h * 0.13), Size::new(w * 0.4, h * 0.04), 1.5),
-        c(p.text_tertiary),
-    );
-    let card = Size::new(w - x - pad, h * 0.36);
-    let card_at = Point::new(x, h * 0.5);
-    let card_body = rrect(card_at, card, 5.0);
-    frame.fill(&card_body, c(p.glass));
-    frame.stroke(
-        &card_body,
-        Stroke::default().with_color(c(p.border)).with_width(1.0),
-    );
-    let track = Size::new(card.width * 0.26, card.height * 0.28);
-    let track_at = Point::new(
-        card_at.x + card.width - track.width - 7.0,
-        card_at.y + (card.height - track.height) / 2.0,
-    );
-    frame.fill(&rrect(track_at, track, track.height / 2.0), c(p.control_off));
-    frame.fill(
-        &Path::circle(
-            Point::new(track_at.x + track.height / 2.0, track_at.y + track.height / 2.0),
-            track.height * 0.36,
-        ),
-        c(p.knob_off),
-    );
-    frame.fill(
-        &rrect(
-            Point::new(card_at.x + 8.0, card_at.y + card.height * 0.38),
-            Size::new(card.width * 0.4, h * 0.035),
-            1.5,
-        ),
-        c(p.text_secondary),
-    );
-    frame.stroke(&body, Stroke::default().with_color(c(p.border)).with_width(1.0));
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Scheme {
-    Dark,
-    Light,
-    Auto,
-}
-
-struct SchemeMock {
-    scheme: Scheme,
-}
-
-impl<M> canvas::Program<M> for SchemeMock {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &(),
-        renderer: &iced::Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: iced::mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let (w, h) = (bounds.width, bounds.height);
-        if w >= 16.0 && h >= 16.0 {
-            let dark = ec_theme::derive(&DARK_SEEDS);
-            let light = ec_theme::derive(&LIGHT_SEEDS);
-            match self.scheme {
-                Scheme::Dark => mock(&mut frame, &dark, w, h),
-                Scheme::Light => mock(&mut frame, &light, w, h),
-                Scheme::Auto => {
-                    mock(&mut frame, &dark, w, h);
-                    frame.with_clip(
-                        Rectangle::new(Point::new(w / 2.0, 0.0), Size::new(w / 2.0, h)),
-                        |f| {
-                            mock(f, &light, w, h);
-                        },
-                    );
-                }
-            }
-        }
-        vec![frame.into_geometry()]
-    }
-}
-
-/// The appearance choice as three cards, each a miniature of the window in
-/// that scheme. The chosen one is a brighter fill and a crisp rim; the choice
-/// is the same `general.color-scheme` the row below sets.
-pub fn scheme_cards(app: &App) -> Element<'_, Message, Theme> {
-    let path = crate::schema::COLOR_SCHEME;
-    let current = app
-        .key(path)
-        .and_then(|k| k.value.as_str())
-        .unwrap_or("dark")
-        .to_owned();
-    let card = |n: usize, value: &'static str, label: &'static str, scheme: Scheme| {
-        let on = current == value;
-        let face = column![
-            canvas::Canvas::new(SchemeMock { scheme })
-                .width(Length::Fill)
-                .height(Length::Fixed(art::SWATCH_H)),
-            text(label)
-                .font(if on { font::UI_MEDIUM } else { font::UI })
-                .size(size::BODY_SMALL),
-        ]
-        .spacing(space::LINE_GAP * 2.0)
-        .align_x(iced::Alignment::Center);
-        let b = button(face)
-            .padding(space::PILL_Y)
-            .width(Length::Fill)
-            .on_press(Message::Chose(path.to_owned(), value.to_owned()))
-            .style(move |t: &Theme, status| {
-                let mut s = theme::inset_cell(t, status);
-                s.border.radius = radius::INSET.into();
-                if on {
-                    s.background = Some(iced::Background::Color(color::highlight_soft()));
-                    s.border.color = color::highlight_rim();
-                    s.text_color = color::text();
-                }
-                s
-            });
-        ec_ui::widget::focus_ring(
-            b,
-            app.focus == Some(crate::focus::Focus::Scheme(n)),
-            radius::INSET,
-            Length::FillPortion(1),
-        )
-    };
-    Row::new()
-        .push(card(0, "light", "Light", Scheme::Light))
-        .push(card(1, "dark", "Dark", Scheme::Dark))
-        .push(card(2, "auto", "Automatic", Scheme::Auto))
-        .spacing(space::PILL_GAP * 2.0)
-        .width(Length::Fill)
-        .into()
 }
 
 #[cfg(test)]

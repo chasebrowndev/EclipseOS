@@ -12,14 +12,25 @@
 //! Every change applies live, as the Display pane's do, and is undoable: the
 //! toast takes back the block as it was. A picture's size is read from its
 //! file header, so the page can say when a picture is much smaller than the
-//! display it is set to cover. Nothing here decodes an image.
+//! display it is set to cover. Nothing here decodes an image for the size;
+//! the lock picture's thumbnail is decoded once, off the UI thread, by the
+//! login screen's own reader.
+//!
+//! The lock screen's picture (`wallpaper.lock-path`) is a global key, not a
+//! collection, so it has its own block under the desktop picture. It is set
+//! and cleared with `set_config_value` (`null` clears it), read with
+//! `get_config {path}`, and undone the same way as an override: the toast
+//! takes back the value it replaced. A chosen file must have a header this
+//! page can read; one that does not is refused with the banner and nothing
+//! is written. A file the compositor cannot draw falls back to the desktop
+//! picture at draw time, which is not an error here.
 
 mod view;
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use iced::Task;
 use serde_json::{json, Value};
@@ -28,7 +39,7 @@ use crate::app::{App, Message, Undoable};
 use crate::conn::Problem;
 use crate::output::Output;
 
-pub use view::{card, hero, status};
+pub use view::{card, hero, lock_block, status};
 
 /// The collection node, as `get_config` and `set_config_collection` name it.
 pub const COLLECTION: &str = "wallpaper.output";
@@ -36,6 +47,8 @@ pub const COLLECTION: &str = "wallpaper.output";
 pub const PATH: &str = "wallpaper.path";
 pub const MODE: &str = "wallpaper.mode";
 pub const COLOR: &str = "wallpaper.color";
+/// The picture the lock screen shows instead of `PATH`; unset keeps `PATH`.
+pub const LOCK_PATH: &str = "wallpaper.lock-path";
 /// What the compositor does with a global key nobody has set.
 pub const DEFAULT_MODE: &str = "fill";
 /// A picture needing more than this to cover its display is called out. Above
@@ -83,11 +96,36 @@ pub enum Plan {
     Remove(String),
 }
 
-/// What undoing one change writes back: the block as it was, or none.
+/// What undoing one change writes back: a display's block as it was (or none),
+/// or the lock picture as it was (or unset).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Restore {
+pub enum Restore {
+    Output(OutputRestore),
+    Lock(Option<String>),
+}
+
+/// One display's block, as it was before a change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputRestore {
     pub name: String,
     pub before: Option<Entry>,
+}
+
+/// One change to the lock picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockChange {
+    /// Use this file. It has passed [`check_picture`].
+    Choose(String),
+    /// Back to the desktop picture.
+    Clear,
+}
+
+/// What one lock change writes, the undo it leaves, and what the toast says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockWrite {
+    pub params: Value,
+    pub undo: Restore,
+    pub note: String,
 }
 
 /// The page's state. Read on every reload and on every config change, so it
@@ -108,6 +146,15 @@ pub struct Pane {
     /// A colour held in the picker and not yet written. It is written on
     /// release, so a drag is one write and not one per pixel.
     pub drag: Option<(String, [u8; 4])>,
+    /// The lock-screen picture the compositor reports; `None` is unset, and
+    /// the lock keeps the desktop picture.
+    pub lock: Option<String>,
+    /// The lock picture's thumbnail, by path. A `None` picture is one that
+    /// would not decode: it is held like any other, so it is not retried on
+    /// every message.
+    pub lock_thumb: Option<(String, Option<iced::widget::image::Handle>)>,
+    /// The path whose thumbnail is being decoded now.
+    pub lock_busy: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -128,6 +175,14 @@ pub enum Msg {
     Release(String),
     /// Use the same as all displays.
     Clear(String),
+    /// Choose the lock screen's picture with the file chooser.
+    LockBrowse,
+    /// The chooser answered for the lock picture.
+    LockBrowsed(Result<Option<PathBuf>, String>),
+    /// The lock screen goes back to the desktop picture.
+    LockClear,
+    /// A thumbnail decoded for this lock path; `None` if it would not decode.
+    LockThumb(String, Option<iced::widget::image::Handle>),
 }
 
 impl Pane {
@@ -244,11 +299,92 @@ pub fn params(plan: &Plan) -> Value {
 }
 
 /// The write that takes an undo back.
-pub fn restore_plan(r: &Restore) -> Plan {
+pub fn restore_plan(r: &OutputRestore) -> Plan {
     match &r.before {
         Some(e) => Plan::Upsert(e.clone()),
         None => Plan::Remove(r.name.clone()),
     }
+}
+
+/// The `get_config` params that read the lock picture.
+pub fn lock_request() -> Value {
+    json!({ "path": LOCK_PATH })
+}
+
+/// The lock picture a `get_config` reply holds: the first key's `value`, or
+/// `None` when it is `null`, empty or missing (the desktop picture is kept).
+pub fn lock_of(reply: &Value) -> Option<String> {
+    reply
+        .get("keys")?
+        .as_array()?
+        .first()?
+        .get("value")?
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// The `set_config_value` params for the lock picture: its path, and the
+/// file, or `null` to clear it. Every write and every undo sends this shape.
+pub fn lock_params(value: Option<&str>) -> Value {
+    json!({ "path": LOCK_PATH, "value": value })
+}
+
+/// The write a lock change makes against the picture `current`, the undo it
+/// leaves and the toast's words. `None` when nothing changes (the same file
+/// again, or clearing an unset lock): nothing is sent and nothing is undone.
+pub fn lock_write(current: Option<&str>, change: LockChange) -> Option<LockWrite> {
+    let next = match change {
+        LockChange::Choose(p) => Some(p),
+        LockChange::Clear => None,
+    };
+    if next.as_deref() == current {
+        return None;
+    }
+    Some(LockWrite {
+        params: lock_params(next.as_deref()),
+        undo: Restore::Lock(current.map(str::to_owned)),
+        note: describe_lock(next.as_deref()),
+    })
+}
+
+/// What the toast says a lock change did.
+fn describe_lock(next: Option<&str>) -> String {
+    match next {
+        Some(p) => format!("lock screen: picture {}", file_name(p)),
+        None => "lock screen: same as desktop".to_owned(),
+    }
+}
+
+/// A path's file name, for the toast and the banner: never its directory.
+pub fn file_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_owned(), |f| f.to_string_lossy().into_owned())
+}
+
+/// The page's own check on a file chosen for the lock: it must open and have
+/// a header this page can read (PNG or JPEG). The refusal names the file only.
+pub fn check_picture(path: &Path) -> Result<(), String> {
+    let name = file_name(&path.to_string_lossy());
+    let mut file = File::open(path).map_err(|_| format!("{name} could not be read. Nothing was changed."))?;
+    check_header(&mut file, &name)
+}
+
+/// [`check_picture`] over any seekable reader, for a file already open.
+pub fn check_header<R: Read + Seek>(r: &mut R, name: &str) -> Result<(), String> {
+    header_size(r)
+        .map(|_| ())
+        .ok_or_else(|| format!("{name} is not a PNG or JPEG the page can read. Nothing was changed."))
+}
+
+/// The lock picture a thumbnail is wanted for: the one the compositor reports,
+/// when no thumbnail holds it and none is being decoded.
+pub fn thumb_wanted(pane: &Pane) -> Option<&str> {
+    let path = pane.lock.as_deref()?;
+    let held = pane.lock_thumb.as_ref().is_some_and(|(p, _)| p == path);
+    let busy = pane.lock_busy.as_deref() == Some(path);
+    (!held && !busy).then_some(path)
 }
 
 /// The picture's pixel size from its file header, for PNG and JPEG only. A
@@ -392,6 +528,34 @@ pub(crate) fn read(app: &mut App) {
         }
     }
     app.wall.sizes = sizes;
+    // The lock picture is a key of its own, read on every reload with the rest.
+    match app.conn.call("get_config", lock_request()) {
+        Ok(reply) => app.wall.lock = lock_of(&reply),
+        Err(e) => app.banner = Some(e),
+    }
+}
+
+/// The thumbnail task the lock picture needs, if any: the decode runs on a
+/// thread (the login screen's reader, which is the same picture the greeter
+/// shows), and its answer comes back as [`Msg::LockThumb`]. Called after
+/// every message while the page is open, so a reload or an outside change
+/// is picked up without a view ever reading a file.
+pub fn thumb_task(app: &mut App) -> Task<Message> {
+    let Some(path) = thumb_wanted(&app.wall).map(str::to_owned) else {
+        return Task::none();
+    };
+    app.wall.lock_busy = Some(path.clone());
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    let worker = path.clone();
+    std::thread::spawn(move || {
+        let preview = crate::login_screen::convert_file(Path::new(&worker))
+            .ok()
+            .map(|i| i.preview);
+        let _ = tx.send(preview);
+    });
+    Task::perform(async move { rx.await.ok().flatten() }, move |preview| {
+        Message::Wall(Msg::LockThumb(path.clone(), preview))
+    })
 }
 
 /// The output a listed connector is, if it is connected.
@@ -435,8 +599,46 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         }
         Msg::Clear(name) => write(app, &name, Change::Clear),
+        Msg::LockBrowse => {
+            return Task::perform(crate::portal::pick_image(), |r| {
+                Message::Wall(Msg::LockBrowsed(r))
+            });
+        }
+        Msg::LockBrowsed(result) => match result {
+            Ok(Some(p)) => match check_picture(&p) {
+                Ok(()) => write_lock(app, LockChange::Choose(p.to_string_lossy().into_owned())),
+                // The page's error treatment: the banner, and nothing written.
+                Err(e) => app.banner = Some(Problem::Other(e)),
+            },
+            Ok(None) => {}
+            Err(e) => app.banner = Some(Problem::Other(e)),
+        },
+        Msg::LockClear => write_lock(app, LockChange::Clear),
+        Msg::LockThumb(path, preview) => {
+            if app.wall.lock_busy.as_deref() == Some(path.as_str()) {
+                app.wall.lock_busy = None;
+            }
+            app.wall.lock_thumb = Some((path, preview));
+        }
     }
     Task::none()
+}
+
+/// One lock change, live: send it, toast it with its undo, and re-read. A
+/// refusal is the banner, as the display writes are.
+fn write_lock(app: &mut App, change: LockChange) {
+    let current = app.wall.lock.clone();
+    let Some(w) = lock_write(current.as_deref(), change) else {
+        return;
+    };
+    match app.conn.call("set_config_value", w.params).map(|_| ()) {
+        Ok(()) => {
+            app.banner = None;
+            app.undo.push(w.note, Undoable::Wall(w.undo));
+            app.reload();
+        }
+        Err(problem) => app.banner = Some(problem),
+    }
 }
 
 /// One change, live: send it, toast it with its undo, and re-read. A refusal
@@ -452,10 +654,10 @@ fn write(app: &mut App, name: &str, change: Change) {
             app.banner = None;
             app.undo.push(
                 note,
-                Undoable::Wall(Restore {
+                Undoable::Wall(Restore::Output(OutputRestore {
                     name: name.to_owned(),
                     before: current,
-                }),
+                })),
             );
             app.reload();
         }
@@ -475,7 +677,13 @@ pub fn preview_env(app: &mut App) {
 
 /// Take an override change back. Returns the note the toast says afterwards.
 pub fn undo(app: &mut App, note: &str, r: Restore) -> Result<String, Problem> {
-    send(app, &restore_plan(&r))?;
+    match r {
+        Restore::Output(o) => send(app, &restore_plan(&o))?,
+        Restore::Lock(before) => {
+            app.conn
+                .call("set_config_value", lock_params(before.as_deref()))?;
+        }
+    }
     app.banner = None;
     app.reload();
     Ok(format!("Undone: {note}"))
@@ -499,12 +707,7 @@ fn send(app: &mut App, plan: &Plan) -> Result<(), Problem> {
 /// What the toast says a change did.
 fn describe(name: &str, change: &Change) -> String {
     match change {
-        Change::Path(Some(p)) => {
-            let file = Path::new(p)
-                .file_name()
-                .map_or_else(|| p.clone(), |f| f.to_string_lossy().into_owned());
-            format!("{name}: picture {file}")
-        }
+        Change::Path(Some(p)) => format!("{name}: picture {}", file_name(p)),
         Change::Path(None) => format!("{name}: no picture"),
         Change::Mode(Some(m)) => format!("{name}: {m}"),
         Change::Mode(None) => format!("{name}: sizing from all displays"),
@@ -666,16 +869,125 @@ mod tests {
     #[test]
     fn undo_puts_the_block_back_or_takes_the_new_one_away() {
         let before = entry("DP-1", Some("/p/a.png"), None, None);
-        let r = Restore {
+        let r = OutputRestore {
             name: "DP-1".into(),
             before: Some(before.clone()),
         };
         assert_eq!(restore_plan(&r), Plan::Upsert(before));
-        let none = Restore {
+        let none = OutputRestore {
             name: "DP-1".into(),
             before: None,
         };
         assert_eq!(restore_plan(&none), Plan::Remove("DP-1".into()));
+    }
+
+    #[test]
+    fn the_lock_picture_is_read_from_its_own_key_or_is_unset() {
+        assert_eq!(lock_request(), json!({ "path": "wallpaper.lock-path" }));
+        let set = json!({ "keys": [{ "path": "wallpaper.lock-path", "value": "/p/lock.png" }] });
+        assert_eq!(lock_of(&set), Some("/p/lock.png".to_owned()));
+        let null = json!({ "keys": [{ "path": "wallpaper.lock-path", "value": null }] });
+        assert_eq!(lock_of(&null), None);
+        let empty = json!({ "keys": [{ "path": "wallpaper.lock-path", "value": "" }] });
+        assert_eq!(lock_of(&empty), None);
+        assert_eq!(lock_of(&json!({ "keys": [] })), None);
+        assert_eq!(lock_of(&json!({})), None);
+    }
+
+    #[test]
+    fn the_lock_picture_is_written_with_set_config_value_and_null_clears_it() {
+        assert_eq!(
+            lock_params(Some("/p/lock.png")),
+            json!({ "path": "wallpaper.lock-path", "value": "/p/lock.png" })
+        );
+        assert_eq!(
+            lock_params(None),
+            json!({ "path": "wallpaper.lock-path", "value": null })
+        );
+    }
+
+    #[test]
+    fn choosing_a_lock_picture_writes_it_and_undo_unsets_it() {
+        let w = lock_write(None, LockChange::Choose("/p/lock.png".into())).expect("a change");
+        assert_eq!(w.params, lock_params(Some("/p/lock.png")));
+        assert_eq!(w.undo, Restore::Lock(None));
+        assert_eq!(w.note, "lock screen: picture lock.png");
+        // The undo's own write is the unset shape.
+        let Restore::Lock(before) = w.undo else {
+            panic!("a lock undo");
+        };
+        assert_eq!(lock_params(before.as_deref()), lock_params(None));
+    }
+
+    #[test]
+    fn clearing_a_lock_picture_writes_null_and_undo_puts_it_back() {
+        let w = lock_write(Some("/p/old.png"), LockChange::Clear).expect("a change");
+        assert_eq!(w.params, lock_params(None));
+        assert_eq!(w.undo, Restore::Lock(Some("/p/old.png".into())));
+        assert_eq!(w.note, "lock screen: same as desktop");
+    }
+
+    #[test]
+    fn a_lock_change_that_changes_nothing_sends_nothing() {
+        assert_eq!(lock_write(None, LockChange::Clear), None);
+        assert_eq!(
+            lock_write(Some("/p/a.png"), LockChange::Choose("/p/a.png".into())),
+            None
+        );
+    }
+
+    #[test]
+    fn a_choice_replaces_the_picture_it_had_and_undo_returns_that() {
+        let w = lock_write(Some("/p/old.png"), LockChange::Choose("/p/new.png".into())).unwrap();
+        assert_eq!(w.params, lock_params(Some("/p/new.png")));
+        assert_eq!(w.undo, Restore::Lock(Some("/p/old.png".into())));
+    }
+
+    #[test]
+    fn a_picture_with_a_png_or_jpeg_header_is_accepted() {
+        let mut png = Cursor::new(png(1920, 1080));
+        assert_eq!(check_header(&mut png, "lock.png"), Ok(()));
+        let mut jpg = Cursor::new(jpeg(1080, 1920));
+        assert_eq!(check_header(&mut jpg, "lock.jpg"), Ok(()));
+    }
+
+    #[test]
+    fn a_file_the_page_cannot_read_is_refused_by_name_only() {
+        let mut text = Cursor::new(b"not a picture at all".to_vec());
+        let err = check_header(&mut text, "notes.txt").unwrap_err();
+        assert!(err.starts_with("notes.txt is not a PNG or JPEG"), "{err}");
+        assert!(err.contains("Nothing was changed"), "{err}");
+        // A truncated PNG has no header to read either.
+        let whole = png(64, 64);
+        assert!(check_header(&mut Cursor::new(whole[..20].to_vec()), "cut.png").is_err());
+    }
+
+    #[test]
+    fn a_missing_chosen_file_is_refused_before_anything_is_written() {
+        let err = check_picture(Path::new("/nonexistent/ec-lock.png")).unwrap_err();
+        assert_eq!(err, "ec-lock.png could not be read. Nothing was changed.");
+    }
+
+    #[test]
+    fn a_thumbnail_is_wanted_for_the_lock_picture_until_it_is_held() {
+        let mut p = Pane::default();
+        assert_eq!(thumb_wanted(&p), None, "unset: nothing to decode");
+        p.lock = Some("/p/lock.png".into());
+        assert_eq!(thumb_wanted(&p), Some("/p/lock.png"));
+        p.lock_busy = Some("/p/lock.png".into());
+        assert_eq!(thumb_wanted(&p), None, "being decoded");
+        p.lock_busy = None;
+        // A decode that failed is held too: it is not tried again per message.
+        p.lock_thumb = Some(("/p/lock.png".into(), None));
+        assert_eq!(thumb_wanted(&p), None, "held, even without a picture");
+        p.lock = Some("/p/other.png".into());
+        assert_eq!(thumb_wanted(&p), Some("/p/other.png"), "a new path is wanted");
+    }
+
+    #[test]
+    fn a_lock_file_name_drops_the_directory() {
+        assert_eq!(file_name("/home/me/Pictures/lock.png"), "lock.png");
+        assert_eq!(file_name("lock.png"), "lock.png");
     }
 
     #[test]

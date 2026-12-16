@@ -302,7 +302,7 @@ const RIM_FOCUS_HOVER: f32 = 3.4375;
 
 /// The light scheme's pane look (ADR 0084, STYLE.md Light, the `LIGHT` cell
 /// table in ec-theme). Each depth step moves toward the ink: a rest fill of
-/// ink .05, hover .09, press .13 (`shade`), and an ink hairline of .12 at rest,
+/// ink .065, hover .105, press .145 (`shade`), and an ink hairline of .12 at rest,
 /// .18 hovered or focused, .24 focused and hovered. A minimized (`Away`) chip
 /// has no fill. The focused pane takes no ink: it is the one lift, with the
 /// white `lift` and the crisp ink rim.
@@ -310,9 +310,9 @@ const RIM_FOCUS_HOVER: f32 = 3.4375;
 /// `rim` is scaled so that at the default `glass.rim` (0.5) the base lobe of
 /// the shader's hairline (`LINE_BASE` .05, weight `lobe * rim_color.a * 2 *
 /// rim`) reads these alphas: `rim = alpha / 0.05`, which is `alpha * 20`.
-const LIGHT_REST: f32 = 0.05;
-const LIGHT_HOVER: f32 = 0.09;
-const LIGHT_PRESS: f32 = 0.13;
+const LIGHT_REST: f32 = 0.065;
+const LIGHT_HOVER: f32 = 0.105;
+const LIGHT_PRESS: f32 = 0.145;
 const LIGHT_RIM_REST: f32 = 0.12 * 20.0;
 const LIGHT_RIM_HOT: f32 = 0.18 * 20.0;
 const LIGHT_RIM_FOCUS: f32 = 0.18 * 20.0;
@@ -360,8 +360,22 @@ pub const LENS_SIZE: f32 = 64.0;
 pub const LENS_FLOOR: f32 = 0.15;
 pub fn lens_scale(pane: &Pane) -> f32 {
     let r = pane.w.min(pane.h).max(0) as f32 / LENS_SIZE;
-    LENS_FLOOR + (1.0 - LENS_FLOOR) / (1.0 + r * r * r)
+    let floor = if pane.bezel >= SHEET_LENS_BEZEL {
+        SHEET_LENS_FLOOR
+    } else {
+        LENS_FLOOR
+    };
+    floor + (1.0 - floor) / (1.0 + r * r * r)
 }
+
+/// A pane that asks for a bezel at least this wide (logical px) is a lens
+/// sheet: a big pane (a window's whole body) whose client wants its edge bent
+/// like a lens, not left almost flat by the size falloff. The existing `bezel`
+/// field is the opt-in; no pane in the tree sets one, so every other surface
+/// keeps [`LENS_FLOOR`].
+pub const SHEET_LENS_BEZEL: u32 = 24;
+/// The share of the lens a sheet keeps at any size (vs [`LENS_FLOOR`]).
+pub const SHEET_LENS_FLOOR: f32 = 0.6;
 
 impl Look {
     /// This look on glass laid over a window's own glass.
@@ -428,6 +442,86 @@ pub fn cell_parent(panes: &[Pane], i: usize) -> Option<usize> {
             && i64::from(p.w) * i64::from(p.h) > i64::from(cell.w) * i64::from(cell.h)
             && contains(p, cell)
     })
+}
+
+/// The widest a focused cell may be, as a multiple of its height, and still be
+/// a drop: a round or square marker (the calendar's selected or today day),
+/// not a wide selected row or a segmented control.
+pub const DROP_MAX_ASPECT: f32 = 1.5;
+
+/// A focused, round-or-square, control-sized pane: the day marker of a
+/// calendar. On a taskbar sheet it is glass of its own, a small lens drop, not
+/// a fill on its panel (whose fill ramp reads as an inner gradient).
+pub fn is_drop(pane: &Pane) -> bool {
+    pane.tone == Tone::Focused
+        && pane.w > 0
+        && pane.h > 0
+        && pane.w.min(pane.h) < CELL_PARENT_MIN_SHORT
+        && (pane.w.max(pane.h) as f32) <= DROP_MAX_ASPECT * pane.w.min(pane.h) as f32
+}
+
+/// A drop's bezel, logical px: a crisp edge, not the bar cell's wide band,
+/// which on a 32 px marker shaded the whole cell from rim to centre.
+pub const DROP_BEZEL: u32 = 6;
+
+/// The neutral white lift a drop takes in the dark scheme (light glass takes
+/// none, as `look` says): the selection is a brighter neutral fill, not a tint.
+pub const DROP_LIFT_DARK: f32 = 0.07;
+
+/// A drop's rim strength over a plain cell's: its bright rim is the one lens
+/// cue on a small flat-filled marker, and the hairline covers its outer pixel.
+pub const DROP_RIM_GAIN: f32 = 2.5;
+/// The same in the light scheme, whose pane rim is an ink hairline: nearly
+/// off, so the shader's bright white-biased rim carries the edge and no grey
+/// outline shades it.
+pub const DROP_RIM_GAIN_LIGHT: f32 = 0.2;
+/// How much of a drop's rim band is neutral white rather than the backdrop's
+/// own colour: the bar pills' rim carries the wallpaper, a drop's must not.
+pub const DROP_RIM_NEUTRAL: f32 = 1.0;
+/// How far a drop's glass is drawn inside its box, logical px per side: the
+/// client's gold hairline sits on the box edge, so the lens rim (its own
+/// neutral band) shows just inside it instead of under it.
+pub const DROP_INSET: i32 = 1;
+
+/// The pane a [`is_drop`] on a taskbar sheet is drawn as: plain tone, so its
+/// rim and lift are the bar cells' neutral glass, not the focused pane's strong
+/// rim, which picked up the backdrop's colour as a gold glow, and a narrow
+/// [`DROP_BEZEL`]. Any other pane is returned as it is.
+pub fn drop_neutral(pane: &Pane, sheet: bool) -> Pane {
+    if sheet && is_drop(pane) {
+        Pane {
+            tone: Tone::Plain,
+            bezel: DROP_BEZEL,
+            x: pane.x + DROP_INSET,
+            y: pane.y + DROP_INSET,
+            w: pane.w - 2 * DROP_INSET,
+            h: pane.h - 2 * DROP_INSET,
+            radius: pane.radius.saturating_sub(DROP_INSET as u32),
+            ..*pane
+        }
+    } else {
+        *pane
+    }
+}
+
+/// [`cell_parent`] for a pane that may sit on a taskbar sheet (`sheet`): a
+/// [`is_drop`] there has no parent, so it draws as a lens like the bar's own
+/// cells. Everywhere else (`sheet` false: launcher, toasts, cards, windows) it
+/// is exactly [`cell_parent`].
+pub fn cell_parent_on(panes: &[Pane], i: usize, sheet: bool) -> Option<usize> {
+    if sheet && panes.get(i).is_some_and(is_drop) {
+        None
+    } else {
+        cell_parent(panes, i)
+    }
+}
+
+/// Whether pane `i` is a [`is_drop`] that sits on a card (a day marker on the
+/// calendar's panel), as opposed to a drop-shaped chip on the bar itself. Only
+/// the former takes the taskbar's drop treatment: the bar's own chips are drawn
+/// the same whether or not a drawer is out.
+pub fn is_card_drop(panes: &[Pane], i: usize) -> bool {
+    panes.get(i).is_some_and(is_drop) && cell_parent(panes, i).is_some()
 }
 
 /// A cell's look: the alpha of the scheme's fill colour (flat, no vertical
@@ -574,6 +668,73 @@ pub fn look(pane: &Pane, light: bool) -> Option<Look> {
 pub fn look_on(pane: &Pane, light: bool, stacked: bool) -> Option<Look> {
     let l = look(pane, light)?;
     Some(if stacked { l.stacked(light, pane.alpha) } else { l })
+}
+
+/// Smoke weight of a light-scheme pane of a shaped layer (the taskbar: a pill
+/// with cells on it) that is smaller than a card. The smoke weight is what
+/// the shader multiplies the light veil, the lens fill and the adaptive tint
+/// by, so this thins all three together. The rim, the lift and the blur keep
+/// their values. Dark is untouched (`light` gates it).
+pub const SHEET_SMOKE_LIGHT: f32 = 0.6;
+
+/// The look of a joined sheet member that is not bar-sized (a drawer panel)
+/// takes the look of the bar-sized pill it joins, so the drawer's glass is
+/// the pill's material: its smoke (the darkening over the backdrop), its lift,
+/// its shade and its rim. `pill` is that pill's look, or `None` when the sheet
+/// has no bar-sized member; then, and for a bar-sized member, `own` is kept.
+pub fn size_class_look(own: Look, pane: &Pane, pill: Option<Look>) -> Look {
+    match pill {
+        Some(p) if pane.w.min(pane.h) >= SLAB_MIN_SHORT => Look {
+            rim: p.rim,
+            lift: p.lift,
+            shade: p.shade,
+            smoke: p.smoke,
+        },
+        _ => own,
+    }
+}
+
+/// The white lift a light-scheme taskbar cell gets (the lift is the frost's
+/// white, `mix(c, white, lift)`). It lightens the cell so the wallpaper's tint
+/// behind a translucent cell does not show as tan or grey.
+pub const SHEET_CELL_LIFT_LIGHT: f32 = 0.22;
+
+/// The longest side of a taskbar cell, physical px. The pill is much longer
+/// and keeps no lift; the cells and chips are shorter.
+pub const SHEET_CELL_MAX_LONG: i32 = 400;
+
+/// The white lift of a joined member. A member of a sheet that has a bar-sized
+/// pill (`has_pill`) keeps `look.lift`, already the pill's ([`size_class_look`]):
+/// the slab lift is for a free-standing card, and on a drawer joined to the bar
+/// it made the panel near-white against a translucent pill, a step at the join.
+/// Any other member is lifted as [`slab_lift`] says, as before.
+pub fn joined_lift(pane: &Pane, light: bool, lift: f32, has_pill: bool) -> f32 {
+    if has_pill {
+        lift
+    } else {
+        slab_lift(pane, light, lift)
+    }
+}
+
+/// [`look_on`] for a pane that may sit on a shaped layer. Only a light-scheme
+/// pane of such a layer, shorter than [`SLAB_MIN_SHORT`] (a bar-sized pill or
+/// cell), gets [`SHEET_SMOKE_LIGHT`]; every other pane's look is returned as
+/// is, so launchers, toasts, cards and windows render exactly as before.
+pub fn sheet_look(look: Look, pane: &Pane, light: bool, sheet: bool) -> Look {
+    if light && sheet && pane.w.min(pane.h) < SLAB_MIN_SHORT {
+        let mut out = Look {
+            smoke: look.smoke * SHEET_SMOKE_LIGHT,
+            ..look
+        };
+        // A taskbar cell (not the pill, which is far longer) gets a frost of
+        // its own, so it reads as clean glass rather than a tan window.
+        if pane.w.max(pane.h) <= SHEET_CELL_MAX_LONG {
+            out.lift = out.lift.max(SHEET_CELL_LIFT_LIGHT);
+        }
+        out
+    } else {
+        look
+    }
 }
 
 /// A logical box placed at the surface origin `loc` in physical pixels.
@@ -886,38 +1047,86 @@ pub fn find_shapes(
 /// gl px), its corner radius and the fillet it joins by.
 pub type MemberBox = ([f32; 4], f32, f32);
 
-/// `(distance, arc centre)` of one rounded box at `f`: the CPU mirror of the
-/// joined shader's per-member box (effects.rs `shape_sdg`).
-fn box_arc(b: [f32; 4], radius: f32, f: (f32, f32)) -> (f32, (f32, f32)) {
+/// One rounded box at `f` as the joined shader folds it: `(distance, arc
+/// centre, outward normal)`, the CPU mirror of effects.rs `shape_sdg`'s
+/// per-member box.
+type Folded = (f32, (f32, f32), (f32, f32));
+
+fn box_arc(b: [f32; 4], radius: f32, f: (f32, f32)) -> Folded {
     let (hx, hy) = (b[2] * 0.5, b[3] * 0.5);
     let r = radius.min(hx.min(hy)).max(0.0);
-    let qx = (f.0 - (b[0] + hx)).abs() - hx + r;
-    let qy = (f.1 - (b[1] + hy)).abs() - hy + r;
+    let (px, py) = (f.0 - (b[0] + hx), f.1 - (b[1] + hy));
+    let qx = px.abs() - hx + r;
+    let qy = py.abs() - hy + r;
     let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
     let arc = (
         f.0.max(b[0] + r).min(b[0] + b[2] - r),
         f.1.max(b[1] + r).min(b[1] + b[3] - r),
     );
-    (d, arc)
+    let (sx, sy) = (
+        if px < 0.0 { -1.0 } else { 1.0 },
+        if py < 0.0 { -1.0 } else { 1.0 },
+    );
+    let g = if qx > 0.0 && qy > 0.0 {
+        let n = qx.hypot(qy);
+        (qx / n, qy / n)
+    } else if qx > qy {
+        (1.0, 0.0)
+    } else {
+        (0.0, 1.0)
+    };
+    (d, arc, (g.0 * sx, g.1 * sy))
+}
+
+/// How much of the fillet's bite two outlines get from the way they face:
+/// 1 where they meet across each other (the concave corner, normals
+/// perpendicular), 0 where they run the same way (above a panel tucked under
+/// the pill's edge: the member is overlap there, and a bite would swell the
+/// pill's own edge). Mirrors the factor in the shader's `join_member`.
+pub fn fillet_across(ga: (f32, f32), gb: (f32, f32)) -> f32 {
+    let dot = ga.0 * gb.0 + ga.1 * gb.1;
+    let t = ((dot - 0.1) / 0.35).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
 }
 
 /// `blur::join` at one member's own fillet and corner radius: the joined
 /// shader's `join_member`, distance only.
-fn smooth_join(a: (f32, (f32, f32)), b: (f32, (f32, f32)), fillet: f32, radius: f32) -> (f32, (f32, f32)) {
+fn smooth_join(a: Folded, b: Folded, fillet: f32, radius: f32) -> Folded {
     let m = if b.0 < a.0 { b } else { a };
     if fillet <= 0.0 {
         return m;
     }
     let h = (fillet - (a.0 - b.0).abs()).max(0.0) / fillet;
-    let gap = ((a.1 .0 - b.1 .0).hypot(a.1 .1 - b.1 .1) / radius.max(1.0)).min(1.0);
-    (m.0 - gap * h * h * fillet * 0.25, m.1)
+    let gap = ((a.1 .0 - b.1 .0).hypot(a.1 .1 - b.1 .1) / radius.max(1.0)).min(1.0) * fillet_across(a.2, b.2);
+    let k = gap * h * 0.5;
+    let (own, other) = if b.0 < a.0 { (b.2, a.2) } else { (a.2, b.2) };
+    let g = (own.0 + k * (other.0 - own.0), own.1 + k * (other.1 - own.1));
+    (m.0 - gap * h * h * fillet * 0.25, m.1, g)
+}
+
+/// The share of a joined member's look (strength, bevel, lift, shade, smoke,
+/// rim) that a fragment takes from the member it is folded into rather than
+/// from the shape so far. `delta` is the shape-so-far distance minus the
+/// member's own (positive where the member is the nearer). The share eases in
+/// over `fillet`, the width of the smooth-min that bends the join, so the look
+/// is continuous around the concave round instead of stepping at the
+/// bisector. With no fillet it is the hard switch at equal distance. Mirrors
+/// the joined shader's `w` in `shape_sdg`, which passes `fillet *
+/// fillet_across(..)` so the share is a hard switch where the outlines run
+/// the same way (the bar's top edge over a tucked panel).
+pub fn member_blend(delta: f32, fillet: f32) -> f32 {
+    if fillet <= 0.0 {
+        return if delta >= 0.0 { 1.0 } else { 0.0 };
+    }
+    let t = ((delta + fillet) / (2.0 * fillet)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// The signed distance of a joined element at `f` (ADR 0130): the members
 /// folded in order, each smooth-min'd into the shape so far at its own fillet.
 /// Mirrors the joined shader; with every fillet 0 it is the plain union.
 pub fn joined_distance(members: &[MemberBox], f: (f32, f32)) -> f32 {
-    let mut acc: Option<(f32, (f32, f32))> = None;
+    let mut acc: Option<Folded> = None;
     for &(b, radius, fillet) in members {
         let c = box_arc(b, radius, f);
         acc = Some(match acc {
@@ -951,6 +1160,28 @@ mod tests {
         assert_eq!(p[1].tone, Tone::Focused);
         assert_eq!(p[1].state, HOVERED);
         assert_eq!(p[1].alpha, 128);
+    }
+
+    #[test]
+    fn member_blend_is_continuous_and_monotone() {
+        let mut last = 0.0;
+        for i in -40..=40 {
+            let w = member_blend(i as f32 * 0.5, 12.0);
+            assert!((0.0..=1.0).contains(&w));
+            assert!(w >= last - 1e-6, "monotone");
+            assert!(w - last < 0.1, "no step at {i}");
+            last = w;
+        }
+        assert_eq!(member_blend(-12.0, 12.0), 0.0);
+        assert_eq!(member_blend(12.0, 12.0), 1.0);
+        assert!((member_blend(0.0, 12.0) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn member_blend_without_a_fillet_is_a_hard_switch() {
+        assert_eq!(member_blend(-0.01, 0.0), 0.0);
+        assert_eq!(member_blend(0.0, 0.0), 1.0);
+        assert_eq!(member_blend(3.0, 0.0), 1.0);
     }
 
     #[test]
@@ -1294,6 +1525,130 @@ mod tests {
         assert_eq!(look(&pane(Tone::Latent, HOVERED, 255), false), Some(hover));
     }
 
+    /// A bar-sized light pane of a shaped layer thins only its smoke weight;
+    /// every other pane (dark, unshaped, or a card) keeps its look exactly.
+    #[test]
+    fn sheet_look_thins_only_bar_sized_light_sheet_panes() {
+        // The pill spans the bar, so it is far longer than a cell.
+        let bar = Pane {
+            w: 1200,
+            h: 40,
+            ..pane(Tone::Plain, 0, 255)
+        };
+        let l = look(&bar, true).unwrap();
+        let thin = sheet_look(l, &bar, true, true);
+        assert!((thin.smoke - SHEET_SMOKE_LIGHT * l.smoke).abs() < 1e-6);
+        assert_eq!((thin.rim, thin.lift, thin.shade), (l.rim, l.lift, l.shade));
+        assert_eq!(sheet_look(l, &bar, true, false), l);
+        assert_eq!(sheet_look(l, &bar, false, true), l);
+
+        // A taskbar cell: thinner smoke and the cell frost lift, nothing else.
+        let cell = Pane {
+            w: 120,
+            h: 40,
+            ..pane(Tone::Plain, 0, 165)
+        };
+        let k = look(&cell, true).unwrap();
+        let frost = sheet_look(k, &cell, true, true);
+        assert!((frost.smoke - SHEET_SMOKE_LIGHT * k.smoke).abs() < 1e-6);
+        assert!(frost.lift >= SHEET_CELL_LIFT_LIGHT);
+        assert_eq!((frost.rim, frost.shade), (k.rim, k.shade));
+        assert_eq!(sheet_look(k, &cell, false, true), k);
+
+        let card = Pane {
+            w: 400,
+            h: 300,
+            ..pane(Tone::Plain, 0, 255)
+        };
+        let c = look(&card, true).unwrap();
+        assert_eq!(sheet_look(c, &card, true, true), c);
+    }
+
+    #[test]
+    fn a_focused_day_marker_on_a_sheet_has_no_parent() {
+        let card = Pane {
+            w: 540,
+            h: 300,
+            ..pane(Tone::Plain, 0, 255)
+        };
+        let day = Pane {
+            x: 10,
+            y: 10,
+            w: 32,
+            h: 32,
+            ..pane(Tone::Focused, 0, 255)
+        };
+        let row = Pane {
+            x: 10,
+            y: 60,
+            w: 120,
+            h: 24,
+            ..pane(Tone::Focused, 0, 255)
+        };
+        let plain = Pane {
+            x: 10,
+            y: 100,
+            w: 32,
+            h: 32,
+            ..pane(Tone::Plain, 0, 255)
+        };
+        let set = [card, day, row, plain];
+        assert_eq!(cell_parent_on(&set, 1, true), None);
+        assert_eq!(drop_neutral(&day, true).tone, Tone::Plain);
+        assert_eq!(drop_neutral(&day, false), day);
+        assert_eq!(drop_neutral(&row, true), row);
+        assert_eq!(
+            cell_parent_on(&set, 1, false),
+            Some(0),
+            "off a sheet: a cell as before"
+        );
+        assert_eq!(cell_parent_on(&set, 2, true), Some(0), "a wide row stays a cell");
+        assert_eq!(
+            cell_parent_on(&set, 3, true),
+            Some(0),
+            "an unfocused cell stays a cell"
+        );
+    }
+
+    #[test]
+    fn a_panel_joined_to_a_pill_takes_no_slab_lift() {
+        let panel = Pane {
+            w: 400,
+            h: 300,
+            ..pane(Tone::Plain, 0, 255)
+        };
+        assert_eq!(joined_lift(&panel, true, 0.0, true), 0.0);
+        assert!((joined_lift(&panel, true, 0.0, false) - SLAB_LIFT_LIGHT).abs() < 1e-6);
+        assert_eq!(joined_lift(&panel, false, 0.0, false), 0.0);
+    }
+
+    #[test]
+    fn a_joined_panel_takes_its_pills_look() {
+        let pill = Pane {
+            w: 1200,
+            h: 40,
+            ..pane(Tone::Plain, 0, 255)
+        };
+        let panel = Pane {
+            w: 400,
+            h: 300,
+            ..pane(Tone::Plain, 0, 255)
+        };
+        // Light: the pill's smoke is thinned as a sheet member, the panel's is not.
+        let pl = sheet_look(look(&pill, true).unwrap(), &pill, true, true);
+        let own = look(&panel, true).unwrap();
+        assert_ne!(pl.smoke, own.smoke, "fixture must differ to mean anything");
+        let got = size_class_look(own, &panel, Some(pl));
+        assert_eq!(
+            (got.rim, got.lift, got.shade, got.smoke),
+            (pl.rim, pl.lift, pl.shade, pl.smoke)
+        );
+        // Nothing to take from: the panel keeps its own look.
+        assert_eq!(size_class_look(own, &panel, None), own);
+        // A bar-sized member keeps its own look, even with a pill present.
+        assert_eq!(size_class_look(pl, &pill, Some(pl)), pl);
+    }
+
     #[test]
     fn alpha_scales_everything() {
         for light in [false, true] {
@@ -1311,9 +1666,9 @@ mod tests {
         let rest = look(&pane(Tone::Plain, 0, 255), true).unwrap();
         let hover = look(&pane(Tone::Plain, HOVERED, 255), true).unwrap();
         let press = look(&pane(Tone::Plain, PRESSED, 255), true).unwrap();
-        assert!((rest.shade - 0.05).abs() < 1e-6);
-        assert!((hover.shade - 0.09).abs() < 1e-6);
-        assert!((press.shade - 0.13).abs() < 1e-6);
+        assert!((rest.shade - 0.065).abs() < 1e-6);
+        assert!((hover.shade - 0.105).abs() < 1e-6);
+        assert!((press.shade - 0.145).abs() < 1e-6);
         // Rest < hover < press, and each is a darker step than the last.
         assert!(rest.shade < hover.shade && hover.shade < press.shade);
         // No white on a plain light pane: white over frost lifts it off its column.
@@ -1470,6 +1825,19 @@ mod tests {
         assert!(a.lift < full.lift && a.lift > 0.0);
         assert_eq!(look_on(&pane(Tone::Latent, 0, 255), false, true), None);
         assert_eq!(look_on(&pane(Tone::Plain, 0, 0), false, true), None);
+    }
+
+    #[test]
+    fn a_wide_bezel_opts_a_big_pane_into_a_lens_sheet() {
+        let big = |bezel: u32| Pane {
+            w: 1500,
+            h: 1000,
+            bezel,
+            ..Pane::default()
+        };
+        assert!((lens_scale(&big(0)) - LENS_FLOOR).abs() < 1e-3);
+        assert!((lens_scale(&big(SHEET_LENS_BEZEL - 1)) - LENS_FLOOR).abs() < 1e-3);
+        assert!((lens_scale(&big(SHEET_LENS_BEZEL)) - SHEET_LENS_FLOOR).abs() < 1e-3);
     }
 
     #[test]
@@ -1684,6 +2052,67 @@ mod tests {
             y += 0.5;
         }
         assert!(found > 0, "no concave-corner point is inside the joined shape");
+    }
+
+    /// The bar over its tucked drawer panel (gl px, as the live bar lays it
+    /// out): the pill is the capsule across the top; the panel starts
+    /// half-way down it, so the panel's top edge is inside the pill.
+    fn tucked_bar() -> [MemberBox; 2] {
+        [
+            ([0.0, 0.0, 2880.0, 56.0], 28.0, 0.0),
+            ([1537.0, 28.0, 420.0, 400.0], 28.0, 61.0),
+        ]
+    }
+
+    #[test]
+    fn the_bars_top_edge_over_a_tucked_panel_keeps_the_pills_own_distance() {
+        let [pill, panel] = tucked_bar();
+        // Across the panel's span and the ramp either side of it, a little
+        // above and inside the edge: no bite, the pill's distance exactly.
+        let mut x = 1480.0;
+        while x <= 2010.0 {
+            for &y in &[-6.0f32, -2.0, 0.0, 3.0, 8.0] {
+                let own = box_arc(pill.0, pill.1, (x, y)).0;
+                let j = joined_distance(&[pill, panel], (x, y));
+                assert!((j - own).abs() < 0.2, "at ({x}, {y}): {j} vs the pill's {own}");
+            }
+            x += 7.0;
+        }
+    }
+
+    #[test]
+    fn the_concave_corner_still_gets_its_full_bite() {
+        let [pill, panel] = tucked_bar();
+        // Just under the pill, beside the panel's left wall: the fillet.
+        let p = (1537.0 - 6.0, 56.0 + 4.0);
+        let plain = box_arc(pill.0, pill.1, p).0.min(box_arc(panel.0, panel.1, p).0);
+        let j = joined_distance(&[pill, panel], p);
+        assert!(plain > 0.0 && j < plain - 3.0, "bite {plain} -> {j}");
+    }
+
+    #[test]
+    fn the_members_look_does_not_ease_in_over_a_tucked_panel() {
+        // Above the panel the pill is the nearer member: the panel's share is
+        // zero, though the two distances differ by less than the fillet.
+        let (a, b) = ((0.0, 0.0, (0.0, -1.0)), (14.0, 0.0, (0.0, -1.0)));
+        let w = member_blend(a.0 - b.0, 61.0 * fillet_across(a.2, b.2));
+        assert_eq!(w, 0.0);
+        // At the concave corner the same distances do ease in.
+        let w = member_blend(a.0 - b.0, 61.0 * fillet_across((0.0, 1.0), (1.0, 0.0)));
+        assert!(w > 0.0 && w < 0.5, "{w}");
+    }
+
+    #[test]
+    fn the_fillet_gate_is_open_across_and_shut_along() {
+        assert_eq!(fillet_across((0.0, 1.0), (1.0, 0.0)), 1.0);
+        assert_eq!(fillet_across((0.0, -1.0), (0.0, -1.0)), 0.0);
+        let mut last = 0.0;
+        for i in 0..=20 {
+            let a = i as f32 * std::f32::consts::FRAC_PI_2 / 20.0;
+            let g = fillet_across((0.0, 1.0), (a.sin(), a.cos()));
+            assert!(g >= last - 1e-6, "opens as the outlines turn across");
+            last = g;
+        }
     }
 
     #[test]

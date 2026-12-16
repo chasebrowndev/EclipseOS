@@ -189,7 +189,7 @@ impl Dispatch {
 
     // ---- install (A-07 §3) ------------------------------------------------
 
-    pub fn install_begin(&mut self, req: u64, path: &str, now_ms: u64) -> Out {
+    pub fn install_begin(&mut self, req: u64, path: &str, now_ms: u64, trusted: &[String]) -> Out {
         self.reviews.retain(|_, r| r.expires_ms > now_ms);
         let Ok(dir) = Path::new(path).canonicalize() else {
             return refused(req, "not_found");
@@ -201,6 +201,11 @@ impl Dispatch {
             Ok(m) => m,
             Err(r) => return refused(req, r.to_string()),
         };
+        // S-01 §4: private reads with egress outside `trusted_endpoint` is
+        // rejected, not asked about; no answer makes it safe (ADR 0137 §1).
+        if let Some(host) = manifest::untrusted_egress(&m, trusted) {
+            return refused(req, format!("egress_outside_trusted_endpoint: {host}"));
+        }
         let Ok(bytes) = std::fs::read(dir.join("manifest.kdl")) else {
             return refused(req, Refusal::Unreadable.to_string());
         };
@@ -928,7 +933,7 @@ mod tests {
     }
 
     fn install(e: &mut Env) {
-        let out = e.d.install_begin(1, e.pkg.to_str().unwrap(), 0);
+        let out = e.d.install_begin(1, e.pkg.to_str().unwrap(), 0, &[]);
         let [(To::Asker, FromPolicyd::InstallReview { review, .. })] = out.as_slice() else {
             panic!("{out:?}")
         };
@@ -1098,9 +1103,9 @@ mod tests {
     #[test]
     fn install_is_reviewed_and_survives_a_restart() {
         let mut e = env("install");
-        let out = e.d.install_begin(1, "/nonexistent", 0);
+        let out = e.d.install_begin(1, "/nonexistent", 0, &[]);
         assert_eq!(out, refused(1, "not_found"));
-        let out = e.d.install_begin(1, e.pkg.to_str().unwrap(), 0);
+        let out = e.d.install_begin(1, e.pkg.to_str().unwrap(), 0, &[]);
         let FromPolicyd::InstallReview { review, .. } = out[0].1 else {
             panic!()
         };

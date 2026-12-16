@@ -34,8 +34,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
+use std::ops::RangeInclusive;
+use std::os::fd::OwnedFd;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 use ec_protocols::glass::client::eclipse_glass_manager_v1::{self, EclipseGlassManagerV1};
 use ec_protocols::glass::client::eclipse_glass_surface_v1::{self, EclipseGlassSurfaceV1};
@@ -46,7 +49,9 @@ use iced::advanced::widget::{tree, Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell};
 use iced::widget::button;
 use iced::{mouse, window, Element, Event, Length, Rectangle, Size, Theme, Vector};
-use wayland_client::globals::{registry_queue_init, GlobalListContents};
+use wayland_client::backend::protocol::Message;
+use wayland_client::backend::{Backend, ObjectData, ObjectId};
+use wayland_client::globals::{registry_queue_init, GlobalList, GlobalListContents};
 use wayland_client::protocol::{wl_registry, wl_surface::WlSurface};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 
@@ -84,6 +89,28 @@ pub fn set_ui_scale(factor: f32) {
 
 fn ui_scale() -> f32 {
     f32::from_bits(UI_SCALE.load(Ordering::Relaxed))
+}
+
+/// Whether this process is the taskbar, whose cells take the light scheme's
+/// lighter pane alpha ([`cell_scale`]). Set once at start by the bar; every
+/// other app leaves it off, so no other pane's cells change.
+static TASKBAR_CELLS: AtomicBool = AtomicBool::new(false);
+
+/// Mark this process as the taskbar: its cells in the light scheme draw at
+/// `tokens::pane::CELL_PANE_ALPHA_LIGHT`. Once, at start.
+pub fn mark_taskbar_cells() {
+    TASKBAR_CELLS.store(true, Ordering::Relaxed);
+}
+
+/// The pane-alpha factor for a cell on the taskbar: `1.0` everywhere except
+/// the light scheme in the taskbar process. Dark is the exact `1.0`, so a
+/// dark cell's alpha is the same integer it always was.
+pub fn cell_scale() -> f32 {
+    if TASKBAR_CELLS.load(Ordering::Relaxed) && crate::surface::is_light() {
+        f32::from(crate::tokens::pane::CELL_PANE_ALPHA_LIGHT) / 255.0
+    } else {
+        1.0
+    }
 }
 
 /// One glass pane: a rounded box in surface-local logical pixels.
@@ -258,6 +285,16 @@ impl GlassPanes {
 
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 
+/// Set while a [`Root::lens`] window draws its lens pane: the compositor then
+/// supplies the window's material, so [`crate::theme::window_pane`] paints no
+/// tint of its own over it.
+static LENS_ROOT: AtomicBool = AtomicBool::new(false);
+
+/// Whether the window being drawn is a lens window ([`Root::lens`]).
+pub fn lens_root() -> bool {
+    LENS_ROOT.load(Ordering::Relaxed)
+}
+
 /// Whether the compositor is drawing glass panes right now. Draw code reads
 /// this to decide whether to paint its own ground.
 pub fn available() -> bool {
@@ -314,19 +351,85 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Dispatcher {
     }
 }
 
-impl Dispatch<EclipseGlassManagerV1, ()> for Dispatcher {
+/// The manager's own object data. Its events are not queued for `Dispatch`:
+/// [`ObjectData::event`] runs the moment whoever reads the socket takes the
+/// event off it (the app's event loop, in practice). So a capability flip is
+/// recorded when it arrives, and it can wake the app with no draw in progress
+/// (see [`capability_changes`]).
+struct CapabilityData;
+
+impl ObjectData for CapabilityData {
     fn event(
-        _: &mut Self,
-        _: &EclipseGlassManagerV1,
-        event: eclipse_glass_manager_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let eclipse_glass_manager_v1::Event::Capability { available } = event {
-            AVAILABLE.store(available != 0, Ordering::Relaxed);
+        self: Arc<Self>,
+        backend: &Backend,
+        msg: Message<ObjectId, OwnedFd>,
+    ) -> Option<Arc<dyn ObjectData>> {
+        // The backend drops its protocol lock around this call, so parsing
+        // (which looks the object up) is safe here.
+        let conn = Connection::from_backend(backend.clone());
+        if let Ok((_, eclipse_glass_manager_v1::Event::Capability { available })) =
+            EclipseGlassManagerV1::parse_event(&conn, msg)
+        {
+            if store_flip(&AVAILABLE, available != 0) {
+                // A full slot already holds a wake, and the redraw it causes
+                // reads the value just stored, so a dropped send loses nothing.
+                let _ = wake().tx.try_send(());
+            }
         }
+        None
     }
+
+    fn destroyed(&self, _: ObjectId) {}
+}
+
+/// Store a capability value and report whether it changed. Pure, so the wake
+/// rule is testable without a compositor.
+fn store_flip(flag: &AtomicBool, available: bool) -> bool {
+    flag.swap(available, Ordering::Relaxed) != available
+}
+
+/// A capability flip, handed from the reader to the app's subscription. One
+/// slot: a flip while one is pending adds nothing.
+struct Wake {
+    tx: mpsc::SyncSender<()>,
+    rx: Mutex<Option<mpsc::Receiver<()>>>,
+}
+
+fn wake() -> &'static Wake {
+    static WAKE: OnceLock<Wake> = OnceLock::new();
+    WAKE.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        Wake {
+            tx,
+            rx: Mutex::new(Some(rx)),
+        }
+    })
+}
+
+/// Bind `eclipse_glass_manager_v1` on `globals`' connection at the highest
+/// version in `versions` the compositor offers, with [`CapabilityData`] as its
+/// object data. `None` when the global is absent or older than `versions`.
+fn bind_manager(globals: &GlobalList, versions: RangeInclusive<u32>) -> Option<EclipseGlassManagerV1> {
+    let interface = EclipseGlassManagerV1::interface();
+    let (name, offered) = globals.contents().with_list(|list| {
+        list.iter()
+            .find(|g| g.interface == interface.name)
+            .map(|g| (g.name, g.version))
+    })?;
+    if offered < *versions.start() {
+        return None;
+    }
+    let version = offered.min(*versions.end());
+    globals
+        .registry()
+        .send_constructor(
+            wl_registry::Request::Bind {
+                name,
+                id: (interface, version),
+            },
+            Arc::new(CapabilityData),
+        )
+        .ok()
 }
 
 impl Dispatch<EclipseGlassSurfaceV1, ()> for Dispatcher {
@@ -447,9 +550,8 @@ pub fn push_in(mut pane: Pane, viewport: &Rectangle) -> Option<usize> {
 pub fn bootstrap() -> Option<Connection> {
     let conn = Connection::connect_to_env().ok()?;
     let (globals, mut queue) = registry_queue_init::<Dispatcher>(&conn).ok()?;
-    let qh = queue.handle();
     // Up to v3: a v2 bind has no `set_joins`, so joins would never be sent.
-    let manager = globals.bind::<EclipseGlassManagerV1, _, _>(&qh, 1..=3, ()).ok();
+    let manager = bind_manager(&globals, 1..=3);
     CLIP_OK.store(
         manager.as_ref().is_some_and(|m| m.version() >= 2),
         Ordering::Relaxed,
@@ -504,6 +606,20 @@ pub fn surface_created(id: window::Id, surface: &WlSurface) {
     });
 }
 
+/// A window is gone: destroy its glass object and forget its entry.
+/// For apps that open a window per use and so see one id per use; without it
+/// the map grows by one entry per window for the process's life. Safe to call
+/// for an id with no entry.
+pub fn surface_closed(id: window::Id) {
+    SHARED.with(|s| {
+        let mut s = s.borrow_mut();
+        let Some(sh) = s.as_mut() else { return };
+        if let Some(entry) = sh.surfaces.remove(&id) {
+            entry.glass.destroy();
+        }
+    });
+}
+
 /// For a surface whose toolkit gives no connection to share and no
 /// `window::run` (`iced_sessionlock`'s lock surfaces): bind the manager on a
 /// private queue of the surface's own connection and give the surface its glass
@@ -522,9 +638,7 @@ pub fn attach_surface(id: window::Id, surface: &WlSurface) -> bool {
             let Ok((globals, mut queue)) = registry_queue_init::<Dispatcher>(&conn) else {
                 return false;
             };
-            let manager = globals
-                .bind::<EclipseGlassManagerV1, _, _>(&queue.handle(), 1..=1, ())
-                .ok();
+            let manager = bind_manager(&globals, 1..=1);
             if manager.is_some() {
                 let _ = queue.roundtrip(&mut Dispatcher);
             }
@@ -723,7 +837,7 @@ fn attach_raw(id: window::Id, w: &dyn window::Window) -> bool {
         return false;
     };
     let qh = queue.handle();
-    let Ok(manager) = globals.bind::<EclipseGlassManagerV1, _, _>(&qh, 1..=3, ()) else {
+    let Some(manager) = bind_manager(&globals, 1..=3) else {
         return false;
     };
     CLIP_OK.store(manager.version() >= 2, Ordering::Relaxed);
@@ -752,6 +866,44 @@ fn attach_raw(id: window::Id, w: &dyn window::Window) -> bool {
     available()
 }
 
+// ---- capability flips -----------------------------------------------------
+
+/// Yield `on_change()` each time the compositor flips the glass capability
+/// (`decoration.blur.mode` between glass and anything else). Batch it into the
+/// app's `subscription()`, map nothing, and ignore the message in `update`.
+/// In an iced_layershell app any message redraws every window, so every pane
+/// re-reads [`available`] for the new mode (GLASS-04). Nothing is sent for a
+/// value that did not change, so this costs nothing on the socket's other
+/// traffic.
+///
+/// ```ignore
+/// subs.push(ec_ui::glass::capability_changes(|| Message::GlassCapability));
+/// Message::GlassCapability => Task::none(),
+/// ```
+///
+/// Once per process: the flips are handed to the first stream started.
+pub fn capability_changes<M: Send + 'static>(on_change: fn() -> M) -> iced::Subscription<M> {
+    iced::Subscription::run_with(on_change, capability_stream::<M>)
+}
+
+fn capability_stream<M: Send + 'static>(on_change: &fn() -> M) -> impl iced::futures::Stream<Item = M> {
+    let on_change = *on_change;
+    iced::stream::channel(4, async move |sender| {
+        std::thread::spawn(move || {
+            use iced::futures::{executor::block_on, SinkExt};
+            let Some(rx) = wake().rx.lock().ok().and_then(|mut r| r.take()) else {
+                return;
+            };
+            let mut sender = sender;
+            while rx.recv().is_ok() {
+                if block_on(sender.send(on_change())).is_err() {
+                    return;
+                }
+            }
+        });
+    })
+}
+
 // ---- the root widget -----------------------------------------------------
 
 /// Wrap a window's root element: clears the frame before the content draws
@@ -764,6 +916,7 @@ pub fn root<'a, Message>(
         id: Some(id),
         content: content.into(),
         animating: false,
+        lens: None,
     }
 }
 
@@ -775,6 +928,7 @@ pub fn root_sole<'a, Message>(content: impl Into<Element<'a, Message, Theme>>) -
         id: None,
         content: content.into(),
         animating: false,
+        lens: None,
     }
 }
 
@@ -784,9 +938,22 @@ pub struct Root<'a, Message> {
     content: Element<'a, Message, Theme>,
     /// Keep the window redrawing frame after frame (see [`Root::animating`]).
     animating: bool,
+    /// A window-sized lens pane drawn first, `(radius, bezel)` (see [`Root::lens`]).
+    lens: Option<(f32, f32)>,
 }
 
 impl<Message> Root<'_, Message> {
+    /// Draw the whole window as one lens pane with a `bezel` px bend band
+    /// (at least 24 to count as a sheet lens for the compositor, which then
+    /// keeps most of the lens strength at window size). The pane takes the
+    /// place of the compositor's window glass, so the window edge is bent by
+    /// the lens preset rather than the regular window bevel. Opt-in: a root
+    /// without it draws exactly as before.
+    pub fn lens(mut self, radius: f32, bezel: f32) -> Self {
+        self.lens = Some((radius, bezel));
+        self
+    }
+
     /// While `on`, ask for a redraw after every redraw, so a subscription on
     /// `window::frames()` keeps ticking: iced does not redraw on its own
     /// between events, and a surface with no input (a lock screen) would
@@ -886,6 +1053,11 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Root<'_, Message> {
         viewport: &Rectangle,
     ) {
         begin();
+        let lens = self.lens.filter(|_| available());
+        LENS_ROOT.store(lens.is_some(), Ordering::Relaxed);
+        if let Some((radius, bezel)) = lens {
+            push(Pane::new(layout.bounds(), radius, CellTone::Plain).bezel(bezel));
+        }
         self.content
             .as_widget()
             .draw(tree, renderer, theme, style, layout, cursor, viewport);
@@ -1322,5 +1494,18 @@ mod tests {
             None,
             "an index from an earlier frame is stale"
         );
+    }
+
+    #[test]
+    fn only_a_capability_flip_wakes_the_app() {
+        let flag = AtomicBool::new(false);
+        assert!(store_flip(&flag, true), "the bind's first value is a flip");
+        assert!(!store_flip(&flag, true), "the same value again is not");
+        assert!(
+            store_flip(&flag, false),
+            "blur mode back to a client ground flips"
+        );
+        assert!(!store_flip(&flag, false));
+        assert!(!flag.load(Ordering::Relaxed));
     }
 }

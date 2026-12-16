@@ -35,18 +35,21 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
     } else {
         color::text_tertiary()
     };
-    let stack = column![
-        text(crate::clock::time(app.bar.hour_12))
-            .size(size::BODY_SMALL)
-            .font(font::DATA_MEDIUM)
-            .color(tint.scale_alpha(ink)),
-        text(crate::clock::date(app.bar.date_mdy))
-            .size(size::MICRO)
-            .font(font::DATA)
-            .color(color::text_tertiary().scale_alpha(ink)),
-    ]
-    .spacing(0)
-    .align_x(Alignment::Center);
+    let stack = |lit: bool| {
+        column![
+            text(crate::clock::time(app.bar.hour_12))
+                .size(size::BODY_SMALL)
+                .font(font::DATA_MEDIUM)
+                .color(parts::hover_ink(tint, lit).scale_alpha(ink)),
+            text(crate::clock::date(app.bar.date_mdy))
+                .size(size::MICRO)
+                .font(font::DATA)
+                .color(parts::hover_ink(color::text_tertiary(), lit).scale_alpha(ink)),
+        ]
+        .spacing(0)
+        .align_x(Alignment::Center)
+        .into()
+    };
     // The whole cell is the calendar's button.
     Parts {
         core: super::press(

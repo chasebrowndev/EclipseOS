@@ -26,6 +26,8 @@ apoth-input = { path = "../apoth-input", default-features = false }
 [dev-dependencies]
 apoth-testkit = { workspace = true }
 serde_json = { version = "1", default-features = false, features = ["std"] }
+# Pure-Rust wasm interpreter for the native-versus-wasm differential test (tests/differential.rs).
+wasmi = { version = "2", default-features = false, features = ["std", "validate", "portable-dispatch"] }
 
 [lints]
 workspace = true

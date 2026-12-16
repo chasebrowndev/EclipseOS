@@ -106,7 +106,7 @@ arch-chroot /mnt /bin/bash -euo pipefail <<CHROOT
 pacman-key --add /root/eclipseos-packaging.asc
 pacman-key --lsign-key "$KEYID"
 rm -f /root/eclipseos-packaging.asc
-systemctl enable greetd
+systemctl enable greetd bluetooth
 CHROOT
 
 # --- wifi ---------------------------------------------------------------------

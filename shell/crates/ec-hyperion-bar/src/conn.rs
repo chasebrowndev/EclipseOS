@@ -727,6 +727,44 @@ impl Conn {
         ec_ui::ipc::fetch_blur(client)
     }
 
+    /// `power.smart` and the four `power.*` settings behind it, from one
+    /// `get_config`. Fail-soft: no reply, or a key an older compositor lacks,
+    /// keeps the shipped default.
+    pub fn power_config(&mut self) -> (bool, crate::auto_power::PowerCfg) {
+        use ec_services::power_profiles::Profile;
+        let mut smart = true;
+        let mut cfg = crate::auto_power::PowerCfg::default();
+        self.ensure();
+        let Some(v) = self.call("get_config", json!({ "schema": false })) else {
+            return (smart, cfg);
+        };
+        let Some(keys) = v.get("keys").and_then(Value::as_array) else {
+            return (smart, cfg);
+        };
+        for key in keys {
+            let value = key.get("value");
+            let profile = value.and_then(Value::as_str).and_then(Profile::parse);
+            match key.get("path").and_then(Value::as_str) {
+                Some("power.smart") => smart = value.and_then(Value::as_bool).unwrap_or(smart),
+                Some("power.gaming-profile") => cfg.gaming = profile.unwrap_or(cfg.gaming),
+                Some("power.idle-profile") => cfg.idle = profile.unwrap_or(cfg.idle),
+                Some("power.low-battery-profile") => cfg.low = profile.unwrap_or(cfg.low),
+                Some("power.low-battery-percent") => {
+                    if let Some(p) = value.and_then(Value::as_u64) {
+                        cfg.low_percent = p.clamp(5, 50) as u8;
+                    }
+                }
+                _ => {}
+            }
+        }
+        (smart, cfg)
+    }
+
+    /// Write one bool key. The compositor does its own capability check.
+    pub fn set_config_bool(&mut self, path: &str, value: bool) {
+        self.call("set_config_value", json!({ "path": path, "value": value }));
+    }
+
     /// `misc.terminal-command` (TERM-01), read when the start menu opens:
     /// with none set, `Terminal=true` entries are left out of the list, as
     /// in `ec-launcher`. `None` on any failure.

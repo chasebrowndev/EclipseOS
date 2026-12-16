@@ -16,6 +16,7 @@ pub mod addons;
 pub mod animations;
 pub mod app;
 pub mod bar_preview;
+pub mod bluetooth;
 pub mod conn;
 pub mod editor;
 pub mod focus;

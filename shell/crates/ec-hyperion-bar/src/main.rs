@@ -52,6 +52,9 @@ fn main() -> iced_layershell::Result {
     // runtime then shares, and learn each surface as it is created. Fail-soft:
     // under any other host, or when the compositor does not offer the global
     // to this client, nothing changes and the bar draws its own ground.
+    // This process is the taskbar: its cells take the light scheme's lighter
+    // pane alpha (`tokens::pane::CELL_PANE_ALPHA_LIGHT`). Other apps never set it.
+    ec_ui::glass::mark_taskbar_cells();
     let connection = ec_ui::glass::bootstrap();
     iced_layershell::set_surface_hook(ec_ui::glass::surface_created);
 

@@ -540,12 +540,16 @@ pub(crate) fn fixed<'a>(
 
 /// `content` as the whole of a cell's press: the glass cell under it already
 /// answers the pointer, so the button itself draws nothing.
+///
+/// `content(lit)` builds the face; the press is where a widget's text and
+/// glyphs step one ink rung brighter under the pointer ([`parts::hover_lit`], the
+/// eclipse ring's own step), so a clickable widget says so.
 pub(crate) fn press<'a>(
-    content: impl Into<Element<'a, Message, Theme>>,
+    content: impl Fn(bool) -> Element<'a, Message, Theme>,
     width: f32,
     message: Message,
 ) -> Element<'a, Message, Theme> {
-    button(fixed(content, width))
+    button(fixed(parts::hover_lit(content), width))
         .width(Length::Fixed(width))
         .height(Length::Fixed(bar::WIDGET_H))
         .padding(0)

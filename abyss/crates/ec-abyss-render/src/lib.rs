@@ -15,6 +15,7 @@ pub mod blur;
 pub mod capture_eye;
 pub mod context;
 pub mod cursor;
+pub mod cursor_theme;
 pub mod curve;
 pub mod deadline;
 pub mod drop;
@@ -363,6 +364,12 @@ struct PaneRequest {
     scaled: Option<(Point<i32, Physical>, Scale<f64>)>,
     /// The window's animation alpha; 1.0 at rest and for layers.
     alpha: f32,
+    /// The layer is the taskbar strip ([`is_bar_strip`]): a pill with cells on
+    /// it, so its small focused panes are drops and nothing on it is a card's
+    /// cell. Fixed by what the layer is, never by its input region, so the bar
+    /// is drawn the same closed and with a drawer out. False for windows and
+    /// for every other layer.
+    sheet: bool,
 }
 
 impl PaneRequest {
@@ -489,6 +496,11 @@ fn glass_source(panes_drawn: bool, had_glass: bool) -> GlassSource {
 /// fullscreen — those keep their behaviour as it was.
 fn window_takes_panes(mode: BlurMode, keyed: bool, strip: bool, fullscreen: bool, drawable: bool) -> bool {
     mode == BlurMode::Glass && !keyed && !strip && !fullscreen && drawable
+}
+
+/// Whether `surface` has committed a non-empty `eclipse_glass_v1` pane list.
+pub fn has_panes(surface: &WlSurface) -> bool {
+    committed_panes(surface).is_some()
 }
 
 /// The non-empty pane list `surface` has committed, if it has one.
@@ -706,24 +718,36 @@ fn bezel_ready(
 /// without a namespace/app-id check, and gets its own radius since its content
 /// draws at a different radius than every other pane's.
 fn layer_radius(surface: &smithay::desktop::LayerSurface, config: &Config) -> i32 {
-    let state = surface.cached_state();
-    let anchor = state.anchor;
+    if is_bar_strip(surface) {
+        config.bar.rounding as i32
+    } else if is_edge_layer(surface) {
+        0
+    } else {
+        config.decoration.rounding
+    }
+}
+
+/// A layer anchored to three edges or an opposite pair (an edge-spanning
+/// layer, whatever it reserves).
+fn is_edge_layer(surface: &smithay::desktop::LayerSurface) -> bool {
+    let anchor = surface.cached_state().anchor;
     let opposite_pair = (anchor.contains(Anchor::LEFT) && anchor.contains(Anchor::RIGHT))
         || (anchor.contains(Anchor::TOP) && anchor.contains(Anchor::BOTTOM));
     let edges = [Anchor::LEFT, Anchor::RIGHT, Anchor::TOP, Anchor::BOTTOM]
         .into_iter()
         .filter(|edge| anchor.contains(*edge))
         .count();
-    let bounded_strip = matches!(state.exclusive_zone, ExclusiveZone::Exclusive(z) if z > 0);
-    if edges >= 3 || opposite_pair {
-        if bounded_strip {
-            config.bar.rounding as i32
-        } else {
-            0
-        }
-    } else {
-        config.decoration.rounding
-    }
+    edges >= 3 || opposite_pair
+}
+
+/// Whether `surface` is the taskbar strip: an edge-spanning layer that reserves
+/// a positive exclusive zone (see [`layer_radius`]). True in every state of the
+/// bar, closed or with a drawer out, which is what the per-pane taskbar rules
+/// (the drop look, cell parenting) are keyed on, so they never switch with the
+/// input region.
+pub fn is_bar_strip(surface: &smithay::desktop::LayerSurface) -> bool {
+    is_edge_layer(surface)
+        && matches!(surface.cached_state().exclusive_zone, ExclusiveZone::Exclusive(z) if z > 0)
 }
 
 /// *(C-17)* A surface anchored to all four edges and as big as the output is
@@ -788,6 +812,22 @@ type PaneShadow = (PixelShaderElement, [f32; 6], f32, Rectangle<i32, Logical>);
 /// cache is keyed by pane index, so the pane under an index can move, resize or
 /// give way to another one between frames; a shadow kept on alpha alone would
 /// go on drawing the old box where a pane used to be.
+/// The two boxes a sheet's pane backdrop is clamped to: the first pane's box (the
+/// bar's pill, which the client lists first) and the bounding box of every pane
+/// that does not lie inside it (a drawer's panel). The cells on the pill are
+/// inside it, so the closed bar has no second box and the first comes back
+/// twice, which is one clamp. `None` only for an empty list.
+fn clamp_boxes(
+    mut rects: impl Iterator<Item = Rectangle<i32, Physical>> + Clone,
+) -> Option<[Rectangle<i32, Physical>; 2]> {
+    let first = rects.next()?;
+    let rest = rects
+        .filter(|r| !first.contains_rect(*r))
+        .reduce(|a, b| a.merge(b))
+        .unwrap_or(first);
+    Some([first, rest])
+}
+
 fn pane_shadow_stale(
     kept: (&[f32; 6], f32, Rectangle<i32, Logical>),
     now: (&[f32; 6], f32, Rectangle<i32, Logical>),
@@ -895,6 +935,8 @@ pub struct BorderStore {
     blur_glass: Vec<Option<AbyssRenderElement>>,
     blur_refs: Vec<&'static AbyssRenderElement>,
     blur_wins: Vec<WinRec>,
+    /// This frame's ghost backdrops and the alpha each fades by (`ghost_elements`).
+    ghost_fade: Vec<(u64, f32)>,
     /// Titlebar textures under `mode "de"` (COMP-05 §7.1), per output and window.
     pub bars: titlebar::BarCache,
     /// Each output's wallpaper, the bottom-most element (ADR 0104).
@@ -1213,27 +1255,15 @@ pub fn collect_elements(
                 if let Some(set) = panes {
                     let els = pushed(els);
                     let index = elements.len() + els.len();
-                    // A layer that shapes itself by its input region (the
-                    // bar: the pill, and a drawer while one is out) is a sheet
-                    // with cells on it. The sheet keeps its own glass, and the
-                    // panes go above it, sampling what is behind the layer.
-                    // An unshaped layer (toasts, launcher) is only its panes.
-                    let sheet = (blur_layers && explicit.is_none())
-                        .then(|| layer_shape(surface, geo.size, loc, scale, config))
-                        .flatten();
-                    let over = sheet.is_some();
-                    if let Some(shape) = sheet {
-                        requests.push((
-                            blur::BlurKey::Layer(surface.clone()),
-                            index,
-                            shape.bounds().unwrap_or(layer_rect),
-                            layer_mode,
-                            layer_radius(surface, config),
-                            None,
-                            Some(shape),
-                            crop,
-                        ));
-                    }
+                    // A surface with panes is only its panes, shaped by its input
+                    // region or not. The bar with a drawer or the start menu out
+                    // joins its panes into one glass shape (ADR 0130), and the
+                    // closed bar is the same panes; a layer-level glass under
+                    // them (and the sheet look it brought) made the open strip
+                    // lighter, gave it a second rim, and switched on for the few
+                    // frames where the input region leads the panes, which read
+                    // as the whole bar flickering. So there is none, in any
+                    // state: the material never depends on the region.
                     pane_requests.push(PaneRequest {
                         key: blur::BlurKey::LayerPanes(surface.clone()),
                         index,
@@ -1241,11 +1271,12 @@ pub fn collect_elements(
                         size: geo.size,
                         loc,
                         crop,
-                        over,
+                        over: false,
                         stacked: false,
                         sub: false,
                         scaled: None,
                         alpha: 1.0,
+                        sheet: is_bar_strip(surface),
                     });
                     elements.extend(els);
                     continue;
@@ -1340,7 +1371,15 @@ pub fn collect_elements(
     // (COMP-02 §9). With no effect configured every surface is still emitted
     // unwrapped at alpha 1.0, so damage tracking and direct scanout are what
     // `space_render_elements` gave.
-    ghost_elements(renderer, borders, output, space, config, &mut elements);
+    ghost_elements(
+        renderer,
+        borders,
+        output,
+        space,
+        config,
+        &mut elements,
+        &mut blur_requests,
+    );
     let mut wins = std::mem::take(&mut borders.blur_wins);
     wins.clear();
     let mut lenses: Vec<keyed_lens::LensRequest> = Vec::new();
@@ -1463,6 +1502,7 @@ pub fn lock_glass_elements(
         sub: false,
         scaled: None,
         alpha: 1.0,
+        sheet: false,
     };
     insert_blur(
         renderer,
@@ -1956,7 +1996,14 @@ fn insert_blur(
                 preps[p].reach,
                 preps[p].ring,
                 preps[p].shape.as_ref(),
-                1.0,
+                match &preps[p].key {
+                    blur::BlurKey::Ghost(id) => store
+                        .ghost_fade
+                        .iter()
+                        .find(|(g, _)| g == id)
+                        .map_or(1.0, |(_, a)| *a),
+                    _ => 1.0,
+                },
                 preps[p].preset,
             );
             lens_out[p] = raw.as_ref().and_then(|e| {
@@ -2090,6 +2137,15 @@ fn insert_panes(
     // A bare window's panes skip its glass; stacked ones sample it and take a
     // lighter smoke (`PaneRequest::behind_start`).
     let behind = &elements[req.behind_start()..];
+    // The taskbar's blur is clamped to its panes' boxes, not their bounding box:
+    // with a drawer out the bounding box holds the desktop beside the panel, and
+    // mixing that into the pill's lower edge made the open bar differ from the
+    // closed one (and read whatever window lay below it).
+    store.gpu.blur.entry(output.clone()).or_default().set_pane_clamp(
+        req.sheet
+            .then(|| clamp_boxes(panes.iter().filter_map(rect_of)))
+            .flatten(),
+    );
     store.gpu.blur.entry(output.clone()).or_default().pane_elements(
         renderer,
         output,
@@ -2108,8 +2164,20 @@ fn insert_panes(
             if shapes.of[i] != glass::ALONE {
                 return None;
             }
-            let pane = &panes[i];
-            let look = glass::look_on(pane, light > 0.0, req.stacked)?;
+            let card_drop = req.sheet && glass::is_card_drop(panes, i);
+            let pane = &glass::drop_neutral(&panes[i], card_drop);
+            let mut look = glass::look_on(pane, light > 0.0, req.stacked)?;
+            if light == 0.0 && card_drop {
+                look.lift = look.lift.max(glass::DROP_LIFT_DARK);
+            }
+            if card_drop {
+                look.shade = 0.0;
+                look.rim *= if light > 0.0 {
+                    glass::DROP_RIM_GAIN_LIGHT
+                } else {
+                    glass::DROP_RIM_GAIN
+                };
+            }
             let rect = rect_of(pane)?;
             let shape = shape_of(pane)?;
             let mut tuned = cfg.glass.clone();
@@ -2117,9 +2185,10 @@ fn insert_panes(
             tuned.rim = lens.rim * look.rim;
             // A control nested in a card pane is a fill on the card, not glass.
             {
-                if let (Some(parent), Some(cell)) =
-                    (glass::cell_parent(panes, i), glass::cell_look(pane, light > 0.0))
-                {
+                if let (Some(parent), Some(cell)) = (
+                    glass::cell_parent_on(panes, i, req.sheet),
+                    glass::cell_look(pane, light > 0.0),
+                ) {
                     tuned.rim = lens.rim * cell.rim;
                     effects::glass_uniforms_lifted_into(
                         uniforms,
@@ -2187,6 +2256,9 @@ fn insert_panes(
                     effects::LENS_STRENGTH_FRACTION_PANE,
                 );
                 effects::set_shade_ref(uniforms, upscale * grown);
+                if card_drop {
+                    effects::set_rim_neutral(uniforms, glass::DROP_RIM_NEUTRAL);
+                }
             }
             Some(rect)
         },
@@ -2200,7 +2272,10 @@ fn insert_panes(
             scheme_light: light,
             adapt: cfg.adaptive.effective(),
             layers: 2.0,
-            shade_ref: (upscale * grown) as f32,
+            // The reference control size in physical px, as `set_shade_ref` gives
+            // a single pane: 40 logical at this scale. Passing the bare scale
+            // (about 1) made the joined edge band ~2 px and its rim 23% strong.
+            shade_ref: effects::SHADE_REF * (upscale * grown) as f32,
         };
         let count = shapes.list.len();
         store.gpu.blur.entry(output.clone()).or_default().shape_elements(
@@ -2221,20 +2296,26 @@ fn insert_panes(
                 let mut members = Vec::with_capacity(shape.len);
                 let mut bbox_shape: Option<Rectangle<i32, Physical>> = None;
                 let mut bbox_drawn: Option<Rectangle<i32, Physical>> = None;
-                for (k, &m) in shape.members().iter().enumerate() {
-                    let pane = &panes[m as usize];
-                    let look = glass::look_on(pane, light > 0.0, req.stacked)?;
-                    let rect = rect_of(pane)?;
-                    let shape_box = shape_of(pane)?;
-                    bbox_shape = Some(bbox_shape.map_or(shape_box, |b| b.merge(shape_box)));
-                    bbox_drawn = Some(bbox_drawn.map_or(rect, |b| b.merge(rect)));
-                    // The same bend the single pane gets, from its own box.
+                // A layer sheet's bar-sized member (the pill) sets the look of
+                // its panel members: see `glass::size_class_look`.
+                let pill = if req.sheet {
+                    shape
+                        .members()
+                        .iter()
+                        .map(|&m| &panes[m as usize])
+                        .find(|p| p.w.min(p.h) < glass::SLAB_MIN_SHORT)
+                        .and_then(|p| glass::look_on(p, light > 0.0, req.stacked))
+                } else {
+                    None
+                };
+                // The same bend the single pane gets, from its own box.
+                let bend_of = |pane: &glass::Pane, shape_box: Rectangle<i32, Physical>| {
                     let bend_bevel = if pane.bezel == 0 {
                         lens.bevel * grown as f32
                     } else {
                         glass::band(pane, shape_box, upscale * grown)
                     };
-                    let (member_strength, member_bevel) = effects::effective_bend(
+                    effects::effective_bend(
                         effects::GlassPreset::Lens,
                         shape_box,
                         strength * glass::lens_scale(pane),
@@ -2242,14 +2323,41 @@ fn insert_panes(
                         0.0,
                         0.0,
                         effects::LENS_STRENGTH_FRACTION_PANE,
-                    );
+                    )
+                };
+                // The bar-sized pill's own bend, when the sheet has one.
+                let pill_bend = if req.sheet {
+                    shape
+                        .members()
+                        .iter()
+                        .map(|&m| &panes[m as usize])
+                        .find(|p| p.w.min(p.h) < glass::SLAB_MIN_SHORT)
+                        .and_then(|p| Some(bend_of(p, shape_of(p)?)))
+                } else {
+                    None
+                };
+                for (k, &m) in shape.members().iter().enumerate() {
+                    let pane = &panes[m as usize];
+                    let own = glass::look_on(pane, light > 0.0, req.stacked)?;
+                    let look = glass::size_class_look(own, pane, pill);
+                    let rect = rect_of(pane)?;
+                    let shape_box = shape_of(pane)?;
+                    bbox_shape = Some(bbox_shape.map_or(shape_box, |b| b.merge(shape_box)));
+                    bbox_drawn = Some(bbox_drawn.map_or(rect, |b| b.merge(rect)));
+                    // A drawer panel joined to the bar's pill takes the pill's bend
+                    // (as it takes its look, `size_class_look`): its own bevel is
+                    // far wider, so the rim's width would jump at the fillet.
+                    let (member_strength, member_bevel) = match pill_bend {
+                        Some(b) if pane.w.min(pane.h) >= glass::SLAB_MIN_SHORT => b,
+                        _ => bend_of(pane, shape_box),
+                    };
                     members.push(effects::JoinedMember {
                         rect: shape_box,
                         radius: (pane.radius as f64 * upscale * grown) as f32,
                         fillet: (shape.fillet[k] as f64 * upscale * grown) as f32,
                         bevel: member_bevel,
                         strength: member_strength,
-                        lift: glass::slab_lift(pane, light > 0.0, look.lift),
+                        lift: glass::joined_lift(pane, light > 0.0, look.lift, pill.is_some()),
                         shade: look.shade,
                         smoke: look.smoke,
                         rim: lens.rim * look.rim,
@@ -2262,15 +2370,21 @@ fn insert_panes(
             effects::GlassPreset::Lens,
         );
     }
+    store
+        .gpu
+        .blur
+        .entry(output.clone())
+        .or_default()
+        .set_pane_clamp(None);
     // The contact shadows go in before the glass, at the same index, so they
     // lie under every pane's glass (STYLE.md Light; the shell cell's drop).
     // A pressed or resting cell casts none (`glass::casts_shadow`).
     if let Some(shadow) = pane_shadow_program(renderer, store) {
         let rgb = config.appearance.shadow_rgb();
         for (i, pane) in panes.iter().enumerate() {
-            let Some(rect) =
-                rect_of(pane).filter(|_| glass::casts_shadow(pane) && glass::cell_parent(panes, i).is_none())
-            else {
+            let Some(rect) = rect_of(pane).filter(|_| {
+                glass::casts_shadow(pane) && glass::cell_parent_on(panes, i, req.sheet).is_none()
+            }) else {
                 continue;
             };
             let rect = shape_of(pane).unwrap_or(rect);
@@ -2420,7 +2534,9 @@ fn ghost_elements(
     space: &Space<Window>,
     config: &Config,
     out: &mut Vec<AbyssRenderElement>,
+    blurred: &mut Vec<BlurRequest>,
 ) {
+    store.ghost_fade.clear();
     if store.anim.ghosts.is_empty() {
         return;
     }
@@ -2434,6 +2550,16 @@ fn ghost_elements(
     let radius = (config.decoration.rounding as f64 * scale.x.max(scale.y)) as f32;
 
     let now = store.anim.now();
+    // Compiled before the loop, which borrows the ghosts out of the store.
+    let bezel_ready = [
+        bezel_ready(renderer, store, output, BlurMode::Glass),
+        bezel_ready(renderer, store, output, BlurMode::Frost),
+    ];
+    let mut fades: Vec<(u64, f32)> = Vec::new();
+    let out_rect = Rectangle::new(
+        Point::from((0, 0)),
+        output_geo.size.to_f64().to_physical(scale).to_i32_round(),
+    );
     let context = Some(smithay::backend::renderer::Renderer::context_id(&*renderer));
     let rounded = store
         .gpu
@@ -2560,15 +2686,91 @@ fn ghost_elements(
         }
         // A live window's decor is drawn opaque whatever its opacity, so the
         // ghost's carries the animation's alpha alone.
+        let mode = ghost
+            .window()
+            .and_then(userdata::blur_of)
+            .map_or(config.decoration.blur.mode, |rule| {
+                rule.resolve(config.decoration.blur.mode)
+            });
         let decor = GhostDecor {
             output_loc: output_geo.loc,
             scale,
             rounded: rounding.is_some(),
+            glassy: matches!(mode, BlurMode::Glass | BlurMode::Frost),
             active: ghost.active(),
             alpha: t.alpha,
         };
         ghost_decor(store, config, &decor, drawn, out);
+
+        // The glass it had stays under it while it fades, with the bezel
+        // rim a live window has, so a close keeps the window's material.
+        let has_panes = match ghost {
+            anim::Ghost::Live { window, .. } => {
+                smithay::wayland::seat::WaylandFocus::wl_surface(window).is_some_and(|s| has_panes(&s))
+            }
+            anim::Ghost::Snapshot { panes, .. } => *panes,
+            anim::Ghost::Layer { .. } => false,
+        };
+        if mode != BlurMode::Off && !has_panes {
+            let upscale = scale.x.max(scale.y);
+            let bezel = bezel_width(
+                mode,
+                bezel_ready[(mode == BlurMode::Frost) as usize],
+                false,
+                config.general.border_size,
+                upscale,
+            );
+            let rect = Rectangle::new(
+                phys(drawn.loc - output_geo.loc, scale),
+                drawn.size.to_f64().to_physical(scale).to_i32_round(),
+            );
+            let corner = match rounding {
+                Some(_) => (deco.rounding as f64 * upscale).ceil() as i32,
+                None => 0,
+            };
+            let backdrop = window_backdrop(
+                mode,
+                alpha,
+                rect,
+                corner,
+                Vec::new(),
+                deco.rounding,
+                config.general.border_size,
+                bezel,
+            );
+            if let Some((region, radius, bezel)) = backdrop {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                match ghost {
+                    anim::Ghost::Live { window, .. } => window.hash(&mut hasher),
+                    anim::Ghost::Snapshot { surfaces, .. } => {
+                        surfaces.first().map(|s| s.id.clone()).hash(&mut hasher)
+                    }
+                    anim::Ghost::Layer { .. } => {}
+                }
+                let id = hasher.finish();
+                let rim = if ghost.active() { 1.0 } else { BEZEL_DIM };
+                let bezel = bezel.map(|(inner, opaque)| Bezel {
+                    inner,
+                    opaque,
+                    bar: 0,
+                    rim: [rim; 4],
+                });
+                fades.push((id, t.alpha));
+                blurred.push((
+                    blur::BlurKey::Ghost(id),
+                    out.len(),
+                    region,
+                    mode,
+                    radius,
+                    bezel,
+                    None,
+                    Some(out_rect),
+                ));
+            }
+        }
     }
+    store.ghost_fade = fades;
 }
 
 /// A window's surface tree for the transition shader's offscreen copy:
@@ -2699,12 +2901,15 @@ struct GhostDecor {
     scale: Scale<f64>,
     /// Whether the ghost's surfaces go through the rounded mask.
     rounded: bool,
+    /// Glass and frost: the bezel is the frame there, so no painted ring.
+    glassy: bool,
     active: bool,
     alpha: f32,
 }
 
 /// A ghost's border and drop shadow (COMP-02 §9): the same shapes
-/// `push_border` and `push_shadow` draw for a live window, around `geo`
+/// `push_border` and `push_shadow` draw for a live window (no ring in glass
+/// or frost, where a live window's frame is its bezel), around `geo`
 /// (global, as drawn), at the decor's alpha. A program not compiled yet — no
 /// live window has needed it — draws nothing rather than compiling mid-ghost.
 fn ghost_decor(
@@ -2718,11 +2923,12 @@ fn ghost_decor(
         output_loc,
         scale,
         rounded,
+        glassy,
         active,
         alpha,
     } = *decor;
     let width = config.general.border_size;
-    if width > 0 {
+    if width > 0 && !glassy {
         let color = if active {
             config.general.col_active
         } else {
@@ -3719,6 +3925,7 @@ fn window_elements(
                     sub: true,
                     scaled,
                     alpha: t.alpha,
+                    sheet: false,
                 });
             }
         }
@@ -3746,6 +3953,7 @@ fn window_elements(
                 sub: false,
                 scaled,
                 alpha: t.alpha,
+                sheet: false,
             });
         }
         if let Some((region, radius, bezel, shape)) = backdrop {
@@ -4572,6 +4780,7 @@ mod tests {
             sub: false,
             scaled,
             alpha: 1.0,
+            sheet: false,
         }
     }
 
@@ -4890,6 +5099,30 @@ mod tests {
             Some(2)
         ));
         assert!(!explicit_bezel(&blur::BlurArea::Nothing, window, Some(2)));
+    }
+
+    fn px(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Physical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    /// The closed bar is its pill and the cells on it: one clamp box, the pill.
+    #[test]
+    fn a_closed_bars_clamp_is_the_pill_alone() {
+        let pill = px(6, 13, 2869, 76);
+        let cell = px(20, 18, 64, 66);
+        assert_eq!(clamp_boxes([pill, cell].into_iter()), Some([pill, pill]));
+        assert_eq!(clamp_boxes(std::iter::empty()), None);
+    }
+
+    /// With a drawer out the second box is the panel, however big it is, and the
+    /// first stays the pill (the first pane): the pill's box never depends on
+    /// the drawer, which is what keeps the open bar the closed bar's pixels.
+    #[test]
+    fn a_drawers_panel_is_the_second_clamp_box_and_the_pill_stays_first() {
+        let pill = px(6, 13, 2869, 76);
+        let panel = px(1849, 47, 1025, 600);
+        let cell = px(20, 18, 64, 66);
+        assert_eq!(clamp_boxes([pill, panel, cell].into_iter()), Some([pill, panel]));
     }
 
     #[test]

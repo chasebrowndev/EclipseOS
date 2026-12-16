@@ -142,26 +142,37 @@ pub fn view<'a>(out: Option<Output>, spec: &'a WidgetSpec, frame: ShellFrame) ->
     let Some(out) = out else {
         return Parts::empty();
     };
-    let ink = if out.state.as_deref() == Some("critical") {
+    let base = if out.state.as_deref() == Some("critical") {
         color::danger()
     } else {
         color::text_secondary()
-    }
-    .scale_alpha(frame.core_alpha());
-    let mut core = Row::new().spacing(bar::WIDGET_GAP).align_y(Alignment::Center);
-    if let Some(name) = &spec.icon {
-        core = core.push(parts::mark(icon(name), bar::MARK, ink));
-    }
+    };
+    let alpha = frame.core_alpha();
     let body = line(&out.text);
-    if !body.is_empty() {
-        core = core.push(
-            text(body)
-                .font(font::DATA)
-                .size(size::MONO)
-                .color(ink)
-                .wrapping(text::Wrapping::None),
-        );
-    }
+    // Only a widget with a click action steps brighter under the pointer.
+    let clickable = spec.on_click.is_some();
+    let face = |lit: bool| {
+        let ink = parts::hover_ink(base, lit && clickable).scale_alpha(alpha);
+        let mut core = Row::new().spacing(bar::WIDGET_GAP).align_y(Alignment::Center);
+        if let Some(name) = &spec.icon {
+            core = core.push(parts::mark(icon(name), bar::MARK, ink));
+        }
+        if !body.is_empty() {
+            core = core.push(
+                text(body.clone())
+                    .font(font::DATA)
+                    .size(size::MONO)
+                    .color(ink)
+                    .wrapping(text::Wrapping::None),
+            );
+        }
+        core.into()
+    };
+    let core = if clickable {
+        parts::hover_lit(face)
+    } else {
+        face(false)
+    };
     let mut area = mouse_area(core);
     if let Some(argv) = &spec.on_click {
         area = area.on_press(msg(&spec.name, Feed::Run(argv.clone())));

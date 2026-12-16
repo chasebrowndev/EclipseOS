@@ -15,7 +15,8 @@ use std::time::Instant;
 
 use ec_services::apps::{self, Entry};
 use ec_services::frecency::{self, Store};
-use ec_ui::motion::{Animated, Motion};
+use ec_services::window_wait::Wait;
+use ec_ui::motion::{content_alpha, Animated, Motion, CLOSE_SCALE, OPEN_SCALE};
 use ec_ui::tokens::bar;
 
 use crate::conn::MenuConfig;
@@ -32,6 +33,16 @@ pub type Rect = (i32, i32, i32, i32);
 /// `Shape::from_region`), so a box drawn with it holds at every height the
 /// surface passes through and never has to be sent again.
 pub const BIG: i32 = 1 << 15;
+
+/// An app was launched from the menu and the menu is waiting for its window:
+/// the panel has folded into the pill, which reads "Starting <name>…" until
+/// the window appears, the wait runs out, or the human closes the menu.
+#[derive(Debug, Clone)]
+pub struct Starting {
+    /// The launched entry's display name.
+    pub name: String,
+    pub wait: Wait,
+}
 
 pub struct Menu {
     /// Where the menu is going: open or closed.
@@ -62,6 +73,12 @@ pub struct Menu {
     /// What the human has launched, re-read each time the menu opens so a
     /// launch from the centred launcher shows here; empty with the flag off.
     pub usage: Store,
+    /// `Some` while an app launched from here has no window yet.
+    pub starting: Option<Starting>,
+    /// How far the panel has folded into the pill, `0..=1`, once an app is
+    /// starting: the panel's extent is scaled by what is left. Animated on
+    /// the menu's own motion, so reduced motion lands it at once.
+    pub fold: Animated,
 }
 
 impl Menu {
@@ -73,18 +90,22 @@ impl Menu {
             entries: Vec::new(),
             matched: Vec::new(),
             problem: None,
-            reveal: Animated::new(0.0, motion),
+            reveal: Animated::new(0.0, motion).with_range(0.0, 1.0),
             region: None,
             term: None,
             rows: bar::MENU_ROWS,
             search: apps::Search::default(),
             usage: Store::default(),
+            starting: None,
+            fold: Animated::new(0.0, motion).with_range(0.0, 1.0),
         }
     }
 
     /// Open on a fresh scan and an empty query: every application, A to Z.
     pub fn open(&mut self, entries: Vec<Entry>, term: Option<String>, cfg: MenuConfig, now: Instant) {
         self.open = true;
+        self.starting = None;
+        self.fold.snap(0.0);
         self.entries = entries;
         self.term = term;
         self.rows = cfg.rows.max(1);
@@ -99,12 +120,20 @@ impl Menu {
         self.selected = 0;
         self.problem = None;
         self.refilter();
-        self.reveal.set_target(1.0, now);
+        self.reveal.set_target_scaled(1.0, OPEN_SCALE, now);
     }
 
     pub fn close(&mut self, now: Instant) {
         self.open = false;
-        self.reveal.set_target(0.0, now);
+        // A menu that was starting keeps its words and its fold while it
+        // slides back into the button; `open` clears them for the next time.
+        // Rolling in takes longer than rolling out.
+        self.reveal.set_target_scaled(0.0, CLOSE_SCALE, now);
+    }
+
+    /// The panel folds into the pill: an app was launched from it.
+    pub fn fold_in(&mut self, now: Instant) {
+        self.fold.set_target_scaled(1.0, OPEN_SCALE, now);
     }
 
     pub fn set_query(&mut self, query: String) {
@@ -148,6 +177,12 @@ impl Menu {
         self.selected.saturating_sub(self.rows - 1)
     }
 
+    /// The launch this menu is waiting on, while it is open. Once it closes
+    /// the strip is only a memory kept for the slide back.
+    pub fn waiting(&self) -> Option<&Starting> {
+        self.starting.as_ref().filter(|_| self.open)
+    }
+
     /// Drawn at all: open, or still closing.
     pub fn showing(&self) -> bool {
         self.open || self.reveal.value() > 0.0
@@ -155,6 +190,8 @@ impl Menu {
 
     /// The panel's height fully out: `bar::panel_h` for the key-hint
     /// setting and this menu's rows.
+    ///
+    /// Nothing while an app is starting: the panel is folded into the pill.
     pub fn full(&self, hints: bool) -> f32 {
         bar::panel_h(hints, self.rows)
     }
@@ -163,7 +200,30 @@ impl Menu {
     /// The slide and the view both read [`Menu::full`], so the panel never
     /// rolls out past its end or stops short of it.
     pub fn extent(&self, hints: bool) -> u32 {
-        (self.reveal.value().clamp(0.0, 1.0) * self.full(hints)).round() as u32
+        let folded = self.fold.value().clamp(0.0, 1.0);
+        (self.reveal.value().clamp(0.0, 1.0) * (1.0 - folded) * self.full(hints)).round() as u32
+    }
+
+    /// How much of the panel is out, `0..=1`: the reveal less what the fold
+    /// has taken back into the pill. What the content's fade follows, so the
+    /// rows fade out as the panel folds on Enter as they do as it closes.
+    pub fn panel_progress(&self) -> f32 {
+        let folded = self.fold.value().clamp(0.0, 1.0);
+        self.reveal.value().clamp(0.0, 1.0) * (1.0 - folded)
+    }
+
+    /// How opaque the panel's rows are: see [`ec_ui::motion::content_alpha`].
+    pub fn panel_alpha(&self) -> f32 {
+        content_alpha(self.panel_progress())
+    }
+
+    /// How opaque the "Starting…" strip's spinner and words are. They arrive
+    /// as the panel folds into the pill ([`strip_arrival`]), and leave ahead
+    /// of the cell's width slide back (the same ramp as the panel's rows, on
+    /// the reveal), so closing the strip reads as a fade and then a settle
+    /// and not as a small box being wiped away.
+    pub fn strip_alpha(&self) -> f32 {
+        content_alpha(self.reveal.value()) * strip_arrival(self.fold.value())
     }
 
     fn refilter(&mut self) {
@@ -178,16 +238,26 @@ impl Menu {
     }
 }
 
+/// How far in the strip's words are while the panel is `fold` of the way
+/// folded: nothing for the first third, so the field's departure is not a
+/// second thing moving, then a smooth rise to full as the panel lands.
+pub fn strip_arrival(fold: f32) -> f32 {
+    let t = ((fold - 0.3) / 0.6).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// The input region of a top bar with its menu out, surface-local: the
 /// panel's box, and the pill from where the panel's straight top edge still
 /// covers the pill's rounded left end. Abyss draws the glass as the smooth
 /// union of these boxes, so this is also the shape the blur takes.
 ///
-/// Neither box depends on the surface's height — the panel runs off the
-/// bottom and is cut there — so one region holds for the whole slide.
-pub fn region_top(radius: f32) -> Vec<Rect> {
+/// `shown_h` is the visible part of the surface: the sheet and the panel's
+/// current extent. The surface itself is taller while the panel animates
+/// (`app::top_surface_h`), and what lies under `shown_h` must pass input
+/// through, so the panel's box ends there.
+pub fn region_top(radius: f32, shown_h: i32) -> Vec<Rect> {
     let (x0, panel_w) = joint(radius);
-    vec![(0, 0, panel_w, BIG), (x0, 0, BIG, bar::PILL_H as i32)]
+    vec![(0, 0, panel_w, shown_h), (x0, 0, BIG, bar::PILL_H as i32)]
 }
 
 /// Where the pill's straight run starts and the panel ends.
@@ -342,16 +412,18 @@ mod tests {
     }
 
     #[test]
-    fn a_top_region_is_one_set_of_boxes_for_the_whole_slide() {
-        let [panel, pill] = region_top(20.0)[..] else {
+    fn a_top_region_ends_where_the_visible_panel_does() {
+        let [panel, pill] = region_top(20.0, 120)[..] else {
             panic!("two boxes")
         };
         assert_eq!((panel.1, pill.1), (0, 0));
+        assert_eq!(panel.3, 120, "the transparent rest of the surface passes input");
+        assert_eq!(pill.3, bar::PILL_H as i32);
     }
 
     #[test]
     fn the_pill_box_starts_under_the_panels_straight_top() {
-        let [panel, pill] = region_top(20.0)[..] else {
+        let [panel, pill] = region_top(20.0, 120)[..] else {
             panic!("two boxes")
         };
         // The pill's left corners sit over the panel, whose own corner sits

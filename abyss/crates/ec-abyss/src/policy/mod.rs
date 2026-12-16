@@ -66,6 +66,42 @@ fn meters(grant: &Grant) -> Result<Vec<Meter>, AdmitError> {
         .collect()
 }
 
+/// One capability line's `quota="name:n"` of one live grant, counting
+/// (ADR 0137 §2): `n` units of `name` per second.
+#[derive(Debug)]
+struct Quota {
+    grant: ec_policy_eval::Ulid,
+    cap: String,
+    name: String,
+    window: rate::Window,
+}
+
+/// `name:n`, `n` a positive count. Anything else cannot be counted, so the
+/// grant is refused rather than left unlimited.
+fn parse_quota(q: &str) -> Option<(&str, u32)> {
+    let (name, n) = q.rsplit_once(':')?;
+    let n: u32 = n.parse().ok()?;
+    (!name.is_empty() && n > 0).then_some((name, n))
+}
+
+/// The quotas for `grant`'s capability lines, or `Unenforceable`.
+fn quotas(grant: &Grant) -> Result<Vec<Quota>, AdmitError> {
+    grant
+        .capabilities
+        .iter()
+        .filter_map(|c| c.quota.as_deref().map(|q| (c, q)))
+        .map(|(c, q)| {
+            let (name, n) = parse_quota(q).ok_or(AdmitError::Unenforceable)?;
+            Ok(Quota {
+                grant: grant.id,
+                cap: c.name.clone(),
+                name: name.to_owned(),
+                window: rate::Window::new(n, 1000).ok_or(AdmitError::Unenforceable)?,
+            })
+        })
+        .collect()
+}
+
 /// One agent object's authority: the principal it speaks for and every live
 /// grant it holds. Grants are additive and never merged (S-01 §4).
 #[derive(Debug)]
@@ -79,6 +115,8 @@ pub struct Agent {
     /// Every live grant's `rate` lines. Built at admission, so the request
     /// path counts and allocates nothing.
     meters: Vec<Meter>,
+    /// Every live grant's capability quotas, likewise.
+    quotas: Vec<Quota>,
 }
 
 /// What one request is filtered through, compiled from the live grants.
@@ -125,6 +163,7 @@ impl Agent {
     ) -> Result<Agent, AdmitError> {
         let grant = verify(cose, key, now_ms, &revoked)?;
         let meters = meters(&grant)?;
+        let quotas = quotas(&grant)?;
         let mut agent = Agent {
             principal: grant.principal.clone(),
             grants: vec![grant],
@@ -132,6 +171,7 @@ impl Agent {
             read: SceneView::default(),
             acts: Vec::new(),
             meters,
+            quotas,
         };
         agent.recompile();
         Ok(agent)
@@ -150,7 +190,9 @@ impl Agent {
             return Err(AdmitError::WrongPrincipal);
         }
         let mut meters = meters(&grant)?;
+        let mut quotas = quotas(&grant)?;
         self.meters.append(&mut meters);
+        self.quotas.append(&mut quotas);
         self.grants.push(grant);
         self.recompile();
         Ok(())
@@ -267,6 +309,26 @@ impl Agent {
         }
     }
 
+    /// ADR 0137 §2: whether one more use of `cap` fits every live grant's
+    /// `quota` on it. `Err` is the quota's name (`quota_exceeded`'s detail).
+    /// Like `rate`, a second grant can add a limit and never lift one.
+    pub fn quota_fits(&self, now_ms: u64, cap: &str) -> Result<(), &str> {
+        for q in self.quotas.iter().filter(|q| q.cap == cap) {
+            if q.window.fits(now_ms, 1).is_err() {
+                return Err(&q.name);
+            }
+        }
+        Ok(())
+    }
+
+    /// Counts one use of `cap` against its quotas. Call after
+    /// [`quota_fits`](Self::quota_fits).
+    pub fn quota_spend(&mut self, now_ms: u64, cap: &str) {
+        for q in self.quotas.iter_mut().filter(|q| q.cap == cap) {
+            q.window.record(now_ms, 1);
+        }
+    }
+
     /// Counts `requests` requests delivering `input` input events against every
     /// live grant's `rate` constraints. Call after [`rate_fits`](Self::rate_fits).
     pub fn rate_spend(&mut self, now_ms: u64, requests: u32, input: u32) {
@@ -303,6 +365,7 @@ impl Agent {
         // A grant that expired or was revoked takes its meters with it.
         let grants = &self.grants;
         self.meters.retain(|m| grants.iter().any(|g| g.id == m.grant));
+        self.quotas.retain(|q| grants.iter().any(|g| g.id == q.grant));
         self.view = SceneView::compile(&self.grants);
         self.read = SceneView::compile_for(SCENE_READ, &self.grants);
         self.acts = SEAT_CAPS
@@ -428,6 +491,61 @@ mod tests {
         assert!(a.rate_fits(201, 1, 0).is_err());
         assert!(a.revoke(|g| g.id == Ulid([3; 16])));
         assert_eq!(a.rate_fits(201, 1, 0), Ok(()));
+    }
+
+    fn quoted(id: u8, quota: &str) -> Grant {
+        let mut g = grant("agent:a", id, u64::MAX);
+        g.capabilities[0].quota = Some(quota.into());
+        g
+    }
+
+    /// ADR 0137 §2: `quota="name:n"` is `n` uses per second of that
+    /// capability, reported by name; a second grant never lifts it.
+    #[test]
+    fn a_capability_quota_is_counted_and_named() {
+        let key = sk().verifying_key();
+        let cose = sign(&quoted(1, "fps:2"), &sk());
+        let mut a = Agent::admit(&cose, Some(&key), 0, never).unwrap();
+        for _ in 0..2 {
+            assert_eq!(a.quota_fits(0, "scene.list"), Ok(()));
+            a.quota_spend(0, "scene.list");
+        }
+        assert_eq!(a.quota_fits(1, "scene.list"), Err("fps"));
+        assert_eq!(
+            a.quota_fits(1, "seat.key"),
+            Ok(()),
+            "another capability is unmetered"
+        );
+        assert_eq!(a.quota_fits(1_300, "scene.list"), Ok(()), "the window moved on");
+
+        let loose = sign(&quoted(2, "fps:1000"), &sk());
+        a.add_grant(&loose, Some(&key), 2_000, never).unwrap();
+        a.quota_spend(2_000, "scene.list");
+        a.quota_spend(2_000, "scene.list");
+        assert_eq!(
+            a.quota_fits(2_001, "scene.list"),
+            Err("fps"),
+            "the tight grant still binds"
+        );
+        assert!(a.revoke(|g| g.id == Ulid([1; 16])));
+        assert_eq!(
+            a.quota_fits(2_001, "scene.list"),
+            Ok(()),
+            "a revoked grant's quota goes with it"
+        );
+    }
+
+    #[test]
+    fn an_uncountable_quota_refuses_the_grant() {
+        let key = sk().verifying_key();
+        for q in ["fps", "fps:0", ":2", "fps:x", "4/min"] {
+            let cose = sign(&quoted(1, q), &sk());
+            assert_eq!(
+                Agent::admit(&cose, Some(&key), 0, never).unwrap_err(),
+                AdmitError::Unenforceable,
+                "{q}"
+            );
+        }
     }
 
     #[test]

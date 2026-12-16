@@ -1061,6 +1061,38 @@ impl Config {
         }
     }
 
+    pub(crate) fn apply_power(&mut self, node: &KdlNode) {
+        let Some(children) = node.children() else { return };
+        for n in children.nodes() {
+            let name = n.name().value();
+            match name {
+                "smart" => match arg(n).map(KdlValue::as_bool) {
+                    None => self.power.smart = true,
+                    Some(Some(b)) => self.power.smart = b,
+                    Some(None) => self.reject(n, "power smart expects #true or #false"),
+                },
+                "gaming-profile" | "idle-profile" | "low-battery-profile" => {
+                    match arg(n).and_then(KdlValue::as_string).and_then(PowerChoice::parse) {
+                        Some(p) => match name {
+                            "gaming-profile" => self.power.gaming_profile = p,
+                            "idle-profile" => self.power.idle_profile = p,
+                            _ => self.power.low_battery_profile = p,
+                        },
+                        None => self.reject(
+                            n,
+                            format!("power {name} must be \"power-saver\", \"balanced\" or \"performance\""),
+                        ),
+                    }
+                }
+                "low-battery-percent" => match arg(n).and_then(KdlValue::as_integer) {
+                    Some(v) if (5..=50).contains(&v) => self.power.low_battery_percent = v as u8,
+                    _ => self.reject(n, "power low-battery-percent must be an integer 5..=50"),
+                },
+                _ => self.unknown_key(n, "power", "power key"),
+            }
+        }
+    }
+
     pub(crate) fn apply_settings(&mut self, node: &KdlNode) {
         let Some(children) = node.children() else { return };
         for n in children.nodes() {

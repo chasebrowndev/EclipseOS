@@ -312,16 +312,19 @@ pub fn bespoke() -> Vec<SearchEntry> {
             &["known networks", "forget", "profiles", "passwords", "remembered"],
         ),
         (
-            "network.bluetooth",
+            "bluetooth",
             "Bluetooth devices",
-            "Network",
-            "Paired devices, and forgetting them.",
+            "Bluetooth",
+            "Pair, connect and forget headphones, controllers and keyboards.",
             &[
                 "bluetooth",
                 "paired",
                 "pair",
+                "pair again",
                 "headphones",
+                "earbuds",
                 "speaker",
+                "controller",
                 "keyboard",
                 "forget",
             ],
@@ -1118,7 +1121,7 @@ mod tests {
         let hand: Vec<_> = e.iter().filter(|x| x.is_bespoke()).map(|x| &x.path).collect();
         assert_eq!(hand.len(), bespoke().len());
         assert_top3(&e, "overscan", "pane:display.overscan");
-        assert_top3(&e, "bluetooth", "pane:network.bluetooth");
+        assert_top3(&e, "bluetooth", "pane:bluetooth");
         assert_top3(&e, "plugins", "pane:addons");
         assert_top3(&e, "custom widget", "pane:taskbar.widgets");
         assert_top3(&e, "api key", "pane:accounts");

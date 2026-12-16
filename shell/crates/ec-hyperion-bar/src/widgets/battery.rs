@@ -88,23 +88,29 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
         return Parts::empty();
     };
     let (gauge, reading) = gauge_and_reading(battery);
-    let face = Row::new()
-        .spacing(bar::GAP)
-        .align_y(Alignment::Center)
-        .push(parts::battery_gauge_faded(
-            battery.percent,
-            gauge,
-            ink,
-            app.battery_flow(),
-        ))
-        .push(
-            text(battery_text(battery))
-                .size(size::MONO)
-                .font(font::DATA)
-                .color(reading.scale_alpha(ink)),
-        );
+    // Only the reading steps: the gauge is data (its fill, outline and the
+    // charging flow stay as they are), and gold/red are statuses anyway.
+    let face = |lit: bool| {
+        let neutral = |c: Color| parts::hover_ink(c, lit);
+        Row::new()
+            .spacing(bar::GAP)
+            .align_y(Alignment::Center)
+            .push(parts::battery_gauge_faded(
+                battery.percent,
+                gauge,
+                ink,
+                app.battery_flow(),
+            ))
+            .push(
+                text(battery_text(battery))
+                    .size(size::MONO)
+                    .font(font::DATA)
+                    .color(neutral(reading).scale_alpha(ink)),
+            )
+            .into()
+    };
     // The face is the press: the glass cell under it answers the pointer.
-    let core = button(face)
+    let core = button(parts::hover_lit(face))
         .padding(0)
         .style(super::bare)
         .on_press(Message::Open(Drawer::Battery));
@@ -147,16 +153,6 @@ pub(crate) fn profile_label(profile: Profile) -> &'static str {
     }
 }
 
-/// The charge's state, as the drawer's line under the reading.
-fn state_word(state: Charge) -> &'static str {
-    match state {
-        Charge::Charging => "charging",
-        Charge::Discharging => "on battery",
-        Charge::Full => "fully charged",
-        Charge::Unknown => "battery",
-    }
-}
-
 /// Time remaining, when UPower has one: "2 h 05 m left" on battery,
 /// "1 h 10 m to full" charging, nothing otherwise.
 pub(crate) fn remaining_text(battery: Battery) -> String {
@@ -171,9 +167,15 @@ pub(crate) fn remaining_text(battery: Battery) -> String {
     }
 }
 
-/// `H h MM m`, or `M m` under an hour.
+/// The estimate moves with every load change, so it is shown in steps this
+/// long: the figure holds still instead of ticking between neighbours.
+const CLOCK_STEP_MIN: u64 = 5;
+
+/// `H h MM m`, or `M m` under an hour, rounded to [`CLOCK_STEP_MIN`] (never
+/// below one step, so a nearly empty battery does not read "0 m").
 fn clock(d: Duration) -> String {
-    let minutes = d.as_secs() / 60;
+    let steps = (d.as_secs() / 60 + CLOCK_STEP_MIN / 2) / CLOCK_STEP_MIN;
+    let minutes = steps.max(1) * CLOCK_STEP_MIN;
     if minutes >= 60 {
         format!("{} h {:02} m", minutes / 60, minutes % 60)
     } else {
@@ -202,9 +204,10 @@ pub(crate) fn note_for(snap: &Snapshot) -> Option<String> {
 
 /// The battery drawer. See `view::drawer_view` for its anatomy and ledger.
 ///
-/// Anatomy: the head; the magnitude hero (the percentage, its state and the
-/// time left); the selector, one segmented row; one line of why, or the
-/// daemon's refusal in danger ink; the way out to Session settings.
+/// Anatomy: the head; the magnitude hero (the percentage, a bolt while
+/// charging, and the time left); the selector, one segmented row, only while smart power
+/// management is off; one line of why, or the daemon's refusal in danger ink;
+/// then, once the service is ready, the smart power switch under a rule.
 ///
 /// Ledger: the reading is the one live value. It takes the accent only when
 /// the battery is full (the bar's own rule), danger when it is low and
@@ -221,10 +224,10 @@ pub(crate) fn sheet(app: &App) -> Sheet {
             &battery.percent.to_string(),
             "%",
             tint,
-            state_word(battery.state),
+            battery.state == Charge::Charging,
             &remaining_text(battery),
         ),
-        drawer::MAGNITUDE_H,
+        drawer::HEAD_SWITCH_H,
     );
     match &app.power.reading {
         Some(PowerState::Ready(snap)) => {
@@ -243,15 +246,19 @@ pub(crate) fn sheet(app: &App) -> Sheet {
                     )
                 })
                 .collect();
-            s.block(
-                container(parts::segment_control(options))
-                    .width(Length::Fill)
-                    .height(Length::Fixed(drawer::ROW_H))
-                    .align_y(Alignment::Center)
-                    .padding([0.0, drawer::ROW_X])
-                    .into(),
-                drawer::ROW_H,
-            );
+            // Smart power management owns the profile while it is on, so the
+            // selector is not drawn: a control that would be overridden.
+            if !app.smart_power {
+                s.block(
+                    container(parts::segment_control(options))
+                        .width(Length::Fill)
+                        .height(Length::Fixed(drawer::ROW_H))
+                        .align_y(Alignment::Center)
+                        .padding([0.0, drawer::ROW_X])
+                        .into(),
+                    drawer::ROW_H,
+                );
+            }
         }
         Some(PowerState::Unavailable) => s.row(parts::drawer_note("profiles unavailable")),
         None => {}
@@ -261,14 +268,21 @@ pub(crate) fn sheet(app: &App) -> Sheet {
         s.row(parts::drawer_error(&elide(&line, DRAWER_ERR_CHARS)));
     } else if let Some(PowerState::Ready(snap)) = &app.power.reading {
         if let Some(note) = note_for(snap) {
-            s.row(parts::drawer_note(&elide(&note, DRAWER_ERR_CHARS)));
+            s.row(parts::drawer_note_flush(&elide(&note, DRAWER_ERR_CHARS)));
         }
     }
-    s.rule();
-    s.row(parts::drawer_link(
-        "Session settings",
-        Message::OpenSettings("session"),
-    ));
+    if matches!(app.power.reading, Some(PowerState::Ready(_))) {
+        s.rule();
+        s.row(parts::drawer_switch_row(
+            parts::mark(
+                crate::icons::symbolic("power-profile-performance"),
+                drawer::MARK,
+                color::text_secondary(),
+            ),
+            "Smart power management",
+            parts::Toggle::new(app.smart_power, Message::SmartPowerSet).lensed(),
+        ));
+    }
     s
 }
 
@@ -302,6 +316,14 @@ pub fn preview(power: &mut Power) {
         }
         _ => ready(Profile::Balanced, all, None),
     });
+}
+
+/// The fixture's smart power switch: on with `HYPERION_PREVIEW_AUTO_POWER=1`,
+/// off otherwise.
+/// Debug builds only.
+#[cfg(debug_assertions)]
+pub fn preview_auto_power() -> bool {
+    std::env::var("HYPERION_PREVIEW_AUTO_POWER").as_deref() == Ok("1")
 }
 
 #[cfg(test)]
@@ -340,7 +362,7 @@ mod tests {
         );
         assert_eq!(
             remaining_text(b(Charge::Discharging, Some(Duration::from_secs(9 * 60)))),
-            "9 m left"
+            "10 m left"
         );
         assert_eq!(remaining_text(b(Charge::Discharging, None)), "");
         assert_eq!(remaining_text(b(Charge::Full, two_and_a_bit)), "");
@@ -441,7 +463,16 @@ mod tests {
 
     #[test]
     fn clock_reads_hours_and_minutes() {
-        assert_eq!(clock(Duration::from_secs(59 * 60)), "59 m");
+        assert_eq!(clock(Duration::from_secs(58 * 60)), "1 h 00 m");
         assert_eq!(clock(Duration::from_secs(60 * 60)), "1 h 00 m");
+        assert_eq!(clock(Duration::from_secs(47 * 60)), "45 m");
+        assert_eq!(clock(Duration::from_secs(2 * 60)), "5 m");
+    }
+
+    #[test]
+    fn the_estimate_holds_still_between_steps() {
+        let at = |m: u64| clock(Duration::from_secs(m * 60));
+        assert_eq!(at(43), at(44));
+        assert_eq!(at(143), at(144));
     }
 }
