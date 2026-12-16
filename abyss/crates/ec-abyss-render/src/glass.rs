@@ -302,7 +302,7 @@ const RIM_FOCUS_HOVER: f32 = 3.4375;
 
 /// The light scheme's pane look (ADR 0084, STYLE.md Light, the `LIGHT` cell
 /// table in ec-theme). Each depth step moves toward the ink: a rest fill of
-/// ink .05, hover .09, press .13 (`shade`), and an ink hairline of .12 at rest,
+/// ink .065, hover .105, press .145 (`shade`), and an ink hairline of .12 at rest,
 /// .18 hovered or focused, .24 focused and hovered. A minimized (`Away`) chip
 /// has no fill. The focused pane takes no ink: it is the one lift, with the
 /// white `lift` and the crisp ink rim.
@@ -310,9 +310,9 @@ const RIM_FOCUS_HOVER: f32 = 3.4375;
 /// `rim` is scaled so that at the default `glass.rim` (0.5) the base lobe of
 /// the shader's hairline (`LINE_BASE` .05, weight `lobe * rim_color.a * 2 *
 /// rim`) reads these alphas: `rim = alpha / 0.05`, which is `alpha * 20`.
-const LIGHT_REST: f32 = 0.05;
-const LIGHT_HOVER: f32 = 0.09;
-const LIGHT_PRESS: f32 = 0.13;
+const LIGHT_REST: f32 = 0.065;
+const LIGHT_HOVER: f32 = 0.105;
+const LIGHT_PRESS: f32 = 0.145;
 const LIGHT_RIM_REST: f32 = 0.12 * 20.0;
 const LIGHT_RIM_HOT: f32 = 0.18 * 20.0;
 const LIGHT_RIM_FOCUS: f32 = 0.18 * 20.0;
@@ -1666,9 +1666,9 @@ mod tests {
         let rest = look(&pane(Tone::Plain, 0, 255), true).unwrap();
         let hover = look(&pane(Tone::Plain, HOVERED, 255), true).unwrap();
         let press = look(&pane(Tone::Plain, PRESSED, 255), true).unwrap();
-        assert!((rest.shade - 0.05).abs() < 1e-6);
-        assert!((hover.shade - 0.09).abs() < 1e-6);
-        assert!((press.shade - 0.13).abs() < 1e-6);
+        assert!((rest.shade - 0.065).abs() < 1e-6);
+        assert!((hover.shade - 0.105).abs() < 1e-6);
+        assert!((press.shade - 0.145).abs() < 1e-6);
         // Rest < hover < press, and each is a darker step than the last.
         assert!(rest.shade < hover.shade && hover.shade < press.shade);
         // No white on a plain light pane: white over frost lifts it off its column.

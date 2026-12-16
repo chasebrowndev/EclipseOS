@@ -14,7 +14,7 @@
 
 use std::time::Instant;
 
-use ec_ui::motion::{Animated, Motion};
+use ec_ui::motion::{content_alpha, Animated, Motion, CLOSE_SCALE, OPEN_SCALE};
 use ec_ui::tokens::{bar, drawer};
 
 use crate::menu::{Rect, BIG};
@@ -62,6 +62,11 @@ pub struct Drawer {
     /// Pixels of the panel the surface holds: follows `height` while open and
     /// zero while closed.
     pub reveal: Animated,
+    /// The height the content's fade measures the reveal against: the full
+    /// height, except that a sheet whose rows are already out and which then
+    /// grows (a scan adding networks) holds the height it had, so the rows
+    /// stay put instead of fading as the new room opens.
+    fade_ref: f32,
     /// The input-region boxes last sent to the surface (see `app::sync_region`).
     pub region: Option<Vec<Rect>>,
 }
@@ -74,6 +79,7 @@ impl Drawer {
             left: 0.0,
             height: 0.0,
             reveal: Animated::new(0.0, motion),
+            fade_ref: 1.0,
             region: None,
         }
     }
@@ -82,15 +88,39 @@ impl Drawer {
     /// kind is already out the panel changes hands without closing.
     pub fn open(&mut self, kind: DrawerKind, left: f32, full: f32, now: Instant) {
         self.kind = Some(kind);
-        self.open = true;
         self.left = left;
         self.height = full;
-        self.reveal.set_target(full, now);
+        self.hold_fade_ref(full);
+        self.open = true;
+        self.bound();
+        self.reveal.set_target_scaled(full, OPEN_SCALE, now);
     }
 
     pub fn close(&mut self, now: Instant) {
         self.open = false;
-        self.reveal.set_target(0.0, now);
+        self.fade_ref = self.height.max(1.0);
+        self.bound();
+        self.reveal.set_target_scaled(0.0, CLOSE_SCALE, now);
+    }
+
+    /// The reveal may not leave `0..=` the larger of the full height and
+    /// where it is now: a reversal while the spring is moving fast must not
+    /// swing it past either end.
+    fn bound(&mut self) {
+        let hi = self.height.max(self.reveal.value());
+        self.reveal.set_range(0.0, hi);
+    }
+
+    /// The fade measures against `full`, unless the rows are already fully
+    /// out of an open sheet, in which case against what is out now.
+    fn hold_fade_ref(&mut self, full: f32) {
+        let out = self.reveal.value();
+        let shown = self.open && content_alpha(out / self.fade_ref.max(1.0)) >= 1.0;
+        self.fade_ref = if shown {
+            out.min(full).max(1.0)
+        } else {
+            full.max(1.0)
+        };
     }
 
     /// Open `kind`, or close it if it is the one already out. Returns whether
@@ -112,7 +142,9 @@ impl Drawer {
             return false;
         }
         self.height = full;
-        self.reveal.set_target(full, now);
+        self.hold_fade_ref(full);
+        self.bound();
+        self.reveal.set_target_scaled(full, OPEN_SCALE, now);
         true
     }
 
@@ -150,6 +182,13 @@ impl Drawer {
         (self.reveal.value() / full_h as f32).clamp(0.0, 1.0)
     }
 
+    /// How opaque the panel's rows are: they appear over the last of the
+    /// slide and go over the first of the close ([`content_alpha`]), a pure
+    /// function of the reveal.
+    pub fn content_alpha(&self) -> f32 {
+        content_alpha(self.reveal.value() / self.fade_ref.max(1.0))
+    }
+
     /// The panel's width: its kind's.
     pub fn width(&self) -> f32 {
         self.kind.map_or(0.0, DrawerKind::width)
@@ -171,11 +210,13 @@ pub fn panel_left_at_end(kind: DrawerKind, surface_w: f32) -> f32 {
 }
 
 /// The input region of a top bar with a drawer out, surface-local: the pill
-/// on the top edge and the panel's box at `x`, `w` wide and `extent` tall
-/// under it. Abyss draws the glass as the smooth union of these boxes, so this
-/// is also the shape the blur takes. The surface never changes size (see
-/// `menu::region_bottom` for why), so the panel is cut by its box here, not by
-/// the surface. Only called with a panel out; closed, the bar's region is
+/// on the top edge and the panel's box at `x`, `w` wide under it. Abyss draws
+/// the glass as the smooth union of these boxes, so this is also the shape the
+/// blur takes.
+///
+/// The surface never changes size (see `menu::region_bottom` for why), so the
+/// panel is cut by its box here, `extent` tall under the pill, not by the
+/// surface. Only called with a panel out; closed, the bar's region is
 /// `menu::region_top`'s.
 pub fn region_top(x: i32, w: i32, extent: u32) -> Vec<Rect> {
     let pill_h = bar::PILL_H as i32;
@@ -342,11 +383,11 @@ mod tests {
 
     #[test]
     fn the_region_holds_the_panel_and_the_whole_pill() {
-        let [panel, pill] = region_top(400, 248, 120)[..] else {
+        let [panel, pill] = region_top(400, 248, 150)[..] else {
             panic!("two boxes")
         };
         assert_eq!((panel.0, panel.2), (400, 248));
-        assert_eq!(panel.3, bar::PILL_H as i32 + 120);
+        assert_eq!(panel.3, bar::PILL_H as i32 + 150);
         assert_eq!((pill.0, pill.1, pill.3), (0, 0, bar::PILL_H as i32));
         assert!(pill.2 >= BIG);
     }

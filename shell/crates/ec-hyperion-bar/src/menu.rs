@@ -16,7 +16,7 @@ use std::time::Instant;
 use ec_services::apps::{self, Entry};
 use ec_services::frecency::{self, Store};
 use ec_services::window_wait::Wait;
-use ec_ui::motion::{Animated, Motion};
+use ec_ui::motion::{content_alpha, Animated, Motion, CLOSE_SCALE, OPEN_SCALE};
 use ec_ui::tokens::bar;
 
 use crate::conn::MenuConfig;
@@ -90,14 +90,14 @@ impl Menu {
             entries: Vec::new(),
             matched: Vec::new(),
             problem: None,
-            reveal: Animated::new(0.0, motion),
+            reveal: Animated::new(0.0, motion).with_range(0.0, 1.0),
             region: None,
             term: None,
             rows: bar::MENU_ROWS,
             search: apps::Search::default(),
             usage: Store::default(),
             starting: None,
-            fold: Animated::new(0.0, motion),
+            fold: Animated::new(0.0, motion).with_range(0.0, 1.0),
         }
     }
 
@@ -120,14 +120,20 @@ impl Menu {
         self.selected = 0;
         self.problem = None;
         self.refilter();
-        self.reveal.set_target(1.0, now);
+        self.reveal.set_target_scaled(1.0, OPEN_SCALE, now);
     }
 
     pub fn close(&mut self, now: Instant) {
         self.open = false;
         // A menu that was starting keeps its words and its fold while it
         // slides back into the button; `open` clears them for the next time.
-        self.reveal.set_target(0.0, now);
+        // Rolling in takes longer than rolling out.
+        self.reveal.set_target_scaled(0.0, CLOSE_SCALE, now);
+    }
+
+    /// The panel folds into the pill: an app was launched from it.
+    pub fn fold_in(&mut self, now: Instant) {
+        self.fold.set_target_scaled(1.0, OPEN_SCALE, now);
     }
 
     pub fn set_query(&mut self, query: String) {
@@ -198,6 +204,28 @@ impl Menu {
         (self.reveal.value().clamp(0.0, 1.0) * (1.0 - folded) * self.full(hints)).round() as u32
     }
 
+    /// How much of the panel is out, `0..=1`: the reveal less what the fold
+    /// has taken back into the pill. What the content's fade follows, so the
+    /// rows fade out as the panel folds on Enter as they do as it closes.
+    pub fn panel_progress(&self) -> f32 {
+        let folded = self.fold.value().clamp(0.0, 1.0);
+        self.reveal.value().clamp(0.0, 1.0) * (1.0 - folded)
+    }
+
+    /// How opaque the panel's rows are: see [`ec_ui::motion::content_alpha`].
+    pub fn panel_alpha(&self) -> f32 {
+        content_alpha(self.panel_progress())
+    }
+
+    /// How opaque the "Starting…" strip's spinner and words are. They arrive
+    /// as the panel folds into the pill ([`strip_arrival`]), and leave ahead
+    /// of the cell's width slide back (the same ramp as the panel's rows, on
+    /// the reveal), so closing the strip reads as a fade and then a settle
+    /// and not as a small box being wiped away.
+    pub fn strip_alpha(&self) -> f32 {
+        content_alpha(self.reveal.value()) * strip_arrival(self.fold.value())
+    }
+
     fn refilter(&mut self) {
         self.matched = apps::search_with(
             &self.entries,
@@ -210,20 +238,27 @@ impl Menu {
     }
 }
 
+/// How far in the strip's words are while the panel is `fold` of the way
+/// folded: nothing for the first third, so the field's departure is not a
+/// second thing moving, then a smooth rise to full as the panel lands.
+pub fn strip_arrival(fold: f32) -> f32 {
+    let t = ((fold - 0.3) / 0.6).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// The input region of a top bar, whose surface never changes size (see
 /// `app::surface_h`): `surface_h` tall for good, the sheet `sheet_h` tall on
-/// the top edge and, with the menu out, the panel's `extent`
-/// under it. The mirror of [`region_bottom`], which says why a surface that
-/// holds still is shaped by its region.
+/// the top edge and, with the menu out, the panel's `extent` under it. The
+/// mirror of [`region_bottom`], which says why a surface that holds still is
+/// shaped by its region.
 ///
-/// Closed, that is one box, the sheet. A second box is needed to make a
-/// shape at all, so a one-pixel box goes in the surface's bottom-left corner,
-/// as far from the sheet as the surface goes: more than a fillet away, where
-/// the smooth union does not reach, and glass too small to see. With the menu
-/// out it is the panel box and the pill box: the panel's box, and the pill
-/// from where the panel's straight top edge still covers the pill's rounded
-/// left end. Abyss draws the glass as the smooth union of these boxes, so this
-/// is also the shape the blur takes.
+/// Closed, that is one box, the sheet. A second box is needed to make a shape
+/// at all, so a one-pixel box goes in the surface's bottom-left corner, as far
+/// from the sheet as the surface goes: more than a fillet away, where the
+/// smooth union does not reach, and glass too small to see. With the menu out
+/// it is the panel box and the pill box: the panel's box, and the pill from
+/// where the panel's straight top edge still covers the pill's rounded left
+/// end.
 pub fn region_top(radius: f32, surface_h: u32, sheet_h: u32, extent: u32) -> Vec<Rect> {
     if extent == 0 {
         return vec![(0, 0, BIG, sheet_h as i32), (0, surface_h as i32 - 1, 1, 1)];

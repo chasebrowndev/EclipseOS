@@ -2190,6 +2190,9 @@ fn render_output(state: &mut AbyssState, index: usize) {
     let arrow = prompt
         || crate::trusted_ui::pointer_on_card(state)
         || crate::trusted_ui::indicator::at(state, state.pointer_location);
+    // The region selector's dim must not shade the pointer: while it runs the
+    // cursor is drawn in front of it instead of behind.
+    let selecting = state.region_select.active();
     let Some(drm) = state.drm.as_mut() else { return };
     if !drm.session.is_active() {
         return;
@@ -2287,6 +2290,14 @@ fn render_output(state: &mut AbyssState, index: usize) {
             cursor_pos,
             scale,
         ));
+    } else if selecting {
+        elements.extend(crate::render::cursor::elements(
+            renderer,
+            &state.cursor_status,
+            drm_cursor,
+            cursor_pos,
+            scale,
+        ));
     }
     // Where the prompt's panel lands, for the glass body (ADR 0128).
     let prompt_at = elements.len();
@@ -2321,7 +2332,7 @@ fn render_output(state: &mut AbyssState, index: usize) {
     // They go in here, at `annotations_at`, once everything below them has
     // been collected: their glass panels blur what is behind them.
     let annotations_at = elements.len();
-    if !arrow {
+    if !arrow && !selecting {
         elements.extend(crate::render::cursor::elements(
             renderer,
             &state.cursor_status,
