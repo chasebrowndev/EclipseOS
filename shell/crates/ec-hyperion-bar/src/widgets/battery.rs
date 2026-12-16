@@ -154,16 +154,6 @@ pub(crate) fn profile_label(profile: Profile) -> &'static str {
     }
 }
 
-/// The charge's state, as the drawer's line under the reading.
-fn state_word(state: Charge) -> &'static str {
-    match state {
-        Charge::Charging => "charging",
-        Charge::Discharging => "on battery",
-        Charge::Full => "fully charged",
-        Charge::Unknown => "battery",
-    }
-}
-
 /// Time remaining, when UPower has one: "2 h 05 m left" on battery,
 /// "1 h 10 m to full" charging, nothing otherwise.
 pub(crate) fn remaining_text(battery: Battery) -> String {
@@ -215,8 +205,8 @@ pub(crate) fn note_for(snap: &Snapshot) -> Option<String> {
 
 /// The battery drawer. See `view::drawer_view` for its anatomy and ledger.
 ///
-/// Anatomy: the head; the magnitude hero (the percentage, its state and the
-/// time left); the selector, one segmented row, only while smart power
+/// Anatomy: the head; the magnitude hero (the percentage, a bolt while
+/// charging, and the time left); the selector, one segmented row, only while smart power
 /// management is off; one line of why, or the daemon's refusal in danger ink;
 /// then, once the service is ready, the smart power switch under a rule.
 ///
@@ -235,10 +225,10 @@ pub(crate) fn sheet(app: &App) -> Sheet {
             &battery.percent.to_string(),
             "%",
             tint,
-            state_word(battery.state),
+            battery.state == Charge::Charging,
             &remaining_text(battery),
         ),
-        drawer::MAGNITUDE_H,
+        drawer::HEAD_SWITCH_H,
     );
     match &app.power.reading {
         Some(PowerState::Ready(snap)) => {
@@ -279,7 +269,7 @@ pub(crate) fn sheet(app: &App) -> Sheet {
         s.row(parts::drawer_error(&elide(&line, DRAWER_ERR_CHARS)));
     } else if let Some(PowerState::Ready(snap)) = &app.power.reading {
         if let Some(note) = note_for(snap) {
-            s.row(parts::drawer_note(&elide(&note, DRAWER_ERR_CHARS)));
+            s.row(parts::drawer_note_flush(&elide(&note, DRAWER_ERR_CHARS)));
         }
     }
     if matches!(app.power.reading, Some(PowerState::Ready(_))) {

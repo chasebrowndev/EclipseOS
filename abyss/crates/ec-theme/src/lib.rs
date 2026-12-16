@@ -518,7 +518,7 @@ const LIGHT: Table = Table {
     glass_deep: 0.62,
     sheet_tint: 0.36,
     bar_tint: 0.30,
-    cell: [0.08, 0.12, 0.16], // ink at every state: a cell is darker than the frost it sits on, and each step darker still
+    cell: [0.065, 0.105, 0.145], // ink at every state: a cell is darker than the frost it sits on, and each step darker still
     cell_rim: [0.15, 0.21],
     cell_rim_away: 0.04,
     cell_focus: [0.70, 0.58, 0.46], // less white under the pointer

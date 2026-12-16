@@ -23,7 +23,7 @@ use super::{Parts, Spans};
 use crate::app::{App, Drawer, Message};
 use crate::conn::TrayConfig;
 use crate::radio::{TrayIcon, TrayItem};
-use crate::view::{elide, Sheet, DRAWER_CHARS};
+use crate::view::Sheet;
 
 /// Split the items into `(pinned, overflow)`, by index into `items`.
 ///
@@ -151,11 +151,12 @@ pub(crate) fn sheet(app: &App) -> Sheet {
         let Some(item) = app.radios.tray.get(i) else {
             continue;
         };
-        s.row(
+        let fit = parts::Fit::choice(&item.title, parts::Trail::None);
+        s.block(
             parts::long_press(
                 mouse_area(parts::drawer_choice(
                     tray_mark(&item.icon, drawer::MARK, color::text_secondary()),
-                    &elide(&item.title, DRAWER_CHARS),
+                    &fit,
                     None,
                     Some(Message::TrayActivate(item.address.clone())),
                 ))
@@ -163,6 +164,7 @@ pub(crate) fn sheet(app: &App) -> Sheet {
                 Message::TrayMenu(item.address.clone()),
             )
             .into(),
+            fit.row_h(),
         );
     }
     s

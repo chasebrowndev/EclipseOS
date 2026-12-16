@@ -84,7 +84,7 @@ pub fn dispatch(state: &mut AbyssState, conn: u64, method: &str, params: &Value)
         // so a protected surface never takes it.
         "click_at" => scripted(state, |s| click_at(s, params)),
         "type_text" => scripted(state, |s| type_text(s, params)),
-        "press_key" => scripted(state, |s| press_key(s, params)),
+        "press_key" => scripted(state, |s| press_key(s, conn, params)),
         "scroll_at" => scripted(state, |s| scroll_at(s, params)),
         "drag_at" => scripted(state, |s| drag_at(s, params)),
         "capture_screenshot" => capture_screenshot(state, params),
@@ -425,23 +425,58 @@ fn type_text(state: &mut AbyssState, params: &Value) -> Reply {
     Ok(json!({"typed": typed}))
 }
 
-fn press_key(state: &mut AbyssState, params: &Value) -> Reply {
-    only_keys(params, &["key", "modifiers"])?;
-    let key = params_obj(params)
+/// A key chord. `action` is `press` (default: down then up), `down` (keep it
+/// down for this connection; let go on `up`, on disconnect, on a session lock,
+/// or after `timeout_ms`, default 10000, at most 120000) or `up` (let go of the
+/// held chord that includes `key`; no modifiers needed).
+fn press_key(state: &mut AbyssState, conn: u64, params: &Value) -> Reply {
+    only_keys(params, &["key", "modifiers", "action", "timeout_ms"])?;
+    let obj = params_obj(params);
+    let key = obj
         .get("key")
         .and_then(Value::as_str)
         .ok_or_else(|| RpcError::invalid_params("key must be a keysym name"))?;
-    let mods: Vec<&str> = match params_obj(params).get("modifiers") {
+    let mods: Vec<&str> = match obj.get("modifiers") {
         None => Vec::new(),
         Some(v) => v
             .as_array()
             .and_then(|a| a.iter().map(Value::as_str).collect())
             .ok_or_else(|| RpcError::invalid_params("modifiers must be an array of strings"))?,
     };
-    state.inject_key(key, &mods).map_err(RpcError::invalid_params)?;
-    // What went through the seat, so a caller can confirm the chord: the
-    // modifiers were pressed before the key and released after it.
-    Ok(json!({"key": key, "modifiers": mods}))
+    let action = obj.get("action").and_then(Value::as_str).unwrap_or("press");
+    let timeout = match obj.get("timeout_ms") {
+        None => crate::input::inject::HOLD_DEFAULT_MS,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=crate::input::inject::HOLD_MAX_MS).contains(n))
+            .ok_or_else(|| RpcError::invalid_params("timeout_ms is 1 to 120000"))?,
+    };
+    if obj.contains_key("timeout_ms") && action != "down" {
+        return Err(RpcError::invalid_params("timeout_ms goes with action down"));
+    }
+    match action {
+        "press" => {
+            state.inject_key(key, &mods).map_err(RpcError::invalid_params)?;
+            // What went through the seat, so a caller can confirm the chord:
+            // the modifiers were pressed before the key and released after it.
+            Ok(json!({"key": key, "modifiers": mods}))
+        }
+        "down" => {
+            refuse_if_locked(state)?;
+            state
+                .inject_key_down(conn, key, &mods, timeout)
+                .map_err(RpcError::invalid_params)?;
+            Ok(json!({"key": key, "modifiers": mods, "held": true, "timeout_ms": timeout}))
+        }
+        "up" => {
+            if !mods.is_empty() {
+                return Err(RpcError::invalid_params("up takes the key only"));
+            }
+            let was_held = state.inject_key_up(key).map_err(RpcError::invalid_params)?;
+            Ok(json!({"key": key, "released": was_held}))
+        }
+        _ => Err(RpcError::invalid_params("action is press, down or up")),
+    }
 }
 
 // ---------------------------------------------------------------- helpers

@@ -199,6 +199,40 @@ pub fn output_vrr(state: &AbyssState, id: u64) -> bool {
     }
 }
 
+/// A scratch session (headless, or winit nested in a host) gets control,
+/// trusted and agent sockets of its own, in a directory named for its Wayland
+/// socket, unless the caller chose one with `ECLIPSE_SOCKET_DIR`. Otherwise
+/// "already in use; not binding" leaves `ec-ctl` talking to the host.
+#[cfg(any(feature = "winit", feature = "headless"))]
+pub(crate) fn isolate_sockets(wayland_socket: &std::ffi::OsStr) {
+    if std::env::var_os("ECLIPSE_SOCKET_DIR").is_some() {
+        return;
+    }
+    if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR") {
+        let dir = isolated_dir(std::path::Path::new(&run), &wayland_socket.to_string_lossy());
+        std::env::set_var("ECLIPSE_SOCKET_DIR", &dir);
+        tracing::info!(dir = %dir.display(), "sockets isolated; point ec-ctl at it with ECLIPSE_SOCKET_DIR");
+    }
+}
+
+#[cfg(any(feature = "winit", feature = "headless", test))]
+fn isolated_dir(runtime: &std::path::Path, wayland_socket: &str) -> std::path::PathBuf {
+    runtime.join(format!("eclipse-headless-{wayland_socket}"))
+}
+
+#[cfg(test)]
+mod isolate_tests {
+    #[test]
+    fn a_scratch_session_never_shares_the_hosts_socket_dir() {
+        let dir = super::isolated_dir(std::path::Path::new("/run/user/1000"), "wayland-3");
+        assert_eq!(
+            dir,
+            std::path::Path::new("/run/user/1000/eclipse-headless-wayland-3")
+        );
+        assert_ne!(dir, std::path::Path::new("/run/user/1000/eclipse"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// Every backend must hand the session locker's surface to the per-frame

@@ -21,7 +21,7 @@ use ec_ui::widget::{self as parts, ShellFrame};
 use super::{Parts, Spans};
 use crate::app::{App, Drawer, Message};
 use crate::radio::{bt_mood, BtMood};
-use crate::view::{elide, Sheet, DRAWER_CHARS};
+use crate::view::Sheet;
 
 pub fn spans(_app: &App) -> Spans {
     Spans {
@@ -146,33 +146,55 @@ fn device_rows(s: &mut Sheet, state: &State, phase: f32) {
         .take(drawer::MAX_ROWS)
         .collect();
     for d in &connected {
-        s.current(parts::drawer_current(
-            device_mark(d, drawer::CURRENT_MARK, color::text_secondary()),
-            &elide(&d.name, DRAWER_CHARS),
-            &device_line(d, true),
-            color::text_secondary(),
-            Some(("Disconnect", Message::BtDisconnect(d.addr.clone()))),
-        ));
+        let fit = parts::Fit::current(&d.name, Some("Disconnect"));
+        s.block(
+            parts::drawer_current(
+                device_mark(d, drawer::CURRENT_MARK, color::text_secondary()),
+                &fit,
+                &device_line(d, true),
+                color::text_secondary(),
+                Some(("Disconnect", Message::BtDisconnect(d.addr.clone()))),
+            ),
+            fit.current_h(),
+        );
     }
     if !connected.is_empty() && !paired.is_empty() {
         s.rule();
     }
     for d in &paired {
         let mark = device_mark(d, drawer::MARK, color::text_tertiary());
-        let name = elide(&d.name, DRAWER_CHARS);
         match d.health {
             Health::Healing | Health::Connecting => {
-                s.row(parts::drawer_pending(mark, &name, "reconnecting\u{2026}", phase));
+                let fit = parts::Fit::choice(
+                    &d.name,
+                    parts::Trail::Pending("reconnecting\u{2026}".chars().count()),
+                );
+                s.block(
+                    parts::drawer_pending(mark, &fit, "reconnecting\u{2026}", phase),
+                    fit.row_h(),
+                );
             }
             Health::NeedsYou => {
                 s.row(parts::drawer_error(&d.reason));
             }
-            Health::Ok => s.row(parts::drawer_choice(
-                mark,
-                &name,
-                d.battery.map(|level| parts::drawer_figure(&format!("{level}%"))),
-                Some(Message::BtConnect(d.addr.clone())),
-            )),
+            Health::Ok => {
+                let figure = d.battery.map(|level| format!("{level}%"));
+                let fit = parts::Fit::choice(
+                    &d.name,
+                    figure
+                        .as_ref()
+                        .map_or(parts::Trail::None, |f| parts::Trail::Figure(f.chars().count())),
+                );
+                s.block(
+                    parts::drawer_choice(
+                        mark,
+                        &fit,
+                        figure.as_deref().map(parts::drawer_figure),
+                        Some(Message::BtConnect(d.addr.clone())),
+                    ),
+                    fit.row_h(),
+                );
+            }
         }
     }
     // Nearby appears only once discovery has found something: no "searching"
@@ -186,12 +208,16 @@ fn device_rows(s: &mut Sheet, state: &State, phase: f32) {
         s.rule();
     }
     for d in &nearby {
-        s.row(parts::drawer_choice(
-            device_mark(d, drawer::MARK, color::text_tertiary()),
-            &elide(&d.name, DRAWER_CHARS),
-            Some(parts::drawer_verb("Pair")),
-            Some(Message::BtConnect(d.addr.clone())),
-        ));
+        let fit = parts::Fit::choice(&d.name, parts::Trail::Figure("Pair".chars().count()));
+        s.block(
+            parts::drawer_choice(
+                device_mark(d, drawer::MARK, color::text_tertiary()),
+                &fit,
+                Some(parts::drawer_verb("Pair")),
+                Some(Message::BtConnect(d.addr.clone())),
+            ),
+            fit.row_h(),
+        );
     }
     if connected.is_empty() && paired.is_empty() && nearby.is_empty() {
         s.row(parts::drawer_note("no devices yet"));

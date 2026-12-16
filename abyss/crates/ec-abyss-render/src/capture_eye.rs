@@ -148,7 +148,7 @@ fn flatten(c: Rgba, base: Rgba) -> Rgba {
 pub fn centre(output: Size<f64, Logical>, bottom: bool, gaps_x: f64, gaps_y: f64) -> Point<f64, Logical> {
     let x = gaps_x + f64::from(m::EDGE) + f64::from(m::TASK_MIN) / 2.0;
     let inset = f64::from(((m::PILL_H - m::TASK_H) / 2.0) as i32);
-    let y = gaps_y + inset + f64::from(m::TASK_H) / 2.0;
+    let y = gaps_y - f64::from(m::RAISE) + inset + f64::from(m::TASK_H) / 2.0;
     Point::from((x, if bottom { output.h - y } else { y }))
 }
 
@@ -470,10 +470,10 @@ mod tests {
         let out = Size::<f64, Logical>::from((1920.0, 1080.0));
         // Top: gaps-out + EDGE + TASK_MIN/2 across, gaps-out-vertical + PILL_H/2 down.
         let c = centre(out, false, 12.0, 6.0);
-        assert_eq!((c.x, c.y), (12.0 + 8.0 + 17.0, 6.0 + 20.0));
+        assert_eq!((c.x, c.y), (12.0 + 8.0 + 17.0, 6.0 - 1.0 + 3.0 + 17.0));
         // Bottom: the same distance up from the bottom edge.
         let c = centre(out, true, 12.0, 6.0);
-        assert_eq!((c.x, c.y), (37.0, 1080.0 - 26.0));
+        assert_eq!((c.x, c.y), (37.0, 1080.0 - 25.0));
     }
 
     #[test]

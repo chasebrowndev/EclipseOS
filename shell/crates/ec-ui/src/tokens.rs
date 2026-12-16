@@ -612,6 +612,7 @@ mod tests {
         assert_eq!(m::EYE_WANDER, bar::EYE_WANDER);
         assert_eq!(m::EYE_GLANCE, bar::EYE_GLANCE);
         assert_eq!(m::EYE_RECENTRE, bar::EYE_RECENTRE);
+        assert_eq!(m::RAISE, bar::RAISE);
         assert_eq!(m::EYE_RIM, bar::EYE_RIM);
         assert_eq!(m::EYE_BLEED, bar::EYE_BLEED);
         assert_eq!(m::EYE_DART_MS, bar::EYE_DART_MS);

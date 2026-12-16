@@ -54,8 +54,8 @@ use crate::MAX_ROWS;
 
 /// Height of the hero prompt cell, its padding included.
 const BAND_H: f32 = 52.0;
-/// Height of one result cell.
-const ROW_H: f32 = 36.0;
+/// Height of one result cell: room for a name that wraps onto a second line.
+const ROW_H: f32 = 46.0;
 /// The air between two result cells. Air, not a rule: two lit cells side by
 /// side (the selection and the row under the pointer) need a sliver of glass
 /// between them or their drops merge into one slab.
@@ -93,8 +93,8 @@ const GPU_CHIP_W: f32 = 212.0;
 /// count go. It is reserved whether or not there is anything to say: a panel
 /// that grows a line when a launch fails moves every row under the pointer
 /// that just clicked. With `ui.show-key-hints` off the line is not drawn and
-/// not reserved: the refusal moves onto the row that refused, and the count
-/// into the prompt's reading.
+/// not reserved: the refusal moves onto the row that refused, and the
+/// off-list tally is simply not shown.
 const PROBLEM_H: f32 = 28.0;
 
 /// The launcher's surface height, in whole pixels, for the key-hint setting.
@@ -244,17 +244,11 @@ fn prompt(app: &App) -> Element<'_, Message, Theme> {
         .padding(iced::Padding::ZERO)
         .style(theme::prompt_input);
 
-    let mut position = if app.matched.is_empty() {
+    let position = if app.matched.is_empty() {
         "no match".to_owned()
     } else {
         format!("{} / {}", app.selected + 1, app.matched.len())
     };
-    // No hint line to carry the count: the reading that already says where
-    // the cursor is says how much is off the list as well.
-    let tally = tally(app);
-    if !app.show_key_hints && !tally.is_empty() {
-        position = format!("{position} \u{00b7} {tally}");
-    }
     let position = text(position)
         .size(size::MONO)
         .font(font::DATA)
@@ -348,7 +342,9 @@ fn entry_row(
     let name = text(entry.name.clone())
         .size(size::BODY)
         .font(if selected { font::UI_MEDIUM } else { font::UI })
-        .wrapping(Wrapping::None)
+        // A long name wraps onto a second line inside its column; rows are
+        // tall enough for two, so none is cut with an ellipsis.
+        .wrapping(Wrapping::WordOrGlyph)
         .color(name_tint);
 
     // One line, clipped. A comment that wraps makes its row taller than its
