@@ -246,18 +246,26 @@ pub fn strip_arrival(fold: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The input region of a top bar with its menu out, surface-local: the
-/// panel's box, and the pill from where the panel's straight top edge still
-/// covers the pill's rounded left end. Abyss draws the glass as the smooth
-/// union of these boxes, so this is also the shape the blur takes.
+/// The input region of a top bar, whose surface never changes size (see
+/// `app::surface_h`): `surface_h` tall for good, the sheet `sheet_h` tall on
+/// the top edge and, with the menu out, the panel's `extent` under it. The
+/// mirror of [`region_bottom`], which says why a surface that holds still is
+/// shaped by its region.
 ///
-/// `shown_h` is the visible part of the surface: the sheet and the panel's
-/// current extent. The surface itself is taller while the panel animates
-/// (`app::top_surface_h`), and what lies under `shown_h` must pass input
-/// through, so the panel's box ends there.
-pub fn region_top(radius: f32, shown_h: i32) -> Vec<Rect> {
+/// Closed, that is one box, the sheet. A second box is needed to make a shape
+/// at all, so a one-pixel box goes in the surface's bottom-left corner, as far
+/// from the sheet as the surface goes: more than a fillet away, where the
+/// smooth union does not reach, and glass too small to see. With the menu out
+/// it is the panel box and the pill box: the panel's box, and the pill from
+/// where the panel's straight top edge still covers the pill's rounded left
+/// end.
+pub fn region_top(radius: f32, surface_h: u32, sheet_h: u32, extent: u32) -> Vec<Rect> {
+    if extent == 0 {
+        return vec![(0, 0, BIG, sheet_h as i32), (0, surface_h as i32 - 1, 1, 1)];
+    }
     let (x0, panel_w) = joint(radius);
-    vec![(0, 0, panel_w, shown_h), (x0, 0, BIG, bar::PILL_H as i32)]
+    let pill_h = bar::PILL_H as i32;
+    vec![(0, 0, panel_w, pill_h + extent as i32), (x0, 0, BIG, pill_h)]
 }
 
 /// Where the pill's straight run starts and the panel ends.
@@ -412,18 +420,47 @@ mod tests {
     }
 
     #[test]
-    fn a_top_region_ends_where_the_visible_panel_does() {
-        let [panel, pill] = region_top(20.0, 120)[..] else {
+    fn a_top_regions_pill_rides_the_top_edge_of_a_surface_that_never_moves() {
+        let h = 400;
+        for extent in [0, 1, 120, 300] {
+            let boxes = region_top(20.0, h, bar::PILL_H as u32, extent);
+            assert_eq!(boxes.len(), 2, "extent {extent}");
+            let pill = boxes
+                .iter()
+                .find(|b| b.2 == BIG)
+                .expect("a pill box at every extent");
+            assert_eq!(pill.1, 0, "extent {extent}");
+        }
+        // Closed it is the sheet and the far corner dot: a shape, not the
+        // surface.
+        let [sheet, dot] = region_top(20.0, h, 40, 0)[..] else {
             panic!("two boxes")
         };
-        assert_eq!((panel.1, pill.1), (0, 0));
-        assert_eq!(panel.3, 120, "the transparent rest of the surface passes input");
-        assert_eq!(pill.3, bar::PILL_H as i32);
+        assert_eq!((sheet.1, sheet.3), (0, 40));
+        assert_eq!((dot.1, dot.2, dot.3), (h as i32 - 1, 1, 1));
+    }
+
+    #[test]
+    fn a_folded_top_sheet_hangs_from_the_top_edge_too() {
+        let [sheet, _] = region_top(20.0, 400, 6, 0)[..] else {
+            panic!("two boxes")
+        };
+        assert_eq!((sheet.1, sheet.3), (0, 6));
+    }
+
+    #[test]
+    fn the_top_panel_box_grows_down_from_the_pill() {
+        let [panel, pill] = region_top(20.0, 400, 40, 150)[..] else {
+            panic!("two boxes")
+        };
+        assert_eq!(panel.1, 0, "the panel hangs from the edge");
+        assert_eq!(panel.3, bar::PILL_H as i32 + 150);
+        assert_eq!((pill.1, pill.3), (0, bar::PILL_H as i32));
     }
 
     #[test]
     fn the_pill_box_starts_under_the_panels_straight_top() {
-        let [panel, pill] = region_top(20.0, 120)[..] else {
+        let [panel, pill] = region_top(20.0, 400, 40, 150)[..] else {
             panic!("two boxes")
         };
         // The pill's left corners sit over the panel, whose own corner sits

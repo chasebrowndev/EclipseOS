@@ -238,14 +238,18 @@ pub fn panel_left_at_end(kind: DrawerKind, surface_w: f32) -> f32 {
     panel_left(kind, surface_w - bar::MARGIN_X - kind.width() / 2.0, surface_w)
 }
 
-/// The input region of a top bar with a drawer out, surface-local: the
-/// panel's box at `x`, `w` wide, and the pill. Abyss draws the glass as the
-/// smooth union of these boxes, so this is also the shape the blur takes.
+/// The input region of a top bar with a drawer out, surface-local: the pill
+/// on the top edge and the panel's box at `x`, `w` wide under it. Abyss draws
+/// the glass as the smooth union of these boxes, so this is also the shape the
+/// blur takes.
 ///
-/// `shown_h` is the sheet and the panel's current extent: the surface is
-/// taller while the drawer slides, and the rest of it passes input through.
-pub fn region_top(x: i32, w: i32, shown_h: i32) -> Vec<Rect> {
-    vec![(x, 0, w, shown_h), (0, 0, BIG, bar::PILL_H as i32)]
+/// The surface never changes size (see `menu::region_bottom` for why), so the
+/// panel is cut by its box here, `extent` tall under the pill, not by the
+/// surface. Only called with a panel out; closed, the bar's region is
+/// `menu::region_top`'s.
+pub fn region_top(x: i32, w: i32, extent: u32) -> Vec<Rect> {
+    let pill_h = bar::PILL_H as i32;
+    vec![(x, 0, w, pill_h + extent as i32), (0, 0, BIG, pill_h)]
 }
 
 /// The same for a bottom bar, whose surface never changes size (see
@@ -411,7 +415,8 @@ mod tests {
         let [panel, pill] = region_top(400, 248, 150)[..] else {
             panic!("two boxes")
         };
-        assert_eq!((panel.0, panel.2, panel.3), (400, 248, 150));
+        assert_eq!((panel.0, panel.2), (400, 248));
+        assert_eq!(panel.3, bar::PILL_H as i32 + 150);
         assert_eq!((pill.0, pill.1, pill.3), (0, 0, bar::PILL_H as i32));
         assert!(pill.2 >= BIG);
     }

@@ -141,6 +141,12 @@ pub struct App {
     /// `toggle` right behind it is the click that took the focus (the bar's
     /// button), which meant "close", not "open again": see [`closing_click`].
     unfocused_at: Option<std::time::Instant>,
+    /// How many times this process has shown the launcher. A resident retires
+    /// after [`RECYCLE_AFTER`] of them: see [`lifecycle`].
+    shows: u32,
+    /// The surface a retiring resident is closing: when the compositor
+    /// confirms it gone ([`Message::Closed`]), the process hands over.
+    retiring: Option<Id>,
     /// The launcher's surface while it is shown.
     pub window: Option<Id>,
     /// `Some` once an app has been launched: the pane folds to a strip and
@@ -213,6 +219,8 @@ impl App {
             host: None,
             ready: false,
             unfocused_at: None,
+            shows: 0,
+            retiring: None,
             window: None,
             starting: None,
             fold: Animated::new(0.0, crate::conn::fetch_motion()),
@@ -235,6 +243,7 @@ impl App {
         fresh.resident = self.resident;
         fresh.host = self.host;
         fresh.ready = self.ready;
+        fresh.shows = self.shows;
         *self = fresh;
     }
 
@@ -317,7 +326,12 @@ fn dismiss(app: &mut App) -> Task<Message> {
     // Hidden means idle: nothing left starting, so the frame clock stops.
     app.starting = None;
     match app.window.take() {
-        Some(id) => Task::done(Message::RemoveWindow(id)),
+        Some(id) => {
+            if retires_when_closed(app) {
+                app.retiring = Some(id);
+            }
+            Task::done(Message::RemoveWindow(id))
+        }
         None => Task::none(),
     }
 }
@@ -444,6 +458,55 @@ fn run(app: &mut App, discrete: bool) -> Task<Message> {
     refocus()
 }
 
+/// How many shows a resident serves before it retires.
+///
+/// Every show asks the GPU stack for a new surface, and Mesa's Wayland layer
+/// answers by opening about ten `wl_registry` objects on the connection. The
+/// protocol gives a registry no destructor, so the compositor keeps each one
+/// (about 30 kB a show) until the connection closes. Keeping one
+/// surface and hiding it with a null buffer would avoid that, but needs an
+/// unmap call in the vendored layer-shell client and a compositor that gives
+/// an unmapped on-demand layer's keyboard focus back; neither exists, so
+/// the cost is bounded instead: after this many shows a resident hands
+/// over to a new process once its surface is gone, and the compositor frees
+/// everything the old connection held (see [`retire`]).
+pub const RECYCLE_AFTER: u32 = 24;
+
+/// Whether a resident goes when its surface does: once it has served
+/// [`RECYCLE_AFTER`] shows.
+fn retires_when_closed(app: &App) -> bool {
+    app.resident && app.shows >= RECYCLE_AFTER
+}
+
+/// A resident's end of life, and its successor's start. The request socket
+/// is unlinked first so the new process binds its own rather than finding a
+/// live one and leaving, then it is started with the arguments this one had
+/// and this one exits, closing the connection the compositor holds the
+/// registries of. Started by us rather than left to the bar's check, which
+/// runs only when the bar has a message and would leave the next open on the
+/// cold one-shot path for however long that took. A start that fails (the
+/// binary was replaced under us) leaves exactly that: the bar's check
+/// notices the exit and starts one.
+fn retire() -> Task<Message> {
+    #[cfg(not(test))]
+    {
+        if let Some(path) = resident::socket_path() {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe)
+                .args(std::env::args_os().skip(1))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+        std::process::exit(0);
+    }
+    #[cfg(test)]
+    iced::exit()
+}
+
 /// Surface lifecycle and requests. These hold in every state, folded or not:
 /// a resident must still hear a toggle, and a closed surface must still be
 /// forgotten, while an app is starting.
@@ -464,6 +527,7 @@ fn lifecycle(app: &mut App, message: Message) -> Task<Message> {
                     // A new question, asked of today's installed applications
                     // and today's config.
                     app.reload();
+                    app.shows += 1;
                     show(app)
                 }
             }
@@ -497,6 +561,9 @@ fn lifecycle(app: &mut App, message: Message) -> Task<Message> {
                 // The compositor took the host (its output went away). The
                 // bar starts a new resident the next time it needs one.
                 std::process::exit(0);
+            }
+            if app.retiring.take() == Some(id) {
+                return retire();
             }
             if Some(id) == app.window {
                 app.window = None;
@@ -744,6 +811,8 @@ mod tests {
             host: None,
             ready: false,
             unfocused_at: None,
+            shows: 0,
+            retiring: None,
             window: None,
             starting: None,
             fold: Animated::new(0.0, ec_ui::motion::Motion::DEFAULT),
@@ -978,6 +1047,42 @@ mod tests {
         let _ = update(&mut app, Message::Request(Request::Toggle));
         assert!(app.window.is_none());
         assert!(app.unfocused_at.is_none());
+    }
+
+    #[test]
+    fn a_resident_retires_after_its_quota_of_shows_and_not_before() {
+        let mut app = app(Vec::new());
+        app.resident = true;
+        for _ in 0..RECYCLE_AFTER - 1 {
+            let _ = update(&mut app, Message::Request(Request::Show));
+            assert!(!retires_when_closed(&app));
+            app.window = None;
+        }
+        let _ = update(&mut app, Message::Request(Request::Show));
+        assert_eq!(app.shows, RECYCLE_AFTER);
+        assert!(
+            retires_when_closed(&app),
+            "the show that reaches the quota is the last"
+        );
+        // Hiding that last show is what retires it, once the compositor
+        // confirms the surface gone; an earlier hide does not.
+        let id = app.window.expect("the last show opened a surface");
+        let _ = update(&mut app, Message::Request(Request::Toggle));
+        assert_eq!(app.retiring, Some(id));
+        let _ = update(&mut app, Message::Closed(id));
+        assert_eq!(app.retiring, None);
+        let mut young = self::app(Vec::new());
+        young.resident = true;
+        let _ = update(&mut young, Message::Request(Request::Show));
+        let _ = update(&mut young, Message::Request(Request::Toggle));
+        assert_eq!(young.retiring, None);
+        // A show that was swallowed (the closing click, or one already up)
+        // is not a surface and does not count.
+        let mut app = self::app(Vec::new());
+        app.resident = true;
+        app.window = Some(Id::unique());
+        let _ = update(&mut app, Message::Request(Request::Show));
+        assert_eq!(app.shows, 0);
     }
 
     #[test]

@@ -151,26 +151,30 @@ fn surface(app: &crate::app::App, id: iced::window::Id) -> Element<'_, Message, 
     far_edge(app, bar_row(app, bar))
 }
 
-/// A bottom bar's sheet on its surface's bottom edge. The surface is taller
-/// than the sheet at rest (`app::surface_h`: it is sized once, for the sheet
-/// and the largest panel together), and the part the sheet is not on is
-/// transparent and, with the input region, not there. A top bar's surface is
-/// the sheet, so there is nothing to place.
+/// The sheet on its surface's anchored edge. The surface is taller than the
+/// sheet at rest (`app::surface_h`: it is sized once, for the sheet and the
+/// largest panel together, on either edge), and the part the sheet is not on
+/// is transparent and, with the input region, not there.
 fn far_edge<'a>(app: &crate::app::App, sheet: Element<'a, Message, Theme>) -> Element<'a, Message, Theme> {
-    if app.edge == crate::conn::BarPosition::Top {
-        return sheet;
-    }
     container(sheet)
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_y(Alignment::End)
+        .align_y(edge_alignment(app))
         .into()
 }
 
+/// Which end of the surface the sheet stands on.
+fn edge_alignment(app: &crate::app::App) -> Alignment {
+    if app.edge == crate::conn::BarPosition::Top {
+        Alignment::Start
+    } else {
+        Alignment::End
+    }
+}
+
 /// The ground of a pill with a panel `extent` tall out of it. The surface is
-/// taller than that while a panel animates (`app::top_surface_h` on a top
-/// bar, `app::surface_h` on a bottom one), so the ground stands on the bar's
-/// own edge at exactly that height and the rest stays transparent.
+/// taller than that (`app::surface_h`), so the ground stands on the bar's own
+/// edge at exactly that height and the rest stays transparent.
 fn ground<'a>(app: &crate::app::App, shape: SheetShape, extent: f32) -> Element<'a, Message, Theme> {
     // One canvas that always fills the surface, tracing the sheet at its
     // current height: see `parts::shaped_sheet_held`.
