@@ -20,7 +20,7 @@ use iced_layershell::actions::IcedNewPopupSettings;
 use iced_layershell::reexport::PopupGravity;
 use iced_layershell::to_layer_message;
 
-use ec_services::status::{Battery, Charge, Network, Update};
+use ec_services::status::{Battery, Network, Update};
 use ec_ui::tokens::{self, bar, drawer};
 
 use crate::conn::{BarConfig, BarPosition, Conn, LauncherStyle};
@@ -904,8 +904,13 @@ impl FoldState {
 /// crossing an output boundary, short enough not to read as lag.
 const FOLD_GRACE: std::time::Duration = std::time::Duration::from_millis(120);
 
-/// A fold frame. The slide is short, so this is a paint rate, not a poll rate.
-const FOLD_TICK: std::time::Duration = std::time::Duration::from_millis(16);
+/// The bar's frame clock: 30 fps (about 33 ms). Every animation tick in the bar
+/// runs at this rate: the fold slide, the motion clock (chips, drawers, the
+/// start menu, the calendar) and the visualizer's tap. Motion is time-based
+/// (`tick(now)`), so a slower tick only means fewer frames; durations and
+/// curves are unchanged. Bar-local on purpose: the shared `FRAME_MS` token is
+/// also read by the launcher and the toasts.
+const FRAME_TICK: std::time::Duration = std::time::Duration::from_millis(33);
 
 /// A hidden bar still owns a surface; layer-shell has no zero-height one. One
 /// transparent pixel with no exclusive zone is the closest thing to gone.
@@ -942,18 +947,6 @@ impl App {
     /// something spins (see [`App::spinning`]).
     pub fn spin_phase(&self) -> f32 {
         (self.epoch.elapsed().as_secs_f32() / SPIN_PERIOD.as_secs_f32()).fract()
-    }
-
-    /// The energy phase of a charging battery's fill, in revolutions of
-    /// `ENERGY_MS`, or `None` when nothing drifts: not charging, no battery,
-    /// or motion off (`animations.bar-layout`). The frame clock runs exactly
-    /// while this is `Some`, so a settled or discharging bar wakes nothing.
-    pub fn battery_flow(&self) -> Option<f32> {
-        let charging = self.battery.is_some_and(|b| b.state == Charge::Charging);
-        (charging && !self.widget_cfg.motion.snaps()).then(|| {
-            let period = std::time::Duration::from_millis(tokens::motion::ENERGY_MS);
-            (self.epoch.elapsed().as_secs_f32() / period.as_secs_f32()).fract()
-        })
     }
 
     /// The progress ring's turn, in revolutions of `PROGRESS_SPIN_MS`. Read by
@@ -5281,15 +5274,7 @@ fn subscription_inner(app: &App) -> Subscription<Message> {
     }
     // The bars' own motion clock, on the same rule: frames only while a
     // chip or a widget is moving or a grip is held, on any bar.
-    if app.bars.values().any(|b| {
-        b.motion.animating() || b.menu.reveal.animating() || b.drawer.reveal.animating() || b.fold.sliding()
-    }) || app.spinning()
-        || !start_baselines(app).is_empty()
-        || b_fold_animating(app)
-        || app.battery_flow().is_some()
-        || app.progress_turning()
-        || fixture_moves(app)
-    {
+    if frames_wanted(app) {
         subs.push(frames());
     }
     // The wait for the window of an app the start menu launched.
@@ -5326,13 +5311,25 @@ fn fold_ticks() -> Subscription<Message> {
     Subscription::run(|| {
         iced::stream::channel(8, async move |mut sender| {
             std::thread::spawn(move || loop {
-                std::thread::sleep(FOLD_TICK);
+                std::thread::sleep(FRAME_TICK);
                 if !send(&mut sender, Message::FoldTick) {
                     return;
                 }
             });
         })
     })
+}
+
+/// Whether the frame clock runs: something on a bar is moving or waiting. A
+/// charging battery is not in the list: its bolt is static and wakes nothing.
+fn frames_wanted(app: &App) -> bool {
+    app.bars.values().any(|b| {
+        b.motion.animating() || b.menu.reveal.animating() || b.drawer.reveal.animating() || b.fold.sliding()
+    }) || app.spinning()
+        || !start_baselines(app).is_empty()
+        || b_fold_animating(app)
+        || app.progress_turning()
+        || fixture_moves(app)
 }
 
 /// A clock for the hover debounce: a tick well inside [`crate::hover::DELAY`],
@@ -5438,7 +5435,16 @@ fn watch_for_window(baseline: &std::collections::BTreeSet<u64>) -> bool {
 /// every message, so while this is subscribed each frame begets the next, and
 /// dropping it (nothing animates) stops the loop.
 fn frames() -> Subscription<Message> {
-    iced::window::frames().map(Message::Frame)
+    Subscription::run(|| {
+        iced::stream::channel(8, async move |mut sender| {
+            std::thread::spawn(move || loop {
+                std::thread::sleep(FRAME_TICK);
+                if !send(&mut sender, Message::Frame(Instant::now())) {
+                    return;
+                }
+            });
+        })
+    })
 }
 
 /// Where the pointer (or a finger) is, and on which surface. The only source
@@ -5674,7 +5680,7 @@ fn compositor() -> Subscription<Message> {
                     // The visualizer's levels arrive a frame apart, so while
                     // the tap is open the wait is a frame, not a poll.
                     let wait_for = if crate::services::tapping() {
-                        std::time::Duration::from_millis(tokens::motion::FRAME_MS)
+                        FRAME_TICK
                     } else {
                         POLL
                     };
@@ -5689,6 +5695,7 @@ fn compositor() -> Subscription<Message> {
 pub(crate) mod tests {
     use super::*;
     use crate::model::{Trust, Window, Workspace};
+    use ec_services::status::Charge;
 
     /// An app whose bars are the test's own. `App::new` talks to the
     /// session's control socket, which on a machine running abyss lists real
@@ -5699,22 +5706,20 @@ pub(crate) mod tests {
         a
     }
 
+    /// The charging bolt is static: a charging battery with nothing else
+    /// moving holds no frame clock, the same as a discharging one.
     #[test]
-    fn battery_flow_runs_only_while_charging_with_motion_on() {
+    fn a_charging_battery_alone_holds_no_frame_clock() {
         let mut a = app();
         let battery = |state| Battery {
             percent: 50,
             state,
             remaining: None,
         };
-        a.battery = Some(battery(Charge::Discharging));
-        assert!(a.battery_flow().is_none());
-        a.battery = Some(battery(Charge::Full));
-        assert!(a.battery_flow().is_none());
-        a.battery = Some(battery(Charge::Charging));
-        assert!(a.battery_flow().is_some());
-        a.widget_cfg.motion = ec_ui::motion::Motion::SNAP;
-        assert!(a.battery_flow().is_none());
+        for state in [Charge::Charging, Charge::Discharging, Charge::Full] {
+            a.battery = Some(battery(state));
+            assert!(!frames_wanted(&a), "{state:?} must not tick frames");
+        }
     }
 
     /// A bar on `name` as [`open_bar`] makes it, already configured at a
