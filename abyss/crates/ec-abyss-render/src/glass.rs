@@ -11,7 +11,7 @@
 //!
 //! No allocation: the list is a fixed `[Pane; 64]` plus a length.
 
-use ec_protocols::glass::{JoinRecord, JOIN_RECORD_BYTES};
+use ec_protocols::glass::{clamp_bevel_scale, JoinRecord, BEVEL_SCALE_DEFAULT, JOIN_RECORD_BYTES};
 use smithay::{
     reexports::wayland_server::DisplayHandle,
     utils::{Logical, Physical, Rectangle},
@@ -162,6 +162,10 @@ pub struct PaneSet {
     /// `set_joins` (ADR 0130), latched with the panes. Empty after any
     /// `set_panes`, since the indices refer to the list it replaces.
     joins: JoinSet,
+    /// `set_bevel_scale` (ADR 0141): the multiplier on the global lens bevel
+    /// for this surface's lens panes. Persists across `set_panes`, as the
+    /// clip does; [`BEVEL_SCALE_DEFAULT`] until a client sends it.
+    bevel_scale: f32,
 }
 
 impl Default for PaneSet {
@@ -171,19 +175,36 @@ impl Default for PaneSet {
             len: 0,
             clip: None,
             joins: JoinSet::default(),
+            bevel_scale: BEVEL_SCALE_DEFAULT,
         }
     }
 }
 
 impl PartialEq for PaneSet {
     fn eq(&self, other: &Self) -> bool {
-        self.as_slice() == other.as_slice() && self.clip == other.clip && self.joins == other.joins
+        self.as_slice() == other.as_slice()
+            && self.clip == other.clip
+            && self.joins == other.joins
+            && self.bevel_scale == other.bevel_scale
     }
 }
 
 impl PaneSet {
     pub fn as_slice(&self) -> &[Pane] {
         &self.panes[..self.len]
+    }
+
+    /// The bevel scale this surface's lens panes apply (ADR 0141), already
+    /// clamped; [`BEVEL_SCALE_DEFAULT`] unless a client set another.
+    pub fn bevel_scale(&self) -> f32 {
+        self.bevel_scale
+    }
+
+    /// Set the bevel scale from the wire value: clamped by
+    /// [`clamp_bevel_scale`], so a non-finite or out-of-range request never
+    /// reaches the renderer.
+    pub fn set_bevel_scale(&mut self, scale: f64) {
+        self.bevel_scale = clamp_bevel_scale(scale);
     }
 
     /// The latched joins (ADR 0130), in array order.
@@ -366,6 +387,52 @@ pub fn lens_scale(pane: &Pane) -> f32 {
         LENS_FLOOR
     };
     floor + (1.0 - floor) / (1.0 + r * r * r)
+}
+
+/// The lens bevel band of a pane that takes the global width (bezel 0), in
+/// physical px before the lens caps: the global `lens.bevel` (already scaled
+/// to the output) times the surface's bevel scale (ADR 0141). The caller caps
+/// it with `effects::lens_bevel` and the small-shape rules as before.
+pub fn scaled_lens_bevel(global_px: f32, scale: f32) -> f32 {
+    global_px * scale
+}
+
+/// The `(strength, bevel)` a lens is drawn with, given the bend `strength` it
+/// would take and its bevel band `bevel_px` (physical px, already scaled).
+/// A zero band is a flat edge (ADR 0141): no bend at all. Without this the
+/// shader's 1 px band floor would bend the edge at full strength.
+pub fn flat_bevel_bend(strength: f32, bevel_px: f32) -> (f32, f32) {
+    if bevel_px > 0.0 {
+        (strength, bevel_px)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+/// A layer surface's lens bevel scale (ADR 0141, `eclipse_lens_v1`): the
+/// double-buffered state the protocol writes and the renderer reads. No object
+/// is the default, 1.0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerLensState {
+    pub bevel_scale: f32,
+}
+
+impl Default for LayerLensState {
+    fn default() -> Self {
+        Self {
+            bevel_scale: BEVEL_SCALE_DEFAULT,
+        }
+    }
+}
+
+impl Cacheable for LayerLensState {
+    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
+        *self
+    }
+
+    fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
+        *into = self;
+    }
 }
 
 /// A pane that asks for a bezel at least this wide (logical px) is a lens
@@ -1140,6 +1207,7 @@ pub fn joined_distance(members: &[MemberBox], f: (f32, f32)) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effects;
 
     fn record(f: [u32; 9]) -> Vec<u8> {
         f.iter().flat_map(|v| v.to_ne_bytes()).collect()
@@ -1147,6 +1215,99 @@ mod tests {
 
     fn rec(x: i32, y: i32, w: i32, h: i32, tone: u32, state: u32, alpha: u32) -> Vec<u8> {
         record([x as u32, y as u32, w as u32, h as u32, 8, 0, tone, state, alpha])
+    }
+
+    /// ADR 0141: a surface that never sends `set_bevel_scale` has scale 1.0,
+    /// so its lens bevel is the global one, unchanged.
+    #[test]
+    fn an_old_client_is_drawn_with_the_global_bevel() {
+        let set = parse_panes(&rec(0, 0, 40, 40, 0, 0, 255)).unwrap();
+        assert_eq!(set.bevel_scale(), BEVEL_SCALE_DEFAULT);
+        assert_eq!(set.bevel_scale(), 1.0);
+        for (global, short) in [(40.0_f32, 100.0_f32), (40.0, 30.0), (6.0, 200.0)] {
+            let before = effects::lens_bevel(global, short);
+            let after = effects::lens_bevel(scaled_lens_bevel(global, set.bevel_scale()), short);
+            assert_eq!(before, after, "global {global}, short {short}");
+        }
+    }
+
+    /// The effective band is the global width times the surface scale.
+    #[test]
+    fn the_scaled_bevel_is_the_global_times_the_scale() {
+        assert_eq!(scaled_lens_bevel(40.0, 1.0), 40.0);
+        assert_eq!(scaled_lens_bevel(40.0, 0.5), 20.0);
+        assert_eq!(scaled_lens_bevel(40.0, 2.0), 80.0);
+        assert_eq!(scaled_lens_bevel(40.0, 0.0), 0.0);
+        // The global width itself is never changed by a surface.
+        let mut set = parse_panes(&rec(0, 0, 40, 40, 0, 0, 255)).unwrap();
+        set.set_bevel_scale(2.0);
+        assert_eq!(scaled_lens_bevel(40.0, set.bevel_scale()), 80.0);
+    }
+
+    /// The existing lens caps still apply after the scale: a wide scale on a
+    /// small pane is held to 40% of its shorter side, and a narrow one is
+    /// left alone.
+    #[test]
+    fn the_scale_is_capped_by_the_lens_rules_after() {
+        // Short side 100 px: the cap is 40 px.
+        assert_eq!(effects::lens_bevel(scaled_lens_bevel(40.0, 4.0), 100.0), 40.0);
+        assert_eq!(effects::lens_bevel(scaled_lens_bevel(40.0, 2.0), 100.0), 40.0);
+        assert_eq!(effects::lens_bevel(scaled_lens_bevel(40.0, 0.5), 100.0), 20.0);
+        // Short side 30 px: the cap is 12 px whatever the scale.
+        assert_eq!(effects::lens_bevel(scaled_lens_bevel(40.0, 4.0), 30.0), 12.0);
+        assert_eq!(effects::lens_bevel(scaled_lens_bevel(40.0, 0.25), 30.0), 10.0);
+    }
+
+    /// The scale is clamped to 0..=4 and a non-finite request is 1.0, before
+    /// the renderer ever sees it.
+    #[test]
+    fn set_bevel_scale_clamps_before_the_renderer_sees_it() {
+        let mut set = PaneSet::default();
+        assert_eq!(set.bevel_scale(), 1.0);
+        set.set_bevel_scale(9.0);
+        assert_eq!(set.bevel_scale(), 4.0);
+        set.set_bevel_scale(-3.0);
+        assert_eq!(set.bevel_scale(), 0.0);
+        set.set_bevel_scale(0.75);
+        assert_eq!(set.bevel_scale(), 0.75);
+        set.set_bevel_scale(f64::NAN);
+        assert_eq!(set.bevel_scale(), 1.0);
+        set.set_bevel_scale(f64::INFINITY);
+        assert_eq!(set.bevel_scale(), 1.0);
+    }
+
+    /// ADR 0141: a scale of 0.0 on a pane that takes the global width is a
+    /// flat edge. The band is zero, the lens caps keep it zero (they do not
+    /// floor it), and no bend is drawn at full strength; a positive band keeps
+    /// its bend.
+    #[test]
+    fn a_zero_scale_is_a_flat_edge() {
+        let mut set = parse_panes(&rec(0, 0, 40, 40, 0, 0, 255)).unwrap();
+        set.set_bevel_scale(0.0);
+        assert_eq!(set.bevel_scale(), 0.0);
+        let band = scaled_lens_bevel(40.0, set.bevel_scale());
+        assert_eq!(band, 0.0);
+        assert_eq!(effects::lens_bevel(band, 100.0), 0.0);
+        assert_eq!(effects::lens_bevel(band, 30.0), 0.0);
+        assert_eq!(flat_bevel_bend(0.8, band), (0.0, 0.0));
+        assert_eq!(flat_bevel_bend(0.8, 20.0), (0.8, 20.0));
+    }
+
+    /// ADR 0141: a layer's lens with no object draws the global width.
+    #[test]
+    fn a_layer_lens_defaults_to_the_global_width() {
+        assert_eq!(LayerLensState::default().bevel_scale, 1.0);
+    }
+
+    /// The scale is part of a set's identity, so a change of scale alone is
+    /// seen as a change.
+    #[test]
+    fn the_scale_takes_part_in_equality() {
+        let a = PaneSet::default();
+        let mut b = PaneSet::default();
+        assert_eq!(a, b);
+        b.set_bevel_scale(2.0);
+        assert_ne!(a, b);
     }
 
     #[test]

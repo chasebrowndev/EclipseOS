@@ -389,6 +389,8 @@ pub struct AbyssState {
     pub background_effect: crate::protocols::standard::background_effect::BackgroundEffectGlobals,
     /// `eclipse_glass_v1` (COMP-02 §9).
     pub glass: crate::protocols::standard::glass::GlassGlobals,
+    /// `eclipse_lens_v1` (ADR 0141): a layer surface's lens bevel scale.
+    pub lens: crate::protocols::standard::lens::LensGlobals,
     /// `zwlr_output_power_management_v1`.
     pub output_power: crate::protocols::standard::output_power::OutputPowerState,
 
@@ -574,6 +576,7 @@ impl AbyssState {
             weak_dh.clone(),
             config.decoration.blur.mode == crate::config::BlurMode::Glass,
         );
+        let lens = crate::protocols::standard::lens::LensGlobals::new(&dh, weak_dh.clone());
         // Ambient pointer injection: named executables only (COMP-06 §2).
         let virtual_pointer = crate::protocols::standard::virtual_pointer::VirtualPointerState::new(
             &dh,
@@ -757,6 +760,7 @@ impl AbyssState {
             output_power,
             background_effect,
             glass,
+            lens,
             virtual_pointer,
             xwayland_shell_state,
             xwayland: Default::default(),

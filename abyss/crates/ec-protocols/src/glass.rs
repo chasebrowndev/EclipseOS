@@ -84,9 +84,44 @@ pub fn encode_joins(joins: &[JoinRecord]) -> Vec<u8> {
     joins.iter().flat_map(|j| j.to_bytes()).collect()
 }
 
+/// The first protocol version with `set_bevel_scale` (ADR 0141).
+pub const BEVEL_SCALE_SINCE: u32 = 4;
+
+/// The bevel scale a surface has until it sends `set_bevel_scale`: the global
+/// `decoration.blur.glass.lens.bevel`, unchanged.
+pub const BEVEL_SCALE_DEFAULT: f32 = 1.0;
+
+/// Smallest bevel scale the compositor applies (ADR 0141).
+pub const BEVEL_SCALE_MIN: f32 = 0.0;
+
+/// Largest bevel scale the compositor applies (ADR 0141).
+pub const BEVEL_SCALE_MAX: f32 = 4.0;
+
+/// The bevel scale the compositor applies for a requested `scale`: clamped to
+/// [`BEVEL_SCALE_MIN`]..=[`BEVEL_SCALE_MAX`], and [`BEVEL_SCALE_DEFAULT`] when
+/// it is not finite. Shared so a client can show what will take effect.
+pub fn clamp_bevel_scale(scale: f64) -> f32 {
+    if !scale.is_finite() {
+        return BEVEL_SCALE_DEFAULT;
+    }
+    (scale as f32).clamp(BEVEL_SCALE_MIN, BEVEL_SCALE_MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bevel_scale_clamps_to_zero_to_four_and_non_finite_is_one() {
+        assert_eq!(clamp_bevel_scale(1.0), 1.0);
+        assert_eq!(clamp_bevel_scale(0.0), 0.0);
+        assert_eq!(clamp_bevel_scale(4.0), 4.0);
+        assert_eq!(clamp_bevel_scale(-0.5), 0.0);
+        assert_eq!(clamp_bevel_scale(9.0), 4.0);
+        assert_eq!(clamp_bevel_scale(f64::NAN), BEVEL_SCALE_DEFAULT);
+        assert_eq!(clamp_bevel_scale(f64::INFINITY), BEVEL_SCALE_DEFAULT);
+        assert_eq!(clamp_bevel_scale(f64::NEG_INFINITY), BEVEL_SCALE_DEFAULT);
+    }
 
     #[test]
     fn join_records_round_trip_in_twelve_bytes() {
