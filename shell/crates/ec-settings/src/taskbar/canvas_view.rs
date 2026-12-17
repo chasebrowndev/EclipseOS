@@ -5,6 +5,7 @@
 //! the bar draws it: what is picked up is exactly what lands.
 
 use super::*;
+use ec_ui::icons::{icon as sys_icon, Icon};
 use ec_ui::widget::{pager_tile, shelf_tile, ShellFrame};
 use iced::widget::{column, row};
 
@@ -14,8 +15,7 @@ pub(super) fn core_of<'a>(app: &App, id: &str) -> Element<'a, Message, Theme> {
         0.35, 0.6, 0.8, 0.55, 0.7, 0.9, 0.5, 0.65, 0.4, 0.75, 0.55, 0.3, 0.45, 0.6, 0.35, 0.25,
     ];
     let k = knobs(app);
-    let g = &app.bar.glyphs;
-    let icon = |p: &Option<std::path::PathBuf>| mark(p.clone(), bar::MARK, color::text());
+    let icon = |i: Icon| sys_icon(i, bar::MARK, color::text());
     match id {
         "now-playing" => {
             let mut r = Row::new().spacing(bar::GAP).align_y(Alignment::Center);
@@ -29,10 +29,10 @@ pub(super) fn core_of<'a>(app: &App, id: &str) -> Element<'a, Message, Theme> {
             r.into()
         }
         "system-usage" => mini_meter("CPU", 0.42, false),
-        "volume" => icon(&g.volume),
-        "network" => icon(&g.network),
-        "bluetooth" => icon(&g.bluetooth),
-        bp::HISTORY => icon(&g.bell),
+        "volume" => icon(Icon::VolumeHigh),
+        "network" => icon(Icon::WifiExcellent),
+        "bluetooth" => icon(Icon::BluetoothConnected),
+        bp::HISTORY => icon(Icon::Bell),
         "battery" => row![
             battery_gauge(84, color::text_secondary()),
             tag(bp::BATTERY_READING, theme::text_primary)

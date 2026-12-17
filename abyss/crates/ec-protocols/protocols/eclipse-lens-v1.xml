@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<protocol name="eclipse_lens_v1">
+  <copyright>
+    Copyright EclipseOS contributors. Apache-2.0 (F-05 section 3, 4): clients
+    and toolkit bridges link the client side under any licence.
+  </copyright>
+
+  <description summary="per-surface bevel scale for lens glass (ADR 0141)">
+    A companion to ext_background_effect_v1 for the layer-shell surfaces
+    whose glass is a lens: a shaped layer, or a thin single-rectangle sheet
+    the compositor reads as a control pill. The compositor chooses the lens
+    from the surface's own geometry, and the client has no other way to
+    tune it. This protocol carries one value: the multiplier on the global
+    `decoration.blur.glass.lens.bevel` band for that surface.
+
+    Refraction, rim and dispersion stay the user's global settings. The
+    request grants nothing and reads nothing from the backdrop.
+  </description>
+
+  <interface name="eclipse_lens_manager_v1" version="1">
+    <description summary="lens factory">
+      The global. Only the DE shell binaries may bind it (the same
+      allow-list as eclipse_glass_v1). It has no events.
+    </description>
+
+    <enum name="error">
+      <entry name="lens_exists" value="0" summary="the wl_surface already has a lens object"/>
+    </enum>
+
+    <request name="get_lens">
+      <description summary="the lens of a layer surface">
+        One per wl_surface; a second call while the first object lives is
+        protocol error lens_exists.
+      </description>
+      <arg name="id" type="new_id" interface="eclipse_lens_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        Existing lens objects are unaffected.
+      </description>
+    </request>
+  </interface>
+
+  <interface name="eclipse_lens_v1" version="1">
+    <description summary="the lens of one wl_surface">
+      The bevel scale is double-buffered surface state: `set_bevel_scale`
+      writes the pending value and the next wl_surface.commit makes it
+      current. A new object starts at 1.0, the global width unchanged.
+    </description>
+
+    <request name="set_bevel_scale">
+      <description summary="scale the lens bevel of this surface">
+        `scale` multiplies the global `decoration.blur.glass.lens.bevel`
+        for this surface's lens. The effective band is that width times
+        `scale`, then the compositor's lens caps apply (at most 40% of the
+        surface's shorter side, and the small-shape rules).
+
+        The compositor clamps `scale` to 0.0..=4.0; a non-finite value is
+        1.0. A scale of 0.0 is a flat edge: no bevel band and no bend. The
+        value persists until it is set again. A compositor that does not
+        advertise this global draws the lens as before.
+      </description>
+      <arg name="scale" type="fixed" summary="bevel multiplier, 0.0..=4.0; default 1.0"/>
+    </request>
+
+    <request name="destroy" type="destructor">
+      <description summary="remove the lens">
+        The surface's bevel scale returns to 1.0 on its next commit.
+      </description>
+    </request>
+  </interface>
+</protocol>

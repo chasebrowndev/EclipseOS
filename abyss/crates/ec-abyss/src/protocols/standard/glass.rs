@@ -39,10 +39,13 @@ use crate::{
     state::AbyssState,
 };
 
-/// Version 3 adds `set_joins` (ADR 0130).
-const VERSION: u32 = 3;
+/// Version 4 adds `set_bevel_scale` (ADR 0141); version 3 added `set_joins`
+/// (ADR 0130).
+const VERSION: u32 = 4;
 /// The first version with `set_joins`.
 const JOINS_SINCE: u32 = 3;
+/// The first version with `set_bevel_scale`.
+const BEVEL_SCALE_SINCE: u32 = ec_protocols::glass::BEVEL_SCALE_SINCE;
 
 /// The shell binaries that may bind the global. The glass is drawn under the
 /// client's surface, so `ec-secret-prompt` gains no access to what is typed.
@@ -229,8 +232,13 @@ impl Dispatch<EclipseGlassSurfaceV1, GlassData> for AbyssState {
                 match parse_panes(&panes) {
                     Ok(mut set) => with_states(&surface, |states| {
                         let mut cached = states.cached_state.get::<GlassState>();
-                        // The clip outlives the list (ADR 0127).
-                        set.clip = cached.pending().panes.as_ref().and_then(|p| p.clip);
+                        // The clip outlives the list (ADR 0127), and so does
+                        // the bevel scale (ADR 0141).
+                        let prev = cached.pending().panes.as_ref();
+                        set.clip = prev.and_then(|p| p.clip);
+                        let scale =
+                            prev.map_or(ec_protocols::glass::BEVEL_SCALE_DEFAULT, |p| p.bevel_scale());
+                        set.set_bevel_scale(f64::from(scale));
                         cached.pending().panes = Some(set);
                     }),
                     Err(ParseError::BadPane) => {
@@ -288,6 +296,29 @@ impl Dispatch<EclipseGlassSurfaceV1, GlassData> for AbyssState {
                         object.post_error(ManagerError::TooManyJoins, "more than 64 joins");
                     }
                 }
+            }
+            SurfaceRequest::SetBevelScale { scale } => {
+                if !data.owner {
+                    return;
+                }
+                let Ok(surface) = data.surface.upgrade() else {
+                    return;
+                };
+                // A v3 object has no `set_bevel_scale`: the request changes
+                // nothing (fail closed, as `set_joins` does below v3).
+                if object.version() < BEVEL_SCALE_SINCE {
+                    return;
+                }
+                // Clamped to 0..=4 with non-finite as 1.0 (ADR 0141); the
+                // pane list is not touched, so the scale latches with it.
+                with_states(&surface, |states| {
+                    let mut cached = states.cached_state.get::<GlassState>();
+                    cached
+                        .pending()
+                        .panes
+                        .get_or_insert_with(PaneSet::default)
+                        .set_bevel_scale(scale);
+                });
             }
             SurfaceRequest::SetClip { x, y, width, height } => {
                 if !data.owner {
@@ -756,9 +787,9 @@ mod tests {
             .ok()
     }
 
-    /// The global advertises version 3 to a bind at 3.
+    /// The global advertises version 4 to a bind at 4.
     #[test]
-    fn the_global_is_version_3() {
+    fn the_global_is_version_4() {
         let mut h = harness();
         let c = Client::connect(&mut h, true);
         let v = c
@@ -767,7 +798,75 @@ mod tests {
             .iter()
             .find(|(_, i, _)| i == "eclipse_glass_manager_v1")
             .map(|(_, _, v)| *v);
-        assert_eq!(v, Some(3));
+        assert_eq!(v, Some(4));
+    }
+
+    fn current_bevel_scale(surface: &WlSurface) -> Option<f32> {
+        with_states(surface, |states| {
+            let mut cached = states.cached_state.get::<GlassState>();
+            cached.current().panes.as_ref().map(|p| p.bevel_scale())
+        })
+    }
+
+    /// ADR 0141: `set_bevel_scale` is double-buffered with the panes, survives
+    /// a new `set_panes`, is clamped to 0..=4, and a new object starts at 1.0.
+    #[test]
+    fn bevel_scale_latches_on_commit_survives_set_panes_and_clamps() {
+        let mut h = harness();
+        let mut c = Client::connect(&mut h, true);
+        let qh = c.queue.handle();
+        let surface = c.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let glass = c.manager.clone().unwrap().get_glass(&surface, &qh, ());
+        c.pump(&mut h);
+        let server = c.server_surface(&h, &surface);
+        glass.set_panes(rec(0, 0));
+        surface.commit();
+        c.pump(&mut h);
+        assert_eq!(current_bevel_scale(&server), Some(1.0), "a new object is 1.0");
+        glass.set_bevel_scale(0.5);
+        c.pump(&mut h);
+        assert_eq!(
+            current_bevel_scale(&server),
+            Some(1.0),
+            "pending until the commit"
+        );
+        surface.commit();
+        c.pump(&mut h);
+        assert_eq!(current_bevel_scale(&server), Some(0.5));
+        // New panes keep the scale, as they keep the clip.
+        glass.set_panes([rec(0, 0), rec(30, 1)].concat());
+        surface.commit();
+        c.pump(&mut h);
+        assert_eq!(current(&server), Some(2));
+        assert_eq!(current_bevel_scale(&server), Some(0.5));
+        // Out of range clamps to 4.
+        glass.set_bevel_scale(9.0);
+        surface.commit();
+        c.pump(&mut h);
+        assert_eq!(current_bevel_scale(&server), Some(4.0));
+        assert_eq!(c.error(), None);
+    }
+
+    /// A v3 object has no `set_bevel_scale`: nothing latches (the client is
+    /// dropped for the request, as with `set_joins` on v2, or the scale stays).
+    #[test]
+    fn a_v3_object_never_latches_bevel_scale() {
+        let mut h = harness();
+        let mut c = Client::connect_at(&mut h, true, 3);
+        let qh = c.queue.handle();
+        let surface = c.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let glass = c.manager.clone().unwrap().get_glass(&surface, &qh, ());
+        c.pump(&mut h);
+        glass.set_panes(rec(0, 0));
+        surface.commit();
+        c.pump(&mut h);
+        glass.set_bevel_scale(2.0);
+        surface.commit();
+        c.pump(&mut h);
+        c.pump(&mut h);
+        if let Some(server) = alive_surface(&c, &h, &surface) {
+            assert_eq!(current_bevel_scale(&server), Some(1.0));
+        }
     }
 
     /// Joins are ignored while the compositor draws no panes: a valid array

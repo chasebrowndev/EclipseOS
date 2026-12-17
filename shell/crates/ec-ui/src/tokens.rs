@@ -447,6 +447,32 @@ pub mod thumb {
     pub const H: f32 = 108.0;
 }
 
+/// The drawn system icons (`crate::icons`): one grid, one stroke.
+pub mod icon {
+    /// Every icon is authored on a square of this many units and scaled to
+    /// the side it is drawn at, so the geometry is written once.
+    pub const GRID: f32 = 24.0;
+    /// Stroke weight in grid units. 1.5 of 24 is 0.75 px at the bar's 12 px
+    /// mark and 3 px at a 48 px desktop icon: the same optical weight.
+    pub const STROKE: f32 = 1.5;
+    /// The thinnest stroke drawn, in px of the side drawn at: below this a
+    /// small mark goes to a hairline that the rasteriser drops.
+    pub const STROKE_MIN_PX: f32 = 1.0;
+    /// Share of the ink's alpha a "not lit" part keeps (the dimmed rungs of
+    /// a signal cone), so one tint still draws the whole glyph.
+    pub const GHOST: f32 = 0.3;
+    /// Corner radius of boxes (windows, pages, folders), in grid units.
+    pub const CORNER: f32 = 2.5;
+    /// Radius of a solid dot, in grid units.
+    pub const DOT: f32 = 1.35;
+    /// The display icon at the head of an arrangement tile, and on the
+    /// selected output's card.
+    pub const OUTPUT_TILE: f32 = 16.0;
+    pub const OUTPUT_CARD: f32 = 20.0;
+    /// The three sizes the contact sheet shows every icon at.
+    pub const SHEET_SIZES: [f32; 3] = [16.0, 24.0, 48.0];
+}
+
 pub mod art {
     //! Settings' drawn art: the icon tile every category carries, the header
     //! vignette, and the previews. Hues are data (restrained, mid-chroma),
@@ -547,6 +573,61 @@ pub mod art {
     pub const SWATCH_H: f32 = 76.0;
     pub const MOCK_R: f32 = 8.0;
     pub const MOCK_SIDE: f32 = 0.28;
+}
+
+pub mod group_list {
+    //! The window cards of a group's drawer: each window is a glass card, a
+    //! header line over a 16:10 slot the compositor draws the live thumbnail in.
+
+    /// A card's width at rest, and the narrowest one is squeezed to before the
+    /// grid takes fewer columns.
+    pub const CARD_W: f32 = 196.0;
+    pub const CARD_W_MIN: f32 = 150.0;
+    /// The card's padding on every side: the margin the hover ground shows in
+    /// round the thumbnail, which the compositor draws on top.
+    pub const CARD_PAD: f32 = 8.0;
+    /// The header line: icon, title, and the trailing chip or cross.
+    pub const HEADER_H: f32 = 22.0;
+    /// Air between the header and the thumbnail slot.
+    pub const HEADER_GAP: f32 = 4.0;
+    /// The gap between cards, both ways.
+    pub const CARD_GAP: f32 = 8.0;
+    /// The app icon in a card's header.
+    pub const CARD_ICON: f32 = 16.0;
+    /// The thumbnail slot's width over its height.
+    pub const THUMB_ASPECT: f32 = 1.6;
+    /// The slot's own corner, for the placeholder drawn in it.
+    pub const THUMB_RADIUS: f32 = 6.0;
+    /// The placeholder's app icon, centred in a slot nobody drew into.
+    pub const PLACEHOLDER_ICON: f32 = 32.0;
+    /// Up to this many windows sit in one horizontal row; more wrap to a grid.
+    pub const ONE_ROW_MAX: usize = 4;
+    /// The grid's most columns.
+    pub const MAX_COLS: usize = 3;
+    /// Rows shown before the grid scrolls, and the share of the next one left
+    /// showing under the edge (which says "more" without a gradient).
+    pub const VISIBLE_ROWS: usize = 2;
+    pub const PEEK: f32 = 0.4;
+    /// How far the compositor darkens the thumbnail of a window put away: half,
+    /// so it is still readable and plainly not live.
+    pub const THUMB_DIM_AWAY: f32 = 0.5;
+    /// The thumbnails one `show_window_thumbs` carries at most.
+    pub const MAX_THUMBS: usize = 16;
+    /// Estimated advance of one character of a card's title (Onest at
+    /// [`super::size::BODY_SMALL`]), for eliding it to the width it has.
+    pub const CHAR_W: f32 = 6.6;
+    /// Estimated advance of one character of the head's tracked uppercase name.
+    pub const HEAD_CHAR_W: f32 = 7.6;
+    /// The close cross's mark, inside its [`CLOSE`] square.
+    pub const CROSS: f32 = 12.0;
+    pub const CLOSE: f32 = 22.0;
+    /// A window state's mark at the header's end, inside the [`CLOSE`] square
+    /// the cross takes on hover.
+    pub const BADGE: f32 = 14.0;
+    /// The head strip is the drawer's own head, so a window list and a drawer
+    /// stack the same way; its mark is a drawer's mark.
+    pub const HEAD_H: f32 = super::drawer::HEAD_H;
+    pub const HEAD_ICON: f32 = super::drawer::MARK;
 }
 
 #[cfg(test)]

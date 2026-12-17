@@ -14,7 +14,7 @@ use iced::{Alignment, Color, ContentFit, Element, Length, Theme};
 
 use crate::theme;
 use crate::tokens::{
-    breakpoint, canvas, color, drawer, font, menu, motion, radius, scrollbar, size, space, thumb,
+    breakpoint, canvas, color, drawer, font, group_list, menu, radius, scrollbar, size, space, thumb,
 };
 use crate::widget::{EasedCell, Fold};
 
@@ -1800,6 +1800,264 @@ pub fn drawer_entry<'a, Message: Clone + 'a>(e: EntryRow<'a, Message>) -> Elemen
     )
 }
 
+/// What a window is doing, for the state chip on its row. One chip at most,
+/// in this order of precedence: a window that wants the human is said before
+/// one that is only playing, and so on down to plain focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowState {
+    Attention,
+    Playing,
+    Minimized,
+    Focused,
+}
+
+impl WindowState {
+    /// The chip's words. Short enough that a chip's width is known before it
+    /// is laid out ([`group_list::CHIP_CHAR_W`]).
+    pub fn label(self) -> &'static str {
+        match self {
+            WindowState::Attention => "Attention",
+            WindowState::Playing => "Playing",
+            WindowState::Minimized => "Minimized",
+            WindowState::Focused => "Focused",
+        }
+    }
+}
+
+/// The head of a window list: the application's mark, its name as the
+/// drawers' small tracked label, and a count reading at the right
+/// ("4 windows").
+///
+/// A widget and not a styled container because the drawer's height is
+/// computed before it is drawn, and the one thing that draws the head must be
+/// exactly [`group_list::HEAD_H`] tall whatever the name is. It is
+/// [`drawer_sheet_head_count`] with the application's mark leading the label,
+/// so a window list and a drawer open on the same strip. The caller elides the
+/// name to the width it has.
+pub fn group_head<'a, Message: 'a>(
+    icon: Element<'a, Message, Theme>,
+    name: &str,
+    count: &str,
+) -> Element<'a, Message, Theme> {
+    container(
+        row![
+            container(icon)
+                .width(Length::Fixed(group_list::HEAD_ICON))
+                .height(Length::Fixed(group_list::HEAD_ICON))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+            text(tracked(name))
+                .font(font::DATA_MEDIUM)
+                .size(size::MICRO)
+                .color(color::text_tertiary())
+                .wrapping(text::Wrapping::None),
+            Space::new().width(Length::Fill),
+            text(count.to_string())
+                .font(font::DATA)
+                .size(size::MICRO)
+                .color(color::text_tertiary()),
+        ]
+        .spacing(drawer::MARK_GAP)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(group_list::HEAD_H))
+    .align_y(Alignment::Center)
+    .padding([0.0, drawer::ROW_X])
+    .into()
+}
+
+/// One window of a group, as a card: a header line (icon, title, and one
+/// trailing slot that holds the state chip at rest and the close cross while
+/// the card is hot) over a thumbnail slot.
+///
+/// A widget and not a styled container because a card has four targets in one
+/// ground and the drawer's arithmetic reads its size: the press raises the
+/// window, the middle press closes it, the right press asks for its menu, and
+/// the cross closes it too. The ground is the drawers' own glass cell
+/// ([`EasedCell`], a compositor pane), the same lozenge the power drawer's
+/// rows are, so the cards and the rest of the bar are one material.
+///
+/// The slot is the caller's: the compositor draws the window's live thumbnail
+/// *over* this widget, so whatever is in the slot is what shows for a window
+/// the compositor did not draw (a placeholder), and the hover ground belongs to
+/// the margin ([`group_list::CARD_PAD`]) and the header, never the slot.
+/// Selection (the keyboard's card) is the brighter fill and a crisp rim; the
+/// focused window rests on the focused-chip glass, and only its *title* takes
+/// the accent, so a list has one yellow.
+pub struct WindowCard<'a, Message> {
+    /// The application's icon, [`group_list::CARD_ICON`] square.
+    pub icon: Element<'a, Message, Theme>,
+    /// The close cross's mark, drawn by the caller from the icon theme.
+    pub cross: Element<'a, Message, Theme>,
+    /// The title, already cut to fit.
+    pub title: String,
+    /// What the window is doing, as one small mark ([`group_list::BADGE`]
+    /// square) at the header's end: the title keeps the rest of the line. The
+    /// caller draws it from the icon theme ([`window_state_icon`] names it).
+    pub badge: Option<Element<'a, Message, Theme>>,
+    /// The focused window: its title is the list's one accent.
+    pub focused: bool,
+    /// Put away: the title and the slot's placeholder dim.
+    pub minimized: bool,
+    /// The keyboard's card.
+    pub selected: bool,
+    /// The pointer, or the keyboard, is on this card: the cross takes the
+    /// state chip's place, and a card the pointer is not really over (a
+    /// capture) still draws its hover.
+    pub hot: bool,
+    /// What fills the thumbnail slot under the compositor's drawing.
+    pub slot: Element<'a, Message, Theme>,
+    /// The card's width and its slot's, and the slot's height.
+    pub width: f32,
+    pub slot_w: f32,
+    pub slot_h: f32,
+    pub on_press: Message,
+    pub on_middle: Message,
+    pub on_right: Message,
+    pub on_close: Message,
+    pub on_enter: Message,
+}
+
+/// The freedesktop symbolic icon that stands for a window's state on its card,
+/// and the ink it is drawn in. One small mark per state, so they stay apart
+/// without a word: a speaker for a playing window, the minimize dash for one
+/// put away (dim), a warning for one that wants the human. Focus has no mark:
+/// the gold title and the focused glass already say it.
+pub fn window_state_icon(state: WindowState) -> Option<(&'static str, Color)> {
+    match state {
+        WindowState::Attention => Some(("dialog-warning", color::text())),
+        WindowState::Playing => Some(("audio-volume-high", color::text_secondary())),
+        WindowState::Minimized => Some(("window-minimize", color::text_tertiary())),
+        WindowState::Focused => None,
+    }
+}
+
+/// A card's height for a slot `slot_h` tall.
+pub fn window_card_height(slot_h: f32) -> f32 {
+    2.0 * group_list::CARD_PAD + group_list::HEADER_H + group_list::HEADER_GAP + slot_h
+}
+
+/// One window card. See [`WindowCard`].
+pub fn window_card<'a, Message: Clone + 'a>(c: WindowCard<'a, Message>) -> Element<'a, Message, Theme> {
+    let title_color = if c.focused {
+        color::accent_text()
+    } else if c.minimized {
+        color::text_tertiary()
+    } else {
+        color::text()
+    };
+    let title_face = if c.focused { font::UI_MEDIUM } else { font::UI };
+    let trailing: Element<'a, Message, Theme> = if c.hot {
+        EasedCell::new(
+            container(c.cross).center(Length::Fill),
+            drawer_dismiss,
+            theme::CellTone::Latent,
+            drawer::RADIUS_ROW,
+        )
+        .width(Length::Fixed(group_list::CLOSE))
+        .height(Length::Fixed(group_list::CLOSE))
+        .on_press(c.on_close)
+        .into()
+    } else if let Some(badge) = c.badge {
+        container(badge)
+            .width(Length::Fixed(group_list::BADGE))
+            .height(Length::Fixed(group_list::BADGE))
+            .center(Length::Fill)
+            .into()
+    } else {
+        Space::new().into()
+    };
+    let header = Row::new()
+        .spacing(drawer::MARK_GAP)
+        .align_y(Alignment::Center)
+        .height(Length::Fixed(group_list::HEADER_H))
+        .push(
+            container(c.icon)
+                .width(Length::Fixed(group_list::CARD_ICON))
+                .height(Length::Fixed(group_list::CARD_ICON)),
+        )
+        .push(
+            container(
+                text(c.title)
+                    .font(title_face)
+                    .size(size::BODY_SMALL)
+                    .wrapping(text::Wrapping::None)
+                    .color(title_color),
+            )
+            .width(Length::Fill)
+            .clip(true),
+        )
+        .push(
+            container(trailing)
+                .width(Length::Fixed(group_list::CLOSE))
+                .height(Length::Fixed(group_list::CLOSE))
+                .align_x(Alignment::End)
+                .align_y(Alignment::Center),
+        );
+    let slot = container(c.slot)
+        .width(Length::Fixed(c.slot_w))
+        .height(Length::Fixed(c.slot_h))
+        .clip(true);
+    let face = Column::new()
+        .spacing(group_list::HEADER_GAP)
+        .push(header)
+        .push(slot);
+    let (selected, focused, hot) = (c.selected, c.focused, c.hot);
+    // A window put away is a ghost cell, as a minimized chip is: no fill, only
+    // its faint rim, so the card reads as away before its title is read.
+    let minimized = c.minimized;
+    let tone = if selected || focused {
+        theme::CellTone::Focused
+    } else if minimized {
+        theme::CellTone::Away
+    } else {
+        theme::CellTone::Plain
+    };
+    let cell = EasedCell::new(
+        container(face).padding(group_list::CARD_PAD),
+        move |_t: &Theme, status| card_ground(selected, focused, minimized, hot, status),
+        tone,
+        drawer::RADIUS_HERO,
+    )
+    .width(Length::Fixed(c.width))
+    .height(Length::Fixed(window_card_height(c.slot_h)))
+    .on_press(c.on_press);
+    iced::widget::mouse_area(cell)
+        .on_enter(c.on_enter)
+        .on_middle_press(c.on_middle)
+        .on_right_press(c.on_right)
+        .into()
+}
+
+/// A card's ground: the drawers' lozenge at rest, a step brighter with a
+/// brighter hairline under the pointer; the focused window on the focused-chip
+/// glass; the keyboard's card on the hovered focused glass with its crisp rim.
+/// `hot` is the app's own record that the pointer is on the card (the fact that
+/// shows the cross), so the ground and the cross always agree.
+fn card_ground(
+    selected: bool,
+    focused: bool,
+    minimized: bool,
+    hot: bool,
+    status: button::Status,
+) -> button::Style {
+    let status = match status {
+        button::Status::Active if hot => button::Status::Hovered,
+        other => other,
+    };
+    let (fill, rim) = match (selected, focused, status) {
+        (_, _, button::Status::Pressed) => (color::cell_press(), color::cell_rim_hover()),
+        (true, _, _) => (color::cell_focus_hover(), color::cell_focus_rim_hover()),
+        (false, true, button::Status::Hovered) => (color::cell_focus_hover(), color::cell_focus_rim_hover()),
+        (false, true, _) => (color::cell_focus(), color::cell_focus_rim()),
+        (false, false, button::Status::Hovered) => (color::cell_hover(), color::cell_rim_hover()),
+        (false, false, _) if minimized => (Color::TRANSPARENT, color::cell_rim_away()),
+        (false, false, _) => (color::cell(), color::cell_rim()),
+    };
+    glass_button(fill, rim, drawer::RADIUS_HERO)
+}
+
 /// The lines of a notification's body, revealed under its row, on the name's
 /// gridline and in the secondary ink. [`drawer_detail_height`] tall.
 ///
@@ -2718,7 +2976,9 @@ fn glass_button(fill: Color, rim: Color, corner: f32) -> button::Style {
     }
 }
 
-/// A symbolic icon-theme glyph, recoloured and squared off.
+/// An application-theme icon file (hicolor, a tray item's `IconThemePath`),
+/// recoloured and squared off. The desktop's own glyphs are drawn instead
+/// ([`crate::icons`]).
 ///
 /// A widget because tinting is the whole point and it is easy to get wrong: a
 /// symbolic SVG ships as black paths, so drawn as-is on a black menu it is
@@ -2913,42 +3173,43 @@ where
 /// system's job — a caller that drew it inline would be reinventing
 /// [`big_value`] at 10 pixels.
 pub fn battery_gauge<'a, Message: 'a>(percent: u8, fill: Color) -> Element<'a, Message, Theme> {
-    battery_gauge_faded(percent, fill, 1.0, None)
+    battery_gauge_faded(percent, fill, 1.0, false)
 }
 
 /// [`battery_gauge`] at `alpha` of its ink — frame and level together — for
 /// a bar cell in motion. A gauge whose frame stayed at full ink while its
 /// cell faded around it would be the last thing on screen.
 ///
-/// `flow` is the energy phase in revolutions while the battery is charging
-/// (`None` otherwise, and when motion is off): energy particles drift along
-/// the filled part, clipped to its width. The caller owns the clock, so this
-/// stays a pure function of its arguments, like [`spinner`].
+/// `charging` draws a static lightning bolt centred over the whole cell, so
+/// it reads on the filled part and on the empty track at every level. It is
+/// not animated: a pure function of its arguments, like [`spinner`].
 pub fn battery_gauge_faded<'a, Message: 'a>(
     percent: u8,
     fill: Color,
     alpha: f32,
-    flow: Option<f32>,
+    charging: bool,
 ) -> Element<'a, Message, Theme> {
     let a = alpha.clamp(0.0, 1.0);
     let (fill, track) = (fill.scale_alpha(a), color::track().scale_alpha(a));
     let inner = space::MARK_CELL_W - 2.0 * space::MARK_BORDER;
     let filled = inner * (percent.min(100) as f32 / 100.0);
     let body = edge_quad(Length::Fixed(filled), Length::Fill, fill);
-    let body: Element<'a, Message, Theme> = match flow {
-        Some(phase) => stack![
-            body,
-            iced::widget::canvas(Energy {
-                phase,
-                spark: color::text().scale_alpha(a),
-            })
-            .width(Length::Fixed(filled))
-            .height(Length::Fill),
-        ]
-        .into(),
-        None => body,
-    };
     let level = row![body, Space::new().width(Length::Fill)];
+    let level: Element<'a, Message, Theme> = if charging {
+        stack![
+            level,
+            iced::widget::canvas(GaugeBolt {
+                split: filled,
+                on_fill: color::base().scale_alpha(a),
+                on_track: color::text().scale_alpha(a),
+            })
+            .width(Length::Fixed(inner))
+            .height(Length::Fixed(space::MARK - 2.0 * space::MARK_BORDER)),
+        ]
+        .into()
+    } else {
+        level.into()
+    };
     let cell = container(level)
         .width(Length::Fixed(space::MARK_CELL_W))
         .height(Length::Fixed(space::MARK))
@@ -2973,17 +3234,51 @@ pub fn battery_gauge_faded<'a, Message: 'a>(
     .into()
 }
 
-/// The energy particles riding a charging battery's fill. Pure in `phase`:
-/// each particle has a fixed lane, and its place along the fill is the phase
-/// advanced by its share of one pass, so the drift needs no state of its own.
-/// Light on the accent fill, not a second yellow: a spark, not a halo. Each
-/// particle fades in at the fill's left edge and out at its right.
-struct Energy {
-    phase: f32,
-    spark: Color,
+/// The charging bolt over a battery gauge. A unit-square glyph in the same
+/// spirit as `widget::art`: the bolt spans `u` 0.2..0.8 and `v` 0..1 of a box
+/// [`BOLT_FILL`] of the cell's height, centred. It is split at `split` (the
+/// fill's right edge): the part over the fill takes `on_fill`, the part over
+/// the empty track takes `on_track`, so it reads at every level. Flat, no
+/// halo.
+struct GaugeBolt {
+    split: f32,
+    on_fill: Color,
+    on_track: Color,
 }
 
-impl<Message> iced::widget::canvas::Program<Message> for Energy {
+/// The bolt's height as a share of the gauge's inner height.
+const BOLT_FILL: f32 = 0.9;
+
+/// The bolt's outline in its unit box, clockwise from the top right.
+const BOLT: [(f32, f32); 6] = [
+    (0.70, 0.00),
+    (0.20, 0.58),
+    (0.48, 0.58),
+    (0.30, 1.00),
+    (0.80, 0.40),
+    (0.52, 0.40),
+];
+
+/// Keep the part of `poly` on one side of the vertical line at `x`: left of
+/// it when `left`, right of it otherwise (Sutherland-Hodgman, one edge).
+fn clip_x(poly: &[iced::Point], x: f32, left: bool) -> Vec<iced::Point> {
+    let inside = |p: &iced::Point| if left { p.x <= x } else { p.x >= x };
+    let mut out = Vec::with_capacity(poly.len() + 2);
+    for (i, &cur) in poly.iter().enumerate() {
+        let prev = poly[(i + poly.len() - 1) % poly.len()];
+        let (cin, pin) = (inside(&cur), inside(&prev));
+        if cin != pin {
+            let t = (x - prev.x) / (cur.x - prev.x);
+            out.push(iced::Point::new(x, prev.y + t * (cur.y - prev.y)));
+        }
+        if cin {
+            out.push(cur);
+        }
+    }
+    out
+}
+
+impl<Message> iced::widget::canvas::Program<Message> for GaugeBolt {
     type State = ();
 
     fn draw(
@@ -2997,29 +3292,28 @@ impl<Message> iced::widget::canvas::Program<Message> for Energy {
         use iced::widget::canvas::{self, Path};
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let (w, h) = (bounds.width, bounds.height);
-        if w < 2.0 * space::ENERGY_HALO_R {
-            return vec![frame.into_geometry()];
-        }
-        for i in 0..motion::ENERGY_COUNT {
-            let share = i as f32 / motion::ENERGY_COUNT as f32;
-            let p = (self.phase + share).fract();
-            let env = (std::f32::consts::PI * p).sin();
-            let lane = 0.3 + 0.2 * (i % 3) as f32;
-            let c = iced::Point::new(p * w, lane * h);
-            frame.fill(
-                &Path::circle(c, space::ENERGY_HALO_R),
-                Color {
-                    a: self.spark.a * 0.2 * env,
-                    ..self.spark
-                },
-            );
-            frame.fill(
-                &Path::circle(c, space::ENERGY_R),
-                Color {
-                    a: self.spark.a * 0.9 * env,
-                    ..self.spark
-                },
-            );
+        let bh = h * BOLT_FILL;
+        // The unit box is 0.6 wide and `bh` tall, so the bolt's width is
+        // 0.6 * bh and its centre sits on the gauge's centre line.
+        let points: Vec<iced::Point> = BOLT
+            .iter()
+            .map(|&(u, v)| iced::Point::new(w / 2.0 + (u - 0.5) * bh, (h - bh) / 2.0 + v * bh))
+            .collect();
+        for (part, ink) in [
+            (clip_x(&points, self.split, true), self.on_fill),
+            (clip_x(&points, self.split, false), self.on_track),
+        ] {
+            if part.len() < 3 {
+                continue;
+            }
+            let path = Path::new(|b| {
+                b.move_to(part[0]);
+                for p in &part[1..] {
+                    b.line_to(*p);
+                }
+                b.close();
+            });
+            frame.fill(&path, ink);
         }
         vec![frame.into_geometry()]
     }
@@ -4327,22 +4621,22 @@ pub fn avatar<'a, Message: 'a>(name: &str, side: f32) -> Element<'a, Message, Th
     .into()
 }
 
-/// A themed glyph in a glass disc: the mark at the head of a sheet that asks
+/// A drawn glyph in a glass disc: the mark at the head of a sheet that asks
 /// for something (a lock over a password prompt).
 ///
 /// A widget for [`avatar`]'s reason — it is the same disc, and wherever a
 /// sheet is headed by a mark it should be that disc, not a per-app circle —
-/// with a themed icon ([`mark`], placeholder included) where the avatar has an
+/// with a drawn system icon ([`crate::icons::icon`]) where the avatar has an
 /// initial. Never accented: the mark says what kind of sheet this is, not what
 /// is true now.
 pub fn glyph_disc<'a, Message: 'a>(
-    icon: Option<std::path::PathBuf>,
+    icon: crate::icons::Icon,
     side: f32,
     glyph_side: f32,
 ) -> Element<'a, Message, Theme> {
     // Compositor glass when abyss draws it; the client's cell otherwise.
     crate::widget::glass_card(
-        container(mark(icon, glyph_side, color::text_secondary()))
+        container(crate::icons::icon(icon, glyph_side, color::text_secondary()))
             .center(Length::Fixed(side))
             .style(|t| theme::bare_container_if_glass(glass_ground(theme::CellTone::Plain, radius::PILL)(t))),
         theme::CellTone::Plain,
@@ -5748,6 +6042,16 @@ pub fn arrangement_tile<'a, Message: 'a>(
     let ink = move |_t: &Theme| iced::widget::text::Style {
         color: Some(if on { color::text() } else { color::text_tertiary() }),
     };
+    // The kind of display, by its connector: a laptop's own panel or a monitor.
+    let mark = crate::icons::icon(
+        crate::icons::Icon::for_output(name),
+        crate::tokens::icon::OUTPUT_TILE,
+        if on {
+            color::text_secondary()
+        } else {
+            color::text_tertiary()
+        },
+    );
     let mut col = Column::new().spacing(space::LINE_GAP).push(
         row![
             text(ordinal.to_string())
@@ -5759,8 +6063,11 @@ pub fn arrangement_tile<'a, Message: 'a>(
                 .size(size::MONO)
                 .style(ink)
                 .wrapping(text::Wrapping::None),
+            Space::new().width(Length::Fill),
+            mark,
         ]
-        .spacing(space::CHIP_ORDINAL_GAP),
+        .spacing(space::CHIP_ORDINAL_GAP)
+        .align_y(Alignment::Center),
     );
     col = col.push(
         text(reading.to_string())
@@ -5859,17 +6166,15 @@ pub fn icon_cell<'a, Message: 'a>(
         .into()
 }
 
-/// The picture of a desktop icon: the theme's file, or, on a miss, a rounded
-/// square carrying a few letters of what it is (`PNG`, `DIR`).
+/// The picture of a desktop icon: a launcher's own icon file if it named one
+/// the theme has, else the drawn file-type icon ([`crate::icons`]).
 ///
-/// A widget because the miss must look the same everywhere an icon can be
-/// missing, and because the placeholder is the only icon this desktop ever
-/// invents: small rounded rects stand in for icons (`docs/STYLE.md`). `alpha`
-/// fades it (an icon left behind by a drag); `warn` inks the badge in the
-/// danger colour (a broken link).
+/// A widget because every entry must come out the same size and ink wherever
+/// an icon is drawn. `alpha` fades it (an icon left behind by a drag); `warn`
+/// inks the drawn icon in the danger colour (a broken link).
 pub fn icon_art<'a, Message: 'a>(
     file: Option<std::path::PathBuf>,
-    badge: &str,
+    drawn: crate::icons::Icon,
     alpha: f32,
     warn: bool,
 ) -> Element<'a, Message, Theme> {
@@ -5889,31 +6194,8 @@ pub fn icon_art<'a, Message: 'a>(
             .opacity(alpha)
             .into(),
         None => {
-            let ink = if warn {
-                color::danger()
-            } else {
-                color::text_secondary()
-            };
-            container(
-                text(badge.to_owned())
-                    .size(size::MICRO)
-                    .font(font::DATA_MEDIUM)
-                    .color(ink.scale_alpha(alpha)),
-            )
-            .width(side)
-            .height(side)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(move |_t: &Theme| container::Style {
-                background: Some(iced::Background::Color(color::control_off().scale_alpha(alpha))),
-                border: iced::Border {
-                    color: color::border().scale_alpha(alpha),
-                    width: space::HAIRLINE,
-                    radius: radius::CARD.into(),
-                },
-                ..container::Style::default()
-            })
-            .into()
+            let ink = if warn { color::danger() } else { color::text() };
+            crate::icons::icon(drawn, desktop::ICON, ink.scale_alpha(alpha))
         }
     }
 }
@@ -6089,6 +6371,8 @@ pub enum Art {
     /// Drawn as given, at the ink's alpha: pixels already silhouetted by the
     /// caller, or a raster this process cannot recolour.
     Image(iced::widget::image::Handle),
+    /// One of the drawn system icons ([`crate::icons`]): no file, no lookup.
+    Drawn(crate::icons::Icon),
     /// Nothing found: [`mark`]'s placeholder, never a hole.
     None,
 }
@@ -6102,6 +6386,7 @@ pub enum Art {
 pub fn art_mark<'a, Message: 'a>(art: &Art, side: f32, tint: Color) -> Element<'a, Message, Theme> {
     match art {
         Art::Svg(path) => glyph(path.clone(), side, tint),
+        Art::Drawn(icon) => crate::icons::icon(*icon, side, tint),
         Art::Image(handle) => iced::widget::image(handle.clone())
             .width(Length::Fixed(side))
             .height(Length::Fixed(side))
@@ -6401,5 +6686,79 @@ mod tests {
         assert!(sheet_fill_needed(false, false, true));
         // Blur off paints the darker fallback ground.
         assert!(sheet_fill_needed(true, true, false));
+    }
+
+    fn fill_of(st: &button::Style) -> Color {
+        match st.background {
+            Some(iced::Background::Color(c)) => c,
+            _ => Color::TRANSPARENT,
+        }
+    }
+
+    #[test]
+    fn a_window_card_is_the_drawers_glass_lozenge_and_brightens_under_the_pointer() {
+        use button::Status::{Active, Hovered, Pressed};
+        let rest = card_ground(false, false, false, false, Active);
+        assert_eq!(fill_of(&rest), color::cell(), "the power drawer's own rest glass");
+        assert_eq!(rest.border.color, color::cell_rim());
+        let hover = card_ground(false, false, false, false, Hovered);
+        assert_eq!(fill_of(&hover), color::cell_hover());
+        assert_eq!(hover.border.color, color::cell_rim_hover());
+        assert_eq!(
+            fill_of(&card_ground(false, false, false, false, Pressed)),
+            color::cell_press()
+        );
+        // The app's `hot` is the same fact as the pointer: the ground agrees with the cross.
+        assert_eq!(
+            fill_of(&card_ground(false, false, false, true, Active)),
+            color::cell_hover()
+        );
+    }
+
+    #[test]
+    fn the_focused_and_selected_cards_are_told_apart_and_neither_is_gold() {
+        use button::Status::Active;
+        let focused = card_ground(false, true, false, false, Active);
+        assert_eq!(fill_of(&focused), color::cell_focus(), "a quiet resting lift");
+        let selected = card_ground(true, false, false, false, Active);
+        assert_eq!(fill_of(&selected), color::cell_focus_hover());
+        assert_ne!(
+            fill_of(&selected),
+            fill_of(&focused),
+            "the keyboard's card reads above the focused one"
+        );
+        assert_ne!(selected.border.color, color::accent_border());
+        assert_ne!(focused.border.color, color::accent_border());
+    }
+
+    #[test]
+    fn a_minimized_card_is_a_ghost_and_each_state_has_its_own_mark() {
+        use button::Status::Active;
+        let away = card_ground(false, false, true, false, Active);
+        assert_eq!(fill_of(&away), Color::TRANSPARENT);
+        assert_eq!(away.border.color, color::cell_rim_away());
+        let marks: Vec<_> = [
+            WindowState::Attention,
+            WindowState::Playing,
+            WindowState::Minimized,
+        ]
+        .into_iter()
+        .map(|s| window_state_icon(s).expect("a mark").0)
+        .collect();
+        assert_eq!(marks.len(), 3);
+        assert!(marks[0] != marks[1] && marks[1] != marks[2] && marks[0] != marks[2]);
+        assert!(
+            window_state_icon(WindowState::Focused).is_none(),
+            "focus is the title's"
+        );
+    }
+
+    #[test]
+    fn a_cards_height_is_its_padding_header_and_slot() {
+        let h = window_card_height(100.0);
+        assert_eq!(
+            h,
+            2.0 * group_list::CARD_PAD + group_list::HEADER_H + group_list::HEADER_GAP + 100.0
+        );
     }
 }

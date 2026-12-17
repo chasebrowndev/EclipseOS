@@ -22,6 +22,7 @@
 //! ink, and the update in flight by a spinner that points at the progress cell.
 //! The strip already carries the one live yellow.
 
+use ec_ui::icons::{icon as sys_icon, Icon};
 use iced::{Color, Element, Theme};
 
 use ec_services::session::{Action, Availability};
@@ -38,7 +39,7 @@ use crate::view::{elide, Sheet, DRAWER_ERR_CHARS};
 const FAILED_CHARS: usize = 2 * DRAWER_ERR_CHARS;
 
 /// The cell's glyph: the freedesktop system-shutdown mark, the usual power symbol.
-const CELL_ICON: &str = "system-shutdown";
+const CELL_ICON: Icon = Icon::Power;
 
 /// The machine's own actions, in the order the drawer lists them.
 const MACHINE: [Action; 5] = [
@@ -252,13 +253,13 @@ fn confirm_label(action: Action) -> String {
     format!("Confirm {}", label(action).to_lowercase())
 }
 
-fn icon(action: Action) -> &'static str {
+fn icon(action: Action) -> Icon {
     match action {
-        Action::Lock => "system-lock-screen",
-        Action::LogOut => "system-log-out",
-        Action::Suspend | Action::Hibernate => "weather-clear-night",
-        Action::Reboot => "system-reboot",
-        Action::PowerOff => "system-shutdown",
+        Action::Lock => Icon::Lock,
+        Action::LogOut => Icon::LogOut,
+        Action::Suspend | Action::Hibernate => Icon::Moon,
+        Action::Reboot => Icon::Reboot,
+        Action::PowerOff => Icon::Power,
     }
 }
 
@@ -303,8 +304,8 @@ pub fn spans(_app: &App) -> Spans {
 pub fn view(_app: &App, frame: ShellFrame) -> Parts<'_> {
     let ink = frame.core_alpha();
     let mark = |lit: bool| {
-        parts::mark(
-            crate::icons::symbolic(CELL_ICON),
+        sys_icon(
+            CELL_ICON,
             bar::MARK,
             parts::hover_ink(color::text_secondary(), lit).scale_alpha(ink),
         )
@@ -335,7 +336,7 @@ fn machine_row(app: &App, action: Action) -> Element<'static, Message, Theme> {
         availability_note(menu.answer(action))
     };
     let press = enabled.then(|| Message::PowerRow(action));
-    let mark = parts::mark(crate::icons::symbolic(icon(action)), drawer::MARK, ink(enabled));
+    let mark = sys_icon(icon(action), drawer::MARK, ink(enabled));
     parts::drawer_action(mark, label(action), note, press)
 }
 
@@ -353,16 +354,16 @@ fn ink(enabled: bool) -> Color {
 /// progress cell; the other one waits.
 fn update_row(app: &App, then: After) -> Element<'static, Message, Theme> {
     let menu = &app.power_menu;
-    let mark_icon = crate::icons::symbolic("software-update-available");
+    let mark_icon = Icon::Update;
     match &menu.apply {
         Apply::Running(t) if *t == then => parts::drawer_pending(
-            parts::mark(mark_icon, drawer::MARK, color::text()),
+            sys_icon(mark_icon, drawer::MARK, color::text()),
             update_label(then),
             "see progress",
             app.progress_phase(),
         ),
         Apply::Installed(t) if *t == then => parts::drawer_pending(
-            parts::mark(mark_icon, drawer::MARK, color::text()),
+            sys_icon(mark_icon, drawer::MARK, color::text()),
             match then {
                 After::Reboot => "Restarting",
                 After::PowerOff => "Powering off",
@@ -379,7 +380,7 @@ fn update_row(app: &App, then: After) -> Element<'static, Message, Theme> {
             };
             let press = enabled.then_some(Message::PowerUpdate(then));
             parts::drawer_action(
-                parts::mark(mark_icon, drawer::MARK, ink(enabled)),
+                sys_icon(mark_icon, drawer::MARK, ink(enabled)),
                 update_label(then),
                 note,
                 press,

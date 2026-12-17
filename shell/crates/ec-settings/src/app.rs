@@ -504,7 +504,7 @@ impl App {
             glass_radius,
             blur,
             hairline_cards,
-            bar: crate::taskbar::Bar::with_glyphs(),
+            bar: crate::taskbar::Bar::default(),
             addons: None,
             search: crate::search_ui::Search::default(),
             cleared: None,
@@ -939,7 +939,12 @@ fn boot_inner(page: Page) -> (App, Task<Message>) {
     } else {
         Task::none()
     };
-    // `SETTINGS_PREVIEW_NAV=1`: open on the page list a narrow window shows.
+    #[cfg(debug_assertions)]
+    if std::env::var("SETTINGS_PREVIEW_OUTPUTS").is_ok() {
+        app.outputs = crate::output::preview_fixture();
+        app.selected = app.outputs.first().map(|o| o.id);
+    }
+    // `SETTINGS_PREVIEW_NAV=1`: open on the page list a navigation shows.
     #[cfg(debug_assertions)]
     if std::env::var("SETTINGS_PREVIEW_NAV").is_ok() {
         app.show_nav = true;

@@ -1042,6 +1042,7 @@ dependencies = [
  "ec-theme",
  "libc",
  "png 0.18.1",
+ "serde_json",
 ]
 
 [[package]]
@@ -1148,7 +1149,6 @@ version = "0.4.3"
 dependencies = [
  "ec-services",
  "ec-ui",
- "freedesktop-icons",
  "iced",
  "rustix 1.1.6",
  "serde",

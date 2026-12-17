@@ -117,6 +117,8 @@ smithay::backend::renderer::element::render_elements! {
     // element has no underlying storage and never can). Used by the cursor.
     Memory=smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>,
     Rounded=effects::RoundedElement,
+    // A group-popup thumbnail with rounded corners (`overview::RoundedTexture`).
+    RoundedTexture=overview::RoundedTexture,
     Shader=smithay::backend::renderer::gles::element::PixelShaderElement,
     Blur=blur::BlurElement,
     // A tiled window that overhangs its tile, cut back to it (see `window_elements`).
@@ -386,6 +388,15 @@ impl PaneRequest {
         }))
     }
 
+    /// What cuts a pane's box before it is drawn: the surface and, for a
+    /// `CLIPPED` pane, the set's clip.
+    fn drawn_cut(&self) -> glass::Cut {
+        glass::Cut {
+            surface: self.size,
+            clip: self.set.clip,
+        }
+    }
+
     /// Pane `pane`'s SHAPE box: what its corner radius, rim and bezel are
     /// computed from. A `CLIPPED` pane (ADR 0127) keeps its whole box, not cut
     /// to the surface or the crop; any other is placed, carried through the
@@ -510,6 +521,15 @@ fn committed_panes(surface: &WlSurface) -> Option<glass::PaneSet> {
     with_states(surface, |states| {
         let mut cached = states.cached_state.get::<glass::GlassState>();
         cached.current().panes.clone().filter(|p| !p.is_empty())
+    })
+}
+
+/// The committed bevel scale of a layer's `eclipse_lens_v1` (ADR 0141); 1.0
+/// when the surface has no lens object.
+fn layer_lens_scale(layer: &smithay::desktop::LayerSurface) -> f32 {
+    with_states(layer.wl_surface(), |states| {
+        let mut cached = states.cached_state.get::<glass::LayerLensState>();
+        cached.current().bevel_scale
     })
 }
 
@@ -1749,6 +1769,16 @@ fn insert_blur(
                         Some(_) => (look.strength, look.bevel),
                         None => (look.strength, look.bevel),
                     };
+                    // A lens layer (shaped, or a thin sheet) takes its bevel from
+                    // `eclipse_lens_v1` (ADR 0141): the global band times the
+                    // surface's scale. A zero band is a flat edge: no bend.
+                    let (strength, bevel) = match (&key, preset) {
+                        (blur::BlurKey::Layer(layer), effects::GlassPreset::Lens) => glass::flat_bevel_bend(
+                            strength,
+                            glass::scaled_lens_bevel(bevel, layer_lens_scale(layer)),
+                        ),
+                        _ => (strength, bevel),
+                    };
                     // A joined shape (a bar and its drawer) bends and bevels by its
                     // own boxes, not its bounding box: opening a drawer must not
                     // change how deep the bar's own edge refracts.
@@ -2109,6 +2139,10 @@ fn insert_panes(
     // Panes are lenses: the lens preset's bend and fringe, from a light blur.
     let lens = effects::preset_look(effects::GlassPreset::Lens, &cfg.glass, upscale);
     let strength = lens.strength;
+    // The bevel of a pane that takes the global width (bezel 0): the global
+    // lens bevel times this surface's scale (ADR 0141). Refraction, rim and
+    // dispersion stay global.
+    let bevel_global = glass::scaled_lens_bevel(lens.bevel, req.set.bevel_scale());
     let short = panes
         .iter()
         .filter_map(shape_of)
@@ -2166,7 +2200,7 @@ fn insert_panes(
             if shapes.of[i] != glass::ALONE {
                 return None;
             }
-            let card_drop = req.sheet && glass::is_card_drop(panes, i);
+            let card_drop = req.sheet && glass::is_card_drop_cut(panes, i, Some(req.drawn_cut()));
             let pane = &glass::drop_neutral(&panes[i], card_drop);
             let mut look = glass::look_on(pane, light > 0.0, req.stacked)?;
             if light == 0.0 && card_drop {
@@ -2188,7 +2222,7 @@ fn insert_panes(
             // A control nested in a card pane is a fill on the card, not glass.
             {
                 if let (Some(parent), Some(cell)) = (
-                    glass::cell_parent_on(panes, i, req.sheet),
+                    glass::cell_parent_on_cut(panes, i, req.sheet, Some(req.drawn_cut())),
                     glass::cell_look(pane, light > 0.0),
                 ) {
                     tuned.rim = lens.rim * cell.rim;
@@ -2234,6 +2268,13 @@ fn insert_panes(
                 }
             }
             {
+                // A zero band is a flat edge (ADR 0141): no bend at all.
+                let bevel_px = if pane.bezel == 0 {
+                    bevel_global * grown as f32
+                } else {
+                    glass::band(pane, shape, upscale * grown)
+                };
+                let (bend, bevel_px) = glass::flat_bevel_bend(strength * glass::lens_scale(pane), bevel_px);
                 effects::glass_uniforms_capped_into(
                     uniforms,
                     effects::GlassPreset::Lens,
@@ -2241,12 +2282,8 @@ fn insert_panes(
                     fb,
                     (pane.radius as f64 * upscale * grown) as f32,
                     fb_size,
-                    strength * glass::lens_scale(pane),
-                    if pane.bezel == 0 {
-                        lens.bevel * grown as f32
-                    } else {
-                        glass::band(pane, shape, upscale * grown)
-                    },
+                    bend,
+                    bevel_px,
                     &tuned,
                     rim,
                     glass::slab_lift(pane, light > 0.0, look.lift),
@@ -2313,14 +2350,17 @@ fn insert_panes(
                 // The same bend the single pane gets, from its own box.
                 let bend_of = |pane: &glass::Pane, shape_box: Rectangle<i32, Physical>| {
                     let bend_bevel = if pane.bezel == 0 {
-                        lens.bevel * grown as f32
+                        bevel_global * grown as f32
                     } else {
                         glass::band(pane, shape_box, upscale * grown)
                     };
+                    // A zero band is a flat edge (ADR 0141).
+                    let (bend, bend_bevel) =
+                        glass::flat_bevel_bend(strength * glass::lens_scale(pane), bend_bevel);
                     effects::effective_bend(
                         effects::GlassPreset::Lens,
                         shape_box,
-                        strength * glass::lens_scale(pane),
+                        bend,
                         bend_bevel,
                         0.0,
                         0.0,
@@ -2385,7 +2425,8 @@ fn insert_panes(
         let rgb = config.appearance.shadow_rgb();
         for (i, pane) in panes.iter().enumerate() {
             let Some(rect) = rect_of(pane).filter(|_| {
-                glass::casts_shadow(pane) && glass::cell_parent_on(panes, i, req.sheet).is_none()
+                glass::casts_shadow(pane)
+                    && glass::cell_parent_on_cut(panes, i, req.sheet, Some(req.drawn_cut())).is_none()
             }) else {
                 continue;
             };
