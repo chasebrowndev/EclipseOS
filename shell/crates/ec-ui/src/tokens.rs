@@ -416,6 +416,31 @@ pub mod pane {
     pub const WINDOW_LENS_BEZEL: f32 = 32.0;
 }
 
+pub mod select {
+    //! The dropdown (`widget::parts::dropdown`): its closed field's line, and
+    //! its open list, a glass sheet of the context menu's family. Sizes are
+    //! logical px; the sheet's radius, padding and row radius are `menu::`.
+
+    /// The open list's ground, as an alpha of the palette's menu ground. Not
+    /// opaque: the list is glass laid over the pane, so the page under it
+    /// shows faintly and the list still reads as a sheet, not a slab.
+    pub const MENU_FILL: f32 = 0.90;
+    /// One entry's height, and a section heading's.
+    pub const ROW_H: f32 = 28.0;
+    pub const HEAD_H: f32 = 24.0;
+    /// The gap between a closed field and the list it opens below.
+    pub const GAP: f32 = 4.0;
+    /// The tallest the open list grows before it scrolls.
+    pub const MAX_H: f32 = 320.0;
+    /// Line height of the field's label, as a share of its size (iced's default).
+    pub const LINE: f32 = 1.3;
+    /// Wheel travel per notch, in px.
+    pub const WHEEL: f32 = 28.0;
+    /// The animation style picker's field: wide enough that the longest
+    /// built-in or pack name is not cut ("Materialize" in the pack set).
+    pub const STYLE_FIELD_W: f32 = 150.0;
+}
+
 pub mod scrollbar {
     //! Where a floating scrollbar rail sits relative to what it scrolls.
 

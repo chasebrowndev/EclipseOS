@@ -8,10 +8,7 @@
 
 use iced::{
     border,
-    widget::{
-        button, container, overlay::menu, pick_list, radio, rule, scrollable, slider, text, text_editor,
-        text_input,
-    },
+    widget::{button, container, pick_list, radio, rule, scrollable, slider, text, text_editor, text_input},
     Background, Border, Color, Shadow, Theme, Vector,
 };
 
@@ -1013,30 +1010,6 @@ pub fn eclipse_pick_list(t: &Theme, status: pick_list::Status) -> pick_list::Sty
         handle_color: color::text_secondary(),
         background: look.background.unwrap_or(Background::Color(Color::TRANSPARENT)),
         border,
-    }
-}
-
-/// The open list of a pick list: a rounded glass sheet (the menu ground, the
-/// inset's rim, a soft drop), the row under the pointer one step up and
-/// wearing a gold label. iced's menu has one "selected" look for hover and
-/// choice both, so the two share it.
-pub fn eclipse_pick_menu(_t: &Theme) -> menu::Style {
-    let (_, rim) = inset_colors();
-    menu::Style {
-        background: Background::Color(color::menu_ground()),
-        border: Border {
-            color: rim,
-            width: 1.0,
-            radius: radius::INSET.into(),
-        },
-        text_color: color::text_secondary(),
-        selected_text_color: color::accent_text(),
-        selected_background: Background::Color(color::highlight()),
-        shadow: Shadow {
-            color: color::cell_shadow(),
-            offset: Vector::new(0.0, space::MENU_DROP),
-            blur_radius: space::MENU_BLUR,
-        },
     }
 }
 

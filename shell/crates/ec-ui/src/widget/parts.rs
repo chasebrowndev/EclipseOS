@@ -14,7 +14,7 @@ use iced::{Alignment, Color, ContentFit, Element, Length, Theme};
 
 use crate::theme;
 use crate::tokens::{
-    breakpoint, canvas, color, drawer, font, group_list, menu, radius, scrollbar, size, space, thumb,
+    breakpoint, canvas, color, drawer, font, group_list, menu, radius, scrollbar, select, size, space, thumb,
 };
 use crate::widget::{EasedCell, Fold};
 
@@ -3120,14 +3120,19 @@ pub fn surface<'a, Message: 'a>(
     }
 }
 
-/// A pick list in the inset's look: a quiet pill-shaped field with a drawn
-/// chevron and a hover state, opening a rounded glass list ([`theme::eclipse_pick_menu`]).
+/// A dropdown in the inset's look: a quiet pill-shaped field showing the
+/// current choice's label and a drawn chevron, opening a glass list below it
+/// ([`theme::eclipse_pick_list`] for the field, [`select::MENU_FILL`] for the
+/// list). `placeholder` shows while nothing is chosen.
 ///
-/// A widget and not a styled `pick_list` at each call site: iced's own handle
-/// is a font glyph this design system does not ship, so the chevron is drawn
-/// ([`chevron_turn`]) over the field, and every dropdown in every pane needs the
-/// same padding, height and chevron or the pane's pills and its fields stop
-/// agreeing. `placeholder` shows while nothing is chosen.
+/// A widget and not a styled `pick_list` at each call site, and not iced's own
+/// menu: that draws each row as bare text under one flat highlight, at the
+/// field's width, so it cannot give a row its rim, a list its section headings
+/// or a list its own size. Every dropdown in every pane needs the same field,
+/// padding and chevron, or the pane's pills and its fields stop agreeing.
+///
+/// Values with no separate name are labelled by their `ToString`; a caller
+/// with human names uses [`dropdown_choices`].
 pub fn dropdown<'a, T, L, V, Message>(
     options: L,
     selected: Option<V>,
@@ -3139,31 +3144,642 @@ where
     T: ToString + PartialEq + Clone + 'a,
     L: std::borrow::Borrow<[T]> + 'a,
     V: std::borrow::Borrow<T> + 'a,
-    Message: Clone + 'a,
+    Message: 'a,
 {
-    let mut field = iced::widget::pick_list(options, selected, on_select)
-        .width(width)
-        .padding(
-            iced::Padding::from([space::PILL_Y, space::PILL_X])
-                .right(space::PILL_X + space::PICK_CHEVRON + space::PICK_CHEVRON_INSET),
-        )
-        .text_size(size::BODY)
-        .font(font::UI)
-        .handle(iced::widget::pick_list::Handle::None)
-        .style(theme::eclipse_pick_list)
-        .menu_style(theme::eclipse_pick_menu);
-    if let Some(p) = placeholder {
-        field = field.placeholder(p);
+    let choices = options
+        .borrow()
+        .iter()
+        .map(|t: &T| Choice::new(t.clone(), t.to_string()))
+        .collect();
+    dropdown_choices(
+        choices,
+        selected.map(|v| v.borrow().clone()),
+        on_select,
+        placeholder,
+        width,
+    )
+}
+
+/// One entry of a [`dropdown_choices`] list: the `value` the caller stores and
+/// gets back unchanged, the human `label` the list and the closed field show,
+/// and the `section` heading it sits under. A heading is drawn above each run
+/// of entries that share one, and only when the list has more than one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice<T> {
+    pub value: T,
+    pub label: String,
+    pub section: Option<&'static str>,
+}
+
+impl<T> Choice<T> {
+    /// A choice with no heading.
+    pub fn new(value: T, label: impl Into<String>) -> Self {
+        Self {
+            value,
+            label: label.into(),
+            section: None,
+        }
     }
-    let chevron = container(chevron_turn(1.0, color::text_secondary()))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::End)
-        .align_y(Alignment::Center)
-        .padding(iced::Padding::ZERO.right(space::PICK_CHEVRON_INSET));
-    // The field's own width reserves the chevron's slot: right padding on the
-    // text would not, the pick list lays its label across the full box.
-    stack![field, chevron].into()
+
+    /// The same choice, listed under `heading`.
+    pub fn under(mut self, heading: &'static str) -> Self {
+        self.section = Some(heading);
+        self
+    }
+}
+
+/// [`dropdown`] over labelled [`Choice`]s: the field and the list show each
+/// choice's `label`, and `selected` is matched by `value` alone. A `selected`
+/// that no choice carries shows the placeholder, so a caller lists the current
+/// value among the choices.
+pub fn dropdown_choices<'a, T, Message>(
+    choices: Vec<Choice<T>>,
+    selected: Option<T>,
+    on_select: impl Fn(T) -> Message + 'a,
+    placeholder: Option<&'a str>,
+    width: Length,
+) -> Element<'a, Message, Theme>
+where
+    T: Clone + PartialEq + 'a,
+    Message: 'a,
+{
+    Element::new(Select {
+        choices,
+        selected,
+        on_select: Box::new(on_select),
+        placeholder,
+        width,
+        chevron: chevron_turn(1.0, color::text_secondary()),
+    })
+}
+
+/// What a [`Select`] keeps between frames: whether its list is open, the
+/// choice under the pointer in it, and how far it is scrolled.
+#[derive(Debug, Default)]
+struct SelectState {
+    open: bool,
+    hovered: Option<usize>,
+    scroll: f32,
+}
+
+impl SelectState {
+    fn close(&mut self) {
+        self.open = false;
+        self.hovered = None;
+    }
+}
+
+/// The field's padding, both sides together, and the chevron's slot.
+fn select_chrome_w() -> f32 {
+    2.0 * space::PILL_X + space::PICK_CHEVRON + space::PICK_CHEVRON_INSET
+}
+
+/// The closed field's height: one line of its label plus the pill's padding.
+fn select_field_h() -> f32 {
+    size::BODY * select::LINE + 2.0 * space::PILL_Y
+}
+
+/// The width of `content` on one line, at `size_px` in `font`.
+fn select_text_w(content: &str, size_px: f32, font: iced::Font) -> f32 {
+    use iced::advanced::text::Paragraph as _;
+    type Para = <iced::Renderer as iced::advanced::text::Renderer>::Paragraph;
+    Para::with_text(iced::advanced::text::Text {
+        content,
+        bounds: iced::Size::new(f32::INFINITY, f32::INFINITY),
+        size: iced::Pixels(size_px),
+        line_height: iced::advanced::text::LineHeight::default(),
+        font,
+        align_x: iced::advanced::text::Alignment::Default,
+        align_y: Vertical::Top,
+        shaping: iced::advanced::text::Shaping::default(),
+        wrapping: iced::advanced::text::Wrapping::default(),
+    })
+    .min_width()
+}
+
+/// `label`, cut with an ellipsis so it fits `max_w` on one line.
+fn select_fit(label: &str, size_px: f32, font: iced::Font, max_w: f32) -> String {
+    if select_text_w(label, size_px, font) <= max_w {
+        return label.to_owned();
+    }
+    let chars: Vec<char> = label.chars().collect();
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let mut cand: String = chars[..mid].iter().collect();
+        cand.push('…');
+        if select_text_w(&cand, size_px, font) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut out: String = chars[..lo].iter().collect();
+    out.push('…');
+    out
+}
+
+/// One line of text, vertically centred in `bounds`, drawn at its top left.
+fn select_text(
+    renderer: &mut iced::Renderer,
+    content: String,
+    size_px: f32,
+    font: iced::Font,
+    bounds: iced::Rectangle,
+    ink: Color,
+    clip: iced::Rectangle,
+) {
+    use iced::advanced::text::Renderer as _;
+    renderer.fill_text(
+        iced::advanced::text::Text {
+            content,
+            bounds: bounds.size(),
+            size: iced::Pixels(size_px),
+            line_height: iced::advanced::text::LineHeight::default(),
+            font,
+            align_x: iced::advanced::text::Alignment::Default,
+            align_y: Vertical::Center,
+            shaping: iced::advanced::text::Shaping::default(),
+            wrapping: iced::advanced::text::Wrapping::default(),
+        },
+        bounds.position(),
+        ink,
+        clip,
+    );
+}
+
+/// A row of an open list, laid out: a section heading, or a choice by index.
+#[derive(Clone, Copy)]
+enum SelectRow {
+    Head(&'static str),
+    Item(usize),
+}
+
+/// The closed field and its list. Built by [`dropdown_choices`].
+///
+/// The field's label is the chosen choice's `label`, cut with an ellipsis if it
+/// is wider than the field. The list sizes to its longest label and scrolls past
+/// [`select::MAX_H`]. It is drawn as a glass sheet (`menu::RADIUS`, a
+/// translucent menu ground, a crisp hairline rim and a soft drop); the row under
+/// the pointer is a brighter fill with a crisp rim, and the current value is
+/// the same glass a step clearer with its label in gold. Escape and a press
+/// outside close it.
+pub struct Select<'a, T, Message> {
+    choices: Vec<Choice<T>>,
+    selected: Option<T>,
+    on_select: Box<dyn Fn(T) -> Message + 'a>,
+    placeholder: Option<&'a str>,
+    width: Length,
+    chevron: Element<'a, Message, Theme>,
+}
+
+impl<T: PartialEq, Message> Select<'_, T, Message> {
+    fn selected_index(&self) -> Option<usize> {
+        let s = self.selected.as_ref()?;
+        self.choices.iter().position(|c| c.value == *s)
+    }
+}
+
+impl<'a, T, Message> iced::advanced::Widget<Message, Theme, iced::Renderer> for Select<'a, T, Message>
+where
+    T: Clone + PartialEq + 'a,
+{
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<SelectState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(SelectState::default())
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![iced::advanced::widget::Tree::new(&self.chevron)]
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_ref(&self.chevron));
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        iced::Size::new(self.width, Length::Shrink)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        let h = select_field_h();
+        let label_w = self
+            .choices
+            .iter()
+            .map(|c| select_text_w(&c.label, size::BODY, font::UI))
+            .fold(0.0_f32, f32::max);
+        let size = limits.resolve(
+            self.width,
+            Length::Shrink,
+            iced::Size::new(label_w + select_chrome_w(), h),
+        );
+        let chevron = self.chevron.as_widget_mut().layout(
+            &mut tree.children[0],
+            renderer,
+            &iced::advanced::layout::Limits::new(iced::Size::ZERO, size),
+        );
+        let cs = chevron.size();
+        let chevron = chevron.move_to(iced::Point::new(
+            size.width - space::PICK_CHEVRON_INSET - cs.width,
+            (size.height - cs.height) / 2.0,
+        ));
+        iced::advanced::layout::Node::with_children(size, vec![chevron])
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+        let state = tree.state.downcast_ref::<SelectState>();
+        let bounds = layout.bounds();
+        let hot = cursor.is_over(bounds);
+        let status = if state.open {
+            iced::widget::pick_list::Status::Opened { is_hovered: hot }
+        } else if hot {
+            iced::widget::pick_list::Status::Hovered
+        } else {
+            iced::widget::pick_list::Status::Active
+        };
+        let look = theme::eclipse_pick_list(theme, status);
+        renderer.fill_quad(
+            iced::advanced::renderer::Quad {
+                bounds,
+                border: look.border,
+                ..iced::advanced::renderer::Quad::default()
+            },
+            look.background,
+        );
+        let text_w = bounds.width - select_chrome_w();
+        let at = iced::Rectangle {
+            x: bounds.x + space::PILL_X,
+            width: text_w,
+            ..bounds
+        };
+        let chosen = self
+            .selected_index()
+            .map(|i| (self.choices[i].label.as_str(), look.text_color));
+        let shown = match (chosen, self.placeholder) {
+            (Some((label, ink)), _) => Some((select_fit(label, size::BODY, font::UI, text_w), ink)),
+            (None, Some(p)) => Some((
+                select_fit(p, size::BODY, font::UI, text_w),
+                look.placeholder_color,
+            )),
+            (None, None) => None,
+        };
+        if let Some((content, ink)) = shown {
+            select_text(renderer, content, size::BODY, font::UI, at, ink, bounds);
+        }
+        if let Some(chevron) = layout.children().next() {
+            self.chevron.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                chevron,
+                cursor,
+                viewport,
+            );
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        _viewport: &iced::Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<SelectState>();
+        match event {
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
+                if state.open {
+                    // The list did not take the press, so it landed on the field
+                    // or outside both: close.
+                    state.close();
+                    shell.request_redraw();
+                    shell.capture_event();
+                } else if cursor.is_over(layout.bounds()) {
+                    state.open = true;
+                    state.hovered = self.selected_index();
+                    shell.request_redraw();
+                    shell.capture_event();
+                }
+            }
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                ..
+            }) if state.open => {
+                state.close();
+                shell.request_redraw();
+                shell.capture_event();
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        _viewport: &iced::Rectangle,
+        _renderer: &iced::Renderer,
+    ) -> iced::mouse::Interaction {
+        if cursor.is_over(layout.bounds()) {
+            iced::mouse::Interaction::Pointer
+        } else {
+            iced::mouse::Interaction::None
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        _renderer: &iced::Renderer,
+        _viewport: &iced::Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        let state = tree.state.downcast_mut::<SelectState>();
+        if !state.open {
+            return None;
+        }
+        let b = layout.bounds();
+        let current = self.selected_index();
+        Some(iced::advanced::overlay::Element::new(Box::new(SelectList {
+            state,
+            choices: &self.choices,
+            current,
+            on_select: &*self.on_select,
+            anchor: iced::Rectangle {
+                x: b.x + translation.x,
+                y: b.y + translation.y,
+                ..b
+            },
+            rows: Vec::new(),
+            content_h: 0.0,
+            list: iced::Rectangle::default(),
+        })))
+    }
+}
+
+/// The open list of a [`Select`], an overlay drawn over the rest of the pane.
+struct SelectList<'b, T, Message> {
+    state: &'b mut SelectState,
+    choices: &'b [Choice<T>],
+    current: Option<usize>,
+    on_select: &'b dyn Fn(T) -> Message,
+    /// The field, in overlay space, which the list opens from.
+    anchor: iced::Rectangle,
+    /// Each row, its top and height, in the list's content (after the padding).
+    rows: Vec<(SelectRow, f32, f32)>,
+    content_h: f32,
+    /// The list as laid out, in the same space as `anchor`.
+    list: iced::Rectangle,
+}
+
+impl<T, Message> SelectList<'_, T, Message> {
+    /// The choice under `p`, if `p` is on a choice row of the list.
+    fn item_at(&self, p: iced::Point) -> Option<usize> {
+        let local = p.y - self.list.y - menu::PAD + self.state.scroll;
+        self.rows.iter().find_map(|&(row, top, h)| match row {
+            SelectRow::Item(i) if local >= top && local < top + h => Some(i),
+            _ => None,
+        })
+    }
+
+    fn max_scroll(&self) -> f32 {
+        let visible = self.list.height - 2.0 * menu::PAD;
+        (self.content_h - visible).max(0.0)
+    }
+}
+
+impl<T, Message> iced::advanced::overlay::Overlay<Message, Theme, iced::Renderer>
+    for SelectList<'_, T, Message>
+where
+    T: Clone,
+{
+    fn layout(&mut self, _renderer: &iced::Renderer, bounds: iced::Size) -> iced::advanced::layout::Node {
+        self.rows.clear();
+        let first = self.choices.first().and_then(|c| c.section);
+        let headed = self.choices.iter().any(|c| c.section != first);
+        let mut top = 0.0;
+        let mut width = self.anchor.width;
+        let mut last = None;
+        for (i, c) in self.choices.iter().enumerate() {
+            if headed {
+                if let Some(h) = c.section.filter(|h| Some(*h) != last) {
+                    self.rows.push((SelectRow::Head(h), top, select::HEAD_H));
+                    top += select::HEAD_H;
+                }
+                last = c.section;
+            }
+            self.rows.push((SelectRow::Item(i), top, select::ROW_H));
+            top += select::ROW_H;
+            let row_w = select_text_w(&c.label, size::BODY, font::UI) + 2.0 * menu::ROW_X;
+            width = width.max(row_w + 2.0 * menu::PAD);
+        }
+        self.content_h = top;
+        let list_h = top.min(select::MAX_H) + 2.0 * menu::PAD;
+
+        let x = self.anchor.x.clamp(0.0, (bounds.width - width).max(0.0));
+        let below = self.anchor.y + self.anchor.height + select::GAP;
+        let above = self.anchor.y - select::GAP - list_h;
+        let y = if below + list_h <= bounds.height || above < 0.0 {
+            below
+        } else {
+            above
+        };
+        let y = y.clamp(0.0, (bounds.height - list_h).max(0.0));
+        self.list = iced::Rectangle {
+            x,
+            y,
+            width,
+            height: list_h,
+        };
+        self.state.scroll = self.state.scroll.clamp(0.0, self.max_scroll());
+        iced::advanced::layout::Node::new(iced::Size::new(width, list_h)).move_to(iced::Point::new(x, y))
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut iced::Renderer,
+        _theme: &Theme,
+        _style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        _cursor: iced::mouse::Cursor,
+    ) {
+        use iced::advanced::Renderer as _;
+        let b = layout.bounds();
+        renderer.fill_quad(
+            iced::advanced::renderer::Quad {
+                bounds: b,
+                border: iced::Border {
+                    color: theme::inset_colors().1,
+                    width: space::HAIRLINE,
+                    radius: menu::RADIUS.into(),
+                },
+                shadow: iced::Shadow {
+                    color: color::cell_shadow(),
+                    offset: iced::Vector::new(0.0, space::MENU_DROP),
+                    blur_radius: space::MENU_BLUR,
+                },
+                ..iced::advanced::renderer::Quad::default()
+            },
+            iced::Background::Color(color::menu_ground().scale_alpha(select::MENU_FILL)),
+        );
+        let inner = iced::Rectangle {
+            x: b.x + menu::PAD,
+            y: b.y + menu::PAD,
+            width: b.width - 2.0 * menu::PAD,
+            height: b.height - 2.0 * menu::PAD,
+        };
+        let scroll = self.state.scroll;
+        renderer.with_layer(b, |renderer| {
+            for &(row, top, h) in &self.rows {
+                let r = iced::Rectangle {
+                    x: inner.x,
+                    y: inner.y + top - scroll,
+                    width: inner.width,
+                    height: h,
+                };
+                if r.y + r.height < inner.y || r.y > inner.y + inner.height {
+                    continue;
+                }
+                match row {
+                    SelectRow::Head(heading) => {
+                        let at = iced::Rectangle {
+                            x: r.x + menu::ROW_X,
+                            width: r.width - 2.0 * menu::ROW_X,
+                            ..r
+                        };
+                        select_text(
+                            renderer,
+                            heading.to_uppercase(),
+                            size::MICRO,
+                            font::DATA_MEDIUM,
+                            at,
+                            color::text_tertiary(),
+                            b,
+                        );
+                    }
+                    SelectRow::Item(i) => {
+                        let current = self.current == Some(i);
+                        let hot = self.state.hovered == Some(i);
+                        if hot || current {
+                            let fill = if hot {
+                                color::highlight()
+                            } else {
+                                color::highlight_soft()
+                            };
+                            renderer.fill_quad(
+                                iced::advanced::renderer::Quad {
+                                    bounds: r,
+                                    border: iced::Border {
+                                        color: color::highlight_rim(),
+                                        width: space::HAIRLINE,
+                                        radius: menu::RADIUS_ROW.into(),
+                                    },
+                                    ..iced::advanced::renderer::Quad::default()
+                                },
+                                iced::Background::Color(fill),
+                            );
+                        }
+                        let ink = if current {
+                            color::accent_text()
+                        } else {
+                            color::text()
+                        };
+                        let text_w = r.width - 2.0 * menu::ROW_X;
+                        let label = select_fit(&self.choices[i].label, size::BODY, font::UI, text_w);
+                        let at = iced::Rectangle {
+                            x: r.x + menu::ROW_X,
+                            width: text_w,
+                            ..r
+                        };
+                        select_text(renderer, label, size::BODY, font::UI, at, ink, b);
+                    }
+                }
+            }
+        });
+    }
+
+    fn update(
+        &mut self,
+        event: &iced::Event,
+        _layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+    ) {
+        match event {
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => {
+                let hot = cursor.position_over(self.list).and_then(|p| self.item_at(p));
+                if hot != self.state.hovered {
+                    self.state.hovered = hot;
+                    shell.request_redraw();
+                }
+            }
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
+                if let Some(p) = cursor.position_over(self.list) {
+                    if let Some(i) = self.item_at(p) {
+                        self.state.close();
+                        shell.publish((self.on_select)(self.choices[i].value.clone()));
+                    }
+                    shell.capture_event();
+                }
+            }
+            iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+                delta: iced::mouse::ScrollDelta::Lines { y, .. },
+            }) if cursor.is_over(self.list) => {
+                let max = self.max_scroll();
+                self.state.scroll = (self.state.scroll - y * select::WHEEL).clamp(0.0, max);
+                shell.request_redraw();
+                shell.capture_event();
+            }
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                ..
+            }) => {
+                self.state.close();
+                shell.request_redraw();
+                shell.capture_event();
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        _renderer: &iced::Renderer,
+    ) -> iced::mouse::Interaction {
+        match cursor.position_over(self.list).and_then(|p| self.item_at(p)) {
+            Some(_) => iced::mouse::Interaction::Pointer,
+            None => iced::mouse::Interaction::None,
+        }
+    }
 }
 
 /// A battery gauge: a hard-edged cell with a fill proportional to charge, and
