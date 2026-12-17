@@ -174,7 +174,7 @@ sudo install -Dm 0755 "$here/abyss-session" /usr/bin/abyss-session
 #     `other`, which denies everything, and the locker could never unlock.
 sudo install -Dm 0644 "$here/pam.d/ec-lock" /etc/pam.d/ec-lock
 
-# 3. The session entry the greeter lists. greetd/regreet, GDM, SDDM and LightDM
+# 3. The session entry the greeter lists. greetd, GDM, SDDM and LightDM
 #    all build their session menu by scanning this directory — no greeter
 #    configuration is needed, and the entry already points at /usr/bin.
 sudo install -Dm 0644 "$here/abyss.desktop" /usr/share/wayland-sessions/abyss.desktop

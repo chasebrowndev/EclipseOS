@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The icons the Taskbar pages draw, found the way the bar finds them: the
-//! symbolic theme for the bar's own marks, an app's `IconThemePath` then the
-//! theme for a tray item, its pixmap last. Lookups touch the filesystem, so
-//! they run once (the glyphs, at start) or off the UI thread (the tray feed),
-//! never from a `view`.
+//! The icons the Taskbar pages draw for tray items, found the way the bar
+//! finds them: an app's `IconThemePath` then the theme, its pixmap last. The
+//! bar's own marks are drawn (`ec_ui::icons`), not found. Lookups touch the
+//! filesystem, so they run off the UI thread (the tray feed), never from a
+//! `view`.
 //!
 //! The bar (`ec-hyperion-bar/src/icons.rs`) has the same lookups; this
 //! copy exists so the preview never links the bar.
@@ -16,20 +16,6 @@ use iced::widget::image;
 /// Pixel size asked of the theme; SVGs are drawn at the mark's own size.
 const LOOKUP_SIZE: u16 = 24;
 const THEME: &str = "hicolor";
-const SYMBOLIC_THEME: &str = "Adwaita";
-
-/// A named symbolic icon: `<name>-symbolic` in the symbolic theme, then the
-/// plain theme, then the bare name.
-pub fn symbolic(name: &str) -> Option<PathBuf> {
-    let symbolic = format!("{name}-symbolic");
-    freedesktop_icons::lookup(&symbolic)
-        .with_size(LOOKUP_SIZE)
-        .with_theme(SYMBOLIC_THEME)
-        .with_cache()
-        .find()
-        .or_else(|| lookup(&symbolic))
-        .or_else(|| lookup(name))
-}
 
 fn lookup(name: &str) -> Option<PathBuf> {
     let direct = Path::new(name);
@@ -78,27 +64,4 @@ fn is_raster(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("png") || e.eq_ignore_ascii_case("xpm"))
-}
-
-/// The bar's own symbolic marks, resolved once.
-#[derive(Debug, Clone, Default)]
-pub struct Glyphs {
-    pub volume: Option<PathBuf>,
-    pub network: Option<PathBuf>,
-    pub bluetooth: Option<PathBuf>,
-    /// The notification history bell `mode "de"` puts before the clock.
-    pub bell: Option<PathBuf>,
-}
-
-impl Glyphs {
-    /// The names the bar asks for (`ec-hyperion-bar`'s radio and status
-    /// cells at their resting reading).
-    pub fn resolve() -> Glyphs {
-        Glyphs {
-            volume: symbolic("audio-volume-high"),
-            network: symbolic("network-wireless-signal-excellent"),
-            bluetooth: symbolic("bluetooth-active"),
-            bell: symbolic("preferences-system-notifications"),
-        }
-    }
 }

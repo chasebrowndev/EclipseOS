@@ -86,6 +86,10 @@ pub struct AbyssState {
     /// A scripted drag (`drag_at` with `hold-ms`) holding its button down until
     /// a timer releases it (`input::inject`). `None` between calls.
     pub drag_hold: Option<crate::input::inject::DragHold>,
+    /// Keys a control client holds down with `press_key` `action: "down"`;
+    /// each is let go when the client disconnects, the session locks, the
+    /// client says `up`, or its timeout passes.
+    pub held_keys: Vec<crate::input::inject::HeldKeys>,
     /// The window menu's textures (`ec_abyss_render::menu`).
     pub menu_cache: ec_abyss_render::menu::MenuCache,
     /// Counts focus moves; stamps each workspace's last one so the window
@@ -634,6 +638,7 @@ impl AbyssState {
             winops: Default::default(),
             winmenu: Default::default(),
             drag_hold: None,
+            held_keys: Vec::new(),
             menu_cache: Default::default(),
             focus_clock: 0,
             switcher: Default::default(),

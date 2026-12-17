@@ -491,6 +491,85 @@ fn hold_ms_keeps_the_button_down_until_it_is_released_or_cancelled() {
     assert!(h.state.drag_hold.is_none() && !h.state.pointer_grab_active);
 }
 
+fn ctrl_down(h: &Harness) -> bool {
+    h.state.seat.get_keyboard().unwrap().modifier_state().ctrl
+}
+
+fn key_down(h: &mut Harness, conn: u64, extra: Value) -> Result<Value, Refused> {
+    let mut p = json!({"key": "l", "modifiers": ["ctrl"], "action": "down"});
+    for (k, v) in extra.as_object().unwrap() {
+        p[k] = v.clone();
+    }
+    dispatch(&mut h.state, conn, "press_key", &p).map_err(|e| (e.code, e.message))
+}
+
+#[test]
+fn a_held_key_stays_down_until_up_and_is_not_pressed_twice() {
+    let mut h = harness();
+    assert!(!ctrl_down(&h));
+    let r = key_down(&mut h, 7, json!({})).unwrap();
+    assert_eq!(r["held"], json!(true));
+    assert!(ctrl_down(&h), "ctrl is held after down");
+    assert!(key_down(&mut h, 7, json!({})).is_err(), "no double hold");
+    let r = call(&mut h, "press_key", json!({"key": "l", "action": "up"})).unwrap();
+    assert_eq!(r["released"], json!(true));
+    assert!(!ctrl_down(&h), "ctrl is let go by up");
+    let r = call(&mut h, "press_key", json!({"key": "l", "action": "up"})).unwrap();
+    assert_eq!(r["released"], json!(false));
+    assert!(h.state.held_keys.is_empty());
+}
+
+#[test]
+fn held_keys_are_released_when_the_caller_disconnects() {
+    let mut h = harness();
+    key_down(&mut h, 7, json!({})).unwrap();
+    // Another caller's disconnect leaves it alone.
+    h.state.release_held_keys_of(8);
+    assert!(ctrl_down(&h));
+    h.state.release_held_keys_of(7);
+    assert!(!ctrl_down(&h), "nothing sticks after its owner is gone");
+    assert!(h.state.held_keys.is_empty());
+}
+
+#[test]
+fn a_held_key_is_released_when_its_timeout_passes() {
+    let mut h = harness();
+    key_down(&mut h, 7, json!({"timeout_ms": 30})).unwrap();
+    assert!(ctrl_down(&h));
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    h.dispatch();
+    assert!(!ctrl_down(&h), "the timeout let go");
+    assert!(h.state.held_keys.is_empty());
+}
+
+#[test]
+fn hold_parameters_are_validated_and_every_exit_path_releases() {
+    let mut h = harness();
+    for bad in [
+        json!({"timeout_ms": 0}),
+        json!({"timeout_ms": 120_001}),
+        json!({"action": "sideways"}),
+    ] {
+        assert!(key_down(&mut h, 7, bad.clone()).is_err(), "{bad}");
+    }
+    assert!(call(&mut h, "press_key", json!({"key": "l", "timeout_ms": 5})).is_err());
+    assert!(call(
+        &mut h,
+        "press_key",
+        json!({"key": "l", "modifiers": ["ctrl"], "action": "up"})
+    )
+    .is_err());
+    assert!(h.state.held_keys.is_empty() && !ctrl_down(&h));
+    // The disconnect and the session lock both reach the release.
+    let conns = include_str!("../ipc/mod.rs");
+    assert_eq!(
+        conns.matches("state.ipc.conns.retain(|c| c.id != id);").count(),
+        conns.matches("state.release_held_keys_of(id);").count(),
+        "every place a control connection is dropped releases its held keys"
+    );
+    assert!(include_str!("../protocols/standard/session_lock.rs").contains("release_held_keys_if"));
+}
+
 #[test]
 fn a_physical_click_lands_where_the_same_logical_one_does() {
     let mut h = harness();

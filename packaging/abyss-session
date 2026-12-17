@@ -11,6 +11,11 @@ export XDG_SESSION_TYPE=wayland
 export XDG_SESSION_DESKTOP=abyss
 # The shipped foot.ini lives here because the foot package owns /etc/xdg's copy.
 export XDG_CONFIG_DIRS="/etc/eclipse/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
+# The pointer theme. The compositor writes ~/.local/share/icons/Eclipse itself
+# (in the live accent) and draws the same art directly without reading it back,
+# so on a first login the directory may not exist yet: clients then fall back
+# to their default pointer until it appears; the compositor is unaffected.
+export XCURSOR_THEME=Eclipse
 # --backend drm is explicit rather than inferred: default_backend() picks DRM
 # only because WAYLAND_DISPLAY and DISPLAY are unset, and a greeter that leaks
 # either into the session would silently start a nested winit compositor.

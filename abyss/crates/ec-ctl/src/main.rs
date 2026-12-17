@@ -40,6 +40,10 @@ ec-ctl — control the abyss compositor
   ec-ctl preview HANDLE X Y W H  show a window's hover preview beside the rectangle
                                       X Y W H (mode \"de\" only)
   ec-ctl preview-hide            take the hover preview down
+  ec-ctl thumbs HANDLE X Y W H [dim D] [HANDLE X Y W H [dim D] ...] [clip X Y W H]
+                                      show live window thumbnails, each fitted into its
+                                      slot, cut to the clip (mode \"de\" only)
+  ec-ctl thumbs-hide             take the group thumbnails down
   ec-ctl move HANDLE N           move a window to workspace N
   ec-ctl output ID overscan SPEC set overscan: N, or top=N,left=N,...
   ec-ctl output ID calibrate [commit|cancel]
@@ -71,6 +75,10 @@ ec-ctl — control the abyss compositor
                                  block until a window appears or goes, or the screen
                                  stops changing (prints the last capture; needs
                                  misc { scripted-input }); exit 1 on timeout
+  ec-ctl key --down KEY [MOD...] [--timeout MS]
+                                 hold the chord down while this command runs (10 s
+                                 by default, 120 s at most); killing it, or
+                                 ec-ctl key --up KEY, lets go at once
   ec-ctl type TEXT               scripted typing
   ec-ctl key NAME [ctrl|alt|shift|logo...]
                                       scripted key press by keysym name
@@ -257,6 +265,11 @@ fn main() -> ExitCode {
     if method == "subscribe" {
         return watch(stream, params);
     }
+    let hold_for = (method == "press_key" && params["action"] == "down")
+        .then(|| params["timeout_ms"].as_u64().unwrap_or(10_000));
+    // `call` closes its stream when it returns; this copy keeps the
+    // connection (and so the held key) open.
+    let holder = hold_for.and_then(|_| stream.try_clone().ok());
     match call(stream, &method, params) {
         Ok(result) => {
             if method == "capture_screenshot" {
@@ -274,6 +287,14 @@ fn main() -> ExitCode {
                         ExitCode::FAILURE
                     }
                 };
+            }
+            if let (Some(ms), Some(_keep)) = (hold_for, holder) {
+                // The compositor lets the key go when this connection closes
+                // or the timeout passes, whichever is first: stay connected for
+                // the timeout, so killing this process releases it early.
+                println!("{result}");
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                return ExitCode::SUCCESS;
             }
             match table.filter(|_| !raw) {
                 Some(t) => print_table(t, &result),
@@ -644,17 +665,83 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
             )
         }
         "preview-hide" => ("hide_window_preview".into(), Value::Null, None),
+        "thumbs" => {
+            let f = |s: &str| -> Result<f64, String> {
+                s.parse::<f64>()
+                    .map_err(|_| format!("expected a number, got {s:?}"))
+            };
+            let rect = |w: &[String]| -> Result<Value, String> {
+                Ok(json!({"x": f(&w[0])?, "y": f(&w[1])?, "width": f(&w[2])?, "height": f(&w[3])?}))
+            };
+            let mut rest = &args[1..];
+            let mut cards = Vec::new();
+            let mut clip = None;
+            while !rest.is_empty() {
+                if rest[0] == "clip" {
+                    if rest.len() != 5 {
+                        return Err("clip needs X Y W H".into());
+                    }
+                    clip = Some(rect(&rest[1..5])?);
+                    break;
+                }
+                if rest.len() < 5 {
+                    return Err("each card needs HANDLE X Y W H".into());
+                }
+                let handle = rest[0]
+                    .parse::<u64>()
+                    .map_err(|_| format!("expected a window handle, got {:?}", rest[0]))?;
+                let mut card = rect(&rest[1..5])?;
+                card["handle"] = json!(handle);
+                rest = &rest[5..];
+                if rest.first().is_some_and(|w| w == "dim") {
+                    let d = rest.get(1).ok_or("dim needs a number from 0 to 1")?;
+                    card["dim"] = json!(f(d)?);
+                    rest = &rest[2..];
+                }
+                cards.push(card);
+            }
+            if cards.is_empty() {
+                return Err("thumbs needs at least one HANDLE X Y W H".into());
+            }
+            let mut p = json!({ "cards": cards });
+            if let Some(clip) = clip {
+                p["clip"] = clip;
+            }
+            ("show_window_thumbs".into(), p, None)
+        }
+        "thumbs-hide" => ("hide_window_thumbs".into(), Value::Null, None),
         "screenshot" => screenshot(&args[1..])?,
         "type" => ("type_text".into(), json!({"text": args[1..].join(" ")}), None),
         "key" => {
-            if a(1).is_empty() {
-                return Err("key needs a keysym name".into());
+            let mut action = "press";
+            let mut timeout = None;
+            let mut rest = Vec::new();
+            let mut it = args[1..].iter();
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "--down" => action = "down",
+                    "--up" => action = "up",
+                    "--timeout" => {
+                        timeout = Some(
+                            it.next()
+                                .and_then(|v| v.parse::<u64>().ok())
+                                .ok_or("--timeout needs milliseconds")?,
+                        )
+                    }
+                    _ => rest.push(arg.clone()),
+                }
             }
-            (
-                "press_key".into(),
-                json!({"key": a(1), "modifiers": args[2..].to_vec()}),
-                None,
-            )
+            let Some(key) = rest.first() else {
+                return Err("key needs a keysym name".into());
+            };
+            let mut p = json!({"key": key, "modifiers": rest[1..].to_vec()});
+            if action != "press" {
+                p["action"] = json!(action);
+            }
+            if let Some(t) = timeout {
+                p["timeout_ms"] = json!(t);
+            }
+            ("press_key".into(), p, None)
         }
         "workspace" => ("switch_workspace".into(), json!({"workspace": num(1)?}), None),
         "move" => (
@@ -1174,6 +1261,23 @@ mod tests {
     }
 
     #[test]
+    fn key_hold_flags_map_to_press_key_actions() {
+        let f = Flags::default();
+        let (m, p, _) = parsed(&["key", "--down", "l", "ctrl", "--timeout", "500"], &f).unwrap();
+        assert_eq!(m, "press_key");
+        assert_eq!(
+            p,
+            json!({"key": "l", "modifiers": ["ctrl"], "action": "down", "timeout_ms": 500})
+        );
+        let (_, p, _) = parsed(&["key", "--up", "l"], &f).unwrap();
+        assert_eq!(p["action"], json!("up"));
+        let (_, p, _) = parsed(&["key", "l", "ctrl"], &f).unwrap();
+        assert!(p.get("action").is_none());
+        assert!(parsed(&["key", "--down"], &f).is_err());
+        assert!(parsed(&["key", "--down", "l", "--timeout", "soon"], &f).is_err());
+    }
+
+    #[test]
     fn physical_flags_reach_the_pointer_commands() {
         let f = Flags {
             physical: true,
@@ -1289,6 +1393,32 @@ mod tests {
         assert!(parsed(&["preview", "7", "a", "770", "120", "30"], &f).is_err());
         let (m, p, _) = parsed(&["preview-hide"], &f).unwrap();
         assert_eq!((m.as_str(), p), ("hide_window_preview", Value::Null));
+    }
+
+    #[test]
+    fn thumbs_verbs_map_to_their_methods() {
+        let f = Flags::default();
+        let (m, p, _) = parsed(
+            &[
+                "thumbs", "7", "1", "2", "30", "40", "9", "5", "6", "7", "8", "clip", "0", "0", "100", "90",
+            ],
+            &f,
+        )
+        .unwrap();
+        assert_eq!(m, "show_window_thumbs");
+        assert_eq!(
+            p["cards"][1],
+            json!({"handle": 9, "x": 5.0, "y": 6.0, "width": 7.0, "height": 8.0})
+        );
+        assert_eq!(
+            p["clip"],
+            json!({"x": 0.0, "y": 0.0, "width": 100.0, "height": 90.0})
+        );
+        assert!(parsed(&["thumbs"], &f).is_err());
+        assert!(parsed(&["thumbs", "7", "1", "2", "30"], &f).is_err());
+        assert!(parsed(&["thumbs", "7", "1", "2", "30", "40", "clip", "1"], &f).is_err());
+        let (m, p, _) = parsed(&["thumbs-hide"], &f).unwrap();
+        assert_eq!((m.as_str(), p), ("hide_window_thumbs", Value::Null));
     }
 
     #[test]

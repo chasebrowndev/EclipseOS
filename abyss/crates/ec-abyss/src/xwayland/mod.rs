@@ -61,6 +61,8 @@ pub struct XWaylandState {
     pub stacking: Vec<u32>,
     /// Client-side scale currently advertised through XSETTINGS.
     pub advertised_scale: Option<i32>,
+    /// What the X root cursor was last drawn with: `(accent, size in px)`.
+    pub root_cursor: Option<(u32, i32)>,
     /// The `client_scale` handed to smithay for the XWayland client: X pixels
     /// per logical pixel. `None` (read as 1.0) in compositor mode. Set once
     /// when the X server comes up; reload semantics are `restart`, so live
@@ -326,6 +328,10 @@ pub fn apply_scale(state: &mut AbyssState) {
         ),
         ("Gdk/UnscaledDPI".to_string(), Value::Integer(96 * 1024)),
         ("Gtk/CursorThemeSize".to_string(), Value::Integer(cursor)),
+        (
+            "Gtk/CursorThemeName".to_string(),
+            Value::String(CURSOR_THEME.to_string()),
+        ),
     ];
     if let Err(e) = wm.set_xsettings(settings.into_iter()) {
         tracing::warn!(error = %e, "could not publish XSETTINGS");
@@ -335,6 +341,55 @@ pub fn apply_scale(state: &mut AbyssState) {
     tracing::debug!(dpi, cursor, scale, "xwayland scaling updated");
     if let Some(dpy) = state.xwayland.display {
         publish_resource_manager(dpy, dpi, cursor);
+    }
+    set_root_cursor(state, ec_abyss_render::cursor::accent(), cursor);
+}
+
+/// The xcursor theme the compositor generates (`cursor_sync`) and tells X
+/// clients to use.
+const CURSOR_THEME: &str = ec_abyss_render::xcursor_gen::THEME_NAME;
+
+/// Draw the X root cursor (what X windows show where they set none) as the
+/// Nib arrow in `accent`, `px` being the X cursor size. smithay's default is
+/// the core font arrow. The pixels are the premultiplied BGRA the renderer
+/// produces: that is the byte order of a little-endian 32-bit ARGB X pixmap,
+/// which is what `X11Wm::set_cursor` uploads (its doc says "rgba", but it is a
+/// plain Z-pixmap `put_image` into a Render ARGB32 picture). One blocking X
+/// round trip, taken only at start, on a scale change or on an accent change.
+fn set_root_cursor(state: &mut AbyssState, accent: u32, px: i32) {
+    use ec_abyss_render::{
+        cursor::fill_rgb_for,
+        nib::{render, Shape, UNIT_PX_AT_1X},
+    };
+    if state.xwayland.root_cursor == Some((accent, px)) {
+        return;
+    }
+    let Some(wm) = state.xwayland.wm.as_mut() else {
+        return;
+    };
+    let img = render(
+        Shape::Default,
+        UNIT_PX_AT_1X * px as f32 / 24.0,
+        fill_rgb_for(accent),
+    );
+    let (Ok(w), Ok(h), Ok(hx), Ok(hy)) = (
+        u16::try_from(img.width),
+        u16::try_from(img.height),
+        u16::try_from(img.hot.0),
+        u16::try_from(img.hot.1),
+    ) else {
+        return;
+    };
+    match wm.set_cursor(&img.bgra, (w, h).into(), (hx, hy).into()) {
+        Ok(()) => state.xwayland.root_cursor = Some((accent, px)),
+        Err(e) => tracing::warn!(error = %e, "could not set the X root cursor"),
+    }
+}
+
+/// The accent changed: redraw the X root cursor if the X server is up.
+pub fn refresh_root_cursor(state: &mut AbyssState, accent: u32) {
+    if let Some((_, px)) = state.xwayland.root_cursor {
+        set_root_cursor(state, accent, px);
     }
 }
 
@@ -350,7 +405,7 @@ fn cursor_size(base: Option<&str>, scale: f64) -> i32 {
 
 /// The `RESOURCE_MANAGER` text libXcursor and Chromium/CEF read.
 fn resource_manager(dpi: i32, cursor: i32) -> String {
-    format!("Xft.dpi:\t{dpi}\nXcursor.size:\t{cursor}\n")
+    format!("Xft.dpi:\t{dpi}\nXcursor.size:\t{cursor}\nXcursor.theme:\t{CURSOR_THEME}\n")
 }
 
 /// Write `RESOURCE_MANAGER` on the X root. smithay keeps its X connection
@@ -433,6 +488,9 @@ mod scale_tests {
 
     #[test]
     fn resource_manager_text() {
-        assert_eq!(resource_manager(182, 46), "Xft.dpi:\t182\nXcursor.size:\t46\n");
+        assert_eq!(
+            resource_manager(182, 46),
+            "Xft.dpi:\t182\nXcursor.size:\t46\nXcursor.theme:\tEclipse\n"
+        );
     }
 }

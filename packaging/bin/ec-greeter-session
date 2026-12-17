@@ -1,0 +1,43 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The greeter's whole command for greetd (ADR 0126, amendment 2026-12-15):
+# the kiosk compositor with the glass greeter on it, and the text login if
+# either of them fails.
+#
+# The compositor cannot tell us how its client ended (it only sees it go), so
+# ec-greeter-run leaves a marker when ec-greeter-ui is missing or dies, and a
+# compositor that exits non-zero is the other failure. Anything else is a
+# normal login: greetd is waiting for this to exit 0 and starts the session.
+#
+# Install to: /usr/lib/eclipse/ec-greeter-session  (root:root 0755)
+# TCB: it stands between greetd and the only way to log in.
+
+say() { printf 'ec-greeter-session: %s\n' "$*" >&2; }
+
+root=${ECLIPSE_ROOT:-}
+marker="$root/var/cache/eclipse-greeter/failed"
+launch="$root/usr/lib/eclipse/ec-abyss-launch"
+tty="$root/usr/lib/eclipse/ec-greeter-tty"
+
+rm -f "$marker"
+
+# systemd-cat: the greeter's stdio is the VT, and its output would show as text
+# around the handoff to the session. Only the compositor runs under it; the
+# text login below needs the VT.
+status=0
+systemd-cat -t greeter "$launch" "${ECLIPSE_ROOT:-}/usr/bin/ec-abyss" --backend drm --kiosk \
+    --config "$root/etc/eclipse/greetd/abyss-greeter.kdl" -- \
+    "$root/usr/lib/eclipse/ec-greeter-run" || status=$?
+
+if [ -e "$marker" ]; then
+    reason=greeter
+    rm -f "$marker"
+elif [ "$status" -ne 0 ]; then
+    reason=kiosk
+else
+    exit 0
+fi
+
+say "the graphical login failed ($reason, status $status); starting the text login"
+exec "$tty" --reason "$reason"

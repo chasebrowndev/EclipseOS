@@ -77,6 +77,13 @@ pub const TABLE: &[Entry] = &[
     // `capture::classify` and refuses under lock.
     e("show_window_preview", Kind::Command, true),
     e("hide_window_preview", Kind::Command, true),
+    // Live thumbnails the taskbar's group list asks for, one per window row.
+    // OWNER REVIEW: Command, owner only, same tier as the hover preview. No
+    // pixel leaves the compositor; each card is drawn by it at the rectangle
+    // the bar names, redacted through `capture::classify`, and refused under
+    // lock.
+    e("show_window_thumbs", Kind::Command, true),
+    e("hide_window_thumbs", Kind::Command, true),
     e("switch_workspace", Kind::Command, true),
     e("reload_config", Kind::Command, true),
     e("resize", Kind::Command, true),
@@ -535,6 +542,8 @@ mod tests {
             ("open_window_menu", Kind::Command),
             ("show_window_preview", Kind::Command),
             ("hide_window_preview", Kind::Command),
+            ("show_window_thumbs", Kind::Command),
+            ("hide_window_thumbs", Kind::Command),
         ] {
             let entry = TABLE.iter().find(|e| e.method == method).expect("row");
             assert_eq!(entry.kind, kind, "{method}");

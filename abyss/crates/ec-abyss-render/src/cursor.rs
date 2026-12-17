@@ -33,39 +33,22 @@ use std::{
 
 use ec_theme::Rgba;
 
-use crate::{cursor_theme::Theme, AbyssRenderElement};
-
-/// The built-in arrow, one character per pixel: `o` outline, `x` fill.
-const ARROW: [&str; 19] = [
-    "o...........",
-    "oo..........",
-    "oxo.........",
-    "oxxo........",
-    "oxxxo.......",
-    "oxxxxo......",
-    "oxxxxxo.....",
-    "oxxxxxxo....",
-    "oxxxxxxxo...",
-    "oxxxxxxxxo..",
-    "oxxxxxxxxxo.",
-    "oxxxxxxoooo.",
-    "oxxxoxxo....",
-    "oxxo.oxxo...",
-    "oxo..oxxo...",
-    "oo....oxxo..",
-    "o.....oxxo..",
-    ".......oxo..",
-    ".......oo...",
-];
-const ARROW_W: i32 = 12;
-const ARROW_H: i32 = ARROW.len() as i32;
-const OUTLINE: [u8; 4] = [0, 0, 0, 255];
+use crate::{
+    cursor_theme::Theme,
+    nib::{self, Shape},
+    AbyssRenderElement,
+};
 
 /// The shared accent (`0xRRGGBB`) the arrow is filled with; defaults to the
 /// built-in gold. Process-global because this crate is state-free: the
 /// compositor sets it when the effective accent changes and [`Fallback`]
 /// rebuilds its buffer when it sees a different value.
 static ACCENT: AtomicU32 = AtomicU32::new(0xf2c33c);
+
+/// The pointer's current accent (`0xRRGGBB`), as last set.
+pub fn accent() -> u32 {
+    ACCENT.load(Ordering::Relaxed)
+}
 
 /// Set the pointer's accent (`0xRRGGBB`). Cheap; call on every theme refresh.
 pub fn set_accent(rgb: u32) {
@@ -79,7 +62,7 @@ const MIN_FILL_LUMINANCE: f32 = 0.2;
 /// The fill for `accent`: the accent itself, mixed toward white in sRGB just
 /// far enough to reach [`MIN_FILL_LUMINANCE`] when it is darker than that.
 /// Returns Argb8888 little-endian bytes (B, G, R, A).
-fn fill_for(accent: u32) -> [u8; 4] {
+pub(crate) fn fill_for(accent: u32) -> [u8; 4] {
     let ch = |shift: u32| ((accent >> shift) & 0xff) as f32 / 255.0;
     let base = Rgba::new(ch(16), ch(8), ch(0), 1.0);
     let mut out = base;
@@ -99,39 +82,25 @@ fn fill_for(accent: u32) -> [u8; 4] {
     [b(out.b()), b(out.g()), b(out.r()), 255]
 }
 
-/// Argb8888 bytes for the arrow. Every pixel is fully opaque or fully clear,
-/// so no premultiplication is needed.
-fn arrow_pixels(accent: u32) -> Vec<u8> {
-    let fill = fill_for(accent);
-    let mut out = Vec::with_capacity((ARROW_W * ARROW_H * 4) as usize);
-    for row in ARROW {
-        let mut bytes = row.bytes();
-        for _ in 0..ARROW_W {
-            out.extend_from_slice(match bytes.next() {
-                Some(b'x') => &fill,
-                Some(b'o') => &OUTLINE,
-                _ => &[0, 0, 0, 0],
-            });
-        }
-    }
-    out
-}
+/// The largest cursor plane any KMS driver exposes is at least this big; a
+/// shape must fit or `DrmCompositor` composites it instead of scanning it out.
+/// Holds for every shape up to output scale 3 (see the tests).
+#[cfg(test)]
+const MIN_CURSOR_PLANE: u32 = 64;
 
-/// The largest cursor plane any KMS driver exposes is at least this big; the
-/// arrow must fit or `DrmCompositor` composites it instead of scanning it out.
-const MIN_CURSOR_PLANE: i32 = 64;
-const _: () = assert!(ARROW_W <= MIN_CURSOR_PLANE && ARROW_H <= MIN_CURSOR_PLANE);
-
-/// The arrow, built once and kept for the life of the renderer. It is a
-/// memory buffer rather than a texture on purpose: smithay only scans an
-/// element out on a plane when it has underlying storage (COMP-02 §5), and a
-/// texture element has none, so the arrow would always be composited.
+/// The built-in Nib shapes, rasterised once per `(shape, scale, accent)` and
+/// kept. They are memory buffers rather than textures on purpose: smithay only
+/// scans an element out on a plane when it has underlying storage (COMP-02 §5),
+/// and a texture element has none, so the pointer would always be composited.
+/// A new accent drops the whole cache (new ids, so the renderer re-uploads and
+/// the cursor plane updates); an unchanged one reuses buffers with no
+/// allocation.
 #[derive(Default)]
-pub struct Fallback(
-    Option<(u32, MemoryRenderBuffer)>,
-    [Option<(u32, MemoryRenderBuffer)>; 4],
-    Themed,
-);
+pub struct Fallback {
+    accent: Option<u32>,
+    shapes: HashMap<(Shape, u32), (MemoryRenderBuffer, Point<i32, Physical>)>,
+    themed: Themed,
+}
 
 /// The decoded xcursor theme and its uploaded buffers, keyed by shape and the
 /// nominal size picked, so each image is built once.
@@ -147,20 +116,45 @@ impl std::fmt::Debug for Fallback {
     }
 }
 
+/// Which built-in shape draws `icon`. Anything without a glyph of its own
+/// (help, context menu, copy, alias, zoom ...) is the default arrow: the shape
+/// is advisory and a plain pointer is better than none.
+pub fn shape_for(icon: CursorIcon) -> Shape {
+    use CursorIcon as I;
+    if let Some(axis) = resize_axis(icon) {
+        return match axis {
+            Axis::Ew => Shape::ResizeH,
+            Axis::Ns => Shape::ResizeV,
+            Axis::Nesw => Shape::ResizeNesw,
+            Axis::Nwse => Shape::ResizeNwse,
+        };
+    }
+    match icon {
+        I::Pointer => Shape::Clickable,
+        I::Text | I::VerticalText => Shape::Beam,
+        I::Grab => Shape::Grab,
+        I::Grabbing => Shape::Grabbing,
+        I::Crosshair | I::Cell => Shape::Crosshair,
+        I::Move | I::AllScroll => Shape::Move,
+        I::Wait | I::Progress => Shape::Busy,
+        I::NotAllowed | I::NoDrop => Shape::NotAllowed,
+        _ => Shape::Default,
+    }
+}
+
 impl Fallback {
     /// A fallback that draws named shapes from `theme` where it has them.
     pub fn with_theme(theme: Arc<Theme>) -> Self {
-        Self(
-            None,
-            Default::default(),
-            Themed {
+        Self {
+            themed: Themed {
                 theme: (!theme.is_empty()).then_some(theme),
                 buffers: HashMap::new(),
             },
-        )
+            ..Self::default()
+        }
     }
 
-    /// A fallback over the theme the backend installed, or the built-in arrow
+    /// A fallback over the theme the backend installed, or the built-in shapes
     /// alone when none was. Screen capture uses this so a copy that asks for the
     /// cursor shows the same pointer as the screen.
     pub fn with_shared_theme() -> Self {
@@ -174,7 +168,7 @@ impl Fallback {
         icon: CursorIcon,
         scale: f64,
     ) -> Option<(&MemoryRenderBuffer, Point<i32, Physical>)> {
-        let Themed { theme, buffers } = &mut self.2;
+        let Themed { theme, buffers } = &mut self.themed;
         let frame = theme.as_ref()?.frame(icon, scale)?;
         let buf = buffers.entry((icon, frame.size)).or_insert_with(|| {
             MemoryRenderBuffer::from_slice(
@@ -189,47 +183,42 @@ impl Fallback {
         Some((&*buf, Point::from(frame.hot)))
     }
 
-    /// The arrow buffer for the current accent. A new accent builds a fresh
-    /// buffer (new id, so the renderer re-uploads and the cursor plane updates);
-    /// an unchanged one reuses it with no allocation.
-    /// The resize glyph for `axis`, built like [`Fallback::get`].
-    fn get_resize(&mut self, axis: Axis) -> &MemoryRenderBuffer {
+    /// The built-in buffer and hotspot (device px) for `shape` at output
+    /// `scale` in the current accent. Rasterised on first use only.
+    fn builtin(&mut self, shape: Shape, scale: f64) -> (&MemoryRenderBuffer, Point<i32, Physical>) {
         let accent = ACCENT.load(Ordering::Relaxed);
-        let slot = &mut self.1[axis as usize];
-        if slot.as_ref().is_none_or(|(a, _)| *a != accent) {
+        if self.accent != Some(accent) {
+            self.shapes.clear();
+            self.accent = Some(accent);
+        }
+        // Scales are quantised to 1/256 for the key; fractional scales are
+        // multiples of 1/120 so this never merges two real ones.
+        let key = (shape, (scale * 256.0).round() as u32);
+        let (buf, hot) = self.shapes.entry(key).or_insert_with(|| {
+            let px_per_unit = nib::UNIT_PX_AT_1X * scale as f32;
+            let img = nib::render(shape, px_per_unit, fill_rgb(fill_for(accent)));
             let buf = MemoryRenderBuffer::from_slice(
-                &resize_pixels(axis, accent),
+                &img.bgra,
                 Fourcc::Argb8888,
-                (GLYPH, GLYPH),
+                (img.width as i32, img.height as i32),
                 1,
                 Transform::Normal,
                 None,
             );
-            *slot = Some((accent, buf));
-        }
-        &slot.as_ref().expect("just built").1
-    }
-
-    fn get(&mut self) -> &MemoryRenderBuffer {
-        let accent = ACCENT.load(Ordering::Relaxed);
-        if self.0.as_ref().is_none_or(|(a, _)| *a != accent) {
-            let buf = MemoryRenderBuffer::from_slice(
-                &arrow_pixels(accent),
-                Fourcc::Argb8888,
-                (ARROW_W, ARROW_H),
-                1,
-                Transform::Normal,
-                None,
-            );
-            self.0 = Some((accent, buf));
-        }
-        &self.0.as_ref().expect("just built").1
+            (buf, Point::from((img.hot.0 as i32, img.hot.1 as i32)))
+        });
+        (&*buf, *hot)
     }
 }
 
-/// Resize glyph edge, device px.
-const GLYPH: i32 = 24;
-const _: () = assert!(GLYPH <= MIN_CURSOR_PLANE);
+/// The legibility-floored fill for `accent` as `0xRRGGBB`.
+pub fn fill_rgb_for(accent: u32) -> u32 {
+    fill_rgb(fill_for(accent))
+}
+
+fn fill_rgb(fill: [u8; 4]) -> u32 {
+    u32::from(fill[2]) << 16 | u32::from(fill[1]) << 8 | u32::from(fill[0])
+}
 
 /// Which double arrow a resize shape is drawn as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,56 +239,6 @@ pub fn resize_axis(icon: CursorIcon) -> Option<Axis> {
         I::NwResize | I::SeResize | I::NwseResize => Some(Axis::Nwse),
         _ => None,
     }
-}
-
-/// Is `(x, y)` (glyph-centred, device px) inside the double arrow along `axis`?
-fn in_arrow(axis: Axis, x: f32, y: f32) -> bool {
-    // Rotate into the arrow's own frame: `u` along it, `v` across.
-    let (u, v) = match axis {
-        Axis::Ew => (x, y),
-        Axis::Ns => (y, x),
-        // y grows downward: NE-SW runs up and to the right.
-        Axis::Nesw => (
-            (x - y) * std::f32::consts::FRAC_1_SQRT_2,
-            (x + y) * std::f32::consts::FRAC_1_SQRT_2,
-        ),
-        Axis::Nwse => (
-            (x + y) * std::f32::consts::FRAC_1_SQRT_2,
-            (y - x) * std::f32::consts::FRAC_1_SQRT_2,
-        ),
-    };
-    let (au, av) = (u.abs(), v.abs());
-    let shaft = au <= 7.0 && av <= 1.2;
-    let head = (5.0..=10.0).contains(&au) && av <= (10.0 - au) * 0.9;
-    shaft || head
-}
-
-/// Argb8888 bytes for a resize glyph: the accent fill with a black outline.
-fn resize_pixels(axis: Axis, accent: u32) -> Vec<u8> {
-    let fill = fill_for(accent);
-    let n = GLYPH as usize;
-    let c = GLYPH as f32 / 2.0;
-    let inside = |px: i32, py: i32| {
-        px >= 0
-            && py >= 0
-            && px < GLYPH
-            && py < GLYPH
-            && in_arrow(axis, px as f32 + 0.5 - c, py as f32 + 0.5 - c)
-    };
-    let mut out = Vec::with_capacity(n * n * 4);
-    for py in 0..GLYPH {
-        for px in 0..GLYPH {
-            let px_bytes: &[u8] = if inside(px, py) {
-                &fill
-            } else if (-1..=1).any(|dy| (-1..=1).any(|dx| inside(px + dx, py + dy))) {
-                &OUTLINE
-            } else {
-                &[0, 0, 0, 0]
-            };
-            out.extend_from_slice(px_bytes);
-        }
-    }
-    out
 }
 
 /// A client cursor surface smaller than this (device px, either side) on a
@@ -392,19 +331,12 @@ pub fn elements(
                     }
                 };
             }
-            let axis = resize_axis(*icon);
-            let at = match axis {
-                Some(_) => location - Point::from((GLYPH / 2, GLYPH / 2)).to_f64(),
-                None => location,
-            };
-            let pos: Point<i32, Physical> = at.to_physical_precise_round(scale);
-            let buffer = match axis {
-                Some(axis) => fallback.get_resize(axis),
-                None => fallback.get(),
-            };
+            let (buffer, hot) = fallback.builtin(shape_for(*icon), scale.x);
+            let tip: Point<i32, Physical> = location.to_physical_precise_round(scale);
+            let pos = tip.to_f64() - hot.to_f64();
             match MemoryRenderBufferRenderElement::from_buffer(
                 renderer,
-                pos.to_f64(),
+                pos,
                 buffer,
                 None,
                 None,
@@ -425,6 +357,10 @@ pub fn elements(
 mod tests {
     use super::*;
 
+    fn alpha_at(img: &nib::Image, x: u32, y: u32) -> u8 {
+        img.bgra[((y * img.width + x) * 4 + 3) as usize]
+    }
+
     #[test]
     fn resize_shapes_map_to_their_axis_and_others_do_not() {
         assert_eq!(resize_axis(CursorIcon::NResize), Some(Axis::Ns));
@@ -439,60 +375,81 @@ mod tests {
     }
 
     #[test]
-    fn a_resize_glyph_is_drawn_along_its_axis_and_centred() {
-        let at = |px: &[u8], x: usize, y: usize| px[(y * GLYPH as usize + x) * 4 + 3];
-        let c = GLYPH as usize / 2;
-        let ew = resize_pixels(Axis::Ew, 0xf2c33c);
-        assert_eq!(ew.len(), (GLYPH * GLYPH * 4) as usize);
-        assert_eq!(at(&ew, c, c), 255, "the centre is filled");
-        assert_eq!(at(&ew, c + 8, c), 255, "east head");
-        assert_eq!(at(&ew, c - 9, c), 255, "west head");
-        assert_eq!(at(&ew, c, c - 8), 0, "nothing north of an EW arrow");
-        let ns = resize_pixels(Axis::Ns, 0xf2c33c);
-        assert_eq!(at(&ns, c, c + 8), 255);
-        assert_eq!(at(&ns, c + 8, c), 0);
-        let nesw = resize_pixels(Axis::Nesw, 0xf2c33c);
-        assert_eq!(at(&nesw, c + 6, c - 6), 255, "up and to the right");
-        assert_eq!(at(&nesw, c - 6, c - 6), 0, "not up and to the left");
-        let nwse = resize_pixels(Axis::Nwse, 0xf2c33c);
-        assert_eq!(at(&nwse, c - 6, c - 6), 255);
-        assert_eq!(at(&nwse, c + 6, c - 6), 0);
+    fn cursor_icons_map_to_their_shapes() {
+        use CursorIcon as I;
+        let cases = [
+            (I::Default, Shape::Default),
+            (I::Pointer, Shape::Clickable),
+            (I::Text, Shape::Beam),
+            (I::VerticalText, Shape::Beam),
+            (I::Grab, Shape::Grab),
+            (I::Grabbing, Shape::Grabbing),
+            (I::Crosshair, Shape::Crosshair),
+            (I::Move, Shape::Move),
+            (I::AllScroll, Shape::Move),
+            (I::Wait, Shape::Busy),
+            (I::Progress, Shape::Busy),
+            (I::NotAllowed, Shape::NotAllowed),
+            (I::NoDrop, Shape::NotAllowed),
+            (I::EResize, Shape::ResizeH),
+            (I::ColResize, Shape::ResizeH),
+            (I::NsResize, Shape::ResizeV),
+            (I::NwResize, Shape::ResizeNwse),
+            (I::SeResize, Shape::ResizeNwse),
+            (I::NeResize, Shape::ResizeNesw),
+            (I::NeswResize, Shape::ResizeNesw),
+            // No glyph of their own: the default arrow.
+            (I::Help, Shape::Default),
+            (I::ContextMenu, Shape::Default),
+            (I::Copy, Shape::Default),
+            (I::ZoomIn, Shape::Default),
+        ];
+        for (icon, shape) in cases {
+            assert_eq!(shape_for(icon), shape, "{icon:?}");
+        }
     }
 
     #[test]
-    fn arrow_pixels_are_argb8888_sized_to_the_arrow() {
-        assert_eq!(arrow_pixels(0xf2c33c).len(), (ARROW_W * ARROW_H * 4) as usize);
+    fn every_builtin_shape_fits_a_cursor_plane_at_common_scales() {
+        let mut fallback = Fallback::default();
+        for scale in [1.0, 1.898_438, 3.0] {
+            for shape in Shape::ALL {
+                let img = nib::render(shape, nib::UNIT_PX_AT_1X * scale as f32, 0xf2c33c);
+                assert!(img.width <= MIN_CURSOR_PLANE && img.height <= MIN_CURSOR_PLANE);
+                assert!(img.bgra.iter().any(|b| *b != 0));
+                let (_, hot) = fallback.builtin(shape, scale);
+                assert!(
+                    hot.x >= 0 && hot.y >= 0 && (hot.x as u32) < img.width && (hot.y as u32) < img.height
+                );
+            }
+        }
     }
 
     #[test]
-    fn arrow_has_an_opaque_tip_and_clear_corner() {
-        let px = arrow_pixels(0xf2c33c);
-        let at = |x: usize, y: usize| &px[(y * ARROW_W as usize + x) * 4..][..4];
-        assert_eq!(at(0, 0), OUTLINE, "the hotspot pixel is the outline");
-        assert_eq!(
-            at(ARROW_W as usize - 1, 0),
-            [0, 0, 0, 0],
-            "the far corner is clear"
-        );
+    fn the_arrow_hotspot_is_a_visible_pixel_of_the_tip() {
+        for scale in [1.0_f32, 1.898_438, 3.0] {
+            let img = nib::render(Shape::Default, nib::UNIT_PX_AT_1X * scale, 0xf2c33c);
+            assert!(alpha_at(&img, img.hot.0, img.hot.1) > 0, "scale {scale}");
+        }
     }
 
     #[test]
     fn fallback_builds_once_and_reuses_the_buffer() {
         let mut fallback = Fallback::default();
-        let first: *const MemoryRenderBuffer = fallback.get();
-        let second: *const MemoryRenderBuffer = fallback.get();
+        let first: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 1.5).0;
+        let second: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 1.5).0;
         assert!(
             std::ptr::eq(first, second),
             "one buffer, so the texture upload is cached"
         );
+        let other: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 2.0).0;
+        assert!(!std::ptr::eq(first, other), "a new scale is its own buffer");
     }
 
     #[test]
     fn fill_is_bgra_ordered_and_default_gold_is_unchanged() {
         assert_eq!(fill_for(0xf2c33c), [0x3c, 0xc3, 0xf2, 255]);
-        let px = arrow_pixels(0x102030 | 0x808080);
-        let at = |x: usize, y: usize| &px[(y * ARROW_W as usize + x) * 4..][..4];
-        assert_eq!(at(1, 2), [0xb0, 0xa0, 0x90, 255]);
+        assert_eq!(fill_rgb(fill_for(0xf2c33c)), 0xf2c33c);
     }
 
     #[test]
@@ -514,18 +471,27 @@ mod tests {
     }
 
     #[test]
+    fn a_dark_accent_still_draws_a_lifted_fill() {
+        let lifted = fill_for(0x000000);
+        let img = nib::render(Shape::Default, 1.8, fill_rgb(lifted));
+        assert!(img.bgra.chunks(4).any(|p| p[3] == 255 && p[..3] == lifted[..3]));
+    }
+
+    #[test]
     fn fallback_rebuilds_only_when_the_accent_changes() {
         // ACCENT is process-global: keep every mutation in this one test.
-        let built = |f: &Fallback| f.0.as_ref().map(|(a, _)| *a);
         set_accent(0x4da3ff);
         let mut fallback = Fallback::default();
-        let first: *const MemoryRenderBuffer = fallback.get();
-        assert_eq!(built(&fallback), Some(0x4da3ff));
-        let again: *const MemoryRenderBuffer = fallback.get();
+        let first: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 1.0).0;
+        assert_eq!(fallback.accent, Some(0x4da3ff));
+        let again: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 1.0).0;
         assert!(std::ptr::eq(first, again), "unchanged accent reuses the buffer");
+        fallback.builtin(Shape::Beam, 1.0);
+        assert_eq!(fallback.shapes.len(), 2);
         set_accent(0xff5c8a);
-        fallback.get();
-        assert_eq!(built(&fallback), Some(0xff5c8a), "a new accent rebuilds");
+        fallback.builtin(Shape::Default, 1.0);
+        assert_eq!(fallback.accent, Some(0xff5c8a), "a new accent rebuilds");
+        assert_eq!(fallback.shapes.len(), 1, "the stale accent's buffers are dropped");
         set_accent(0xf2c33c);
     }
 }

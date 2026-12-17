@@ -75,6 +75,8 @@ const ACTIONS_H: f32 = 36.0;
 const ACTION_BTN_H: f32 = 26.0;
 /// The picture's square, and the air between it and the text.
 const AVATAR: f32 = 32.0;
+/// A drawn icon inside the avatar tile.
+const AVATAR_GLYPH: f32 = 20.0;
 const AVATAR_GAP: f32 = 12.0;
 /// A progress card's extra row: the bar and the air above it.
 const PROGRESS_ROW_H: f32 = bar::GAP * 2.0 + ec_ui::tokens::console::BAR_H;
@@ -942,6 +944,18 @@ fn avatar<'a>(toast: &'a Toast, critical: bool, alpha: f32) -> Element<'a, Messa
                 .opacity(alpha)
                 .into(),
             Art::Svg(handle) => svg(handle.clone()).width(side).height(side).opacity(alpha).into(),
+            Art::Drawn(icon) => {
+                let ink = if critical {
+                    color::danger()
+                } else {
+                    color::text_secondary()
+                };
+                glass_tile(
+                    ec_ui::icons::icon(*icon, AVATAR_GLYPH, ink.scale_alpha(alpha)),
+                    side,
+                    alpha,
+                )
+            }
             Art::None => {
                 let initial = toast
                     .notification
@@ -954,17 +968,15 @@ fn avatar<'a>(toast: &'a Toast, critical: bool, alpha: f32) -> Element<'a, Messa
                 } else {
                     color::text_secondary()
                 };
-                let tile = container(
+                glass_tile(
                     text(initial)
                         .size(size::BODY)
                         .font(font::DATA_MEDIUM)
-                        .color(ink.scale_alpha(alpha)),
+                        .color(ink.scale_alpha(alpha))
+                        .into(),
+                    side,
+                    alpha,
                 )
-                .center(side)
-                .style(move |t: &Theme| {
-                    ec_ui::theme::bare_container_if_glass(faded(ec_ui::theme::inset(t), alpha))
-                });
-                pane(tile, CellTone::Plain, bar::RADIUS_TILE, alpha)
             }
         }
     };
@@ -973,6 +985,19 @@ fn avatar<'a>(toast: &'a Toast, critical: bool, alpha: f32) -> Element<'a, Messa
         .height(Length::Shrink)
         .align_y(Alignment::Start)
         .into()
+}
+
+/// A glass tile carrying `content`, centred: the avatar of a card whose app
+/// sent no picture (its initial) or a standard icon name (a drawn icon).
+fn glass_tile<'a>(
+    content: Element<'a, Message, Theme>,
+    side: Length,
+    alpha: f32,
+) -> Element<'a, Message, Theme> {
+    let tile = container(content)
+        .center(side)
+        .style(move |t: &Theme| ec_ui::theme::bare_container_if_glass(faded(ec_ui::theme::inset(t), alpha)));
+    pane(tile, CellTone::Plain, bar::RADIUS_TILE, alpha)
 }
 
 /// Dismiss one card. Always there: a quiet cell that lifts on the pointer.

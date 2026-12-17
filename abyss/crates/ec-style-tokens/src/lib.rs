@@ -249,7 +249,7 @@ pub mod bar {
     /// air: the pill plus [`MARGIN_Y`] above it. The exclusive zone itself
     /// is [`PILL_H`] alone — layer-shell adds the edge margin, and the
     /// compositor adds `gaps-in` below, the bar being a neighbour.
-    pub const HEIGHT: f32 = PILL_H + MARGIN_Y;
+    pub const HEIGHT: f32 = PILL_H + MARGIN_Y - RAISE;
     /// The thickness of an edge marker on the bar. The bar itself no longer
     /// draws a rule top or bottom — see [`PILL_H`].
     pub const HAIRLINE: f32 = 1.0;
@@ -261,7 +261,11 @@ pub mod bar {
     /// and `docs/STYLE.md` never asked for them: every surface it describes is
     /// a rounded, bordered, softly-lit panel. The margins below are what turns
     /// the strip into a frame around that panel.
-    pub const PILL_H: f32 = 40.0;
+    pub const PILL_H: f32 = 41.0;
+    /// How far the pill's top edge sits closer to its screen edge than the
+    /// compositor's outer gap, in logical px. [`PILL_H`] is that much taller,
+    /// so the pill's far edge (and the zone windows tile against) stays put.
+    pub const RAISE: f32 = 1.0;
     /// Air between the bar's sheet and the edges of the strip it reserves.
     ///
     /// Applied as layer-shell margin, never as padding inside the surface:
@@ -319,7 +323,7 @@ pub mod bar {
     pub const SHEET_MARGIN_X: i32 = MARGIN_X as i32;
     /// A sheet's top margin under the bar: the capsule's bottom edge plus
     /// [`MARGIN_X`], so the air above the sheet matches the air beside it.
-    pub const SHEET_MARGIN_TOP: i32 = (MARGIN_Y + PILL_H + MARGIN_X) as i32;
+    pub const SHEET_MARGIN_TOP: i32 = (MARGIN_Y + PILL_H - RAISE + MARGIN_X) as i32;
     /// The rounded square a stand-in icon is drawn into, matching the
     /// reference panes' 6px-on-18px placeholder squares.
     pub const RADIUS_ICON: f32 = 6.0;

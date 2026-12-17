@@ -12,6 +12,7 @@
 //! - [`switcher`]: Alt+Tab. Holds the keyboard while the modifier is down.
 //! - [`Overview`] (this file): Present Windows and the desktop strip.
 //! - [`preview`]: the taskbar's hover preview, which holds no input.
+//! - [`group`]: the live thumbnails of the taskbar's group popup, which hold none either.
 //! - [`corners`]: the pointer dwelling in a screen corner.
 //! - [`thumbs`]: which windows may be drawn, and when their textures refresh.
 //!
@@ -30,6 +31,7 @@
 //! client keyboard grab, so nothing is left to release when they close.
 
 pub mod corners;
+pub mod group;
 pub mod preview;
 pub mod switcher;
 pub mod thumbs;
@@ -83,9 +85,9 @@ pub fn holds_pointer(state: &AbyssState) -> bool {
     state.switcher.is_open() || state.overview.is_open()
 }
 
-/// Whether anything is open, a hover preview included.
+/// Whether anything is open, a hover preview or the group thumbnails included.
 pub fn any_open(state: &AbyssState) -> bool {
-    holds_keys(state) || state.preview.is_open()
+    holds_keys(state) || state.preview.is_open() || state.thumbs.group.is_open()
 }
 
 /// Close everything this module owns, drop every texture it holds, and give
@@ -95,6 +97,7 @@ pub fn close_all(state: &mut AbyssState) {
     state.switcher.open = None;
     state.overview.open = None;
     preview::close_quietly(state);
+    group::close_quietly(state);
     state.corners.disarm(&state.loop_handle);
     state.thumbs.release();
     state.overlay_cache.clear();
@@ -119,6 +122,8 @@ fn make_room(state: &mut AbyssState) {
     state.switcher.open = None;
     state.overview.open = None;
     preview::close_quietly(state);
+    // The switcher and the overview own the screen; thumbnails would sit on it.
+    group::close_quietly(state);
 }
 
 /// A holder of the pointer is opening: no client is pointed at while it is up.
@@ -627,6 +632,8 @@ fn overview_frame(state: &AbyssState) -> Option<Frame> {
             tiles,
             filter: Some(o.filter.clone()),
             drag: chip,
+            thumbs: Vec::new(),
+            thumb_radius: 0,
         },
         wanted,
     })
@@ -704,6 +711,7 @@ pub(crate) fn validate(state: &mut AbyssState) {
     }
     switcher::validate(state);
     preview::validate(state);
+    group::validate(state);
     if let Some(o) = &state.overview.open {
         let entry = state.outputs.get(o.output);
         let same = entry.is_some_and(|e| e.active == o.desk)
@@ -734,13 +742,14 @@ pub fn output_removed(state: &mut AbyssState, id: u64) {
 }
 
 /// What `output` draws this frame: the switcher, the overview or a hover
-/// preview, whichever is open and on it. Decided from the state alone (every
+/// preview, whichever is open and on it, and the group thumbnails on it. Decided from the state alone (every
 /// window judged by [`thumbs::shown`] here), before any GPU work; the backend
 /// that cannot lend the whole state to its renderer calls this first and
 /// [`draw`] after.
 pub fn plan(state: &AbyssState, output: &Output) -> Option<FramePlan> {
     let here = state.outputs.by_output(output).map(|e| e.id)?;
-    frame(state).filter(|f| f.output == here).map(FramePlan)
+    let base = frame(state).filter(|f| f.output == here);
+    group::merge(state, here, base).map(FramePlan)
 }
 
 /// The pieces of the state [`draw`] works on: a backend whose renderer is
