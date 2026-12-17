@@ -102,10 +102,6 @@ pub mod space {
     pub const MARK_GAP: f32 = 1.0;
     pub const MARK_CELL_W: f32 = 18.0;
     pub const MARK_BORDER: f32 = 1.0;
-    /// The energy particles a charging battery's fill carries: a bright
-    /// core and a faint halo, both small enough to read as dust in the cell.
-    pub const ENERGY_R: f32 = 1.1;
-    pub const ENERGY_HALO_R: f32 = 2.2;
     /// A sidebar nav item's selected bar, and the placeholder square that
     /// stands in for its icon.
     pub const NAV_BAR_H: f32 = 18.0;
@@ -380,7 +376,7 @@ pub mod bar {
     pub const EYE_HOLD_MIN_MS: u64 = 400;
     pub const EYE_HOLD_MAX_MS: u64 = 1400;
     /// Frame interval while a dart or resize is in flight — and only then.
-    pub const EYE_FRAME_MS: u64 = 16;
+    pub const EYE_FRAME_MS: u64 = 33;
     /// Task buttons clamp between these. Past the minimum a button is
     /// icon-only rather than overflowing the row.
     pub const TASK_MIN: f32 = 34.0;
@@ -777,10 +773,6 @@ pub mod motion {
     pub const FLING_LOOKAHEAD_S: f32 = 0.12;
     /// Weight of the newest sample in a drag's smoothed velocity.
     pub const VELOCITY_BLEND: f32 = 0.6;
-    /// One pass of a charging battery's energy particles across its fill,
-    /// and how many ride the fill at once (evenly spaced in the pass).
-    pub const ENERGY_MS: u64 = 1800;
-    pub const ENERGY_COUNT: usize = 3;
     /// The first fraction of a cell's travel over which its content stays
     /// fully transparent. Content fades *ahead of* its clip: closing, it is
     /// gone before the edge reaches a glyph; opening, it arrives once there

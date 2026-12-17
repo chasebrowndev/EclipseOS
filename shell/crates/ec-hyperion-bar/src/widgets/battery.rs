@@ -90,7 +90,7 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
     };
     let (gauge, reading) = gauge_and_reading(battery);
     // Only the reading steps: the gauge is data (its fill, outline and the
-    // charging flow stay as they are), and gold/red are statuses anyway.
+    // charging bolt stay as they are), and gold/red are statuses anyway.
     let face = |lit: bool| {
         let neutral = |c: Color| parts::hover_ink(c, lit);
         Row::new()
@@ -100,7 +100,7 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
                 battery.percent,
                 gauge,
                 ink,
-                app.battery_flow(),
+                battery.state == Charge::Charging,
             ))
             .push(
                 text(battery_text(battery))
@@ -123,8 +123,8 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
 
 /// Low and not charging is the one status the human has to act on, so it is
 /// the one status allowed to leave the neutral palette. Full takes the
-/// accent, on the gauge and the reading alike; charging stays neutral and lets
-/// the energy flow carry the state.
+/// accent, on the gauge and the reading alike; charging stays neutral and the
+/// static bolt over the gauge carries the state.
 fn gauge_and_reading(battery: Battery) -> (Color, Color) {
     if battery.percent <= LOW && battery.state == Charge::Discharging {
         (color::danger(), color::danger())

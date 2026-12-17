@@ -14,7 +14,7 @@ use iced::{Alignment, Color, ContentFit, Element, Length, Theme};
 
 use crate::theme;
 use crate::tokens::{
-    breakpoint, canvas, color, drawer, font, group_list, menu, motion, radius, scrollbar, size, space, thumb,
+    breakpoint, canvas, color, drawer, font, group_list, menu, radius, scrollbar, size, space, thumb,
 };
 use crate::widget::{EasedCell, Fold};
 
@@ -3173,42 +3173,43 @@ where
 /// system's job — a caller that drew it inline would be reinventing
 /// [`big_value`] at 10 pixels.
 pub fn battery_gauge<'a, Message: 'a>(percent: u8, fill: Color) -> Element<'a, Message, Theme> {
-    battery_gauge_faded(percent, fill, 1.0, None)
+    battery_gauge_faded(percent, fill, 1.0, false)
 }
 
 /// [`battery_gauge`] at `alpha` of its ink — frame and level together — for
 /// a bar cell in motion. A gauge whose frame stayed at full ink while its
 /// cell faded around it would be the last thing on screen.
 ///
-/// `flow` is the energy phase in revolutions while the battery is charging
-/// (`None` otherwise, and when motion is off): energy particles drift along
-/// the filled part, clipped to its width. The caller owns the clock, so this
-/// stays a pure function of its arguments, like [`spinner`].
+/// `charging` draws a static lightning bolt centred over the whole cell, so
+/// it reads on the filled part and on the empty track at every level. It is
+/// not animated: a pure function of its arguments, like [`spinner`].
 pub fn battery_gauge_faded<'a, Message: 'a>(
     percent: u8,
     fill: Color,
     alpha: f32,
-    flow: Option<f32>,
+    charging: bool,
 ) -> Element<'a, Message, Theme> {
     let a = alpha.clamp(0.0, 1.0);
     let (fill, track) = (fill.scale_alpha(a), color::track().scale_alpha(a));
     let inner = space::MARK_CELL_W - 2.0 * space::MARK_BORDER;
     let filled = inner * (percent.min(100) as f32 / 100.0);
     let body = edge_quad(Length::Fixed(filled), Length::Fill, fill);
-    let body: Element<'a, Message, Theme> = match flow {
-        Some(phase) => stack![
-            body,
-            iced::widget::canvas(Energy {
-                phase,
-                spark: color::text().scale_alpha(a),
-            })
-            .width(Length::Fixed(filled))
-            .height(Length::Fill),
-        ]
-        .into(),
-        None => body,
-    };
     let level = row![body, Space::new().width(Length::Fill)];
+    let level: Element<'a, Message, Theme> = if charging {
+        stack![
+            level,
+            iced::widget::canvas(GaugeBolt {
+                split: filled,
+                on_fill: color::base().scale_alpha(a),
+                on_track: color::text().scale_alpha(a),
+            })
+            .width(Length::Fixed(inner))
+            .height(Length::Fixed(space::MARK - 2.0 * space::MARK_BORDER)),
+        ]
+        .into()
+    } else {
+        level.into()
+    };
     let cell = container(level)
         .width(Length::Fixed(space::MARK_CELL_W))
         .height(Length::Fixed(space::MARK))
@@ -3233,17 +3234,51 @@ pub fn battery_gauge_faded<'a, Message: 'a>(
     .into()
 }
 
-/// The energy particles riding a charging battery's fill. Pure in `phase`:
-/// each particle has a fixed lane, and its place along the fill is the phase
-/// advanced by its share of one pass, so the drift needs no state of its own.
-/// Light on the accent fill, not a second yellow: a spark, not a halo. Each
-/// particle fades in at the fill's left edge and out at its right.
-struct Energy {
-    phase: f32,
-    spark: Color,
+/// The charging bolt over a battery gauge. A unit-square glyph in the same
+/// spirit as `widget::art`: the bolt spans `u` 0.2..0.8 and `v` 0..1 of a box
+/// [`BOLT_FILL`] of the cell's height, centred. It is split at `split` (the
+/// fill's right edge): the part over the fill takes `on_fill`, the part over
+/// the empty track takes `on_track`, so it reads at every level. Flat, no
+/// halo.
+struct GaugeBolt {
+    split: f32,
+    on_fill: Color,
+    on_track: Color,
 }
 
-impl<Message> iced::widget::canvas::Program<Message> for Energy {
+/// The bolt's height as a share of the gauge's inner height.
+const BOLT_FILL: f32 = 0.9;
+
+/// The bolt's outline in its unit box, clockwise from the top right.
+const BOLT: [(f32, f32); 6] = [
+    (0.70, 0.00),
+    (0.20, 0.58),
+    (0.48, 0.58),
+    (0.30, 1.00),
+    (0.80, 0.40),
+    (0.52, 0.40),
+];
+
+/// Keep the part of `poly` on one side of the vertical line at `x`: left of
+/// it when `left`, right of it otherwise (Sutherland-Hodgman, one edge).
+fn clip_x(poly: &[iced::Point], x: f32, left: bool) -> Vec<iced::Point> {
+    let inside = |p: &iced::Point| if left { p.x <= x } else { p.x >= x };
+    let mut out = Vec::with_capacity(poly.len() + 2);
+    for (i, &cur) in poly.iter().enumerate() {
+        let prev = poly[(i + poly.len() - 1) % poly.len()];
+        let (cin, pin) = (inside(&cur), inside(&prev));
+        if cin != pin {
+            let t = (x - prev.x) / (cur.x - prev.x);
+            out.push(iced::Point::new(x, prev.y + t * (cur.y - prev.y)));
+        }
+        if cin {
+            out.push(cur);
+        }
+    }
+    out
+}
+
+impl<Message> iced::widget::canvas::Program<Message> for GaugeBolt {
     type State = ();
 
     fn draw(
@@ -3257,29 +3292,28 @@ impl<Message> iced::widget::canvas::Program<Message> for Energy {
         use iced::widget::canvas::{self, Path};
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let (w, h) = (bounds.width, bounds.height);
-        if w < 2.0 * space::ENERGY_HALO_R {
-            return vec![frame.into_geometry()];
-        }
-        for i in 0..motion::ENERGY_COUNT {
-            let share = i as f32 / motion::ENERGY_COUNT as f32;
-            let p = (self.phase + share).fract();
-            let env = (std::f32::consts::PI * p).sin();
-            let lane = 0.3 + 0.2 * (i % 3) as f32;
-            let c = iced::Point::new(p * w, lane * h);
-            frame.fill(
-                &Path::circle(c, space::ENERGY_HALO_R),
-                Color {
-                    a: self.spark.a * 0.2 * env,
-                    ..self.spark
-                },
-            );
-            frame.fill(
-                &Path::circle(c, space::ENERGY_R),
-                Color {
-                    a: self.spark.a * 0.9 * env,
-                    ..self.spark
-                },
-            );
+        let bh = h * BOLT_FILL;
+        // The unit box is 0.6 wide and `bh` tall, so the bolt's width is
+        // 0.6 * bh and its centre sits on the gauge's centre line.
+        let points: Vec<iced::Point> = BOLT
+            .iter()
+            .map(|&(u, v)| iced::Point::new(w / 2.0 + (u - 0.5) * bh, (h - bh) / 2.0 + v * bh))
+            .collect();
+        for (part, ink) in [
+            (clip_x(&points, self.split, true), self.on_fill),
+            (clip_x(&points, self.split, false), self.on_track),
+        ] {
+            if part.len() < 3 {
+                continue;
+            }
+            let path = Path::new(|b| {
+                b.move_to(part[0]);
+                for p in &part[1..] {
+                    b.line_to(*p);
+                }
+                b.close();
+            });
+            frame.fill(&path, ink);
         }
         vec![frame.into_geometry()]
     }

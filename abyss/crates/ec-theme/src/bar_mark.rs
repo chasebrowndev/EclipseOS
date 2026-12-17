@@ -40,4 +40,4 @@ pub const EYE_HOLD_MIN_MS: u64 = 400;
 /// `bar::EYE_HOLD_MAX_MS`: longest hold between darts.
 pub const EYE_HOLD_MAX_MS: u64 = 1400;
 /// `bar::EYE_FRAME_MS`: frame interval while moving.
-pub const EYE_FRAME_MS: u64 = 16;
+pub const EYE_FRAME_MS: u64 = 33;
