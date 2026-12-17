@@ -822,6 +822,13 @@ pub fn bootloader(env: &Env, l: &Layout, ucode: Option<Ucode>, nvidia: bool) -> 
         TargetFile::LimineConf,
         limine_conf(uuid, ucode, nvidia).as_bytes(),
     )?;
+    // The shipped startup look: hidden menu, quiet console, gold palette. The
+    // helper owns those options (Settings changes them later), so the config
+    // above stays the plain reference. Cosmetic, so a missing helper (an older
+    // package) leaves the verbose boot rather than failing the install.
+    let _ = env
+        .runner
+        .run(&chroot(env).args(["/usr/lib/eclipse/ec-boot-apply", "reset"]));
     // A firmware entry as well as the removable path, so machines that prefer
     // NVRAM entries boot it. Best effort: the fallback path is what must work.
     let _ = env.runner.run(

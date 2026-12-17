@@ -424,6 +424,10 @@ timeout: 2
     $UCODE
     module_path: boot():/initramfs-linux-lts.img
 LIMINE
+# The shipped startup look: hidden menu, quiet console, gold palette. The helper
+# owns those options (Settings changes them later). Cosmetic, so a missing one
+# (an older package) leaves the verbose boot.
+arch-chroot /mnt /usr/lib/eclipse/ec-boot-apply reset || true
 
 # Nothing else refreshes the copy on the ESP, so a `limine` upgrade would leave
 # the machine booting last release's stub indefinitely.
