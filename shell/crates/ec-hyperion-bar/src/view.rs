@@ -557,13 +557,7 @@ fn start_sheet<'a>(
     // The rows arrive over the last of the slide and leave over the first of
     // the close (`motion::content_alpha` on the reveal), so the panel's glass
     // rolls out first and is furnished second.
-    let rows = ec_ui::widget::Dissolve::new(
-        start_panel(on, hints),
-        on.menu.panel_alpha(),
-        color::base(),
-        color::sheet_tint(),
-    )
-    .radius(app.bar_radius);
+    let rows = ec_ui::widget::Dissolve::new(start_panel(on, hints), on.menu.panel_alpha());
     let panel = container(rows)
         .width(Length::Fixed(bar::PANEL_W))
         .height(Length::Fixed(on.menu.extent(hints) as f32))
@@ -1990,13 +1984,7 @@ fn drawer_sheet<'a>(
     // uncovered, from the pill's side outward.
     // The rows come in over the last of the slide and go over the first of
     // the close (`motion::content_alpha`), a function of the reveal alone.
-    let rows = ec_ui::widget::Dissolve::new(
-        parts::drawer_body(head, rows),
-        on.drawer.content_alpha(),
-        color::base(),
-        color::sheet_tint(),
-    )
-    .radius(app.bar_radius);
+    let rows = ec_ui::widget::Dissolve::new(parts::drawer_body(head, rows), on.drawer.content_alpha());
     let body = container(rows)
         .width(Length::Fixed(on.drawer.width()))
         .height(Length::Fixed(height));
