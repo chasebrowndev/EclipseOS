@@ -119,7 +119,7 @@ pub fn span(id: &str, k: &Knobs) -> ShellSpan {
             let m = usage_meters(k) as f32;
             (bar::METER_W, m * bar::METER_W + (m - 1.0) * bar::METER_GAP)
         }
-        // The bar draws these three as their symbolic icon alone.
+        // The bar draws these three as a drawn icon alone.
         "volume" => (bar::MARK, VOLUME_SLIDER_W),
         "network" | "bluetooth" => (bar::MARK, 0.0),
         "battery" => (

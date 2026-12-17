@@ -110,7 +110,7 @@ Install the three files in `packaging/` (or use one of the scripts under
 | `packaging/abyss-session` | `/usr/bin/abyss-session` (mode 0755) |
 | `packaging/abyss-session.target` | `~/.config/systemd/user/abyss-session.target` |
 
-`greetd`/`regreet` builds its session list from `/usr/share/wayland-sessions`,
+`greetd` builds its session list from `/usr/share/wayland-sessions`,
 so the desktop entry is all that is needed for "Abyss" to appear at the
 greeter; it runs `/usr/bin/abyss-session`, which sets the session environment
 and `exec`s `ec-abyss --session`. After adding the target, run
@@ -258,7 +258,7 @@ The distribution path (D-01..D-03), all under `packaging/`:
   `ec-pairing` Bluetooth agent, `ec-secret-prompt`, and the `ec-lock` locker
   with `ec-lock-trigger`, ADR 0095), `-policyd`,
   and `-meta`, which depends on all of them except `-hyperion` (an
-  optdepend) plus greetd/regreet, NetworkManager, BlueZ, UPower, PipeWire
+  optdepend) plus greetd, NetworkManager, BlueZ, UPower, PipeWire
   and foot, and ships `/etc/eclipse/{abyss,policy}.kdl`, the greetd config under
   `/etc/eclipse/greetd` and its `greetd.service.d` drop-in.
 - **User units.** `ec-hyperion-bar.service`, `ec-toasts.service`,

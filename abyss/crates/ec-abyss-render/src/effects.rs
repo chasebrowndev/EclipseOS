@@ -53,6 +53,9 @@ uniform float tint;
 
 uniform vec4 win_rect;
 uniform float radius;
+#ifdef DIM
+uniform float dim;
+#endif
 
 #ifdef KEYED
 // Tint-keyed translucency (ADR 0079): inside `key_rect` (gl_FragCoord space)
@@ -118,6 +121,10 @@ void main() {
 #if defined(DEBUG_FLAGS)
     if (tint == 1.0)
         color = vec4(0.0, 0.2, 0.0, 0.2) + color * 0.8;
+#endif
+
+#ifdef DIM
+    color.rgb *= 1.0 - dim;
 #endif
 
 #ifdef SHAPED
@@ -782,6 +789,20 @@ pub fn shape_uniforms(shape: &crate::blur::Shape, fb: FbMap) -> [Uniform<'static
         Uniform::new("boxes", shape.rects().len() as f32),
         Uniform::new("fillet", shape.fillet),
     ]
+}
+
+/// The rounded-corner program with a `dim` uniform: the colour is multiplied
+/// by `1 - dim` (a darkening, alpha kept) before the mask. For the group
+/// popup's thumbnails; cached by the caller.
+pub fn compile_rounded_dim(renderer: &mut GlesRenderer) -> Result<GlesTexProgram, GlesError> {
+    renderer.compile_custom_texture_shader(
+        ROUNDED_TEX_SRC.replacen("//_DEFINES_", "//_DEFINES_\n#define DIM 1", 1),
+        &[
+            UniformName::new("win_rect", UniformType::_4f),
+            UniformName::new("radius", UniformType::_1f),
+            UniformName::new("dim", UniformType::_1f),
+        ],
+    )
 }
 
 /// Compile the rounded-corner texture program. Cached by the caller; the

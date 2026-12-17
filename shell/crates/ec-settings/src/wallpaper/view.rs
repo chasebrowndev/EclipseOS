@@ -82,7 +82,7 @@ pub fn hero(app: &App) -> Element<'_, Message, Theme> {
             rect: *rect,
             content: arrangement_tile(
                 i + 1,
-                &elide(&o.name, NAME_CHARS),
+                &o.name,
                 &reading(app, &o.name),
                 sel == Some(o.name.as_str()),
                 true,

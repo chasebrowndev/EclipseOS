@@ -22,9 +22,6 @@ use crate::ops;
 use crate::scan::{self, Entry};
 use crate::trash;
 
-/// The nominal icon size looked up for [`Desktop::icons`].
-pub const ICON_LOOKUP: u16 = 64;
-
 /// What the view asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
@@ -121,8 +118,9 @@ pub struct Desktop {
     pub dir: Option<PathBuf>,
     /// Directory order, as scanned.
     pub entries: Vec<Entry>,
-    /// Icon file by entry name; `None` is a miss (the view draws its token
-    /// placeholder).
+    /// A launcher's own icon file by entry name; `None` is every other entry,
+    /// and a launcher whose icon the theme lacks (the view draws
+    /// [`icons::drawn`]).
     pub icons: HashMap<String, Option<PathBuf>>,
     pub layout: Layout,
     /// `misc.terminal-command`, for `Terminal=true` launchers.
@@ -193,8 +191,7 @@ impl Desktop {
         for e in &next {
             let stale = self.entries.iter().find(|o| o.name == e.name) != Some(e);
             if stale || !self.icons.contains_key(&e.name) {
-                self.icons
-                    .insert(e.name.clone(), icons::for_entry(e, ICON_LOOKUP));
+                self.icons.insert(e.name.clone(), icons::for_entry(e));
             }
         }
         self.entries = next;

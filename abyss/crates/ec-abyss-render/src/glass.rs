@@ -14,7 +14,7 @@
 use ec_protocols::glass::{clamp_bevel_scale, JoinRecord, BEVEL_SCALE_DEFAULT, JOIN_RECORD_BYTES};
 use smithay::{
     reexports::wayland_server::DisplayHandle,
-    utils::{Logical, Physical, Rectangle},
+    utils::{Logical, Physical, Rectangle, Size},
     wayland::compositor::Cacheable,
 };
 
@@ -486,28 +486,60 @@ pub fn slab_lift(pane: &Pane, light: bool, lift: f32) -> f32 {
 /// the sheet's finished glass rather than as glass of its own.
 pub const CELL_PARENT_MIN_SHORT: i32 = 56;
 
-fn contains(outer: &Pane, inner: &Pane) -> bool {
-    inner.x >= outer.x
-        && inner.y >= outer.y
-        && inner.x + inner.w <= outer.x + outer.w
-        && inner.y + inner.h <= outer.y + outer.h
-}
-
 /// The index of pane `i`'s parent card, or `None` when it is not a cell. The
 /// parent is the nearest earlier (lower in z) pane that contains it, is larger
 /// and has a shorter side of at least [`CELL_PARENT_MIN_SHORT`]. Siblings that
 /// merely overlap, a pane that sticks out, a smaller or later container and a
 /// small container are not parents.
 pub fn cell_parent(panes: &[Pane], i: usize) -> Option<usize> {
+    cell_parent_cut(panes, i, None)
+}
+
+/// What cuts a pane's box before it is drawn: the surface's own edge (a pane
+/// past it is not drawn there, see [`pane_rect`]) and, for a `CLIPPED` pane,
+/// the surface's `set_clip` rectangle (ADR 0127).
+#[derive(Debug, Clone, Copy)]
+pub struct Cut {
+    pub surface: Size<i32, Logical>,
+    pub clip: Option<Rectangle<i32, Logical>>,
+}
+
+/// A pane's box as it is drawn. `None` when the cut leaves nothing.
+fn drawn_box(p: &Pane, cut: Option<Cut>) -> Option<Rectangle<i32, Logical>> {
+    let whole = Rectangle::new((p.x, p.y).into(), (p.w, p.h).into());
+    let Some(cut) = cut else {
+        return Some(whole);
+    };
+    let shown = whole.intersection(Rectangle::from_size(cut.surface))?;
+    match cut.clip {
+        Some(c) if p.state & CLIPPED != 0 => shown.intersection(c),
+        _ => Some(shown),
+    }
+}
+
+/// [`cell_parent`] judged on what is drawn. A card that scrolls out of its
+/// panel, past the surface's edge or the `set_clip` cut, sticks out of the
+/// panel by its whole box only; the part that shows still lies on the panel.
+/// Judged whole, the peeked card stopped being a cell and drew as free-standing
+/// lens glass, with the bright rim and the backdrop's colour a lens has, unlike
+/// every full card beside it.
+pub fn cell_parent_cut(panes: &[Pane], i: usize, cut: Option<Cut>) -> Option<usize> {
     let cell = panes.get(i)?;
     if cell.w <= 0 || cell.h <= 0 {
         return None;
     }
+    let seen = drawn_box(cell, cut)?;
+    let area = i64::from(seen.size.w) * i64::from(seen.size.h);
     (0..i).rev().find(|&j| {
         let p = &panes[j];
         p.w.min(p.h) >= CELL_PARENT_MIN_SHORT
-            && i64::from(p.w) * i64::from(p.h) > i64::from(cell.w) * i64::from(cell.h)
-            && contains(p, cell)
+            && i64::from(p.w) * i64::from(p.h) > area
+            && drawn_box(p, cut).is_some_and(|b| {
+                seen.loc.x >= b.loc.x
+                    && seen.loc.y >= b.loc.y
+                    && seen.loc.x + seen.size.w <= b.loc.x + b.size.w
+                    && seen.loc.y + seen.size.h <= b.loc.y + b.size.h
+            })
     })
 }
 
@@ -576,10 +608,15 @@ pub fn drop_neutral(pane: &Pane, sheet: bool) -> Pane {
 /// cells. Everywhere else (`sheet` false: launcher, toasts, cards, windows) it
 /// is exactly [`cell_parent`].
 pub fn cell_parent_on(panes: &[Pane], i: usize, sheet: bool) -> Option<usize> {
+    cell_parent_on_cut(panes, i, sheet, None)
+}
+
+/// [`cell_parent_on`] judged on what is drawn (see [`cell_parent_cut`]).
+pub fn cell_parent_on_cut(panes: &[Pane], i: usize, sheet: bool, cut: Option<Cut>) -> Option<usize> {
     if sheet && panes.get(i).is_some_and(is_drop) {
         None
     } else {
-        cell_parent(panes, i)
+        cell_parent_cut(panes, i, cut)
     }
 }
 
@@ -588,7 +625,12 @@ pub fn cell_parent_on(panes: &[Pane], i: usize, sheet: bool) -> Option<usize> {
 /// the former takes the taskbar's drop treatment: the bar's own chips are drawn
 /// the same whether or not a drawer is out.
 pub fn is_card_drop(panes: &[Pane], i: usize) -> bool {
-    panes.get(i).is_some_and(is_drop) && cell_parent(panes, i).is_some()
+    is_card_drop_cut(panes, i, None)
+}
+
+/// [`is_card_drop`] judged on what is drawn.
+pub fn is_card_drop_cut(panes: &[Pane], i: usize, cut: Option<Cut>) -> bool {
+    panes.get(i).is_some_and(is_drop) && cell_parent_cut(panes, i, cut).is_some()
 }
 
 /// A cell's look: the alpha of the scheme's fill colour (flat, no vertical
@@ -2108,6 +2150,45 @@ mod tests {
             &mut out,
         );
         assert!(out.list.is_empty());
+    }
+
+    #[test]
+    fn a_card_cut_by_the_surface_or_the_clip_is_still_a_cell_of_its_panel() {
+        // The drawer: a panel ending at the surface's bottom edge, a full card
+        // on it and one scrolled half out past the edge.
+        let surface = Size::<i32, Logical>::from((300, 200));
+        let cut = Some(Cut { surface, clip: None });
+        let panel = boxed(0, 0, 300, 200);
+        let whole = boxed(10, 20, 100, 100);
+        let peeked = boxed(10, 150, 100, 100);
+        let set = [panel, whole, peeked];
+        assert_eq!(cell_parent_cut(&set, 1, cut), Some(0));
+        assert_eq!(cell_parent_cut(&set, 2, cut), Some(0), "judged on the part drawn");
+        assert_eq!(cell_parent(&set, 2), None, "judged whole it would stick out");
+        // A card that sticks out sideways past the panel but inside the
+        // surface is still no cell.
+        let narrow = boxed(0, 0, 200, 200);
+        let wide = boxed(150, 20, 100, 100);
+        assert_eq!(cell_parent_cut(&[narrow, wide], 1, cut), None);
+        // The same under `set_clip`: only a `CLIPPED` pane is cut by it.
+        let big = Size::<i32, Logical>::from((300, 400));
+        let clip = Rectangle::<i32, Logical>::new((0, 0).into(), (300, 200).into());
+        let cut = Some(Cut {
+            surface: big,
+            clip: Some(clip),
+        });
+        let clipped = Pane {
+            state: CLIPPED,
+            ..peeked
+        };
+        assert_eq!(cell_parent_cut(&[panel, clipped], 1, cut), Some(0));
+        assert_eq!(cell_parent_cut(&[panel, peeked], 1, cut), None);
+        // A card wholly outside what is drawn is nothing, so no cell either.
+        let gone = boxed(10, 400, 100, 100);
+        assert_eq!(
+            cell_parent_cut(&[panel, gone], 1, Some(Cut { surface, clip: None })),
+            None
+        );
     }
 
     #[test]
