@@ -12,22 +12,7 @@ launcher's own `Icon=` on the desktop, notification pictures, and user-configure
 custom-widget / quick-action names that are not ours (`Icon::from_name` first).
 The only `adwaita` strings left in `shell/` are `sctk-adwaita` in the lockfiles
 (winit's client-side window decorations, unrelated to icons).
-`packaging/greetd/regreet.toml`'s cursor theme is untouched.
-
-## Where "Adwaita" is named
-
-| File | Const | Use |
-|---|---|---|
-| `ec-hyperion-bar/src/icons.rs:59` | `SYMBOLIC_THEME` | `symbolic()`: every bar/menu/drawer mark |
-| `ec-settings/src/icons.rs:19` | `SYMBOLIC_THEME` | `symbolic()` + `Glyphs` (taskbar page preview of the bar) |
-| `ec-desktop/src/icons.rs:18` | `FALLBACK_THEME` | `resolve()`: file/folder icons (64 px lookup) and menu marks (16 px lookup) |
-| `ec-toasts/src/art.rs:16` | `FALLBACK_THEME` | notification `icon` name lookup (app-supplied names) |
-| `ec-secret-prompt/src/app.rs:152` | `ICON_THEME` | `symbolic()` for the sheet's head glyph |
-
-No other pane (launcher, lock, greeter, greeter-ui, glance, policy-viewer,
-wallpaper, console) or `ec-services` looks anything up in a theme. There is no
-`ec-center` crate in the tree. `ec-greeter-ui/src/looks.rs` already draws its
-own glyphs (power, restart, sleep, arrow, chevrons) and is not affected.
+regreet is gone (ADR 0141), so no greeter config names a cursor theme any more.
 
 ## Icons that are ours to draw
 
