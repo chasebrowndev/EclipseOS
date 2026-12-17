@@ -4,6 +4,7 @@
 //! A status widget: it reads the app's status fields (shared with the
 //! drawers), so it has no `State` or `update` of its own.
 
+use ec_ui::icons::{icon as sys_icon, Icon};
 use iced::{Element, Theme};
 
 use ec_services::status::Network;
@@ -34,35 +35,35 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
     }
 }
 
-/// The icon-theme name for a link's state: the signal cone at its rung, or
+/// The drawn icon for a link's state: the signal cone at its rung, or
 /// the plain *connected* glyph where there is no magnitude.
 ///
 /// Name only, no tint — the bar and the drawers colour the same glyph by
 /// different ledgers.
-pub(crate) fn glyph(network: &Network) -> &'static str {
+pub(crate) fn glyph(network: &Network) -> Icon {
     match network {
-        Network::Offline => "network-wireless-offline",
-        Network::Wired { .. } | Network::Other { .. } => "network-wireless-connected",
+        Network::Offline => Icon::WifiOff,
+        Network::Wired { .. } | Network::Other { .. } => Icon::Wired,
         Network::Wifi { strength, .. } => signal_glyph(*strength),
     }
 }
 
 /// The cone's rung for a 0..=100 strength.
-fn signal_glyph(strength: u8) -> &'static str {
+fn signal_glyph(strength: u8) -> Icon {
     match strength {
-        0..=10 => "network-wireless-signal-none",
-        11..=35 => "network-wireless-signal-weak",
-        36..=60 => "network-wireless-signal-ok",
-        61..=80 => "network-wireless-signal-good",
-        _ => "network-wireless-signal-excellent",
+        0..=10 => Icon::WifiNone,
+        11..=35 => Icon::WifiWeak,
+        36..=60 => Icon::WifiOk,
+        61..=80 => Icon::WifiGood,
+        _ => Icon::WifiExcellent,
     }
 }
 
-/// The network mark: the platform's own signal cone, tinted.
+/// The network mark: the signal cone (a dot and two arcs), tinted.
 ///
-/// Real theme art rather than drawn bars — a stack of rising rectangles reads
-/// as a cellular meter, and this is the arc every desktop uses for wifi. The
-/// rungs are the icon theme's five `network-wireless-signal-*` levels; a
+/// Arcs rather than rising bars — a stack of rectangles reads as a cellular
+/// meter, and this is the shape every desktop uses for wifi. The five signal
+/// levels share three pictures (see `ec_ui::icons`); a
 /// wired or unknown link gets the plain *connected* glyph because there is no
 /// magnitude to report for it.
 ///
@@ -79,8 +80,8 @@ pub(crate) fn network_mark(
         Network::Offline => color::text_tertiary(),
         _ => color::text_secondary(),
     };
-    parts::mark(
-        crate::icons::symbolic(glyph(network)),
+    sys_icon(
+        glyph(network),
         side,
         parts::hover_ink(tint, lit).scale_alpha(alpha),
     )
@@ -116,11 +117,7 @@ pub(crate) fn sheet(app: &App) -> Sheet {
             let fit = parts::Fit::current(ssid, Some("Disconnect"));
             s.block(
                 parts::drawer_current(
-                    parts::mark(
-                        crate::icons::symbolic(glyph(&app.network)),
-                        drawer::CURRENT_MARK,
-                        color::connected(),
-                    ),
+                    sys_icon(glyph(&app.network), drawer::CURRENT_MARK, color::connected()),
                     &fit,
                     "connected",
                     color::connected(),
@@ -143,13 +140,9 @@ pub(crate) fn sheet(app: &App) -> Sheet {
             // A lock and nothing else: whether joining will ask for a secret
             // is the only thing about a stranger's network the drawer owes
             // the human before they click it.
-            let lock = n.secured.then(|| {
-                parts::mark(
-                    crate::icons::symbolic("network-wireless-encrypted"),
-                    drawer::MARK,
-                    color::text_tertiary(),
-                )
-            });
+            let lock = n
+                .secured
+                .then(|| sys_icon(Icon::Lock, drawer::MARK, color::text_tertiary()));
             let connecting = app.radios.connecting.as_deref() == Some(n.ssid.as_str());
             let name = parts::Fit::choice(
                 &n.ssid,
@@ -161,13 +154,7 @@ pub(crate) fn sheet(app: &App) -> Sheet {
             );
             // The leading mark is the access point's signal, on the ink ramp:
             // strength is a reading, not a state, so it never takes a colour.
-            let signal = || {
-                parts::mark(
-                    crate::icons::symbolic(signal_glyph(n.strength)),
-                    drawer::MARK,
-                    color::text_secondary(),
-                )
-            };
+            let signal = || sys_icon(signal_glyph(n.strength), drawer::MARK, color::text_secondary());
             // The list stays clickable while it scans; only the row being
             // joined is spoken for.
             if connecting {
@@ -211,7 +198,7 @@ mod tests {
     /// same on a bar and only one of them is worth telling the human about.
     #[test]
     fn an_offline_link_still_says_something() {
-        assert_eq!(glyph(&Network::Offline), "network-wireless-offline");
+        assert_eq!(glyph(&Network::Offline), Icon::WifiOff);
     }
 
     #[test]
@@ -220,6 +207,6 @@ mod tests {
             id: "House".into(),
             strength: 49,
         };
-        assert_eq!(glyph(&wifi), "network-wireless-signal-ok");
+        assert_eq!(glyph(&wifi), Icon::WifiOk);
     }
 }

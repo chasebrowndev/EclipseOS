@@ -2976,7 +2976,9 @@ fn glass_button(fill: Color, rim: Color, corner: f32) -> button::Style {
     }
 }
 
-/// A symbolic icon-theme glyph, recoloured and squared off.
+/// An application-theme icon file (hicolor, a tray item's `IconThemePath`),
+/// recoloured and squared off. The desktop's own glyphs are drawn instead
+/// ([`crate::icons`]).
 ///
 /// A widget because tinting is the whole point and it is easy to get wrong: a
 /// symbolic SVG ships as black paths, so drawn as-is on a black menu it is
@@ -4585,22 +4587,22 @@ pub fn avatar<'a, Message: 'a>(name: &str, side: f32) -> Element<'a, Message, Th
     .into()
 }
 
-/// A themed glyph in a glass disc: the mark at the head of a sheet that asks
+/// A drawn glyph in a glass disc: the mark at the head of a sheet that asks
 /// for something (a lock over a password prompt).
 ///
 /// A widget for [`avatar`]'s reason — it is the same disc, and wherever a
 /// sheet is headed by a mark it should be that disc, not a per-app circle —
-/// with a themed icon ([`mark`], placeholder included) where the avatar has an
+/// with a drawn system icon ([`crate::icons::icon`]) where the avatar has an
 /// initial. Never accented: the mark says what kind of sheet this is, not what
 /// is true now.
 pub fn glyph_disc<'a, Message: 'a>(
-    icon: Option<std::path::PathBuf>,
+    icon: crate::icons::Icon,
     side: f32,
     glyph_side: f32,
 ) -> Element<'a, Message, Theme> {
     // Compositor glass when abyss draws it; the client's cell otherwise.
     crate::widget::glass_card(
-        container(mark(icon, glyph_side, color::text_secondary()))
+        container(crate::icons::icon(icon, glyph_side, color::text_secondary()))
             .center(Length::Fixed(side))
             .style(|t| theme::bare_container_if_glass(glass_ground(theme::CellTone::Plain, radius::PILL)(t))),
         theme::CellTone::Plain,
@@ -6006,6 +6008,16 @@ pub fn arrangement_tile<'a, Message: 'a>(
     let ink = move |_t: &Theme| iced::widget::text::Style {
         color: Some(if on { color::text() } else { color::text_tertiary() }),
     };
+    // The kind of display, by its connector: a laptop's own panel or a monitor.
+    let mark = crate::icons::icon(
+        crate::icons::Icon::for_output(name),
+        crate::tokens::icon::OUTPUT_TILE,
+        if on {
+            color::text_secondary()
+        } else {
+            color::text_tertiary()
+        },
+    );
     let mut col = Column::new().spacing(space::LINE_GAP).push(
         row![
             text(ordinal.to_string())
@@ -6017,8 +6029,11 @@ pub fn arrangement_tile<'a, Message: 'a>(
                 .size(size::MONO)
                 .style(ink)
                 .wrapping(text::Wrapping::None),
+            Space::new().width(Length::Fill),
+            mark,
         ]
-        .spacing(space::CHIP_ORDINAL_GAP),
+        .spacing(space::CHIP_ORDINAL_GAP)
+        .align_y(Alignment::Center),
     );
     col = col.push(
         text(reading.to_string())
@@ -6117,17 +6132,15 @@ pub fn icon_cell<'a, Message: 'a>(
         .into()
 }
 
-/// The picture of a desktop icon: the theme's file, or, on a miss, a rounded
-/// square carrying a few letters of what it is (`PNG`, `DIR`).
+/// The picture of a desktop icon: a launcher's own icon file if it named one
+/// the theme has, else the drawn file-type icon ([`crate::icons`]).
 ///
-/// A widget because the miss must look the same everywhere an icon can be
-/// missing, and because the placeholder is the only icon this desktop ever
-/// invents: small rounded rects stand in for icons (`docs/STYLE.md`). `alpha`
-/// fades it (an icon left behind by a drag); `warn` inks the badge in the
-/// danger colour (a broken link).
+/// A widget because every entry must come out the same size and ink wherever
+/// an icon is drawn. `alpha` fades it (an icon left behind by a drag); `warn`
+/// inks the drawn icon in the danger colour (a broken link).
 pub fn icon_art<'a, Message: 'a>(
     file: Option<std::path::PathBuf>,
-    badge: &str,
+    drawn: crate::icons::Icon,
     alpha: f32,
     warn: bool,
 ) -> Element<'a, Message, Theme> {
@@ -6147,31 +6160,8 @@ pub fn icon_art<'a, Message: 'a>(
             .opacity(alpha)
             .into(),
         None => {
-            let ink = if warn {
-                color::danger()
-            } else {
-                color::text_secondary()
-            };
-            container(
-                text(badge.to_owned())
-                    .size(size::MICRO)
-                    .font(font::DATA_MEDIUM)
-                    .color(ink.scale_alpha(alpha)),
-            )
-            .width(side)
-            .height(side)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(move |_t: &Theme| container::Style {
-                background: Some(iced::Background::Color(color::control_off().scale_alpha(alpha))),
-                border: iced::Border {
-                    color: color::border().scale_alpha(alpha),
-                    width: space::HAIRLINE,
-                    radius: radius::CARD.into(),
-                },
-                ..container::Style::default()
-            })
-            .into()
+            let ink = if warn { color::danger() } else { color::text() };
+            crate::icons::icon(drawn, desktop::ICON, ink.scale_alpha(alpha))
         }
     }
 }
@@ -6347,6 +6337,8 @@ pub enum Art {
     /// Drawn as given, at the ink's alpha: pixels already silhouetted by the
     /// caller, or a raster this process cannot recolour.
     Image(iced::widget::image::Handle),
+    /// One of the drawn system icons ([`crate::icons`]): no file, no lookup.
+    Drawn(crate::icons::Icon),
     /// Nothing found: [`mark`]'s placeholder, never a hole.
     None,
 }
@@ -6360,6 +6352,7 @@ pub enum Art {
 pub fn art_mark<'a, Message: 'a>(art: &Art, side: f32, tint: Color) -> Element<'a, Message, Theme> {
     match art {
         Art::Svg(path) => glyph(path.clone(), side, tint),
+        Art::Drawn(icon) => crate::icons::icon(*icon, side, tint),
         Art::Image(handle) => iced::widget::image(handle.clone())
             .width(Length::Fixed(side))
             .height(Length::Fixed(side))

@@ -89,6 +89,7 @@
 //! in this file is a bug, because the tokens are the only transcription of
 //! `docs/STYLE.md`.
 
+use ec_ui::icons::{icon as sys_icon, Icon as Drawn};
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, canvas, container, image, mouse_area, row, scrollable, stack, svg, text, text_input, Column, Row,
@@ -1691,33 +1692,25 @@ fn menu_row_style(destructive: bool) -> impl Fn(&Theme, button::Status) -> butto
 
 /// The mark that leads a menu row.
 ///
-/// **Real icons, not stand-in rects.** Each verb is named by its freedesktop
-/// action name (`window-minimize`, `audio-volume-muted`, …) and drawn from the
-/// system icon theme's *symbolic* set, tinted to the menu's ink by
-/// [`parts::glyph`] — the same source the bar already uses for application
-/// icons, so the menu and the chips it belongs to are drawn from one place.
-/// A host missing one of these standard names gets the placeholder square
-/// rather than a hole in the rail.
-///
-/// The lookup is a filesystem walk, but a cached one (`freedesktop_icons`
-/// keeps its own cache) over six fixed names, and a context menu is built at
-/// most once per right-click.
+/// **Real icons, not stand-in rects.** Each verb is one of the shell's drawn
+/// icons (`ec_ui::icons`), tinted to the menu's ink: no file is looked up, so
+/// a host's icon theme cannot leave a hole in the rail.
 fn menu_mark(item: crate::app::Item) -> Element<'static, Message, Theme> {
     use crate::app::Item;
     // Tertiary ink: a verb's mark is a quiet hint beside its label, which is
     // the one that carries the weight. Close alone is red, matching its label.
     let (name, tint) = match item {
-        Item::Minimize => ("window-minimize", color::text_tertiary()),
-        Item::Unminimize => ("window-restore", color::text_tertiary()),
-        Item::Mute => ("audio-volume-muted", color::text_tertiary()),
-        Item::Unmute => ("audio-volume-high", color::text_tertiary()),
-        Item::NewInstance => ("window-new", color::text_tertiary()),
-        Item::Pin => ("view-pin", color::text_tertiary()),
-        Item::Unpin => ("list-remove", color::text_tertiary()),
-        Item::Close => ("window-close", color::danger()),
+        Item::Minimize => (Drawn::Minimize, color::text_tertiary()),
+        Item::Unminimize => (Drawn::Restore, color::text_tertiary()),
+        Item::Mute => (Drawn::VolumeMuted, color::text_tertiary()),
+        Item::Unmute => (Drawn::VolumeHigh, color::text_tertiary()),
+        Item::NewInstance => (Drawn::NewWindow, color::text_tertiary()),
+        Item::Pin => (Drawn::Pin, color::text_tertiary()),
+        Item::Unpin => (Drawn::Remove, color::text_tertiary()),
+        Item::Close => (Drawn::Close, color::danger()),
     };
     let cell = Length::Fixed(menu::MARK);
-    container(parts::mark(crate::icons::symbolic(name), menu::MARK, tint))
+    container(sys_icon(name, menu::MARK, tint))
         .width(cell)
         .height(cell)
         .align_x(Alignment::Center)

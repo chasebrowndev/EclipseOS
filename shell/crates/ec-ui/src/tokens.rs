@@ -447,6 +447,32 @@ pub mod thumb {
     pub const H: f32 = 108.0;
 }
 
+/// The drawn system icons (`crate::icons`): one grid, one stroke.
+pub mod icon {
+    /// Every icon is authored on a square of this many units and scaled to
+    /// the side it is drawn at, so the geometry is written once.
+    pub const GRID: f32 = 24.0;
+    /// Stroke weight in grid units. 1.5 of 24 is 0.75 px at the bar's 12 px
+    /// mark and 3 px at a 48 px desktop icon: the same optical weight.
+    pub const STROKE: f32 = 1.5;
+    /// The thinnest stroke drawn, in px of the side drawn at: below this a
+    /// small mark goes to a hairline that the rasteriser drops.
+    pub const STROKE_MIN_PX: f32 = 1.0;
+    /// Share of the ink's alpha a "not lit" part keeps (the dimmed rungs of
+    /// a signal cone), so one tint still draws the whole glyph.
+    pub const GHOST: f32 = 0.3;
+    /// Corner radius of boxes (windows, pages, folders), in grid units.
+    pub const CORNER: f32 = 2.5;
+    /// Radius of a solid dot, in grid units.
+    pub const DOT: f32 = 1.35;
+    /// The display icon at the head of an arrangement tile, and on the
+    /// selected output's card.
+    pub const OUTPUT_TILE: f32 = 16.0;
+    pub const OUTPUT_CARD: f32 = 20.0;
+    /// The three sizes the contact sheet shows every icon at.
+    pub const SHEET_SIZES: [f32; 3] = [16.0, 24.0, 48.0];
+}
+
 pub mod art {
     //! Settings' drawn art: the icon tile every category carries, the header
     //! vignette, and the previews. Hues are data (restrained, mid-chroma),
