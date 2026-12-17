@@ -44,7 +44,7 @@ pub const HELPER: &str = "/usr/lib/eclipse/ec-greeter-apply";
 const MAX_FILE: u64 = 128 * 1024 * 1024;
 /// The preview thumbnail, cropped to fill this (16:9, the editor's screen).
 const PREVIEW: (u32, u32) = (640, 360);
-/// The shipped wallpaper, as `packaging/greetd/regreet.toml` names it.
+/// The shipped wallpaper, as `ec_greeter::SHIPPED_WALLPAPER` names it.
 const SHIPPED_WALLPAPER: &str = "/usr/share/backgrounds/eclipseos/greeter.png";
 
 /// A converted wallpaper, ready to send.

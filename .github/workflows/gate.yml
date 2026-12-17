@@ -457,6 +457,10 @@ jobs:
       # run with its cancel, against a fake pacman. Rootless.
       - name: apply helper tests
         run: packaging/test/update-apply.sh
+      # ADR 0126 amendment 2026-12-15: the text login runs when the glass greeter
+      # or the kiosk compositor failed, and never after a normal login.
+      - name: greeter fallback tests
+        run: packaging/test/greeter-fallback.sh
 
   release-preflight:
     name: release build preflight

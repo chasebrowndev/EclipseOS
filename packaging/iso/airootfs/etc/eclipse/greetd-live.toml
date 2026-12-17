@@ -10,9 +10,9 @@
 vt = 1
 
 [default_session]
-# systemd-cat: the greeter's stdio is the VT, and its output would show as text
-# around the handoff to the session.
-command = "systemd-cat -t greeter /usr/bin/ec-abyss --backend drm --kiosk --config /etc/eclipse/greetd/abyss-greeter.kdl -- /usr/lib/eclipse/ec-greeter-run"
+# ec-greeter-session (ADR 0126 amendment 2026-12-15) runs the kiosk compositor with
+# the glass greeter and the text login if either fails, as on an installed system.
+command = "/usr/lib/eclipse/ec-greeter-session"
 user = "greeter"
 
 [initial_session]
