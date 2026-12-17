@@ -6,7 +6,9 @@
 //! `ec-ui` (`bar_mark_matches_tokens`) fails if either side moves alone.
 
 /// `bar::PILL_H`: the pill's height.
-pub const PILL_H: f32 = 40.0;
+pub const PILL_H: f32 = 41.0;
+/// `bar::RAISE`: how far the pill's top sits closer to the screen edge than the outer gap.
+pub const RAISE: f32 = 1.0;
 /// `bar::EDGE`: the row's inset from the pill's left.
 pub const EDGE: f32 = 8.0;
 /// `bar::TASK_MIN`: the launcher button's width.
@@ -38,4 +40,4 @@ pub const EYE_HOLD_MIN_MS: u64 = 400;
 /// `bar::EYE_HOLD_MAX_MS`: longest hold between darts.
 pub const EYE_HOLD_MAX_MS: u64 = 1400;
 /// `bar::EYE_FRAME_MS`: frame interval while moving.
-pub const EYE_FRAME_MS: u64 = 16;
+pub const EYE_FRAME_MS: u64 = 33;

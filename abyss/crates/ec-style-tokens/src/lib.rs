@@ -102,10 +102,6 @@ pub mod space {
     pub const MARK_GAP: f32 = 1.0;
     pub const MARK_CELL_W: f32 = 18.0;
     pub const MARK_BORDER: f32 = 1.0;
-    /// The energy particles a charging battery's fill carries: a bright
-    /// core and a faint halo, both small enough to read as dust in the cell.
-    pub const ENERGY_R: f32 = 1.1;
-    pub const ENERGY_HALO_R: f32 = 2.2;
     /// A sidebar nav item's selected bar, and the placeholder square that
     /// stands in for its icon.
     pub const NAV_BAR_H: f32 = 18.0;
@@ -249,7 +245,7 @@ pub mod bar {
     /// air: the pill plus [`MARGIN_Y`] above it. The exclusive zone itself
     /// is [`PILL_H`] alone — layer-shell adds the edge margin, and the
     /// compositor adds `gaps-in` below, the bar being a neighbour.
-    pub const HEIGHT: f32 = PILL_H + MARGIN_Y;
+    pub const HEIGHT: f32 = PILL_H + MARGIN_Y - RAISE;
     /// The thickness of an edge marker on the bar. The bar itself no longer
     /// draws a rule top or bottom — see [`PILL_H`].
     pub const HAIRLINE: f32 = 1.0;
@@ -261,7 +257,11 @@ pub mod bar {
     /// and `docs/STYLE.md` never asked for them: every surface it describes is
     /// a rounded, bordered, softly-lit panel. The margins below are what turns
     /// the strip into a frame around that panel.
-    pub const PILL_H: f32 = 40.0;
+    pub const PILL_H: f32 = 41.0;
+    /// How far the pill's top edge sits closer to its screen edge than the
+    /// compositor's outer gap, in logical px. [`PILL_H`] is that much taller,
+    /// so the pill's far edge (and the zone windows tile against) stays put.
+    pub const RAISE: f32 = 1.0;
     /// Air between the bar's sheet and the edges of the strip it reserves.
     ///
     /// Applied as layer-shell margin, never as padding inside the surface:
@@ -319,7 +319,7 @@ pub mod bar {
     pub const SHEET_MARGIN_X: i32 = MARGIN_X as i32;
     /// A sheet's top margin under the bar: the capsule's bottom edge plus
     /// [`MARGIN_X`], so the air above the sheet matches the air beside it.
-    pub const SHEET_MARGIN_TOP: i32 = (MARGIN_Y + PILL_H + MARGIN_X) as i32;
+    pub const SHEET_MARGIN_TOP: i32 = (MARGIN_Y + PILL_H - RAISE + MARGIN_X) as i32;
     /// The rounded square a stand-in icon is drawn into, matching the
     /// reference panes' 6px-on-18px placeholder squares.
     pub const RADIUS_ICON: f32 = 6.0;
@@ -376,7 +376,7 @@ pub mod bar {
     pub const EYE_HOLD_MIN_MS: u64 = 400;
     pub const EYE_HOLD_MAX_MS: u64 = 1400;
     /// Frame interval while a dart or resize is in flight — and only then.
-    pub const EYE_FRAME_MS: u64 = 16;
+    pub const EYE_FRAME_MS: u64 = 33;
     /// Task buttons clamp between these. Past the minimum a button is
     /// icon-only rather than overflowing the row.
     pub const TASK_MIN: f32 = 34.0;
@@ -773,10 +773,6 @@ pub mod motion {
     pub const FLING_LOOKAHEAD_S: f32 = 0.12;
     /// Weight of the newest sample in a drag's smoothed velocity.
     pub const VELOCITY_BLEND: f32 = 0.6;
-    /// One pass of a charging battery's energy particles across its fill,
-    /// and how many ride the fill at once (evenly spaced in the pass).
-    pub const ENERGY_MS: u64 = 1800;
-    pub const ENERGY_COUNT: usize = 3;
     /// The first fraction of a cell's travel over which its content stays
     /// fully transparent. Content fades *ahead of* its clip: closing, it is
     /// gone before the edge reaches a glyph; opening, it arrives once there

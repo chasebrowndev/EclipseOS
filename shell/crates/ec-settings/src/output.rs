@@ -167,6 +167,35 @@ impl Output {
     }
 }
 
+/// Debug builds: `SETTINGS_PREVIEW_OUTPUTS=1` replaces the compositor's list
+/// with a laptop panel (`eDP-1`) and an external monitor (`HDMI-A-1`), so the
+/// Display page can be screenshotted headless.
+#[cfg(debug_assertions)]
+pub fn preview_fixture() -> Vec<Output> {
+    let modes = |w: i64, h: i64, hz: &[i64]| -> Vec<serde_json::Value> {
+        hz.iter()
+            .map(|r| serde_json::json!({"width": w, "height": h, "refresh": r * 1000}))
+            .collect()
+    };
+    let mut panel_modes = modes(2880, 1920, &[120, 60]);
+    panel_modes.extend(modes(1920, 1280, &[60]));
+    let reply = serde_json::json!([
+        {
+            "id": 1, "name": "eDP-1", "identity": "BOE NE135A1M-NY1", "enabled": true,
+            "focused": true, "scale": 1.898438, "transform": "normal",
+            "mode": {"width": 2880, "height": 1920, "refresh": 120000},
+            "modes": panel_modes, "position": {"x": 0, "y": 0}
+        },
+        {
+            "id": 2, "name": "HDMI-A-1", "identity": "Dell U2723QE", "enabled": true,
+            "focused": false, "scale": 1.0, "transform": "normal",
+            "mode": {"width": 2560, "height": 1440, "refresh": 60000},
+            "modes": modes(2560, 1440, &[60, 30]), "position": {"x": 1517, "y": 0}
+        },
+    ]);
+    parse_all(&reply)
+}
+
 /// `get_outputs` answers with a bare array, not an object.
 pub fn parse_all(reply: &Value) -> Vec<Output> {
     reply

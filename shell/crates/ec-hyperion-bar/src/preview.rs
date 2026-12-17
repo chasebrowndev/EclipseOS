@@ -321,7 +321,7 @@ pub fn widgets(app: &mut App, idle: bool, output: u64) {
             argv: vec!["true".to_owned()],
             interval: Duration::from_secs(600),
         },
-        icon: Some("weather-few-clouds-symbolic".to_owned()),
+        icon: Some("weather-few-clouds".to_owned()),
         on_click: None,
         on_scroll_up: None,
         on_scroll_down: None,
@@ -665,6 +665,86 @@ fn recount(app: &mut App) {
     }
 }
 
+/// `HYPERION_PREVIEW_GROUP_HOT=<row>` and `HYPERION_PREVIEW_GROUP_KEY=<row>`
+/// (0-based, in the list's order): the group list opens with that row under
+/// the pointer (its cross shows) and with that row keyboard-selected. The
+/// fields are the ones the real handlers write (`hot`, `highlight`, and the
+/// scroll offset), so the capture is the real state's drawing. Headless
+/// pointer events do not reach the bar, so this is how a hovered or selected
+/// row is captured. The scroll is state only: the scrollable takes its offset
+/// by an operation, and a headless popup repaints no frame after its first, so
+/// a selection below the fold cannot be shown scrolled here.
+pub fn group_states(app: &mut App) {
+    let index = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<usize>().ok());
+    let (hot, key) = (
+        index("HYPERION_PREVIEW_GROUP_HOT"),
+        index("HYPERION_PREVIEW_GROUP_KEY"),
+    );
+    if hot.is_none() && key.is_none() {
+        return;
+    }
+    let Some(open) = app.group.as_ref() else {
+        return;
+    };
+    let (group, geom, owner) = (open.key.clone(), open.geom, open.owner);
+    let Some(bar) = app.bars.get(&owner) else {
+        return;
+    };
+    let rows = crate::view::group_rows(app, bar, &group);
+    let handle = |i: Option<usize>| i.and_then(|i| rows.get(i)).map(|r| r.handle);
+    let (hot_h, key_h) = (handle(hot), handle(key));
+    let scroll = key
+        .filter(|_| geom.scrolls)
+        .and_then(|i| crate::group::scroll_for(geom.card_top(i), geom.card_h, 0.0, geom.view_h))
+        .unwrap_or(0.0);
+    if let Some(open) = app.group.as_mut() {
+        open.hot = hot_h;
+        open.highlight = key_h;
+        open.scroll = scroll;
+    }
+}
+
+/// `HYPERION_PREVIEW_GROUP=<n>` (with `HYPERION_PREVIEW=groups`): how many
+/// windows the first group has. Two or more; a group of one is a chip.
+fn group_size() -> Option<usize> {
+    std::env::var("HYPERION_PREVIEW_GROUP")
+        .ok()?
+        .parse()
+        .ok()
+        .filter(|n| *n >= 2)
+}
+
+/// `n` windows of one application, in the states a group's list shows: the
+/// second is focused, the fourth is put away, the first is playing (its pid
+/// has a stream), the third wants attention, and the titles run from short to
+/// long enough to need cutting. Handles 1..=n, so the representative is 1.
+fn group_fixture(n: usize, output: u64) -> Vec<Window> {
+    const TITLES: [&str; 8] = [
+        "~/syncedprojects/EclipseOS",
+        "cargo test \u{2014} hyperion",
+        "Remove +44 entry, wrap long titles to the row",
+        "htop",
+        "claude \u{2014} review the taskbar group popup",
+        "nvim group.rs",
+        "zsh",
+        "logs: ec-abyss \u{2014} the compositor's preview card, beside the row",
+    ];
+    (1..=n)
+        .map(|i| Window {
+            handle: i as u64,
+            app_id: "foot".to_owned(),
+            title: TITLES[(i - 1) % TITLES.len()].to_owned(),
+            workspace: Some(1),
+            output: Some(output),
+            focused: i == 2,
+            minimized: i == 4,
+            pid: (i == 1).then_some(4242),
+            program: (i == 5).then(|| "Claude Code".to_owned()),
+            trust: Trust::Normal,
+        })
+        .collect()
+}
+
 /// The `de` fixture (`HYPERION_PREVIEW=groups|history`): grouped windows, the
 /// desktop grid and a notification history, on top of the widget fixture.
 pub fn de(app: &mut App, output: u64) {
@@ -695,6 +775,17 @@ pub fn de(app: &mut App, output: u64) {
     app.snapshot.focused = Some(3);
     app.snapshot.windows = windows;
     app.icons.warm(&app.snapshot.windows);
+    if let Some(n) = group_size() {
+        // The first group is `n` windows, so its list is the one that opens.
+        app.snapshot.windows = group_fixture(n, output);
+        app.snapshot.focused = Some(2);
+        app.urgent = (n >= 3).then_some(3).into_iter().collect();
+        app.streams = vec![ec_services::audio::Stream {
+            pid: 4242,
+            muted: false,
+        }];
+        app.icons.warm(&app.snapshot.windows);
+    }
 
     let desktop = |index: usize, windows: usize| ec_ipc::Desktop {
         index,

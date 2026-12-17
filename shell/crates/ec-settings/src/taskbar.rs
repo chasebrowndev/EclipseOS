@@ -37,7 +37,6 @@ use crate::app::{App, Message, Undoable};
 use crate::bar_preview::{self as bp, Cell, Knobs, Mode, Solved};
 use crate::conn::Problem;
 use crate::editor::{Editor, Field, Kind, Slot, SOURCES};
-use crate::icons::Glyphs;
 use crate::pane::Page;
 use crate::schema::Row as Key;
 use crate::tray::{Lane, Tray, Writes};
@@ -569,7 +568,6 @@ pub struct Bar {
     mode: Option<Mode>,
     /// Debug builds: the tray's live apps are the preview's, not the feed's.
     pub(crate) tray_preview: bool,
-    glyphs: Glyphs,
     width: Option<f32>,
     /// The narrowest the bar can be drawn (`bp::min_inner`), as last solved.
     min_inner: f32,
@@ -609,7 +607,6 @@ impl Default for Bar {
             said: None,
             mode: None,
             tray_preview: false,
-            glyphs: Glyphs::default(),
             width: None,
             min_inner: 0.0,
             motion: None,
@@ -621,17 +618,6 @@ impl Default for Bar {
             glide: Animated::new(0.0, Motion::DEFAULT),
             glide_right: false,
             sweep: None,
-        }
-    }
-}
-
-impl Bar {
-    /// The bar's own icons, looked up once. Not in `Default`: the lookups
-    /// touch the filesystem, and tests build bars by the hundred.
-    pub fn with_glyphs() -> Bar {
-        Bar {
-            glyphs: Glyphs::resolve(),
-            ..Bar::default()
         }
     }
 }
@@ -1262,8 +1248,8 @@ pub fn preview_env(app: &mut App) {
         let mut ids = Vec::new();
         for pair in v.split(',') {
             let (id, icon) = pair.split_once('=').unwrap_or((pair, pair));
-            let art = match crate::icons::symbolic(icon) {
-                Some(p) => ec_ui::widget::Art::Svg(p),
+            let art = match ec_ui::icons::Icon::from_name(icon) {
+                Some(drawn) => ec_ui::widget::Art::Drawn(drawn),
                 None => crate::icons::tray(icon, "", None),
             };
             ids.push(id.to_owned());

@@ -49,8 +49,6 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(space::MARK_GAP, 1.0);
     assert_eq!(space::MARK_CELL_W, 18.0);
     assert_eq!(space::MARK_BORDER, 1.0);
-    assert_eq!(space::ENERGY_R, 1.1);
-    assert_eq!(space::ENERGY_HALO_R, 2.2);
     assert_eq!(space::NAV_BAR_H, 18.0);
     assert_eq!(space::NAV_GLYPH, 15.0);
     assert_eq!(space::NAV_SUB_H, 26.0);
@@ -116,9 +114,10 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(size::BIG_NUMBER, 32.0);
     assert_eq!(size::PROMPT, 17.0);
     assert_eq!(size::ICON, 20.0);
-    assert_eq!(bar::HEIGHT, bar::PILL_H + bar::MARGIN_Y);
+    assert_eq!(bar::HEIGHT, bar::PILL_H + bar::MARGIN_Y - bar::RAISE);
     assert_eq!(bar::HAIRLINE, 1.0);
-    assert_eq!(bar::PILL_H, 40.0);
+    assert_eq!(bar::PILL_H, 41.0);
+    assert_eq!(bar::RAISE, 1.0);
     assert_eq!(bar::MARGIN_X, 10.0);
     assert_eq!(bar::MARGIN_Y, 6.0);
     assert_eq!(bar::SHEET_BOTTOM, bar::PILL_H);
@@ -139,7 +138,7 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(bar::SHEET_MARGIN_X, bar::MARGIN_X as i32);
     assert_eq!(
         bar::SHEET_MARGIN_TOP,
-        (bar::MARGIN_Y + bar::PILL_H + bar::MARGIN_X) as i32
+        (bar::MARGIN_Y + bar::PILL_H - bar::RAISE + bar::MARGIN_X) as i32
     );
     assert_eq!(bar::RADIUS_ICON, 6.0);
     assert_eq!(bar::MARK, 14.0);
@@ -157,7 +156,7 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(bar::EYE_RESIZE_MS, 200);
     assert_eq!(bar::EYE_HOLD_MIN_MS, 400);
     assert_eq!(bar::EYE_HOLD_MAX_MS, 1400);
-    assert_eq!(bar::EYE_FRAME_MS, 16);
+    assert_eq!(bar::EYE_FRAME_MS, 33);
     assert_eq!(bar::TASK_MIN, 34.0);
     assert_eq!(bar::TASK_MAX, 176.0);
     assert_eq!(bar::TASK_H, 34.0);
@@ -284,8 +283,6 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(motion::LONG_PRESS_SLOP, 8.0);
     assert_eq!(motion::FLING_LOOKAHEAD_S, 0.12);
     assert_eq!(motion::VELOCITY_BLEND, 0.6);
-    assert_eq!(motion::ENERGY_MS, 1800);
-    assert_eq!(motion::ENERGY_COUNT, 3);
     assert_eq!(motion::FADE_LEAD, 0.35);
     assert_eq!(motion::PREVIEW_HOLD_MS, 700);
     assert_eq!(motion::PREVIEW_REST_MS, 500);

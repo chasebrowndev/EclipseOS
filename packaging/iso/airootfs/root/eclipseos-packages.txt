@@ -82,7 +82,6 @@ polkit
 
 ## greeter and session (D-01 §3)
 greetd
-greetd-regreet
 foot
 xdg-user-dirs
 xdg-utils

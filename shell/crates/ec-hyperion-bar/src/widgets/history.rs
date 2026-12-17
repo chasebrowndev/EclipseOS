@@ -35,6 +35,7 @@
 //!
 //! Bodies are human content and are never logged.
 
+use ec_ui::icons::{icon as sys_icon, Icon};
 use iced::widget::{container, text, Row};
 use iced::{Alignment, Element, Length, Theme};
 
@@ -49,11 +50,11 @@ use crate::view::{elide, Sheet};
 
 /// The mark for each mode: the freedesktop bell, a moon for Quiet (stored, no
 /// popup) and the struck-through bell for Do Not Disturb (ignored).
-const fn icon(mode: Mode) -> &'static str {
+const fn icon(mode: Mode) -> Icon {
     match mode {
-        Mode::Normal => "preferences-system-notifications",
-        Mode::Quiet => "weather-clear-night",
-        Mode::Dnd => "notifications-disabled",
+        Mode::Normal => Icon::Bell,
+        Mode::Quiet => Icon::Moon,
+        Mode::Dnd => Icon::BellOff,
     }
 }
 
@@ -86,8 +87,8 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
     };
     let count = app.history.unread();
     let face = |lit: bool| {
-        let mark = parts::mark(
-            crate::icons::symbolic(icon(mode)),
+        let mark = sys_icon(
+            icon(mode),
             bar::MARK,
             parts::hover_ink(tint, lit).scale_alpha(ink),
         );
@@ -318,10 +319,10 @@ fn mode_switch(mode: Mode) -> Element<'static, Message, Theme> {
 /// warning glyph in danger ink for a critical entry.
 fn mark_of(e: &HistoryEntry, side: f32, read: bool) -> Element<'static, Message, Theme> {
     if e.urgency == Urgency::Critical {
-        return parts::mark(crate::icons::symbolic("dialog-warning"), side, color::danger());
+        return sys_icon(Icon::Warning, side, color::danger());
     }
-    parts::mark(
-        crate::icons::symbolic("preferences-system-notifications"),
+    sys_icon(
+        Icon::Bell,
         side,
         if read {
             color::text_tertiary()

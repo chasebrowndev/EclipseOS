@@ -32,6 +32,9 @@ pub enum DrawerKind {
     Power,
     /// The notification list, rolled out of the bell.
     History,
+    /// A group chip's window cards (`mode "de"`), rolled out under the chip.
+    /// Its width is the cards' (see [`Drawer::open_wide`]), not a constant.
+    Group,
 }
 
 impl DrawerKind {
@@ -44,6 +47,8 @@ impl DrawerKind {
                 drawer::WIDE_W
             }
             DrawerKind::Calendar => drawer::CAL_W,
+            // Set per opening, from the cards; this is the floor.
+            DrawerKind::Group => drawer::WIDE_W,
         }
     }
 }
@@ -69,6 +74,8 @@ pub struct Drawer {
     fade_ref: f32,
     /// The input-region boxes last sent to the surface (see `app::sync_region`).
     pub region: Option<Vec<Rect>>,
+    /// The panel's width when its kind has none of its own (the group's cards).
+    wide: f32,
 }
 
 impl Drawer {
@@ -81,7 +88,14 @@ impl Drawer {
             reveal: Animated::new(0.0, motion),
             fade_ref: 1.0,
             region: None,
+            wide: 0.0,
         }
+    }
+
+    /// [`Drawer::open`] for a kind whose width is the content's: `width` px.
+    pub fn open_wide(&mut self, kind: DrawerKind, left: f32, width: f32, full: f32, now: Instant) {
+        self.wide = width;
+        self.open(kind, left, full, now);
     }
 
     /// Open `kind` with its panel at `left`, `full` pixels tall. When another
@@ -191,14 +205,29 @@ impl Drawer {
 
     /// The panel's width: its kind's.
     pub fn width(&self) -> f32 {
-        self.kind.map_or(0.0, DrawerKind::width)
+        match self.kind {
+            Some(DrawerKind::Group) => self.wide,
+            Some(kind) => kind.width(),
+            None => 0.0,
+        }
     }
 }
 
 /// The panel's left edge for a cell centred at `center` on a surface
 /// `surface_w` wide: centred under the cell, kept inside the surface.
 pub fn panel_left(kind: DrawerKind, center: f32, surface_w: f32) -> f32 {
-    let w = kind.width();
+    panel_left_w(kind.width(), center, surface_w)
+}
+
+/// The panel's left edge for a panel `w` wide hung from `left`, a chip's left
+/// edge: there where it fits, pushed back from the surface's right edge only
+/// when it would run off it.
+pub fn panel_left_from(w: f32, left: f32, surface_w: f32) -> f32 {
+    left.min(surface_w - w).max(0.0).round()
+}
+
+/// [`panel_left`] for a panel `w` wide.
+pub fn panel_left_w(w: f32, center: f32, surface_w: f32) -> f32 {
     (center - w / 2.0).min(surface_w - w).max(0.0).round()
 }
 
@@ -390,5 +419,20 @@ mod tests {
         assert_eq!(panel.3, bar::PILL_H as i32 + 150);
         assert_eq!((pill.0, pill.1, pill.3), (0, 0, bar::PILL_H as i32));
         assert!(pill.2 >= BIG);
+    }
+
+    #[test]
+    fn a_group_panel_hangs_from_its_chips_left_edge_and_is_pushed_back_only_when_needed() {
+        assert_eq!(panel_left_from(400.0, 90.0, 1500.0), 90.0, "under its chip");
+        assert_eq!(
+            panel_left_from(400.0, 1300.0, 1500.0),
+            1100.0,
+            "pushed back from the right edge"
+        );
+        assert_eq!(
+            panel_left_from(2000.0, 90.0, 1500.0),
+            0.0,
+            "never left of the surface"
+        );
     }
 }
