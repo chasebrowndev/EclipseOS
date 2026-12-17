@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use iced::widget::{button, column, container, row, text, Column, Space};
-use iced::{Alignment, Element, Length, Task, Theme};
+use iced::{Alignment, Element, Length, Subscription, Task, Theme};
 use serde_json::{json, Value};
 
 use ec_abyss_config::animations::{
@@ -30,10 +30,10 @@ use ec_abyss_config::animations::{
 };
 use ec_ui::motion::{Animated, Curve, Motion};
 use ec_ui::theme::{self, CellTone};
-use ec_ui::tokens::{canvas, color, font, motion as tmotion, radius, size, space};
+use ec_ui::tokens::{canvas, color, font, motion as tmotion, radius, select, size, space};
 use ec_ui::widget::{
-    badge, big_value, dropdown, glass_panel as panel, hairline, micro_label, motion_stage, pill,
-    value as mono, StageFrame,
+    badge, big_value, dropdown, dropdown_choices, glass_panel as panel, hairline, micro_label, motion_stage,
+    pill, value as mono, Choice, StageFrame,
 };
 
 use crate::app::{App, Message};
@@ -104,6 +104,29 @@ pub enum Msg {
     Reset(Event),
     /// The previews' frame clock.
     Frame(Instant),
+}
+
+/// The previews loop forever, so a `window::frames()` clock would redraw the
+/// pane at the display's full rate for as long as the page is open. The
+/// previews are slow, small motions: ~30 Hz on a timer thread reads the same
+/// at a fraction of the GPU cost. The thread ends when the page's
+/// subscription is dropped.
+const FRAME_TICK: Duration = Duration::from_millis(33);
+
+pub fn frames() -> Subscription<Message> {
+    Subscription::run(|| {
+        iced::stream::channel(2, async move |mut sender| {
+            std::thread::spawn(move || loop {
+                std::thread::sleep(FRAME_TICK);
+                // A full channel just drops this tick; a closed one ends us.
+                if let Err(e) = sender.try_send(Message::Anim(Msg::Frame(Instant::now()))) {
+                    if e.is_disconnected() {
+                        return;
+                    }
+                }
+            });
+        })
+    })
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -290,6 +313,43 @@ fn styles(app: &App, m: &Animations, ev: Event) -> Vec<String> {
         }
         l
     })
+}
+
+/// The picker's entries for an event: each style's stored id as the value,
+/// its human name as the label, and a heading that splits the built-ins from
+/// an installed pack's styles (the heading shows only when both are listed).
+fn style_choices(app: &App, m: &Animations, ev: Event) -> Vec<Choice<String>> {
+    styles(app, m, ev)
+        .into_iter()
+        .map(|id| {
+            let label = style_label(app, &id);
+            let heading = if is_addon_style(&id) { "Packs" } else { "Built in" };
+            Choice::new(id, label).under(heading)
+        })
+        .collect()
+}
+
+/// A style's name for people. A pack style shows the label its pack declares
+/// (`get_config.animations.addon_labels`), else its name after the colon; a
+/// built-in shows its word. The stored value is the id, unchanged.
+fn style_label(app: &App, id: &str) -> String {
+    if is_addon_style(id) {
+        return match app.conn.animations["addon_labels"][id].as_str() {
+            Some(label) => label.to_owned(),
+            None => sentence(id.split_once(':').map_or(id, |(_, name)| name)),
+        };
+    }
+    sentence(id)
+}
+
+/// `slide-vertical` reads as `Slide vertical`.
+fn sentence(id: &str) -> String {
+    let spaced = id.replace(['-', '_'], " ");
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 // ------------------------------------------------------------------ previews
@@ -803,8 +863,8 @@ fn events<'a>(app: &'a App, m: &Animations) -> Element<'a, Message, Theme> {
         }
         col = col.push(container(micro_label(group)).padding([space::ROW_Y, space::CARD]));
         for (ev, name) in *evs {
-            let list = styles(app, m, *ev);
-            any_addon |= list.iter().any(|s| is_addon_style(s));
+            let list = style_choices(app, m, *ev);
+            any_addon |= list.iter().any(|c| is_addon_style(&c.value));
             col = col.push(event_row(app, m, *ev, name, list));
         }
     }
@@ -835,7 +895,7 @@ fn event_row<'a>(
     m: &Animations,
     ev: Event,
     name: &str,
-    list: Vec<String>,
+    list: Vec<Choice<String>>,
 ) -> Element<'a, Message, Theme> {
     let b = base(m, ev);
     let overridden = m.overrides.contains_key(&ev);
@@ -930,12 +990,12 @@ fn event_row<'a>(
             .width(Length::Fixed(canvas::EVENT_NAME_W)),
             Space::new().width(Length::Fill),
             marks,
-            dropdown(
+            dropdown_choices(
                 list,
                 Some(b.style.clone()),
                 move |v| Message::Chose(style_path.clone(), v),
                 None,
-                Length::Fixed(canvas::EVENT_PICK_W),
+                Length::Fixed(select::STYLE_FIELD_W),
             ),
             stepper,
             curve_pick,

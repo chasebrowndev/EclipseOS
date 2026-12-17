@@ -1697,7 +1697,7 @@ fn subscription_inner(app: &App) -> Subscription<Message> {
         subs.push(crate::term_lists::record_keys());
     }
     if app.page == Page::Animations {
-        subs.push(iced::window::frames().map(|t| Message::Anim(crate::animations::Msg::Frame(t))));
+        subs.push(crate::animations::frames());
     }
     // The account list is re-read only while its pane shows.
     if app.page == Page::Accounts && app.accounts.polls() {
