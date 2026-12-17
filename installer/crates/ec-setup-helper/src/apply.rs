@@ -98,6 +98,16 @@ pub fn preflight(env: &Env, v: &Validated, plan: &Plan) -> Result<Prepared> {
     let text = fs::read_to_string(&p.pkg_list).map_err(io("read package list"))?;
     let mut pkgs = stages::package_set(stages::parse_pkg_list(&text)?, &v.entries, plan.agents);
 
+    if plan.encrypt {
+        // The tool must exist on the medium before anything is erased.
+        env.runner
+            .run(&Cmd::new(Tool::Cryptsetup).arg("--version"))
+            .map_err(|_| Error::Refused("medium has no cryptsetup"))?;
+        // The target needs it for `sd-encrypt` and for the user's own use later.
+        if !pkgs.iter().any(|q| q == "cryptsetup") {
+            pkgs.push("cryptsetup".to_owned());
+        }
+    }
     let multilib = crate::catalog::needs_multilib(&v.entries);
     let machine = hw::detect(p);
     if machine.mem_kib < MIN_MEM_KIB {
@@ -229,6 +239,8 @@ struct Run<'a, 'b> {
     req: &'a Request,
     rep: Reporter<'b>,
     mounted: bool,
+    /// The root may be an open LUKS mapper that must be closed at the end.
+    crypt: bool,
 }
 
 impl Run<'_, '_> {
@@ -294,7 +306,13 @@ impl Run<'_, '_> {
                 stages::unmount(env)?;
                 s.mounted = false;
             }
-            let l = stages::partition(env, &v.disk)?;
+            // Set first so a half-done format or open is still unwound.
+            s.crypt = req.plan.encrypt;
+            let secrets = req.plan.encrypt.then(|| stages::Secrets {
+                passphrase: &req.passphrase,
+                recovery_key: &req.recovery_key,
+            });
+            let l = stages::partition(env, &v.disk, secrets.as_ref())?;
             // Set before the mount so a half-done mount is still unwound.
             s.mounted = true;
             stages::mount(env, &l)?;
@@ -352,6 +370,7 @@ pub fn apply(env: &Env, req: &Request, out: &mut dyn Write) -> bool {
             log: open_log(&env.paths),
         },
         mounted: false,
+        crypt: false,
     };
     let ok = run.go().is_ok();
     if run.mounted {
@@ -363,6 +382,13 @@ pub fn apply(env: &Env, req: &Request, out: &mut dyn Write) -> bool {
                 .line(Stage::Done, 99, "could not unmount the target", true);
             return false;
         }
+    }
+    // The mapper holds the disk busy after the unmount, and also when the run
+    // failed between `open` and the mount, so it is closed either way.
+    if run.crypt && stages::close_crypt(env).is_err() && ok {
+        run.rep
+            .line(Stage::Done, 99, "could not close the encrypted volume", true);
+        return false;
     }
     if ok {
         run.rep.line(Stage::Done, 100, "done", false);
@@ -965,6 +991,179 @@ mod tests {
             .exists());
         let conf = fs::read_to_string(target.join("boot/limine.conf")).unwrap();
         assert!(!conf.contains("nvidia"));
+    }
+
+    const PASS: &str = "correct horse battery";
+    const RECOVERY: &str = "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789";
+
+    fn encrypted_req() -> Request {
+        let mut q = req();
+        q.plan.encrypt = true;
+        q.passphrase = zeroize::Zeroizing::new(PASS.into());
+        q.recovery_key = zeroize::Zeroizing::new(RECOVERY.into());
+        q
+    }
+
+    fn crypt_verb(verb: &'static str) -> impl Fn(&crate::testutil::Logged) -> bool {
+        move |l| l.tool == Tool::Cryptsetup && l.args.first().map(String::as_str) == Some(verb)
+    }
+
+    #[test]
+    fn an_encrypted_run_formats_unlocks_and_boots_from_the_mapper() {
+        let (_t, p) = live();
+        let (target, dev) = (p.target.clone(), p.dev.clone());
+        let r = machine_runner(&p);
+        let mut out = Vec::new();
+        let q = encrypted_req();
+        assert!(
+            apply(&env(p, &r, &AllowConfirm, None), &q, &mut out),
+            "{:?}",
+            progress(&out).last()
+        );
+        let log = r.log.borrow();
+        let pos = |f: &dyn Fn(&crate::testutil::Logged) -> bool| log.iter().position(f).unwrap();
+        let fmt = pos(&crypt_verb("luksFormat"));
+        let add = pos(&crypt_verb("luksAddKey"));
+        let open = pos(&crypt_verb("open"));
+        let close = pos(&crypt_verb("close"));
+        let mkfs = pos(&|l| l.tool == Tool::MkfsExt4);
+        let mount = pos(&|l| l.tool == Tool::Mount && l.args.iter().all(|a| a != "--mkdir"));
+        let umount = pos(&|l| l.tool == Tool::Umount);
+        assert!(fmt < add && add < open && open < mkfs && mkfs < mount && umount < close);
+        // The filesystem and the mount are on the mapper, the container is p2.
+        let mapper = dev.join("mapper/cryptroot");
+        assert_eq!(log[mkfs].args.last().unwrap(), &mapper.to_string_lossy());
+        assert_eq!(log[mount].args[0], mapper.to_string_lossy());
+        assert!(log[fmt].args.iter().any(|a| a == "luks2"));
+        assert!(log[fmt].args.iter().any(|a| a == "argon2id"));
+        assert!(log[fmt].args.last().unwrap().ends_with("nvme0n1p2"));
+        // Secrets travel on stdin and the new-key channel only.
+        assert_eq!(log[fmt].stdin.as_deref(), Some(PASS.as_bytes()));
+        assert_eq!(log[add].stdin.as_deref(), Some(PASS.as_bytes()));
+        assert_eq!(log[add].new_key.as_deref(), Some(RECOVERY.as_bytes()));
+        assert_eq!(log[open].stdin.as_deref(), Some(PASS.as_bytes()));
+        for l in log.iter() {
+            assert!(
+                l.args.iter().all(|a| !a.contains(PASS) && !a.contains(RECOVERY)),
+                "{:?}",
+                l.tool
+            );
+        }
+        // Boot: LUKS uuid on the command line, systemd initramfs, cryptsetup installed.
+        let conf = fs::read_to_string(target.join("boot/limine.conf")).unwrap();
+        let want = "rd.luks.name=1234-ABCD=cryptroot root=/dev/mapper/cryptroot rootfstype=ext4 rw";
+        assert_eq!(conf.matches(want).count(), 3, "{conf}");
+        assert!(!conf.contains("root=UUID="));
+        let dropin = fs::read_to_string(target.join("etc/mkinitcpio.conf.d/eclipseos-encrypt.conf")).unwrap();
+        assert!(dropin.contains("sd-encrypt filesystems"));
+        assert!(log
+            .iter()
+            .any(|l| l.tool == Tool::Pacstrap && l.args.iter().any(|a| a == "cryptsetup")));
+        // Nothing the user typed reached the progress stream.
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains(PASS) && !text.contains(RECOVERY));
+    }
+
+    #[test]
+    fn a_plain_run_never_touches_cryptsetup_or_the_systemd_initramfs() {
+        let (_t, p) = live();
+        let target = p.target.clone();
+        let r = machine_runner(&p);
+        let mut out = Vec::new();
+        assert!(apply(&env(p, &r, &AllowConfirm, None), &req(), &mut out));
+        assert!(!r.issued(Tool::Cryptsetup));
+        assert!(!target
+            .join("etc/mkinitcpio.conf.d/eclipseos-encrypt.conf")
+            .exists());
+        let conf = fs::read_to_string(target.join("boot/limine.conf")).unwrap();
+        assert!(conf.contains("root=UUID="));
+    }
+
+    #[test]
+    fn a_failed_encrypted_run_closes_the_mapper_and_nothing_runs_before_confirm() {
+        // Fails after the container is open: the mapper must still be closed.
+        let (_t, p) = live();
+        let inner = machine_runner(&p);
+        let r = FakeRunner::new(move |c| {
+            if c.tool == Tool::MkfsExt4 {
+                return Err(Error::Command {
+                    tool: "mkfs.ext4",
+                    code: Some(1),
+                });
+            }
+            inner.capture(c)
+        });
+        let mut out = Vec::new();
+        assert!(!apply(
+            &env(p, &r, &AllowConfirm, None),
+            &encrypted_req(),
+            &mut out
+        ));
+        let log = r.log.borrow();
+        let last = log.iter().rposition(|l| l.tool == Tool::Cryptsetup).unwrap();
+        assert_eq!(log[last].args[0], "close");
+        drop(log);
+
+        // Denied erase: cryptsetup is only asked for its version.
+        let (_t, p) = live();
+        let r = machine_runner(&p);
+        let mut out = Vec::new();
+        assert!(!apply(
+            &env(p, &r, &DenyConfirm, None),
+            &encrypted_req(),
+            &mut out
+        ));
+        assert!(r
+            .log
+            .borrow()
+            .iter()
+            .filter(|l| l.tool == Tool::Cryptsetup)
+            .all(|l| l.args == ["--version"]));
+    }
+
+    #[test]
+    fn encryption_requests_with_bad_secrets_are_refused_before_any_command() {
+        type Mutate = fn(&mut Request);
+        let cases: [Mutate; 5] = [
+            |q| q.passphrase = zeroize::Zeroizing::new("short".into()),
+            |q| q.passphrase = zeroize::Zeroizing::new("long enough\n".into()),
+            |q| q.recovery_key = zeroize::Zeroizing::new("not-a-key".into()),
+            |q| q.recovery_key = Default::default(),
+            |q| q.plan.encrypt = false,
+        ];
+        for mutate in cases {
+            let (_t, p) = live();
+            let r = machine_runner(&p);
+            let mut q = encrypted_req();
+            mutate(&mut q);
+            let mut out = Vec::new();
+            assert!(!apply(&env(p, &r, &AllowConfirm, None), &q, &mut out));
+            assert_eq!(progress(&out).last().unwrap().stage, Stage::Validate);
+            assert!(!r.issued(Tool::Cryptsetup) && !r.issued(Tool::Sgdisk));
+        }
+    }
+
+    #[test]
+    fn a_medium_without_cryptsetup_refuses_before_the_erase() {
+        let (_t, p) = live();
+        let inner = machine_runner(&p);
+        let r = FakeRunner::new(move |c| {
+            if c.tool == Tool::Cryptsetup {
+                return Err(Error::Command {
+                    tool: "cryptsetup",
+                    code: None,
+                });
+            }
+            inner.capture(c)
+        });
+        let mut out = Vec::new();
+        assert!(!apply(
+            &env(p, &r, &AllowConfirm, None),
+            &encrypted_req(),
+            &mut out
+        ));
+        assert_eq!(progress(&out).last().unwrap().stage, Stage::Preflight);
+        assert!(!r.issued(Tool::Sgdisk));
     }
 
     fn add_amd(p: &Paths) {

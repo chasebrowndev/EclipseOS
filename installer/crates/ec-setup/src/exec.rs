@@ -74,7 +74,7 @@ impl Driver {
                 vec![Message::Joined(net::join(&self.env, &ssid, secure, passphrase))]
             }
             Effect::Apply(request) => {
-                let rx = helper::apply(&self.env, request);
+                let rx = helper::apply(&self.env, *request);
                 iced::futures::executor::block_on(rx.collect::<Vec<_>>())
                     .into_iter()
                     .map(Message::Helper)

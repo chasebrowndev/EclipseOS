@@ -20,8 +20,9 @@ use crate::data::{self, Layout, LANGUAGES};
 use crate::helper::HelperEvent;
 use crate::net::Snapshot;
 use ec_setup_plan::{
-    check_password, suggest_hostname, valid_by_id, valid_hostname, valid_username, Disk, Plan, Profile,
-    Progress, Request, Stage, MIN_PASSWORD_CHARS,
+    check_passphrase, check_password, recovery_key_from, suggest_hostname, valid_by_id, valid_hostname,
+    valid_recovery_key, valid_username, Disk, Plan, Profile, Progress, Request, Stage, MIN_PASSPHRASE_CHARS,
+    MIN_PASSWORD_CHARS,
 };
 use serde_json::{json, Value};
 use std::fmt;
@@ -33,6 +34,9 @@ pub mod ids {
     pub const KB_FILTER: &str = "kb-filter";
     pub const ZONE_SEARCH: &str = "zone-search";
     pub const PASSPHRASE: &str = "passphrase";
+    /// The disk-encryption passphrase, typed twice (not the Wi-Fi one above).
+    pub const DISK_PASS: &str = "disk-pass";
+    pub const DISK_PASS2: &str = "disk-pass2";
     pub const HOSTNAME: &str = "hostname";
     pub const USERNAME: &str = "username";
     pub const PASSWORD: &str = "password";
@@ -53,6 +57,8 @@ pub enum Step {
     Timezone,
     Network,
     Disk,
+    /// Only when disk encryption is ticked; skipped otherwise.
+    Passphrase,
     Identity,
     Profile,
     Mode,
@@ -65,13 +71,14 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 15] = [
+    pub const ALL: [Step; 16] = [
         Step::Welcome,
         Step::Language,
         Step::Keyboard,
         Step::Timezone,
         Step::Network,
         Step::Disk,
+        Step::Passphrase,
         Step::Identity,
         Step::Profile,
         Step::Mode,
@@ -89,7 +96,7 @@ impl Step {
             Step::Language | Step::Keyboard => 1,
             Step::Timezone => 2,
             Step::Network => 3,
-            Step::Disk => 4,
+            Step::Disk | Step::Passphrase => 4,
             Step::Identity => 5,
             Step::Profile => 6,
             Step::Mode => 7,
@@ -109,6 +116,7 @@ impl Step {
             Step::Timezone => "Time zone",
             Step::Network => "Network",
             Step::Disk => "Disk",
+            Step::Passphrase => "Passphrase",
             Step::Identity => "Identity",
             Step::Profile => "Profile",
             Step::Mode => "Mode",
@@ -121,15 +129,24 @@ impl Step {
         }
     }
 
-    /// The steps the progress indicator counts: everything between the welcome
-    /// and the install itself.
-    pub const COUNTED: usize = 13;
+    /// How many steps the progress indicator counts: everything between the
+    /// welcome and the install itself, and the passphrase step only when
+    /// encryption is on.
+    pub fn counted(encrypt: bool) -> usize {
+        if encrypt {
+            14
+        } else {
+            13
+        }
+    }
 
-    /// 1-based place among the counted steps, or `None` on the welcome and
-    /// while installing.
-    pub fn position(self) -> Option<usize> {
+    /// 1-based place among the steps that are active, or `None` on the welcome,
+    /// while installing, and on the passphrase step when it is skipped.
+    pub fn position(self, encrypt: bool) -> Option<usize> {
         match self {
             Step::Welcome | Step::Install => None,
+            Step::Passphrase if !encrypt => None,
+            s if !encrypt && s.index() > Step::Passphrase.index() => Some(s.index() - 1),
             s => Some(s.index()),
         }
     }
@@ -138,12 +155,23 @@ impl Step {
         Step::ALL.iter().position(|s| *s == self).unwrap_or(0)
     }
 
-    pub fn next(self) -> Option<Step> {
-        Step::ALL.get(self.index() + 1).copied()
+    /// The step after this one. The passphrase step is only there when
+    /// `encrypt` is on; prefer [`Model::next_step`].
+    pub fn next(self, encrypt: bool) -> Option<Step> {
+        Step::ALL
+            .get(self.index() + 1..)?
+            .iter()
+            .copied()
+            .find(|s| encrypt || *s != Step::Passphrase)
     }
 
-    pub fn prev(self) -> Option<Step> {
-        self.index().checked_sub(1).map(|i| Step::ALL[i])
+    /// The step before this one; see [`Step::next`].
+    pub fn prev(self, encrypt: bool) -> Option<Step> {
+        Step::ALL[..self.index()]
+            .iter()
+            .rev()
+            .copied()
+            .find(|s| encrypt || *s != Step::Passphrase)
     }
 }
 
@@ -394,6 +422,14 @@ pub enum Message {
     Password(Secret),
     Password2(Secret),
 
+    /// The Disk step's "Encrypt this disk" tick.
+    ToggleEncrypt(bool),
+    /// The disk passphrase, and the same typed again.
+    DiskPass(Secret),
+    DiskPass2(Secret),
+    /// "I have saved this key" on Review.
+    RecoverySaved(bool),
+
     Profile(Profile),
     SetMode(Mode),
     SetTiling(Tiling),
@@ -436,7 +472,7 @@ pub enum Effect {
         secure: bool,
         passphrase: Zeroizing<String>,
     },
-    Apply(Request),
+    Apply(Box<Request>),
     Reboot,
     Focus(&'static str),
     FocusNext,
@@ -530,6 +566,18 @@ pub struct Model {
     pub password: Secret,
     pub password2: Secret,
 
+    // Full-disk encryption (off by default). The four secrets are empty
+    // whenever `encrypt` is false.
+    pub encrypt: bool,
+    pub disk_pass: Secret,
+    pub disk_pass2: Secret,
+    /// Generated when encryption is ticked on; shown once on Review.
+    pub recovery_key: Secret,
+    pub recovery_saved: bool,
+    /// 20 random bytes for the recovery key; `None` if the kernel gave none.
+    /// A field so tests can be deterministic.
+    pub entropy: fn() -> Option<[u8; 20]>,
+
     // 6
     pub profile: Profile,
 
@@ -600,6 +648,12 @@ impl Model {
             username: String::new(),
             password: Secret::default(),
             password2: Secret::default(),
+            encrypt: false,
+            disk_pass: Secret::default(),
+            disk_pass2: Secret::default(),
+            recovery_key: Secret::default(),
+            recovery_saved: false,
+            entropy: data::urandom20,
             profile: Profile::Standard,
             choices: Choices::for_profile(Profile::Standard),
             carry_network: true,
@@ -723,6 +777,58 @@ impl Model {
         }
     }
 
+    /// The next step the wizard goes to, skipping the passphrase step when
+    /// encryption is off.
+    pub fn next_step(&self) -> Option<Step> {
+        self.step.next(self.encrypt)
+    }
+
+    /// The step Back goes to; see [`Model::next_step`].
+    pub fn prev_step(&self) -> Option<Step> {
+        self.step.prev(self.encrypt)
+    }
+
+    /// 1-based place in the progress indicator, if the step is counted.
+    pub fn position(&self) -> Option<usize> {
+        self.step.position(self.encrypt)
+    }
+
+    /// The indicator's total: 13, or 14 with the passphrase step.
+    pub fn counted(&self) -> usize {
+        Step::counted(self.encrypt)
+    }
+
+    /// The first thing wrong with the disk passphrase, in a fixed sentence that
+    /// never quotes what was typed.
+    pub fn passphrase_problem(&self) -> Option<&'static str> {
+        if !check_passphrase(self.disk_pass.as_str()) {
+            if self.disk_pass.as_str().chars().count() < MIN_PASSPHRASE_CHARS {
+                Some("The passphrase needs at least 10 characters.")
+            } else {
+                Some("The passphrase cannot contain line breaks.")
+            }
+        } else if self.disk_pass.as_str() != self.disk_pass2.as_str() {
+            Some("The two passphrases are not the same.")
+        } else {
+            None
+        }
+    }
+
+    /// Review's action is held back until the generated recovery key has been
+    /// written down. Always `false` with encryption off.
+    pub fn recovery_blocks_apply(&self) -> bool {
+        self.encrypt && !self.recovery_saved
+    }
+
+    /// Encryption is off, or fully set: a valid passphrase, a recovery key and
+    /// the tick.
+    fn encryption_ready(&self) -> bool {
+        !self.encrypt
+            || (self.passphrase_problem().is_none()
+                && valid_recovery_key(self.recovery_key.as_str())
+                && !self.recovery_blocks_apply())
+    }
+
     /// The disk's own name, typed again: the whole gate on Apply.
     pub fn confirmed(&self) -> bool {
         matches!(self.selected_disk(), Some(d) if !self.confirm.is_empty() && self.confirm == d.by_id)
@@ -733,6 +839,7 @@ impl Model {
             && self.install.phase == Phase::Idle
             && self.confirmed()
             && self.identity_problem().is_none()
+            && self.encryption_ready()
             && data::selectable(self.profile)
             && data::valid_zone(&self.zone)
             && self.zones.contains(&self.zone)
@@ -746,6 +853,7 @@ impl Model {
             Step::Timezone => self.zones.contains(&self.zone),
             Step::Network => !self.joining,
             Step::Disk => self.selected_disk().is_some(),
+            Step::Passphrase => self.passphrase_problem().is_none(),
             Step::Identity => self.identity_problem().is_none(),
             Step::Profile => data::selectable(self.profile),
             Step::Mode | Step::Layout | Step::Components | Step::Appearance | Step::Apps => true,
@@ -779,7 +887,7 @@ impl Model {
             }
             Message::Next => {
                 if self.can_next() {
-                    if let Some(s) = self.step.next() {
+                    if let Some(s) = self.next_step() {
                         self.enter(s, &mut fx);
                     }
                 } else {
@@ -967,6 +1075,20 @@ impl Model {
             }
             Message::Password(s) => self.password = s,
             Message::Password2(s) => self.password2 = s,
+            Message::ToggleEncrypt(on) => self.set_encrypt(on),
+            Message::DiskPass(s) => {
+                if self.encrypt {
+                    self.disk_pass = s;
+                }
+            }
+            Message::DiskPass2(s) => {
+                if self.encrypt {
+                    self.disk_pass2 = s;
+                }
+            }
+            Message::RecoverySaved(v) => {
+                self.recovery_saved = v && self.encrypt && valid_recovery_key(self.recovery_key.as_str());
+            }
 
             Message::Profile(p) => {
                 // Only Standard exists in this version (D-07 §4, step 6).
@@ -1066,6 +1188,7 @@ impl Model {
                     fx.push(Effect::LoadDisks);
                 }
             }
+            Step::Passphrase => fx.push(Effect::Focus(ids::DISK_PASS)),
             Step::Identity => fx.push(Effect::Focus(ids::USERNAME)),
             Step::Review => fx.push(Effect::Focus(ids::CONFIRM)),
         }
@@ -1080,8 +1203,21 @@ impl Model {
             // attempt means typing it again, so land where it is asked.
             self.install = Install::idle();
             self.confirm.clear();
-            self.enter(Step::Identity, fx);
-        } else if let Some(p) = self.step.prev() {
+            if self.encrypt {
+                // The passphrase and the key were sent and wiped too. The old
+                // key may have been written to a half-made disk and the new
+                // run needs its own, so make one and ask for it to be saved.
+                self.recovery_saved = false;
+                if self.new_recovery_key() {
+                    self.enter(Step::Passphrase, fx);
+                } else {
+                    self.set_encrypt(false);
+                    self.enter(Step::Identity, fx);
+                }
+            } else {
+                self.enter(Step::Identity, fx);
+            }
+        } else if let Some(p) = self.prev_step() {
             self.enter(p, fx);
         }
     }
@@ -1102,7 +1238,7 @@ impl Model {
                 }
                 _ => {
                     if self.can_next() {
-                        if let Some(s) = self.step.next() {
+                        if let Some(s) = self.next_step() {
                             self.enter(s, fx);
                         }
                     } else {
@@ -1265,6 +1401,39 @@ impl Model {
         }
     }
 
+    /// Turn disk encryption on or off. On makes a fresh recovery key (if the
+    /// kernel cannot supply randomness it stays off). Anything that leaves it
+    /// off wipes every secret that belonged to it.
+    fn set_encrypt(&mut self, on: bool) {
+        if on == self.encrypt && (!on || !self.recovery_key.is_empty()) {
+            return;
+        }
+        self.wipe_encryption();
+        self.encrypt = on && self.new_recovery_key();
+    }
+
+    fn wipe_encryption(&mut self) {
+        self.encrypt = false;
+        self.disk_pass.clear();
+        self.disk_pass2.clear();
+        self.recovery_key.clear();
+        self.recovery_saved = false;
+    }
+
+    /// Replace the recovery key with a new one; `false` if there was no
+    /// randomness, in which case no key is held.
+    fn new_recovery_key(&mut self) -> bool {
+        self.recovery_key.clear();
+        match (self.entropy)() {
+            Some(mut bytes) => {
+                self.recovery_key = Secret::new(recovery_key_from(&bytes));
+                bytes.zeroize();
+                true
+            }
+            None => false,
+        }
+    }
+
     fn set_zone(&mut self, zone: String, fx: &mut Vec<Effect>) {
         if self.zones.contains(&zone) && data::valid_zone(&zone) {
             self.zone_clock = None;
@@ -1296,13 +1465,29 @@ impl Model {
             candidates: self.choices.candidates(),
             // D-07 §4.4 "Stack": no step-12 toggle yet, so the profile decides.
             agents: self.profile.agents_default(),
+            encrypt: self.encrypt,
         };
         // The password leaves the model here and nowhere else. Both buffers are
         // emptied, whether or not the helper ever answers.
         let password = self.password.take();
         self.password2.clear();
         self.passphrase.clear();
-        let request = Request { plan, password };
+        // Same for the disk secrets: empty in the request when encryption is off.
+        let (passphrase, recovery_key) = if self.encrypt {
+            (self.disk_pass.take(), self.recovery_key.take())
+        } else {
+            Default::default()
+        };
+        self.disk_pass.clear();
+        self.disk_pass2.clear();
+        self.recovery_key.clear();
+        self.recovery_saved = false;
+        let request = Request {
+            plan,
+            password,
+            passphrase,
+            recovery_key,
+        };
 
         // The live file may never have been touched by a step that kept its
         // profile default, and the helper copies that file: write the whole
@@ -1318,7 +1503,7 @@ impl Model {
             key: "setup.complete",
             value: json!(true),
         });
-        fx.push(Effect::Apply(request));
+        fx.push(Effect::Apply(Box::new(request)));
 
         self.step = Step::Install;
         self.install = Install {
@@ -1429,13 +1614,20 @@ mod tests {
     #[test]
     fn steps_are_d07s_and_in_order() {
         let numbers: Vec<u8> = Step::ALL.iter().map(|s| s.number()).collect();
-        assert_eq!(numbers, [0, 1, 1, 2, 3, 4, 5, 6, 7, 10, 8, 10, 9, 13, 14]);
-        assert_eq!(Step::Welcome.prev(), None);
-        assert_eq!(Step::Install.next(), None);
-        for w in Step::ALL.windows(2) {
-            assert_eq!(w[0].next(), Some(w[1]));
-            assert_eq!(w[1].prev(), Some(w[0]));
+        assert_eq!(numbers, [0, 1, 1, 2, 3, 4, 4, 5, 6, 7, 10, 8, 10, 9, 13, 14]);
+        for enc in [false, true] {
+            assert_eq!(Step::Welcome.prev(enc), None);
+            assert_eq!(Step::Install.next(enc), None);
         }
+        for w in Step::ALL.windows(2) {
+            assert_eq!(w[0].next(true), Some(w[1]));
+            assert_eq!(w[1].prev(true), Some(w[0]));
+        }
+        // Off: the passphrase step is stepped over in both directions.
+        assert_eq!(Step::Disk.next(false), Some(Step::Identity));
+        assert_eq!(Step::Identity.prev(false), Some(Step::Disk));
+        assert_eq!(Step::Disk.next(true), Some(Step::Passphrase));
+        assert_eq!(Step::Identity.prev(true), Some(Step::Passphrase));
     }
 
     #[test]
@@ -1833,7 +2025,7 @@ mod tests {
         let requests: Vec<&Request> = fx
             .iter()
             .filter_map(|e| match e {
-                Effect::Apply(r) => Some(r),
+                Effect::Apply(r) => Some(&**r),
                 _ => None,
             })
             .collect();
@@ -2196,7 +2388,7 @@ mod tests {
         // The test field submits `Key(Enter)`: the step is complete, so it advances.
         let mut m = at(Step::Keyboard);
         m.update(Message::Key(Key::Enter));
-        assert_eq!(m.step, Step::Keyboard.next().unwrap());
+        assert_eq!(m.step, Step::Keyboard.next(false).unwrap());
 
         // The filter picks the first layout it shows and hands focus to the
         // test field; the step has not moved yet.
@@ -2213,7 +2405,7 @@ mod tests {
         // With nothing typed it is a plain Enter.
         let mut m = at(Step::Keyboard);
         m.update(Message::KbFilterSubmit);
-        assert_eq!(m.step, Step::Keyboard.next().unwrap());
+        assert_eq!(m.step, Step::Keyboard.next(false).unwrap());
 
         // A filter that matches nothing leaves the layout alone and still moves on.
         let mut m = at(Step::Keyboard);
@@ -2221,7 +2413,7 @@ mod tests {
         m.update(Message::KbFilter("zzzz-no-such".into()));
         m.update(Message::KbFilterSubmit);
         assert_eq!(m.layout, before);
-        assert_eq!(m.step, Step::Keyboard.next().unwrap());
+        assert_eq!(m.step, Step::Keyboard.next(false).unwrap());
     }
 
     #[test]
@@ -2229,7 +2421,7 @@ mod tests {
         let mut m = at(Step::Identity);
         fill_identity(&mut m);
         m.update(Message::Key(Key::Enter));
-        assert_eq!(m.step, Step::Identity.next().unwrap());
+        assert_eq!(m.step, Step::Identity.next(false).unwrap());
 
         // A bad host name is the problem, and Enter from that field says so too.
         let mut m = at(Step::Identity);
@@ -2299,5 +2491,313 @@ mod tests {
             failed: false,
         })));
         assert_eq!((m.install.elapsed, m.install.quiet), (2, 0));
+    }
+
+    // ----------------------------------------------------- disk encryption
+
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    static SEED: AtomicU8 = AtomicU8::new(1);
+
+    /// Deterministic but different on every call.
+    fn counting_entropy() -> Option<[u8; 20]> {
+        let n = SEED.fetch_add(1, Ordering::SeqCst);
+        let mut b = [0u8; 20];
+        for (i, x) in b.iter_mut().enumerate() {
+            *x = n.wrapping_mul(37).wrapping_add(i as u8 * 11);
+        }
+        Some(b)
+    }
+
+    fn no_entropy() -> Option<[u8; 20]> {
+        None
+    }
+
+    const PASS: &str = "correct horse battery";
+
+    fn encrypted(step: Step) -> Model {
+        let mut m = model();
+        m.entropy = counting_entropy;
+        m.update(Message::Begin);
+        m.update(Message::ToggleEncrypt(true));
+        // Walk by hand so the flow goes through the passphrase step.
+        let route = [
+            Step::Keyboard,
+            Step::Timezone,
+            Step::Network,
+            Step::Disk,
+            Step::Passphrase,
+            Step::Identity,
+            Step::Profile,
+            Step::Mode,
+            Step::Layout,
+            Step::Components,
+            Step::Appearance,
+            Step::Apps,
+            Step::Review,
+        ];
+        for target in route {
+            if m.step == step {
+                break;
+            }
+            match m.step {
+                Step::Network => {
+                    m.update(Message::NetScanned(fake_snapshot(true)));
+                }
+                Step::Disk => {
+                    m.update(Message::DisksLoaded(Ok(crate::helper::fake_disks())));
+                    let id = crate::helper::fake_disks()[1].by_id.clone();
+                    m.update(Message::SelectDisk(id));
+                }
+                Step::Passphrase => fill_pass(&mut m),
+                Step::Identity => fill_identity(&mut m),
+                _ => {}
+            }
+            m.update(Message::Next);
+            assert_eq!(m.step, target, "could not reach {target:?}");
+        }
+        assert_eq!(m.step, step);
+        m
+    }
+
+    fn fill_pass(m: &mut Model) {
+        m.update(Message::DiskPass(Secret::new(PASS.into())));
+        m.update(Message::DiskPass2(Secret::new(PASS.into())));
+    }
+
+    #[test]
+    fn encryption_is_off_by_default_and_holds_nothing() {
+        let m = model();
+        assert!(!m.encrypt && !m.recovery_saved);
+        assert!(m.disk_pass.is_empty() && m.disk_pass2.is_empty() && m.recovery_key.is_empty());
+        assert!(!m.recovery_blocks_apply());
+    }
+
+    #[test]
+    fn ticking_on_makes_a_valid_key_and_each_tick_makes_a_new_one() {
+        let mut m = model();
+        m.entropy = counting_entropy;
+        m.update(Message::ToggleEncrypt(true));
+        assert!(m.encrypt && valid_recovery_key(m.recovery_key.as_str()));
+        assert!(m.recovery_blocks_apply());
+        let first = m.recovery_key.as_str().to_owned();
+        m.update(Message::ToggleEncrypt(true));
+        assert_eq!(
+            m.recovery_key.as_str(),
+            first,
+            "ticking an already ticked box is a no-op"
+        );
+        m.update(Message::ToggleEncrypt(false));
+        m.update(Message::ToggleEncrypt(true));
+        assert!(valid_recovery_key(m.recovery_key.as_str()));
+        assert_ne!(m.recovery_key.as_str(), first);
+    }
+
+    #[test]
+    fn no_randomness_means_no_encryption() {
+        let mut m = model();
+        m.entropy = no_entropy;
+        m.update(Message::ToggleEncrypt(true));
+        assert!(!m.encrypt && m.recovery_key.is_empty());
+    }
+
+    #[test]
+    fn unticking_wipes_every_secret() {
+        let mut m = model();
+        m.entropy = counting_entropy;
+        m.update(Message::ToggleEncrypt(true));
+        fill_pass(&mut m);
+        m.update(Message::RecoverySaved(true));
+        assert!(m.recovery_saved && !m.recovery_blocks_apply());
+        m.update(Message::ToggleEncrypt(false));
+        assert!(!m.encrypt && !m.recovery_saved);
+        assert!(m.disk_pass.is_empty() && m.disk_pass2.is_empty() && m.recovery_key.is_empty());
+        // With it off, secrets are not even accepted.
+        m.update(Message::DiskPass(Secret::new(PASS.into())));
+        m.update(Message::RecoverySaved(true));
+        assert!(m.disk_pass.is_empty() && !m.recovery_saved);
+    }
+
+    #[test]
+    fn the_flow_skips_the_passphrase_step_when_off() {
+        let mut m = at(Step::Disk);
+        m.update(Message::DisksLoaded(Ok(crate::helper::fake_disks())));
+        let id = crate::helper::fake_disks()[1].by_id.clone();
+        m.update(Message::SelectDisk(id));
+        m.update(Message::Next);
+        assert_eq!(m.step, Step::Identity);
+        m.update(Message::Back);
+        assert_eq!(m.step, Step::Disk);
+        m.update(Message::Key(Key::Enter));
+        assert_eq!(m.step, Step::Identity);
+        m.update(Message::Key(Key::Escape));
+        assert_eq!(m.step, Step::Disk);
+    }
+
+    #[test]
+    fn the_flow_goes_through_the_passphrase_step_when_on() {
+        let mut m = encrypted(Step::Disk);
+        m.update(Message::DisksLoaded(Ok(crate::helper::fake_disks())));
+        let id = crate::helper::fake_disks()[1].by_id.clone();
+        m.update(Message::SelectDisk(id));
+        let fx = m.update(Message::Next);
+        assert_eq!(m.step, Step::Passphrase);
+        assert_eq!(Step::Passphrase.title(), "Passphrase");
+        assert!(matches!(fx.as_slice(), [Effect::Focus(ids::DISK_PASS)]));
+        fill_pass(&mut m);
+        m.update(Message::Key(Key::Enter));
+        assert_eq!(m.step, Step::Identity);
+        m.update(Message::Back);
+        assert_eq!(m.step, Step::Passphrase);
+        m.update(Message::Back);
+        assert_eq!(m.step, Step::Disk);
+        assert!(!m.disk_pass.is_empty(), "going back keeps what was typed");
+    }
+
+    #[test]
+    fn progress_counts_only_the_active_steps() {
+        let off = at(Step::Review);
+        assert_eq!((off.position(), off.counted()), (Some(13), 13));
+        let id = at(Step::Identity);
+        assert_eq!(id.position(), Some(6));
+        let on = encrypted(Step::Review);
+        assert_eq!((on.position(), on.counted()), (Some(14), 14));
+        let pass = encrypted(Step::Passphrase);
+        assert_eq!(pass.position(), Some(6));
+        assert_eq!(encrypted(Step::Identity).position(), Some(7));
+        assert_eq!(model().position(), None);
+        // Every active step is numbered 1..=counted with no gap, either way.
+        for enc in [false, true] {
+            let active: Vec<usize> = Step::ALL.iter().filter_map(|s| s.position(enc)).collect();
+            assert_eq!(active, (1..=Step::counted(enc)).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn the_passphrase_step_needs_a_long_enough_matching_passphrase() {
+        let mut m = encrypted(Step::Passphrase);
+        assert!(!m.can_next());
+        assert!(m.passphrase_problem().is_some());
+        m.update(Message::DiskPass(Secret::new("short".into())));
+        m.update(Message::DiskPass2(Secret::new("short".into())));
+        assert!(!m.can_next(), "too short");
+        assert_eq!(
+            m.passphrase_problem(),
+            Some("The passphrase needs at least 10 characters.")
+        );
+        m.update(Message::DiskPass(Secret::new(PASS.into())));
+        assert!(!m.can_next(), "does not match");
+        assert_eq!(
+            m.passphrase_problem(),
+            Some("The two passphrases are not the same.")
+        );
+        m.update(Message::DiskPass2(Secret::new(PASS.into())));
+        assert!(m.can_next() && m.passphrase_problem().is_none());
+        m.update(Message::DiskPass(Secret::new("a line\nbreak here".into())));
+        m.update(Message::DiskPass2(Secret::new("a line\nbreak here".into())));
+        assert!(!m.can_next(), "no line breaks");
+        assert!(!m.passphrase_problem().unwrap().contains("break here"));
+    }
+
+    #[test]
+    fn review_is_held_until_the_key_is_saved() {
+        let mut m = encrypted(Step::Review);
+        let id = m.disk.clone().unwrap();
+        m.update(Message::Confirm(id));
+        assert!(m.recovery_blocks_apply() && !m.can_apply());
+        assert!(m.update(Message::Apply).is_empty());
+        assert_eq!(m.step, Step::Review);
+        m.update(Message::RecoverySaved(true));
+        assert!(!m.recovery_blocks_apply() && m.can_apply());
+        m.update(Message::RecoverySaved(false));
+        assert!(!m.can_apply());
+    }
+
+    #[test]
+    fn the_request_carries_the_secrets_and_the_model_keeps_none() {
+        let mut m = encrypted(Step::Review);
+        let id = m.disk.clone().unwrap();
+        m.update(Message::Confirm(id));
+        m.update(Message::RecoverySaved(true));
+        let key = m.recovery_key.as_str().to_owned();
+        let fx = m.update(Message::Apply);
+        let req = fx
+            .into_iter()
+            .find_map(|e| match e {
+                Effect::Apply(r) => Some(r),
+                _ => None,
+            })
+            .expect("an apply effect");
+        assert!(req.plan.encrypt);
+        assert_eq!(req.passphrase.as_str(), PASS);
+        assert_eq!(req.recovery_key.as_str(), key);
+        assert!(m.disk_pass.is_empty() && m.disk_pass2.is_empty() && m.recovery_key.is_empty());
+        assert!(m.password.is_empty() && !m.recovery_saved);
+        assert!(m.encrypt, "the choice stays; the secrets do not");
+    }
+
+    #[test]
+    fn with_encryption_off_the_request_carries_no_secrets() {
+        let mut m = review_ready();
+        let fx = m.update(Message::Apply);
+        let req = fx
+            .into_iter()
+            .find_map(|e| match e {
+                Effect::Apply(r) => Some(r),
+                _ => None,
+            })
+            .expect("an apply effect");
+        assert!(!req.plan.encrypt);
+        assert!(req.passphrase.is_empty() && req.recovery_key.is_empty());
+    }
+
+    #[test]
+    fn a_failed_install_goes_back_to_a_fresh_key_and_the_passphrase() {
+        let mut m = encrypted(Step::Review);
+        let id = m.disk.clone().unwrap();
+        m.update(Message::Confirm(id));
+        m.update(Message::RecoverySaved(true));
+        let old = m.recovery_key.as_str().to_owned();
+        assert!(!old.is_empty());
+        m.update(Message::Apply);
+        m.install.phase = Phase::Failed;
+        m.update(Message::Back);
+        assert_eq!(m.step, Step::Passphrase);
+        assert!(valid_recovery_key(m.recovery_key.as_str()));
+        assert_ne!(m.recovery_key.as_str(), old);
+        assert!(!m.recovery_saved && m.disk_pass.is_empty());
+        assert!(!m.can_next());
+    }
+
+    #[test]
+    fn secrets_never_show_in_debug_output() {
+        let mut m = encrypted(Step::Passphrase);
+        fill_pass(&mut m);
+        let key = m.recovery_key.as_str().to_owned();
+        let text = format!("{m:?}");
+        assert!(!text.contains(PASS) && !text.contains(&key));
+        for msg in [
+            Message::DiskPass(Secret::new(PASS.into())),
+            Message::DiskPass2(Secret::new(PASS.into())),
+        ] {
+            assert!(!format!("{msg:?}").contains(PASS));
+        }
+    }
+
+    #[test]
+    fn changing_profile_or_disk_neither_leaks_nor_drops_the_encryption_state() {
+        let mut m = encrypted(Step::Disk);
+        fill_pass(&mut m);
+        let key = m.recovery_key.as_str().to_owned();
+        m.update(Message::RecoverySaved(true));
+        let other = crate::helper::fake_disks()[0].by_id.clone();
+        m.update(Message::SelectDisk(other));
+        m.update(Message::Profile(Profile::Standard));
+        assert!(m.encrypt && m.recovery_key.as_str() == key && m.disk_pass.as_str() == PASS);
+        let text = format!("{m:?}");
+        assert!(!text.contains(PASS) && !text.contains(&key));
+        // And unticking afterwards leaves nothing behind.
+        m.update(Message::ToggleEncrypt(false));
+        assert!(m.disk_pass.is_empty() && m.recovery_key.is_empty() && !m.recovery_saved);
     }
 }
