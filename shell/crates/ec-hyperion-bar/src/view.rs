@@ -2221,11 +2221,10 @@ pub(crate) struct GroupList {
     pub items: Vec<GroupItem>,
 }
 
-/// A window state's mark on its card: the state's symbolic icon, in its ink.
-/// A theme missing the icon gets the placeholder square, which keeps the slot.
+/// A window state's mark on its card: the state's drawn icon, in its ink.
 fn state_badge(state: ec_ui::widget::WindowState) -> Option<Element<'static, Message, Theme>> {
     let (name, ink) = parts::window_state_icon(state)?;
-    Some(parts::mark(crate::icons::symbolic(name), group_list::BADGE, ink))
+    Some(crate::icons::user_mark(name, group_list::BADGE, ink))
 }
 
 /// How many characters of a title a card's header holds, for `card_w`.
@@ -2410,11 +2409,7 @@ pub(crate) fn group_sheet(app: &crate::app::App) -> Sheet {
             };
             line = line.push(parts::window_card(parts::WindowCard {
                 icon: icon_view_sized(item.icon.clone(), group_list::CARD_ICON, alpha),
-                cross: parts::mark(
-                    crate::icons::symbolic("window-close"),
-                    group_list::CROSS,
-                    color::text_secondary(),
-                ),
+                cross: crate::icons::user_mark("window-close", group_list::CROSS, color::text_secondary()),
                 title: elide(&item.row.title, chars),
                 badge: item.state.and_then(state_badge),
                 focused: item.row.focused,
