@@ -524,6 +524,15 @@ fn committed_panes(surface: &WlSurface) -> Option<glass::PaneSet> {
     })
 }
 
+/// The committed bevel scale of a layer's `eclipse_lens_v1` (ADR 0141); 1.0
+/// when the surface has no lens object.
+fn layer_lens_scale(layer: &smithay::desktop::LayerSurface) -> f32 {
+    with_states(layer.wl_surface(), |states| {
+        let mut cached = states.cached_state.get::<glass::LayerLensState>();
+        cached.current().bevel_scale
+    })
+}
+
 /// One subsurface's committed pane list, with where its elements sit in the
 /// window's surface list and the surface origin they are placed against.
 struct SubPanes {
@@ -1760,6 +1769,16 @@ fn insert_blur(
                         Some(_) => (look.strength, look.bevel),
                         None => (look.strength, look.bevel),
                     };
+                    // A lens layer (shaped, or a thin sheet) takes its bevel from
+                    // `eclipse_lens_v1` (ADR 0141): the global band times the
+                    // surface's scale. A zero band is a flat edge: no bend.
+                    let (strength, bevel) = match (&key, preset) {
+                        (blur::BlurKey::Layer(layer), effects::GlassPreset::Lens) => glass::flat_bevel_bend(
+                            strength,
+                            glass::scaled_lens_bevel(bevel, layer_lens_scale(layer)),
+                        ),
+                        _ => (strength, bevel),
+                    };
                     // A joined shape (a bar and its drawer) bends and bevels by its
                     // own boxes, not its bounding box: opening a drawer must not
                     // change how deep the bar's own edge refracts.
@@ -2120,6 +2139,10 @@ fn insert_panes(
     // Panes are lenses: the lens preset's bend and fringe, from a light blur.
     let lens = effects::preset_look(effects::GlassPreset::Lens, &cfg.glass, upscale);
     let strength = lens.strength;
+    // The bevel of a pane that takes the global width (bezel 0): the global
+    // lens bevel times this surface's scale (ADR 0141). Refraction, rim and
+    // dispersion stay global.
+    let bevel_global = glass::scaled_lens_bevel(lens.bevel, req.set.bevel_scale());
     let short = panes
         .iter()
         .filter_map(shape_of)
@@ -2245,6 +2268,13 @@ fn insert_panes(
                 }
             }
             {
+                // A zero band is a flat edge (ADR 0141): no bend at all.
+                let bevel_px = if pane.bezel == 0 {
+                    bevel_global * grown as f32
+                } else {
+                    glass::band(pane, shape, upscale * grown)
+                };
+                let (bend, bevel_px) = glass::flat_bevel_bend(strength * glass::lens_scale(pane), bevel_px);
                 effects::glass_uniforms_capped_into(
                     uniforms,
                     effects::GlassPreset::Lens,
@@ -2252,12 +2282,8 @@ fn insert_panes(
                     fb,
                     (pane.radius as f64 * upscale * grown) as f32,
                     fb_size,
-                    strength * glass::lens_scale(pane),
-                    if pane.bezel == 0 {
-                        lens.bevel * grown as f32
-                    } else {
-                        glass::band(pane, shape, upscale * grown)
-                    },
+                    bend,
+                    bevel_px,
                     &tuned,
                     rim,
                     glass::slab_lift(pane, light > 0.0, look.lift),
@@ -2324,14 +2350,17 @@ fn insert_panes(
                 // The same bend the single pane gets, from its own box.
                 let bend_of = |pane: &glass::Pane, shape_box: Rectangle<i32, Physical>| {
                     let bend_bevel = if pane.bezel == 0 {
-                        lens.bevel * grown as f32
+                        bevel_global * grown as f32
                     } else {
                         glass::band(pane, shape_box, upscale * grown)
                     };
+                    // A zero band is a flat edge (ADR 0141).
+                    let (bend, bend_bevel) =
+                        glass::flat_bevel_bend(strength * glass::lens_scale(pane), bend_bevel);
                     effects::effective_bend(
                         effects::GlassPreset::Lens,
                         shape_box,
-                        strength * glass::lens_scale(pane),
+                        bend,
                         bend_bevel,
                         0.0,
                         0.0,

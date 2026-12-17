@@ -1258,7 +1258,11 @@ pub const TABLE: &[Key] = &[
         Abyss,
         Live,
         "`glass` lens: widest the bevel band may be, logical px in from the \
-       edge; a small shape takes at most 40% of its shorter side.",
+       edge; a small shape takes at most 40% of its shorter side. This is \
+       the base for each `eclipse_glass_v1` surface: its `set_bevel_scale` \
+       (0.0..=4.0, default 1.0, ADR 0141) multiplies it for that surface's \
+       lens panes, then the 40% rule applies. Refraction, rim and dispersion \
+       are not scaled.",
     ),
     k(
         "decoration.blur.glass.lens.dispersion",

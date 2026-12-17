@@ -26,6 +26,7 @@ mod idle_notify;
 pub mod image_copy_capture;
 pub mod input_method;
 mod layer_shell;
+pub mod lens;
 pub mod output_management;
 pub mod output_power;
 pub(crate) mod pointer_constraints;
