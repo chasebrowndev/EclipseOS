@@ -618,7 +618,7 @@ pub mod group_list {
     /// The gap between cards, both ways.
     pub const CARD_GAP: f32 = 8.0;
     /// The app icon in a card's header.
-    pub const CARD_ICON: f32 = 16.0;
+    pub const CARD_ICON: f32 = 18.0;
     /// The thumbnail slot's width over its height.
     pub const THUMB_ASPECT: f32 = 1.6;
     /// The slot's own corner, for the placeholder drawn in it.

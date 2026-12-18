@@ -44,13 +44,13 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(space::FOLD_Y, 6.0);
     assert_eq!(space::TITLE_GAP, 6.0);
     assert_eq!(space::HEADER_GAP, 8.0);
-    assert_eq!(space::MARK, 11.0);
+    assert_eq!(space::MARK, 13.0);
     assert_eq!(space::MARK_BAR, 2.0);
     assert_eq!(space::MARK_GAP, 1.0);
-    assert_eq!(space::MARK_CELL_W, 18.0);
+    assert_eq!(space::MARK_CELL_W, 20.0);
     assert_eq!(space::MARK_BORDER, 1.0);
     assert_eq!(space::NAV_BAR_H, 18.0);
-    assert_eq!(space::NAV_GLYPH, 15.0);
+    assert_eq!(space::NAV_GLYPH, 17.0);
     assert_eq!(space::NAV_SUB_H, 26.0);
     assert_eq!(space::NAV_SUB_GAP, 2.0);
     assert_eq!(
@@ -113,7 +113,7 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(size::MICRO, 10.0);
     assert_eq!(size::BIG_NUMBER, 32.0);
     assert_eq!(size::PROMPT, 17.0);
-    assert_eq!(size::ICON, 20.0);
+    assert_eq!(size::ICON, 22.0);
     assert_eq!(bar::HEIGHT, bar::PILL_H + bar::MARGIN_Y - bar::RAISE);
     assert_eq!(bar::HAIRLINE, 1.0);
     assert_eq!(bar::PILL_H, 41.0);
@@ -141,7 +141,7 @@ fn moved_values_equal_the_old_literals() {
         (bar::MARGIN_Y + bar::PILL_H - bar::RAISE + bar::MARGIN_X) as i32
     );
     assert_eq!(bar::RADIUS_ICON, 6.0);
-    assert_eq!(bar::MARK, 14.0);
+    assert_eq!(bar::MARK, 16.0);
     assert_eq!(bar::RING, 2.0);
     assert_eq!(bar::EYE_DISC, size::ICON * 0.85);
     assert_eq!(bar::EYE_PUPIL, 0.4);
@@ -294,7 +294,7 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(menu::PAD, 6.0);
     assert_eq!(menu::ROW_H, 30.0);
     assert_eq!(menu::ROW_X, 8.0);
-    assert_eq!(menu::MARK, 13.0);
+    assert_eq!(menu::MARK, 15.0);
     assert_eq!(menu::MARK_GAP, 12.0);
     assert_eq!(menu::MARK_INNER, 7.0);
     assert_eq!(menu::RADIUS_MARK, 3.0);
@@ -341,14 +341,14 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(drawer::HEAD_H, 24.0);
     assert_eq!(drawer::PAD, 8.0);
     assert_eq!(drawer::ROW_X, 8.0);
-    assert_eq!(drawer::MARK, 13.0);
+    assert_eq!(drawer::MARK, 15.0);
     assert_eq!(drawer::MARK_GAP, 9.0);
     assert_eq!(drawer::RADIUS_ROW, 8.0);
     assert_eq!(drawer::METER_H, 4.0);
     assert_eq!(drawer::RADIUS_METER, 2.0);
     assert_eq!(drawer::HEAD_SWITCH_H, 36.0);
     assert_eq!(drawer::CURRENT_H, 48.0);
-    assert_eq!(drawer::CURRENT_MARK, 20.0);
+    assert_eq!(drawer::CURRENT_MARK, 22.0);
     assert_eq!(drawer::MAX_ROWS, 8);
     assert_eq!(drawer::RESERVE_H, 440.0);
     assert_eq!(drawer::LINE_GAP, 2.0);
