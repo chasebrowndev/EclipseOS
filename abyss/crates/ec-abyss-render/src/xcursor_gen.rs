@@ -3,7 +3,7 @@
 //! Nib art (COMP-02 §2).
 //!
 //! [`write_theme`] is a pure function of `(accent, target dir)`: it renders every
-//! standard cursor name at [`SIZES`], encodes the Xcursor binary format
+//! standard cursor name at [`sizes`], encodes the Xcursor binary format
 //! itself (no `xcursorgen`), and publishes the result atomically. Nothing in
 //! the compositor calls it; the caller decides when to run it (and must do so
 //! off the calloop thread). Nothing here reads the disk except to replace the
@@ -30,13 +30,19 @@ use std::{
 
 use crate::{
     cursor::fill_for,
-    nib::{render, Image, Shape, UNIT_PX_AT_1X},
+    nib::{render, unit_px_for_nominal, Image, Shape},
 };
 
-/// Nominal xcursor sizes written, px.
-pub const SIZES: [u32; 5] = [24, 32, 48, 64, 96];
-/// Nominal size at which the art is the compositor's 1x size.
-const NOMINAL_1X: f32 = 24.0;
+/// Nominal xcursor sizes written, px: every integer from 16 to 72 and every
+/// fourth from 76 to 128. A client asks for `XCURSOR_SIZE * scale` (the
+/// compositor publishes `24 * scale` to X), which is almost never one of a
+/// handful of round sizes, and libXcursor and `wl_cursor` take the nearest
+/// frame without resampling; with a frame at every size that is `n` exactly up
+/// to 72 (output scale 3) and within 3% above, so an X client draws the same
+/// pixels the compositor's own pointer does.
+pub fn sizes() -> Vec<u32> {
+    (16..=72).chain((76..=128).step_by(4)).collect()
+}
 
 /// The theme name written to `index.theme`.
 pub const THEME_NAME: &str = "Eclipse";
@@ -144,13 +150,15 @@ pub struct Frame {
 }
 
 /// Every size of `shape` in `accent` (`0xRRGGBB`, before the legibility floor).
+/// Nominal `n` is drawn at `unit_px_for_nominal(n)`: the pixels the compositor
+/// draws at output scale `n / 24`.
 pub fn frames(shape: Shape, accent: u32) -> Vec<Frame> {
     let fill = fill_rgb(accent);
-    SIZES
-        .iter()
-        .map(|&n| Frame {
+    sizes()
+        .into_iter()
+        .map(|n| Frame {
             nominal: n,
-            image: render(shape, UNIT_PX_AT_1X * n as f32 / NOMINAL_1X, fill),
+            image: render(shape, unit_px_for_nominal(n), fill),
         })
         .collect()
 }
@@ -205,9 +213,18 @@ fn index_theme() -> String {
 }
 
 /// Marker file inside each generation: the accent it was rendered for, as
-/// `rrggbb`. Written with the generation, so it is swapped in atomically with
-/// the files it describes.
+/// `rrggbb`, and the art revision, as `rrggbb vN`. Written with the generation,
+/// so it is swapped in atomically with the files it describes.
 const MARKER: &str = ".accent";
+
+/// Bump when the pixels or the set of sizes change for the same accent (the
+/// rasteriser, the art, [`sizes`]), so `sync_theme` rewrites a generation an
+/// older build left on disk instead of trusting its accent alone.
+const ART_REVISION: u32 = 3;
+
+fn marker_text(accent: u32) -> String {
+    format!("{:06x} v{ART_REVISION}", accent & 0xff_ffff)
+}
 
 /// Render the whole theme for `accent` into `dir` (created if missing),
 /// atomically. Blocking; call it from a worker, never from the compositor
@@ -230,7 +247,7 @@ pub fn write_theme(dir: &Path, accent: u32) -> io::Result<()> {
 /// [`write_theme`] unless `dir` already carries a generation rendered for the
 /// same `accent` (read back from the marker). `Ok(true)` when it wrote.
 pub fn sync_theme(dir: &Path, accent: u32) -> io::Result<bool> {
-    let want = format!("{:06x}", accent & 0xff_ffff);
+    let want = marker_text(accent);
     let have = fs::read_to_string(dir.join("cursors").join(MARKER)).unwrap_or_default();
     if have.trim() == want && dir.join("index.theme").is_file() {
         return Ok(false);
@@ -269,7 +286,7 @@ fn nonce() -> u128 {
 
 fn write_generation(gen_dir: &Path, accent: u32) -> io::Result<()> {
     fs::create_dir(gen_dir)?;
-    fs::write(gen_dir.join(MARKER), format!("{:06x}\n", accent & 0xff_ffff))?;
+    fs::write(gen_dir.join(MARKER), format!("{}\n", marker_text(accent)))?;
     for (name, shape, aliases) in FILES {
         fs::write(gen_dir.join(name), encode(&frames(*shape, accent)))?;
         for alias in *aliases {
@@ -320,11 +337,11 @@ mod tests {
     #[test]
     fn encoding_has_a_valid_header_toc_and_chunks() {
         let f = frames(Shape::Default, 0xf2c33c);
-        assert_eq!(f.len(), SIZES.len());
+        assert_eq!(f.len(), sizes().len());
         let b = encode(&f);
         assert_eq!(&b[..4], b"Xcur");
         assert_eq!(u32_at(&b, 4), 16);
-        assert_eq!(u32_at(&b, 12) as usize, SIZES.len());
+        assert_eq!(u32_at(&b, 12) as usize, sizes().len());
         for (i, fr) in f.iter().enumerate() {
             let toc = 16 + 12 * i;
             assert_eq!(u32_at(&b, toc), 0xfffd_0002);
@@ -341,6 +358,62 @@ mod tests {
             let last = f.last().unwrap();
             u32_at(&b, 16 + 12 * (f.len() - 1) + 8) + 36 + last.image.width * last.image.height * 4
         });
+    }
+
+    #[test]
+    fn a_client_asking_for_24_times_the_scale_gets_the_compositors_own_pixels() {
+        use crate::cursor_theme::{nearest, Frame as ThemeFrame};
+        use crate::nib::{nominal_for_scale, unit_px_for_nominal, NOMINAL_1X};
+        let mut scales: Vec<f32> = (8..=24).map(|i| i as f32 / 8.0).collect();
+        scales.extend([1.898_438, 1.25, 1.75, 2.25, 1.333_333]);
+        for shape in Shape::ALL {
+            let set: Vec<ThemeFrame> = frames(shape, 0xf2c33c)
+                .into_iter()
+                .map(|f| ThemeFrame {
+                    size: f.nominal,
+                    width: f.image.width as i32,
+                    height: f.image.height as i32,
+                    hot: (f.image.hot.0 as i32, f.image.hot.1 as i32),
+                    bgra: f.image.bgra,
+                })
+                .collect();
+            for &scale in &scales {
+                // What the compositor publishes to X clients and what a
+                // `wl_cursor` client asks for.
+                let want = nominal_for_scale(NOMINAL_1X, scale);
+                let got = nearest(&set, want).unwrap();
+                assert_eq!(got.size, want, "{shape:?} at {scale}: a frame at the exact size");
+                // The compositor's own pointer at this scale is that nominal
+                // size drawn the same way: identical pixels and hotspot.
+                let native = render(shape, unit_px_for_nominal(want), 0xf2c33c);
+                assert_eq!(
+                    (got.width, got.height, got.hot),
+                    (
+                        native.width as i32,
+                        native.height as i32,
+                        (native.hot.0 as i32, native.hot.1 as i32)
+                    ),
+                    "{shape:?} at {scale}"
+                );
+                assert_eq!(got.bgra, native.bgra, "{shape:?} at {scale}: pixels");
+            }
+        }
+    }
+
+    #[test]
+    fn the_nominal_sizes_are_dense_where_clients_ask() {
+        let s = sizes();
+        assert!(s.windows(2).all(|w| w[0] < w[1]), "sorted, unique");
+        // Every integer a client asks for between scale 0.67 and 3.0.
+        for want in 16..=72 {
+            assert!(s.contains(&want), "{want}");
+        }
+        assert!(s.contains(&24) && s.contains(&48) && s.contains(&96));
+        // Beyond that, never more than 2 px of nominal size away.
+        for want in 73..=130 {
+            let d = s.iter().map(|n| n.abs_diff(want)).min().unwrap();
+            assert!(d <= 2, "{want}");
+        }
     }
 
     #[test]
@@ -473,8 +546,19 @@ mod tests {
         assert_ne!(fs::read_link(dir.join("cursors")).unwrap(), target);
         assert_eq!(
             fs::read_to_string(dir.join("cursors/.accent")).unwrap().trim(),
-            "4da3ff"
+            "4da3ff v3"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_generation_from_an_older_art_revision_is_rewritten_for_the_same_accent() {
+        let dir = tmp("revision");
+        assert!(sync_theme(&dir, 0xf2c33c).unwrap());
+        // What a build before the revision marker left behind: accent only.
+        fs::write(dir.join("cursors/.accent"), "f2c33c\n").unwrap();
+        assert!(sync_theme(&dir, 0xf2c33c).unwrap(), "stale revision is rewritten");
+        assert!(!sync_theme(&dir, 0xf2c33c).unwrap(), "and then current");
         let _ = fs::remove_dir_all(&dir);
     }
 

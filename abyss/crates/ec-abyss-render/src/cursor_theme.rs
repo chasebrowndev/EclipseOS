@@ -146,6 +146,7 @@ impl Env {
         self.size
             .as_deref()
             .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|s| *s > 0)
             .map_or(DEFAULT_SIZE, |s| s.clamp(MIN_SIZE, MAX_SIZE))
     }
 
@@ -265,6 +266,12 @@ impl Theme {
             );
         }
         theme
+    }
+
+    /// The logical size requested (`XCURSOR_SIZE`, default 24). The built-in
+    /// shapes scale by `base / 24` so they honour it like a theme would.
+    pub fn base_size(&self) -> u32 {
+        self.base
     }
 
     /// No shape was found; everything draws the built-in arrow.
@@ -483,6 +490,7 @@ mod tests {
         assert_eq!(size(None), 24);
         assert_eq!(size(Some("32")), 32);
         assert_eq!(size(Some("junk")), 24);
+        assert_eq!(size(Some("0")), 24, "zero is not a size");
         assert_eq!(size(Some("1")), 8);
         assert_eq!(size(Some("99999")), 256);
     }
