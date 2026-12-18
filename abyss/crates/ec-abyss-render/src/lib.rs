@@ -374,6 +374,18 @@ struct PaneRequest {
     /// is drawn the same closed and with a drawer out. False for windows and
     /// for every other layer.
     sheet: bool,
+    /// Depth of the compositor's titlebar above the surface, physical px at
+    /// rest (0: undecorated). The window-sized pane (a client's root lens) is
+    /// one shape with the bar: its SHAPE box reaches up under the bar so the
+    /// top corners and the lit top edge sit there, hidden, and the pane meets
+    /// the bar square and flush. Only the bottom corners carry the radius.
+    bar: i32,
+}
+
+/// Whether `pane` is a surface-sized one (a client's whole-window glass): it
+/// starts at the surface origin and spans the whole surface.
+fn covers_surface(pane: &glass::Pane, size: Size<i32, Logical>) -> bool {
+    pane.state & glass::CLIPPED == 0 && pane.x <= 0 && pane.y <= 0 && pane.w >= size.w && pane.h >= size.h
 }
 
 impl PaneRequest {
@@ -402,6 +414,16 @@ impl PaneRequest {
     /// to the surface or the crop; any other is placed, carried through the
     /// window's animation scale, and cut to the crop (a cut edge rounds).
     fn shape(&self, pane: &glass::Pane, scale: Scale<f64>) -> Option<Rectangle<i32, Physical>> {
+        self.shape_at(pane, scale, true)
+    }
+
+    /// [`Self::shape`] with or without the titlebar extension (`bar`).
+    fn shape_at(
+        &self,
+        pane: &glass::Pane,
+        scale: Scale<f64>,
+        with_bar: bool,
+    ) -> Option<Rectangle<i32, Physical>> {
         let clipped = pane.state & glass::CLIPPED != 0 && self.set.clip.is_some();
         let r = if clipped {
             glass::pane_full_rect(pane, self.loc, scale)?
@@ -415,6 +437,18 @@ impl PaneRequest {
         if clipped {
             return Some(r);
         }
+        let r = if with_bar && self.bar > 0 && covers_surface(pane, self.size) {
+            let up = match self.scaled {
+                Some((_, by)) => (self.bar as f64 * by.y).round() as i32,
+                None => self.bar,
+            };
+            Rectangle::new(
+                Point::from((r.loc.x, r.loc.y - up)),
+                Size::from((r.size.w, r.size.h + up)),
+            )
+        } else {
+            r
+        };
         match self.crop {
             Some(crop) => r.intersection(crop),
             None => Some(r),
@@ -428,7 +462,8 @@ impl PaneRequest {
     fn rect(&self, pane: &glass::Pane, scale: Scale<f64>) -> Option<Rectangle<i32, Physical>> {
         let shape = self.shape(pane, scale)?;
         if pane.state & glass::CLIPPED == 0 {
-            return Some(shape);
+            // Drawn where the pane is, not up under the bar.
+            return self.shape_at(pane, scale, false);
         }
         let shown = match self.clip_phys(scale) {
             Some(clip) => shape.intersection(clip?)?,
@@ -1299,6 +1334,7 @@ pub fn collect_elements(
                         scaled: None,
                         alpha: 1.0,
                         sheet: is_bar_strip(surface),
+                        bar: 0,
                     });
                     elements.extend(els);
                     continue;
@@ -1525,6 +1561,7 @@ pub fn lock_glass_elements(
         scaled: None,
         alpha: 1.0,
         sheet: false,
+        bar: 0,
     };
     insert_blur(
         renderer,
@@ -3969,6 +4006,7 @@ fn window_elements(
                     scaled,
                     alpha: t.alpha,
                     sheet: false,
+                    bar: 0,
                 });
             }
         }
@@ -3997,6 +4035,10 @@ fn window_elements(
                 scaled,
                 alpha: t.alpha,
                 sheet: false,
+                // Under `mode "de"` the titlebar owns the window's top edge.
+                bar: bar
+                    .filter(|_| !rolled)
+                    .map_or(0, |b| (b.height as f64 * scale.y).round() as i32),
             });
         }
         if let Some((region, radius, bezel, shape)) = backdrop {
@@ -4824,6 +4866,7 @@ mod tests {
             scaled,
             alpha: 1.0,
             sheet: false,
+            bar: 0,
         }
     }
 
@@ -4838,6 +4881,32 @@ mod tests {
             alpha: 255,
             ..Default::default()
         }
+    }
+
+    /// A decorated window's whole-window pane is one shape with the titlebar:
+    /// its SHAPE box reaches up under the bar (so the rounded top corners and
+    /// the lit top edge are hidden there), and what is drawn stays the body.
+    #[test]
+    fn a_window_sized_pane_reaches_up_under_the_titlebar() {
+        let scale = Scale::from(1.0);
+        let mut req = window_request(0, false, (100, 200).into(), None);
+        req.set = pane_set(&[(0, 0, 400, 300)]);
+        let root = req.set.as_slice()[0];
+        assert_eq!(pr(req.shape(&root, scale).unwrap()), (100, 200, 400, 300));
+        req.bar = 40;
+        assert_eq!(pr(req.shape(&root, scale).unwrap()), (100, 160, 400, 340));
+        assert_eq!(pr(req.rect(&root, scale).unwrap()), (100, 200, 400, 300));
+        // A card inside the window is its own shape: untouched.
+        let card = glass::Pane {
+            x: 10,
+            y: 0,
+            w: 100,
+            h: 40,
+            ..root
+        };
+        assert_eq!(req.shape(&card, scale), req.rect(&card, scale));
+        assert!(!covers_surface(&card, req.size));
+        assert!(covers_surface(&root, req.size));
     }
 
     fn clip_request(clip: Option<(i32, i32, i32, i32)>) -> PaneRequest {
