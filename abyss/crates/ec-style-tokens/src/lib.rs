@@ -97,15 +97,15 @@ pub mod space {
     /// The square a small indicator mark (signal bars, battery gauge) is
     /// drawn into. Deliberately smaller than an icon: a mark reports a
     /// magnitude, it does not identify anything.
-    pub const MARK: f32 = 11.0;
+    pub const MARK: f32 = 13.0;
     pub const MARK_BAR: f32 = 2.0;
     pub const MARK_GAP: f32 = 1.0;
-    pub const MARK_CELL_W: f32 = 18.0;
+    pub const MARK_CELL_W: f32 = 20.0;
     pub const MARK_BORDER: f32 = 1.0;
     /// A sidebar nav item's selected bar, and the placeholder square that
     /// stands in for its icon.
     pub const NAV_BAR_H: f32 = 18.0;
-    pub const NAV_GLYPH: f32 = 15.0;
+    pub const NAV_GLYPH: f32 = 17.0;
     /// A sub-page row under an expanded sidebar section: shorter than a
     /// section row, so the two levels read apart before the indent does.
     pub const NAV_SUB_H: f32 = 26.0;
@@ -230,7 +230,7 @@ pub mod size {
     /// enough to be the block you look at, small enough to stay one line.
     pub const PROMPT: f32 = 17.0;
     /// The square an application icon is drawn into, on a bar or in a list.
-    pub const ICON: f32 = 20.0;
+    pub const ICON: f32 = 22.0;
 }
 
 /// The taskbar's own metrics.
@@ -326,7 +326,7 @@ pub mod bar {
     /// The square a tray mark (wifi, bluetooth) is drawn into. Smaller than
     /// an application icon: a status mark reports a state, it does not
     /// identify a program.
-    pub const MARK: f32 = 14.0;
+    pub const MARK: f32 = 16.0;
     /// Thickness of the launcher mark's ring.
     pub const RING: f32 = 2.0;
 
@@ -807,7 +807,7 @@ pub mod menu {
     pub const ROW_X: f32 = 8.0;
     /// The square a row's leading mark occupies, and the gap after it. Small
     /// on purpose: a verb's mark is a hint at the verb, not a button face.
-    pub const MARK: f32 = 13.0;
+    pub const MARK: f32 = 15.0;
     pub const MARK_GAP: f32 = 12.0;
     /// The placeholder drawn when the host's icon theme has no such mark.
     pub const MARK_INNER: f32 = 7.0;
@@ -924,8 +924,8 @@ pub mod drawer {
     pub const ROW_X: f32 = 8.0;
     /// The square a row's leading mark occupies, and the gap after it. Smaller
     /// than an icon's usual 16: the row's label is the thing read first. The
-    /// same 13px as a context menu's mark, so every drawer's marks are one size.
-    pub const MARK: f32 = 13.0;
+    /// same 15px as a context menu's mark, so every drawer's marks are one size.
+    pub const MARK: f32 = 15.0;
     pub const MARK_GAP: f32 = 9.0;
     /// Corner radius of a hovered row, on the inset-chip scale.
     pub const RADIUS_ROW: f32 = 8.0;
@@ -940,7 +940,7 @@ pub mod drawer {
     /// tall so it cannot be mistaken for a member of the list beneath it.
     pub const CURRENT_H: f32 = 48.0;
     /// The larger mark that leads the hero row.
-    pub const CURRENT_MARK: f32 = 20.0;
+    pub const CURRENT_MARK: f32 = 22.0;
     /// How many list rows a drawer shows before it stops growing. A popup is
     /// sized once at creation, so a room full of access points must not be
     /// allowed to push the sheet off the bottom of a laptop panel.
