@@ -192,6 +192,7 @@ pub enum Message {
     /// The Login screen page's own messages.
     LoginScreen(crate::login_screen::Msg),
     LockScreen(crate::login_screen::lock::Msg),
+    Startup(crate::startup::Msg),
     /// The Terminal pages' own messages.
     Terminal(crate::terminal::Msg),
     /// A key on the control the ring is on (`focus.rs`).
@@ -419,6 +420,8 @@ pub struct App {
     /// The Login screen page: what the machine has, and the pending choices.
     pub(crate) login: crate::login_screen::LoginScreen,
     pub(crate) lock: crate::login_screen::lock::LockScreen,
+    /// The Startup page: the boot config and the helper's run.
+    pub(crate) startup: crate::startup::Startup,
     /// The Terminal pages: `apotheosis.kdl`, loaded when one is shown.
     pub(crate) terminal: crate::terminal::Terminal,
     /// Whether the page's "Advanced" expander is open. Per visit: a new page
@@ -504,7 +507,7 @@ impl App {
             glass_radius,
             blur,
             hairline_cards,
-            bar: crate::taskbar::Bar::with_glyphs(),
+            bar: crate::taskbar::Bar::default(),
             addons: None,
             search: crate::search_ui::Search::default(),
             cleared: None,
@@ -514,6 +517,7 @@ impl App {
             accounts: crate::accounts::Accounts::default(),
             login: crate::login_screen::LoginScreen::default(),
             lock: crate::login_screen::lock::LockScreen::default(),
+            startup: crate::startup::Startup::default(),
             terminal: crate::terminal::Terminal::default(),
             advanced: false,
             show_nav: false,
@@ -552,6 +556,9 @@ impl App {
         }
         if app.page == Page::LockScreen {
             crate::login_screen::lock::load(&mut app);
+        }
+        if app.page == Page::Startup {
+            crate::startup::load(&mut app);
         }
         crate::taskbar::adopt_selection(&mut app);
         app
@@ -939,7 +946,12 @@ fn boot_inner(page: Page) -> (App, Task<Message>) {
     } else {
         Task::none()
     };
-    // `SETTINGS_PREVIEW_NAV=1`: open on the page list a narrow window shows.
+    #[cfg(debug_assertions)]
+    if std::env::var("SETTINGS_PREVIEW_OUTPUTS").is_ok() {
+        app.outputs = crate::output::preview_fixture();
+        app.selected = app.outputs.first().map(|o| o.id);
+    }
+    // `SETTINGS_PREVIEW_NAV=1`: open on the page list a navigation shows.
     #[cfg(debug_assertions)]
     if std::env::var("SETTINGS_PREVIEW_NAV").is_ok() {
         app.show_nav = true;
@@ -1377,6 +1389,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::Terminal(m) => return crate::terminal::update(app, m),
         Message::LoginScreen(m) => return crate::login_screen::update(app, m),
         Message::LockScreen(m) => return crate::login_screen::lock::update(app, m),
+        Message::Startup(m) => return crate::startup::update(app, m),
     }
     Task::none()
 }
@@ -1401,6 +1414,9 @@ fn go(app: &mut App, page: Page) -> Task<Message> {
         return Task::none();
     }
     app.flash = None;
+    if page == Page::Startup {
+        crate::startup::load(app);
+    }
     if page.is_terminal() {
         app.terminal.reload();
         crate::terminal::sync_theme(app);
@@ -1692,7 +1708,7 @@ fn subscription_inner(app: &App) -> Subscription<Message> {
         subs.push(crate::term_lists::record_keys());
     }
     if app.page == Page::Animations {
-        subs.push(iced::window::frames().map(|t| Message::Anim(crate::animations::Msg::Frame(t))));
+        subs.push(crate::animations::frames());
     }
     // The account list is re-read only while its pane shows.
     if app.page == Page::Accounts && app.accounts.polls() {
@@ -1986,6 +2002,10 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
             let (state, measure) = crate::login_screen::lock::status(app);
             controls.push(status_chip(&state, &measure));
         }
+        _ if app.page == Page::Startup => {
+            let (state, measure) = crate::startup::status(app);
+            controls.push(status_chip(&state, &measure));
+        }
         _ if app.page == Page::Animations => {
             let (state, measure) = crate::animations::status(app);
             controls.push(status_chip(&state, &measure));
@@ -2059,6 +2079,7 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
             blocks.push(crate::wallpaper::lock_block(app));
         }
         Page::LockScreen => blocks.extend(crate::login_screen::lock::blocks(app)),
+        Page::Startup => blocks.extend(crate::startup::blocks(app)),
         p if p.is_terminal() => blocks.extend(crate::terminal::blocks(app, p)),
         p if p.section() == Section::Taskbar => blocks.extend(crate::taskbar::blocks(app, p)),
         _ => blocks.push(schema_page(app)),

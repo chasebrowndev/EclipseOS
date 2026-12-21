@@ -68,6 +68,12 @@ pub struct Plan {
     /// seeds it from [`Profile::agents_default`]; absent on the wire means no.
     #[serde(default)]
     pub agents: bool,
+    /// Encrypt the root partition with LUKS2 (D-07 §4.2). Off unless the user
+    /// ticks it on the Disk step; absent on the wire means no. When set the
+    /// [`Request`] must carry a passphrase and a recovery key, and when clear
+    /// it must carry neither.
+    #[serde(default)]
+    pub encrypt: bool,
 }
 
 /// The stdin frame: the plan plus the one secret.
@@ -77,6 +83,14 @@ pub struct Request {
     pub plan: Plan,
     /// Cleared on drop. Rejected by [`check_password`] if it holds `\n`, `\r` or NUL.
     pub password: Zeroizing<String>,
+    /// The disk passphrase, typed twice on its own step. Present only with
+    /// [`Plan::encrypt`]; cleared on drop, checked by [`check_passphrase`].
+    #[serde(default)]
+    pub passphrase: Zeroizing<String>,
+    /// Second LUKS key slot, shown once on Review and saved by the user. Present
+    /// only with [`Plan::encrypt`]; see [`valid_recovery_key`].
+    #[serde(default)]
+    pub recovery_key: Zeroizing<String>,
 }
 
 /// Install stages in the order the helper runs them. Everything up to and
@@ -234,6 +248,54 @@ pub fn check_password(s: &str) -> bool {
     s.chars().count() >= MIN_PASSWORD_CHARS && !s.bytes().any(|c| matches!(c, b'\n' | b'\r' | 0))
 }
 
+/// Longer than the account password: it is the only thing between a stolen disk
+/// and its contents, and an offline attacker gets unlimited guesses.
+pub const MIN_PASSPHRASE_CHARS: usize = 10;
+
+/// `cryptsetup` reads the key from stdin up to EOF, so a newline would become
+/// part of the key and the user could never type it back at the boot prompt.
+pub fn check_passphrase(s: &str) -> bool {
+    s.chars().count() >= MIN_PASSPHRASE_CHARS && !s.bytes().any(|c| matches!(c, b'\n' | b'\r' | 0))
+}
+
+/// No `0 O 1 I`: the key is read off a screen or paper and typed back.
+const RECOVERY_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/// Eight groups of four, `XXXX-XXXX-...`: 160 bits.
+pub const RECOVERY_KEY_LEN: usize = 39;
+
+/// Format 20 random bytes as a recovery key (5 bits a character, no bias: 32
+/// symbols). The caller supplies the randomness; this crate does no I/O.
+pub fn recovery_key_from(bytes: &[u8; 20]) -> String {
+    let mut out = String::with_capacity(RECOVERY_KEY_LEN);
+    let (mut acc, mut bits, mut n) = (0u32, 0u32, 0usize);
+    for b in bytes {
+        acc = (acc << 8) | u32::from(*b);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            if n > 0 && n % 4 == 0 {
+                out.push('-');
+            }
+            out.push(RECOVERY_ALPHABET[((acc >> bits) & 31) as usize] as char);
+            n += 1;
+        }
+    }
+    out
+}
+
+/// What [`recovery_key_from`] makes: exactly that alphabet and grouping.
+pub fn valid_recovery_key(s: &str) -> bool {
+    s.len() == RECOVERY_KEY_LEN
+        && s.bytes().enumerate().all(|(i, c)| {
+            if i % 5 == 4 {
+                c == b'-'
+            } else {
+                RECOVERY_ALPHABET.contains(&c)
+            }
+        })
+}
+
 /// A kbd keymap name: one path component, as `loadkeys` and `vconsole.conf` take it.
 pub fn valid_keymap(s: &str) -> bool {
     (1..=64).contains(&s.len())
@@ -318,6 +380,43 @@ mod tests {
     }
 
     #[test]
+    fn passphrases() {
+        assert!(check_passphrase("correct horse"));
+        assert!(check_passphrase("üüüüüüüüüü"));
+        for bad in ["", "ninechars", "ten chars\n", "ten chars\r!", "ten\0chars!!"] {
+            assert!(!check_passphrase(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn recovery_keys_are_grouped_uniform_and_checked() {
+        let k = recovery_key_from(&[0; 20]);
+        assert_eq!(k, "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA");
+        let k = recovery_key_from(&[0xff; 20]);
+        assert_eq!(k, "9999-9999-9999-9999-9999-9999-9999-9999");
+        assert!(valid_recovery_key(&k));
+        let mut seen = std::collections::BTreeSet::new();
+        for i in 0..=255u8 {
+            let mut b = [i; 20];
+            b[3] = i.wrapping_mul(7);
+            let k = recovery_key_from(&b);
+            assert!(valid_recovery_key(&k), "{k}");
+            seen.extend(k.bytes());
+        }
+        assert!(seen.len() > 20, "{seen:?}");
+        for bad in [
+            "",
+            "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAA",
+            "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAA1",
+            "aaaa-aaaa-aaaa-aaaa-aaaa-aaaa-aaaa-aaaa",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA\n",
+        ] {
+            assert!(!valid_recovery_key(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn passwords() {
         assert!(check_password("correct horse"));
         assert!(check_password("üüüüüüüü"));
@@ -358,6 +457,7 @@ mod tests {
             profile: Profile::Standard,
             candidates: vec!["ec-hyperion-bar".into()],
             agents: false,
+            encrypt: false,
         };
         let j = serde_json::to_string(&plan).unwrap();
         assert!(!j.contains("password"));

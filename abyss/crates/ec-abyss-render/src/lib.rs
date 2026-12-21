@@ -30,6 +30,7 @@ pub mod hud;
 pub mod hud_font;
 pub mod keyed_lens;
 pub mod menu;
+pub mod nib;
 pub mod output_overscan;
 pub mod overscan;
 pub mod overview;
@@ -37,6 +38,7 @@ pub mod palette;
 pub mod partial;
 pub mod popup_shape;
 pub mod prompt;
+pub mod xcursor_gen;
 pub use prompt::{
     prompt_backdrop, prompt_backdrop_release, PromptMember, PROMPT_MIN_PASSES, PROMPT_MIN_TINT_ALPHA,
 };
@@ -115,6 +117,8 @@ smithay::backend::renderer::element::render_elements! {
     // element has no underlying storage and never can). Used by the cursor.
     Memory=smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>,
     Rounded=effects::RoundedElement,
+    // A group-popup thumbnail with rounded corners (`overview::RoundedTexture`).
+    RoundedTexture=overview::RoundedTexture,
     Shader=smithay::backend::renderer::gles::element::PixelShaderElement,
     Blur=blur::BlurElement,
     // A tiled window that overhangs its tile, cut back to it (see `window_elements`).
@@ -370,6 +374,18 @@ struct PaneRequest {
     /// is drawn the same closed and with a drawer out. False for windows and
     /// for every other layer.
     sheet: bool,
+    /// Depth of the compositor's titlebar above the surface, physical px at
+    /// rest (0: undecorated). The window-sized pane (a client's root lens) is
+    /// one shape with the bar: its SHAPE box reaches up under the bar so the
+    /// top corners and the lit top edge sit there, hidden, and the pane meets
+    /// the bar square and flush. Only the bottom corners carry the radius.
+    bar: i32,
+}
+
+/// Whether `pane` is a surface-sized one (a client's whole-window glass): it
+/// starts at the surface origin and spans the whole surface.
+fn covers_surface(pane: &glass::Pane, size: Size<i32, Logical>) -> bool {
+    pane.state & glass::CLIPPED == 0 && pane.x <= 0 && pane.y <= 0 && pane.w >= size.w && pane.h >= size.h
 }
 
 impl PaneRequest {
@@ -384,11 +400,30 @@ impl PaneRequest {
         }))
     }
 
+    /// What cuts a pane's box before it is drawn: the surface and, for a
+    /// `CLIPPED` pane, the set's clip.
+    fn drawn_cut(&self) -> glass::Cut {
+        glass::Cut {
+            surface: self.size,
+            clip: self.set.clip,
+        }
+    }
+
     /// Pane `pane`'s SHAPE box: what its corner radius, rim and bezel are
     /// computed from. A `CLIPPED` pane (ADR 0127) keeps its whole box, not cut
     /// to the surface or the crop; any other is placed, carried through the
     /// window's animation scale, and cut to the crop (a cut edge rounds).
     fn shape(&self, pane: &glass::Pane, scale: Scale<f64>) -> Option<Rectangle<i32, Physical>> {
+        self.shape_at(pane, scale, true)
+    }
+
+    /// [`Self::shape`] with or without the titlebar extension (`bar`).
+    fn shape_at(
+        &self,
+        pane: &glass::Pane,
+        scale: Scale<f64>,
+        with_bar: bool,
+    ) -> Option<Rectangle<i32, Physical>> {
         let clipped = pane.state & glass::CLIPPED != 0 && self.set.clip.is_some();
         let r = if clipped {
             glass::pane_full_rect(pane, self.loc, scale)?
@@ -402,6 +437,18 @@ impl PaneRequest {
         if clipped {
             return Some(r);
         }
+        let r = if with_bar && self.bar > 0 && covers_surface(pane, self.size) {
+            let up = match self.scaled {
+                Some((_, by)) => (self.bar as f64 * by.y).round() as i32,
+                None => self.bar,
+            };
+            Rectangle::new(
+                Point::from((r.loc.x, r.loc.y - up)),
+                Size::from((r.size.w, r.size.h + up)),
+            )
+        } else {
+            r
+        };
         match self.crop {
             Some(crop) => r.intersection(crop),
             None => Some(r),
@@ -415,7 +462,8 @@ impl PaneRequest {
     fn rect(&self, pane: &glass::Pane, scale: Scale<f64>) -> Option<Rectangle<i32, Physical>> {
         let shape = self.shape(pane, scale)?;
         if pane.state & glass::CLIPPED == 0 {
-            return Some(shape);
+            // Drawn where the pane is, not up under the bar.
+            return self.shape_at(pane, scale, false);
         }
         let shown = match self.clip_phys(scale) {
             Some(clip) => shape.intersection(clip?)?,
@@ -512,6 +560,15 @@ fn committed_panes(surface: &WlSurface) -> Option<glass::PaneSet> {
     with_states(surface, |states| {
         let mut cached = states.cached_state.get::<glass::GlassState>();
         cached.current().panes.clone().filter(|p| !p.is_empty())
+    })
+}
+
+/// The committed bevel scale of a layer's `eclipse_lens_v1` (ADR 0141); 1.0
+/// when the surface has no lens object.
+fn layer_lens_scale(layer: &smithay::desktop::LayerSurface) -> f32 {
+    with_states(layer.wl_surface(), |states| {
+        let mut cached = states.cached_state.get::<glass::LayerLensState>();
+        cached.current().bevel_scale
     })
 }
 
@@ -1281,6 +1338,7 @@ pub fn collect_elements(
                         scaled: None,
                         alpha: 1.0,
                         sheet: is_bar_strip(surface),
+                        bar: 0,
                     });
                     elements.extend(els);
                     continue;
@@ -1507,6 +1565,7 @@ pub fn lock_glass_elements(
         scaled: None,
         alpha: 1.0,
         sheet: false,
+        bar: 0,
     };
     insert_blur(
         renderer,
@@ -1750,6 +1809,16 @@ fn insert_blur(
                         Some(b) if b.opaque => (look.strength, b.inner as f32),
                         Some(_) => (look.strength, look.bevel),
                         None => (look.strength, look.bevel),
+                    };
+                    // A lens layer (shaped, or a thin sheet) takes its bevel from
+                    // `eclipse_lens_v1` (ADR 0141): the global band times the
+                    // surface's scale. A zero band is a flat edge: no bend.
+                    let (strength, bevel) = match (&key, preset) {
+                        (blur::BlurKey::Layer(layer), effects::GlassPreset::Lens) => glass::flat_bevel_bend(
+                            strength,
+                            glass::scaled_lens_bevel(bevel, layer_lens_scale(layer)),
+                        ),
+                        _ => (strength, bevel),
                     };
                     // A joined shape (a bar and its drawer) bends and bevels by its
                     // own boxes, not its bounding box: opening a drawer must not
@@ -2111,6 +2180,10 @@ fn insert_panes(
     // Panes are lenses: the lens preset's bend and fringe, from a light blur.
     let lens = effects::preset_look(effects::GlassPreset::Lens, &cfg.glass, upscale);
     let strength = lens.strength;
+    // The bevel of a pane that takes the global width (bezel 0): the global
+    // lens bevel times this surface's scale (ADR 0141). Refraction, rim and
+    // dispersion stay global.
+    let bevel_global = glass::scaled_lens_bevel(lens.bevel, req.set.bevel_scale());
     let short = panes
         .iter()
         .filter_map(shape_of)
@@ -2168,7 +2241,7 @@ fn insert_panes(
             if shapes.of[i] != glass::ALONE {
                 return None;
             }
-            let card_drop = req.sheet && glass::is_card_drop(panes, i);
+            let card_drop = req.sheet && glass::is_card_drop_cut(panes, i, Some(req.drawn_cut()));
             let pane = &glass::drop_neutral(&panes[i], card_drop);
             let mut look = glass::look_on(pane, light > 0.0, req.stacked)?;
             if light == 0.0 && card_drop {
@@ -2190,7 +2263,7 @@ fn insert_panes(
             // A control nested in a card pane is a fill on the card, not glass.
             {
                 if let (Some(parent), Some(cell)) = (
-                    glass::cell_parent_on(panes, i, req.sheet),
+                    glass::cell_parent_on_cut(panes, i, req.sheet, Some(req.drawn_cut())),
                     glass::cell_look(pane, light > 0.0),
                 ) {
                     tuned.rim = lens.rim * cell.rim;
@@ -2236,6 +2309,13 @@ fn insert_panes(
                 }
             }
             {
+                // A zero band is a flat edge (ADR 0141): no bend at all.
+                let bevel_px = if pane.bezel == 0 {
+                    bevel_global * grown as f32
+                } else {
+                    glass::band(pane, shape, upscale * grown)
+                };
+                let (bend, bevel_px) = glass::flat_bevel_bend(strength * glass::lens_scale(pane), bevel_px);
                 effects::glass_uniforms_capped_into(
                     uniforms,
                     effects::GlassPreset::Lens,
@@ -2243,12 +2323,8 @@ fn insert_panes(
                     fb,
                     (pane.radius as f64 * upscale * grown) as f32,
                     fb_size,
-                    strength * glass::lens_scale(pane),
-                    if pane.bezel == 0 {
-                        lens.bevel * grown as f32
-                    } else {
-                        glass::band(pane, shape, upscale * grown)
-                    },
+                    bend,
+                    bevel_px,
                     &tuned,
                     rim,
                     glass::slab_lift(pane, light > 0.0, look.lift),
@@ -2315,14 +2391,17 @@ fn insert_panes(
                 // The same bend the single pane gets, from its own box.
                 let bend_of = |pane: &glass::Pane, shape_box: Rectangle<i32, Physical>| {
                     let bend_bevel = if pane.bezel == 0 {
-                        lens.bevel * grown as f32
+                        bevel_global * grown as f32
                     } else {
                         glass::band(pane, shape_box, upscale * grown)
                     };
+                    // A zero band is a flat edge (ADR 0141).
+                    let (bend, bend_bevel) =
+                        glass::flat_bevel_bend(strength * glass::lens_scale(pane), bend_bevel);
                     effects::effective_bend(
                         effects::GlassPreset::Lens,
                         shape_box,
-                        strength * glass::lens_scale(pane),
+                        bend,
                         bend_bevel,
                         0.0,
                         0.0,
@@ -2387,7 +2466,8 @@ fn insert_panes(
         let rgb = config.appearance.shadow_rgb();
         for (i, pane) in panes.iter().enumerate() {
             let Some(rect) = rect_of(pane).filter(|_| {
-                glass::casts_shadow(pane) && glass::cell_parent_on(panes, i, req.sheet).is_none()
+                glass::casts_shadow(pane)
+                    && glass::cell_parent_on_cut(panes, i, req.sheet, Some(req.drawn_cut())).is_none()
             }) else {
                 continue;
             };
@@ -3931,6 +4011,7 @@ fn window_elements(
                     scaled,
                     alpha: t.alpha,
                     sheet: false,
+                    bar: 0,
                 });
             }
         }
@@ -3959,6 +4040,10 @@ fn window_elements(
                 scaled,
                 alpha: t.alpha,
                 sheet: false,
+                // Under `mode "de"` the titlebar owns the window's top edge.
+                bar: bar
+                    .filter(|_| !rolled)
+                    .map_or(0, |b| (b.height as f64 * scale.y).round() as i32),
             });
         }
         if let Some((region, radius, bezel, shape)) = backdrop {
@@ -4786,6 +4871,7 @@ mod tests {
             scaled,
             alpha: 1.0,
             sheet: false,
+            bar: 0,
         }
     }
 
@@ -4800,6 +4886,32 @@ mod tests {
             alpha: 255,
             ..Default::default()
         }
+    }
+
+    /// A decorated window's whole-window pane is one shape with the titlebar:
+    /// its SHAPE box reaches up under the bar (so the rounded top corners and
+    /// the lit top edge are hidden there), and what is drawn stays the body.
+    #[test]
+    fn a_window_sized_pane_reaches_up_under_the_titlebar() {
+        let scale = Scale::from(1.0);
+        let mut req = window_request(0, false, (100, 200).into(), None);
+        req.set = pane_set(&[(0, 0, 400, 300)]);
+        let root = req.set.as_slice()[0];
+        assert_eq!(pr(req.shape(&root, scale).unwrap()), (100, 200, 400, 300));
+        req.bar = 40;
+        assert_eq!(pr(req.shape(&root, scale).unwrap()), (100, 160, 400, 340));
+        assert_eq!(pr(req.rect(&root, scale).unwrap()), (100, 200, 400, 300));
+        // A card inside the window is its own shape: untouched.
+        let card = glass::Pane {
+            x: 10,
+            y: 0,
+            w: 100,
+            h: 40,
+            ..root
+        };
+        assert_eq!(req.shape(&card, scale), req.rect(&card, scale));
+        assert!(!covers_surface(&card, req.size));
+        assert!(covers_surface(&root, req.size));
     }
 
     fn clip_request(clip: Option<(i32, i32, i32, i32)>) -> PaneRequest {

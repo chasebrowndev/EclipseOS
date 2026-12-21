@@ -143,6 +143,8 @@ writing a new ADR that says so.
 | 0136 | [Bluetooth that just works](0136-bluetooth.md) | proposed |
 | 0137 | [Close the policy table's unenforced promises](0137-policy-enforcement-gaps.md) | accepted |
 | 0139 | [Password and PIN text inputs never reach the input method](0139-smithay-text-input-password.md) | accepted |
+| 0140 | [Cancellable update download: the helper's second verb, `staged`](0140-cancellable-update-download.md) | proposed |
+| 0141 | [EclipseOS ships no Adwaita](0141-no-adwaita.md) | proposed |
 
 Numbers 0001–0015 are the seeded list from F-08 §"Seeded ADRs"; the ones marked
 "not yet written up" are decided in the spec and reserved here so numbering

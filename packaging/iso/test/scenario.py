@@ -40,6 +40,9 @@ FLOOR_LIST = os.path.join(HERE, "..", "airootfs", "root", "eclipseos-packages.tx
 
 USER = "tester"
 PASSWORD = "eclipse-test-pw"  # throwaway; appears in argv of `type` and, never, in logs
+ENC_PASSPHRASE = "eclipse-test-pass"  # throwaway disk passphrase (>= 10 chars, ec-setup-plan MIN_PASSPHRASE_CHARS); never a real secret
+ENC_WRONG_PASSPHRASE = "eclipse-wrong-pass"  # typed first by --encrypt-wrong-pw; must be refused
+CRYPT_NAME = "cryptroot"  # ec-setup-helper stages.rs CRYPT_NAME: the mapper name the helper opens and closes
 HOSTNAME = "eclipse"  # the pre-595f05eb default; the identity step is left on whatever default the wizard offers
 SSID = "eclipse-test"
 WIFI_PSK = "eclipse-test-psk-1"
@@ -66,6 +69,12 @@ def selectable_profiles(path=DATA_RS):
 # The wizard's screens in order (installer/crates/ec-setup/src/model.rs `Step::ALL`).
 SCREENS = ("welcome", "language", "keyboard", "timezone", "network", "disk", "identity",
            "profile", "mode", "layout", "components", "appearance", "apps", "review", "install")
+# With "Encrypt this disk" ticked the wizard inserts a Passphrase step after Disk (Step::next).
+SCREENS_ENCRYPT = SCREENS[:6] + ("passphrase",) + SCREENS[6:]
+
+
+def screens_for(encrypt):
+    return SCREENS_ENCRYPT if encrypt else SCREENS
 
 # Packages a profile's catalog ids resolve to (installer/crates/ec-setup/src/choices.rs for_profile
 # + ec-setup-helper catalog.rs). The floor list is read from the medium's package list.
@@ -124,7 +133,7 @@ def build_parser():
     p.add_argument("--no-net", action="store_true", help="no network device: expects the install to stop at its first download")
     p.add_argument("--bios", action="store_true", help="boot SeaBIOS: expect a clean UEFI-required refusal")
     p.add_argument("--wifi", action="store_true", help="join a simulated WPA2 AP (mac80211_hwsim + hostapd) in the wizard")
-    p.add_argument("--stop-at", choices=SCREENS, default=None, metavar="SCREEN",
+    p.add_argument("--stop-at", choices=SCREENS_ENCRYPT, default=None, metavar="SCREEN",
                    help="stop successfully once this wizard screen is showing (no install)")
     p.add_argument("--force-profile", action="store_true",
                    help="run a profile even if this checkout's data.rs says it is not selectable (ISO built from another branch)")
@@ -133,6 +142,13 @@ def build_parser():
     p.add_argument("--vt-test", action="store_true", help="after login: tty3 round trip, then check input still reaches the session")
     p.add_argument("--polkit-workaround", action="store_true",
                    help="plant a live polkit rule letting liveuser use NetworkManager (the ISO ships none; join otherwise fails)")
+    p.add_argument("--encrypt", action="store_true",
+                   help="tick Encrypt this disk, type the throwaway passphrase, and unlock it at every boot of the installed system")
+    p.add_argument("--encrypt-wrong-pw", action="store_true",
+                   help="(implies --encrypt) at the first unlock prompt type a wrong passphrase, assert it is refused, then the right one")
+    p.add_argument("--click-more", metavar="FX,FY", help="Disk step 'More options' link as screen fractions (default: scan candidates)")
+    p.add_argument("--click-encrypt", metavar="FX,FY", help="Disk step 'Encrypt this disk' row as screen fractions (default: scan candidates)")
+    p.add_argument("--click-saved", metavar="FX,FY", help="Review 'I have saved this key' row as screen fractions (default: scan candidates)")
     p.add_argument("--keep", action="store_true", help="leave the VM running afterwards")
     p.add_argument("--reboot-count", type=int, default=0, metavar="N", help="extra reboots with a recheck after each")
     p.add_argument("--mem", type=int, default=4096)
@@ -153,6 +169,15 @@ def parse_args(argv=None):
         raise HarnessError("--disk-size must look like 20G")
     if a.second_disk and not re.fullmatch(r"\d+[KMGTkmgt]?", a.second_disk):
         raise HarnessError("--second-disk must look like 8G")
+    if a.encrypt_wrong_pw:
+        a.encrypt = True
+    if a.stop_at == "passphrase" and not a.encrypt:
+        raise HarnessError("--stop-at passphrase needs --encrypt (the step only exists with encryption ticked)")
+    for name in ("click_more", "click_encrypt", "click_saved"):
+        if getattr(a, name):
+            setattr(a, name, parse_frac_pair(getattr(a, name), "--" + name.replace("_", "-")))
+    if a.encrypt and (a.bios or a.no_net):
+        raise HarnessError("--encrypt does not combine with --bios or --no-net (those flows stop before the install)")
     if a.wifi and a.no_net:
         raise HarnessError("--wifi needs the ethernet uplink (hostapd/dnsmasq come from the mirror); drop --no-net")
     if a.wifi and a.bios:
@@ -160,6 +185,13 @@ def parse_args(argv=None):
     if a.bios and a.no_net:
         raise HarnessError("--bios and --no-net do not combine")
     return a
+
+
+def parse_frac_pair(s, flag):
+    m = re.fullmatch(r"(0?\.\d+|[01]),(0?\.\d+|[01])", s or "")
+    if not m:
+        raise HarnessError("%s must look like 0.25,0.46 (fractions of the screen), got %r" % (flag, s))
+    return float(m.group(1)), float(m.group(2))
 
 
 def expected_by_id(bus, serial="eclipse0"):
@@ -185,7 +217,8 @@ def step_plan(ctx):
     {screen, prep: [...], go: [...]}. `prep` changes the screen without leaving it (typing,
     selecting); `go` leaves it and must change the screen. Actions are tuples:
     ("key", combo) ("type", text) ("click", fx, fy) ("sleep", secs) ("wait", secs-of-stable).
-    ctx: by_id, wifi (join the AP in the wizard)."""
+    ctx: by_id, wifi (join the AP in the wizard), encrypt (tick Encrypt this disk, add the Passphrase step,
+    tick the recovery key on Review), click_more/click_encrypt/click_saved (optional (fx, fy) overrides)."""
     ret = [("key", "ret")]
     plan = []
 
@@ -204,14 +237,26 @@ def step_plan(ctx):
                              ("sleep", 1), ("type", WIFI_PSK), ("key", "ret"), ("sleep", 10), ("wait", 6), ("shot", "network-joined")])
     else:
         add("network", prep=[("waitcontinue",)])  # Continue stays disabled until the step says Connected
-    add("disk", prep=[("selectdisk",)])
+    encrypt = bool(ctx.get("encrypt"))
+    if encrypt:
+        # No key path to the "More options" link or the tick: both are pointer-only (view/disk.rs).
+        add("disk", prep=[("selectdisk",), ("enableencrypt", ctx.get("click_more"), ctx.get("click_encrypt"))])
+        # The step focuses the first field on entry; Tab moves to Again; Enter in Again is the step's Continue.
+        add("passphrase", prep=[("sleep", 1), ("type", ENC_PASSPHRASE), ("key", "tab"), ("type", ENC_PASSPHRASE)])
+    else:
+        add("disk", prep=[("selectdisk",)])
     add("identity", prep=[("sleep", 1), ("type", USER), ("key", "tab"), ("type", PASSWORD),
                           ("key", "tab"), ("type", PASSWORD)])
     card = PROFILE_CARDS.get(ctx.get("profile", "standard"))
     add("profile", prep=[("click",) + card, ("sleep", 1)] if card else [])  # Standard is preselected
     for s in ("mode", "layout", "components", "appearance", "apps"):
         add(s)
-    add("review", prep=[("sleep", 1), ("type", ctx["by_id"])])
+    if encrypt:
+        # Review holds the install back until the recovery key is ticked as saved. A click gives the tick;
+        # Tab then focuses the (only) text field again before the disk name is typed.
+        add("review", prep=[("sleep", 1), ("ticksaved", ctx.get("click_saved")), ("key", "tab"), ("type", ctx["by_id"])])
+    else:
+        add("review", prep=[("sleep", 1), ("type", ctx["by_id"])])
     return plan
 
 
@@ -223,6 +268,11 @@ CLICK_WIFI_PSK = (0.44, 0.409)  # passphrase field once the SSID row is shown (S
 # Profile cards stacked in the order of data.rs CARDS; Standard is the default and needs no click.
 PROFILE_CARDS = {"agentic": (0.5, 0.435)}  # 2026-10-19: only Standard (preselected) and Agentic are offered
 CLICK_RESTART_BR = (57, 41)  # done screen Restart: centre, px left of the column edge and up from the bottom (same at 1280x800 and 1920x1080)
+# Encryption clicks are NOT calibrated (no run has happened): the driver scans these candidates top to bottom
+# and keeps the first click that visibly changes the screen. Override with --click-more/--click-encrypt/--click-saved.
+SCAN_MORE = [(0.25, y / 100.0) for y in range(40, 72, 4)]  # "More options" link under the disk cards
+SCAN_ENCRYPT = [(0.30, y / 100.0) for y in range(36, 66, 3)]  # "[ ] Encrypt this disk" row, first block once More is open
+SCAN_SAVED = [(0.30, y / 100.0) for y in range(40, 84, 4)]  # "[ ] I have saved this key" row on Review
 CLICK_PASSWORD = (0.50, 0.58)  # greeter password field, if it is not focused already
 
 
@@ -294,6 +344,39 @@ def eval_limine(text, kernels):
     missing = [k for k in kernels if k not in have]
     return (not missing, "entries for %s" % (", ".join(have) or "none") if not missing
             else "no entry for %s (found: %s)" % (", ".join(missing), ", ".join(have) or "none"))
+
+
+def eval_luks(text):
+    """(ok, detail) for the probe's @@S:luks section: the root partition is a LUKS2 container with
+    argon2id and exactly two keyslots (passphrase + recovery key, ADR 0141) and no bare ext4 on the disk."""
+    kv = parse_kv(text)
+    problems = []
+    if kv.get("luks_part", "none") == "none":
+        return False, "no crypto_LUKS partition on the target disk"
+    if kv.get("blkid_type") != "crypto_LUKS":
+        problems.append("blkid says %s" % kv.get("blkid_type"))
+    if kv.get("ext4_on_raw") not in (None, "0"):
+        problems.append("%s ext4 partition(s) readable without unlocking" % kv.get("ext4_on_raw"))
+    if kv.get("luks_version") != "2":
+        problems.append("LUKS version %s" % kv.get("luks_version"))
+    if kv.get("keyslots") != "2":
+        problems.append("%s keyslots (want 2: passphrase + recovery key)" % kv.get("keyslots"))
+    if kv.get("pbkdf") != "argon2id":
+        problems.append("pbkdf %s" % kv.get("pbkdf"))
+    return (not problems, "%s: LUKS2, argon2id, 2 keyslots" % kv["luks_part"] if not problems else "; ".join(problems))
+
+
+def unlock_screen_like(img):
+    """The systemd initrd's passphrase prompt is plain console text on a dark ground: a line or two of
+    sparse glyphs at the top left, no GUI. Not the colour test of looks_like_text_console: the console
+    palette here is warm cream, so antialiased glyph pixels read as coloured."""
+    if img is None:
+        return False
+    s = it.screen_stats(img)
+    if not (0.0003 <= s["nonblack"] <= 0.08) or s["bbox"] is None:
+        return False
+    x0, y0, x1, y1 = s["bbox"]
+    return y1 < img.h * 0.25 and x1 < img.w * 0.95
 
 
 def session_ready(loginctl_text, user):
@@ -376,9 +459,37 @@ nmcli -t -f SSID device wifi list
 """ % {"ssid": ssid, "psk": psk}
 
 
-def target_probe_script(by_id, pubkey, user=USER, ssid=SSID):
+def luks_probe_part(by_id, passphrase):
+    """Shell fragments for an encrypted install, run on the live session as root (it has the same
+    cryptsetup the helper used). Returns (inspect, open_, close): `inspect` prints the @@S:luks section
+    read off the raw partition (no unlock needed: type, header version, keyslots, pbkdf), `open_`
+    unlocks it to /dev/mapper/cryptroot and sets ROOT, `close` closes it again after the umount."""
+    inspect = """echo "@@S:luks"
+LP=$(lsblk -nrpo NAME,FSTYPE "$D" | awk '$2=="crypto_LUKS"{print $1; exit}')
+echo "luks_part=${LP:-none}"
+test -n "$LP" && echo "ext4_on_raw=$(lsblk -nrpo NAME,FSTYPE "$D" | awk '$2=="ext4"' | wc -l)"
+test -n "$LP" && echo "blkid_type=$(blkid -o value -s TYPE "$LP")"
+test -n "$LP" && echo "luks_version=$(cryptsetup luksDump "$LP" | awk '/^Version:/{print $2; exit}')"
+test -n "$LP" && echo "keyslots=$(cryptsetup luksDump "$LP" | grep -c -E '^ +[0-9]+: luks2')"
+test -n "$LP" && echo "pbkdf=$(cryptsetup luksDump "$LP" | awk '/PBKDF:/{print $2; exit}')"
+echo "mapper_open_before=$(test -e /dev/mapper/%(name)s && echo yes || echo no)"
+""" % {"name": CRYPT_NAME}
+    open_ = """test -n "$LP" || { echo "@@S:error"; echo "no crypto_LUKS partition on $D"; exit 1; }
+test -e /dev/mapper/%(name)s || printf '%%s' '%(pw)s' | cryptsetup open --key-file=- "$LP" %(name)s || { echo "@@S:error"; echo "cryptsetup open failed with the typed passphrase"; exit 1; }
+ROOT=/dev/mapper/%(name)s
+""" % {"name": CRYPT_NAME, "pw": passphrase}
+    close = "cryptsetup close %s\n" % CRYPT_NAME
+    return inspect, open_, close
+
+
+def target_probe_script(by_id, pubkey, user=USER, ssid=SSID, encrypt=False, passphrase=ENC_PASSPHRASE):
     """Run on the live session as root after the helper has exited: read facts out of the
-    finished install and plant `pubkey` for SSH (key only, sshd enabled), then unmount."""
+    finished install and plant `pubkey` for SSH (key only, sshd enabled), then unmount.
+    With `encrypt` the root is a LUKS container: it is inspected raw, then unlocked with the
+    throwaway passphrase and closed again at the end."""
+    inspect, open_, close = luks_probe_part(by_id, passphrase) if encrypt else ("", "", "")
+    root_pick = ("""ROOT=$(lsblk -nrpo NAME,FSTYPE "$D" | awk '$2=="ext4"{print $1; exit}')
+""" if not encrypt else "")
     return """set -u
 ID=%(id)s
 D=/dev/disk/by-id/$ID
@@ -398,8 +509,7 @@ echo "umount-try: $(umount /mnt 2>&1 | head -2)"
 findmnt -rn -o TARGET,SOURCE | grep -a '^/mnt'
 echo "@@S:parts"
 lsblk -nrpo NAME,FSTYPE "$D"
-ROOT=$(lsblk -nrpo NAME,FSTYPE "$D" | awk '$2=="ext4"{print $1; exit}')
-ESP=$(lsblk -nrpo NAME,FSTYPE "$D" | awk '$2=="vfat"{print $1; exit}')
+%(inspect)s%(root_pick)s%(open)sESP=$(lsblk -nrpo NAME,FSTYPE "$D" | awk '$2=="vfat"{print $1; exit}')
 mkdir -p /mnt/t
 mount "$ROOT" /mnt/t || { echo "@@S:error"; echo "root mount failed"; exit 1; }
 test -n "$ESP" && mount "$ESP" /mnt/t/boot
@@ -432,9 +542,11 @@ systemctl --root=/mnt/t enable sshd
 echo "@@S:end"
 sync
 umount -R /mnt/t
-echo "@@S:umount"
-echo $?
-""" % {"id": by_id, "user": user, "key": pubkey.strip(), "ssid": ssid}
+U=$?
+%(close)secho "@@S:umount"
+echo $U
+""" % {"id": by_id, "user": user, "key": pubkey.strip(), "ssid": ssid,
+       "inspect": inspect, "root_pick": root_pick, "open": open_, "close": close}
 
 
 def health_script(units, user_id_expr="$(id -u)"):
@@ -472,14 +584,15 @@ def bar_index(img):
     if run is None:
         return None
     n = round((run - left) / 26.1)
-    return n if 0 <= n < 13 else None
+    return n if 0 <= n < 14 else None  # 13 segments, 14 with the Passphrase step
 
 
-def step_bar_target(screen):
-    """The bar index a screen shows, or None for screens without a bar (welcome, install)."""
+def step_bar_target(screen, encrypt=False):
+    """The bar index a screen shows, or None for screens without a bar (welcome, install).
+    With encryption the Passphrase step is counted (model.rs Step::position), so later steps move up one."""
     if screen in ("welcome", "install"):
         return None
-    return SCREENS.index(screen) - 1
+    return screens_for(encrypt).index(screen) - 1
 
 
 class Results:
@@ -623,6 +736,8 @@ class Driver:
         self.last = None
         self.serial_pos = 0
         self.tag = 0
+        self.prompt_img = None  # the unlock prompt's screendump (--encrypt), compared with the greeter later
+        self.encrypt = False  # the wizard has the Passphrase step (progress bar indices shift)
         self.pace = 0.0  # extra seconds to let a slow display catch up after each step
 
     def t(self, secs):
@@ -677,6 +792,10 @@ class Driver:
                 self.wait_continue()
             elif kind == "selectdisk":
                 self.select_disk()
+            elif kind == "enableencrypt":
+                self.enable_encrypt(a[1], a[2])
+            elif kind == "ticksaved":
+                self.click_scan(SCAN_SAVED if a[1] is None else [a[1]], "review-recovery-saved")
             elif kind == "shot":
                 self.shot(a[1])
             elif kind == "sleep":
@@ -728,6 +847,33 @@ class Driver:
                 return
         raise HarnessError("no disk could be selected on the disk step (Continue stayed disabled)")
 
+    def click_scan(self, points, label, min_frac=0.0001):
+        """Click each candidate (fractions of the screen) until one visibly changes the screen, which is how
+        a pointer-only control is found without OCR. The pointer is moved first and the baseline taken after
+        the hover settled, so a hover highlight does not count as the click's effect. Returns the point."""
+        w, h = self.size or self.vm.screen_size()
+        for fx, fy in points:
+            self.vm.move(int(fx * w), int(fy * h), size=(w, h))
+            time.sleep(0.8)
+            base = self.vm.screendump()
+            self.vm.click(int(fx * w), int(fy * h), size=(w, h))
+            time.sleep(1.0)
+            cur = self.vm.screendump()
+            dd = it.diff_images(base, cur, 24) if base is not None and cur is not None else None
+            if dd is not None and dd["frac_diff"] >= min_frac:
+                self.shot(label)
+                return fx, fy
+        self.shot("stuck-" + label)
+        raise ScenarioAbort("no click among %d candidates changed the screen (%s); pass the --click-* flag after looking at the shots" % (len(points), label))
+
+    def enable_encrypt(self, more, tick):
+        """Disk step: open More options, then tick Encrypt this disk."""
+        if self.wait_bar(step_bar_target("disk", True), 60) is None:
+            raise HarnessError("the wizard never showed the disk step")
+        self.click_scan(SCAN_MORE if more is None else [more], "disk-more-options")
+        self.settle(timeout=10, quiet=1.0)
+        self.click_scan(SCAN_ENCRYPT if tick is None else [tick], "disk-encrypt-ticked")
+
     def wait_bar(self, target, timeout):
         """Poll until the progress bar shows step `target`; returns the image or None."""
         end = time.monotonic() + self.t(timeout)
@@ -741,7 +887,7 @@ class Driver:
     def advance(self, plan_item, next_name, timeout=40, retries=2):
         """Run one step's prep, then its go actions until the screen changes; shoot the result.
         Where the wizard shows a progress bar it is the truth (a slow display lags the keys)."""
-        here, there = step_bar_target(plan_item["screen"]), step_bar_target(next_name)
+        here, there = step_bar_target(plan_item["screen"], self.encrypt), step_bar_target(next_name, self.encrypt)
         if here is not None and self.pace:
             self.wait_bar(here, 60)
             time.sleep(self.pace / 3)
@@ -866,11 +1012,14 @@ def boot_to_welcome(args, vm, d, res, hostfwd):
 
 
 def walk_wizard(args, vm, d, res, by_id):
-    plan = step_plan({"by_id": by_id, "wifi": args.wifi, "profile": args.profile})
+    plan = step_plan({"by_id": by_id, "wifi": args.wifi, "profile": args.profile, "encrypt": args.encrypt,
+                      "click_more": args.click_more, "click_encrypt": args.click_encrypt, "click_saved": args.click_saved})
     covered = screens_covered(plan)
-    assert covered == list(SCREENS[:-1]), covered
+    screens = screens_for(args.encrypt)
+    assert covered == list(screens[:-1]), covered
+    d.encrypt = args.encrypt
     for item in plan[:-1]:
-        nxt = SCREENS[SCREENS.index(item["screen"]) + 1]
+        nxt = screens[screens.index(item["screen"]) + 1]
         if item["screen"] == "welcome":
             time.sleep(d.t(20))  # the READY prompt appears once the intro finishes; the greeting never rests
         d.advance(item, nxt)
@@ -967,18 +1116,26 @@ def install_and_probe(args, vm, d, res, by_id, pubkey):
     got = d.sh("journalctl -b --no-pager | grep -a -i -E 'unmount|umount|gpg-agent|dirmngr' | tail -12 | cut -c1-220", timeout=60)
     if got:
         res.notes.append("helper unmount journal: " + got[1][-1500:])
-    got = d.sh_script("probe.sh", target_probe_script(by_id, pubkey), timeout=180)
+    got = d.sh_script("probe.sh", target_probe_script(by_id, pubkey, encrypt=args.encrypt), timeout=180)
     if not got:
         res.add("target_probe", False, "probe script gave no answer")
         return None
     sec = parse_sections(got[1])
     res.add("target_probe", "error" not in sec, sec.get("error", "target mounted, facts read, key planted, unmounted"))
+    if args.encrypt:
+        ok, detail = eval_luks(sec.get("luks", ""))
+        res.add("disk_is_encrypted", ok, detail)
     return sec
 
 
 def check_target(args, res, sec, floor):
     if not sec or "error" in sec:
         return
+    if args.encrypt:
+        cmdline = sec.get("limine", "")
+        res.add("limine_cmdline_luks", ("rd.luks.name=" in cmdline and "root=/dev/mapper/%s" % CRYPT_NAME in cmdline),
+                "kernel command line names the LUKS volume and the mapper root" if "rd.luks.name=" in cmdline
+                else "no rd.luks.name= in limine.conf")
     res.notes.append("install log tail: " + sec.get("installlog", "")[-2500:])
     res.notes.append("mounts left by the helper at probe time: " + (sec.get("leftover", "").strip() or "none"))
     lines = [l for l in sec.get("installlog", "").splitlines() if l.strip()]
@@ -1005,6 +1162,61 @@ def check_target(args, res, sec, floor):
     if args.wifi:
         res.add("wifi_carried", bool(sec.get("nmconn", "").strip()),
                 sec.get("nmconn", "") or "no NetworkManager keyfile with ssid=%s on the target" % SSID)
+
+
+def unlock_disk(args, vm, d, res, ssh, label="boot0", wrong_first=False):
+    """The installed system must stop at the initrd's disk-unlock prompt, then boot once the passphrase is typed.
+
+    No OCR: the prompt is recognised as (a) the screen settling into plain console text, (b) SSH staying
+    silent while it sits there (a system that boots without the passphrase would answer), then asserted
+    again after the typing. With `wrong_first` a wrong passphrase goes in first: the screen must react,
+    the system must still not boot, and the right passphrase must then still be accepted (the prompt came
+    back). Returns the prompt's screendump."""
+    sfx = "" if label == "boot0" else "@" + label
+    end = time.monotonic() + d.t(420)
+    stable, prev, prompt = 0, None, None
+    while time.monotonic() < end and stable < 3:
+        time.sleep(6)
+        if ssh.up():
+            res.add("unlock_prompt" + sfx, False, "SSH answered with no passphrase typed: the root is not encrypted")
+            d.shot("unlock-unexpected-boot")
+            raise ScenarioAbort("the installed system booted without asking for the passphrase")
+        cur = vm.screendump()
+        if cur is None:
+            continue
+        same = prev is not None and it.matches(it.diff_images(prev, cur, 16), 0.002)
+        stable = stable + 1 if (same and unlock_screen_like(cur)) else 0
+        prev = cur
+        prompt = cur
+    if stable < 3:
+        d.shot("no-unlock-prompt")
+        res.add("unlock_prompt" + sfx, False, "never saw a settled console screen with SSH silent (see no-unlock-prompt)")
+        raise ScenarioAbort("no disk-unlock prompt")
+    d.shot("unlock-prompt" + ("" if label == "boot0" else "-" + label))
+    note = ocr_note(os.path.join(vm.shots, "%02d-unlock-prompt%s.png" % (d.n - 1, "" if label == "boot0" else "-" + label)))
+    res.add("unlock_prompt" + sfx, True, "settled console text, SSH silent for 3 polls" + (", OCR: " + note if note else ""))
+    if wrong_first:
+        d.do([("type", ENC_WRONG_PASSPHRASE), ("key", "ret")])
+        after = d.changed(prompt, 90, max_frac=0.0005)  # argon2id then a "Failed" line and a fresh prompt
+        d.settle(timeout=60, quiet=4.0)
+        d.shot("unlock-wrong")
+        silent = not ssh.up()
+        res.add("unlock_wrong_refused", after is not None and silent and unlock_screen_like(vm.screendump()),
+                "the screen reacted, still the console, SSH still silent" if after is not None and silent
+                else "no reaction on screen" if after is None else "SSH answered after a WRONG passphrase")
+        time.sleep(d.t(15))
+        res.add("unlock_wrong_prompts_again", not ssh.up(), "still waiting at the console after the refusal (the right one is typed next)")
+    d.do([("type", ENC_PASSPHRASE), ("key", "ret")])
+    return prompt
+
+
+def ocr_note(png):
+    """Advisory only: what tesseract reads off the prompt, if it is installed. Never a check."""
+    try:
+        txt = subprocess.run(["tesseract", png, "-"], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return " ".join(txt.split())[:120]
 
 
 def reboot_to_disk(args, vm, d, res, ssh):
@@ -1074,6 +1286,8 @@ def reboot_to_disk(args, vm, d, res, ssh):
             time.sleep(0.4)
         d.shot("limine-menu")
         vm.key("ret")
+    if args.encrypt:
+        d.prompt_img = unlock_disk(args, vm, d, res, ssh, wrong_first=args.encrypt_wrong_pw)
     ok = ssh.wait_up(d.t(900))
     res.add("reboot_to_disk", ok, "SSH answered from the installed system" if ok
             else "no SSH within the timeout; see shots")
@@ -1173,6 +1387,10 @@ def run_installed_flow(args, vm, d, res, hostfwd_port, key, pubkey, floor):
     reboot_to_disk(args, vm, d, res, ssh)
     if not greeter_login(vm, d, res, ssh):
         return
+    if args.encrypt and d.prompt_img is not None and d.last is not None:
+        dd = it.diff_images(d.prompt_img, d.last, 16)
+        res.add("unlock_prompt_differs_from_boot", not unlock_screen_like(d.last) and not it.matches(dd, 0.01),
+                "the unlock prompt (console text) differs from the booted session screen (frac_diff %.3f)" % dd["frac_diff"])
     health(args, res, ssh, floor, "boot0", full=True)
     if args.vt_test:
         vt_regression(vm, d, res, ssh)
@@ -1180,6 +1398,8 @@ def run_installed_flow(args, vm, d, res, hostfwd_port, key, pubkey, floor):
         ssh.run("systemctl reboot", timeout=20, sudo=True)
         ssh.wait_down(d.t(120))
         label = "reboot%d" % n
+        if args.encrypt:
+            unlock_disk(args, vm, d, res, ssh, label)
         ok = ssh.wait_up(d.t(600))
         res.add("ssh_after_" + label, ok, "")
         if not ok:
@@ -1307,6 +1527,7 @@ def run(args):
         port = free_port()
         scale = 1 if (not args.tcg and os.access("/dev/kvm", os.R_OK | os.W_OK)) else 4
         d = Driver(vm, scale)
+        d.encrypt = args.encrypt
         d.pace = 9.0 if args.bios else (6.0 if parse_res(args.res)[0] >= 2560 else 0.0)
         if not args.no_net:
             server = d.server = ScriptServer({})

@@ -10,6 +10,7 @@ use crate::error::{Error, Result};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::process::{Command, Stdio};
 use zeroize::Zeroizing;
 
@@ -37,6 +38,7 @@ pub enum Tool {
     Efibootmgr,
     Sync,
     Findmnt,
+    Cryptsetup,
 }
 
 impl Tool {
@@ -63,6 +65,7 @@ impl Tool {
             Tool::Efibootmgr => "/usr/bin/efibootmgr",
             Tool::Sync => "/usr/bin/sync",
             Tool::Findmnt => "/usr/bin/findmnt",
+            Tool::Cryptsetup => "/usr/bin/cryptsetup",
         }
     }
 
@@ -89,6 +92,7 @@ impl Tool {
             Tool::Efibootmgr => "efibootmgr",
             Tool::Sync => "sync",
             Tool::Findmnt => "findmnt",
+            Tool::Cryptsetup => "cryptsetup",
         }
     }
 
@@ -106,6 +110,7 @@ impl Tool {
                 | Tool::Partprobe
                 | Tool::MkfsFat
                 | Tool::MkfsExt4
+                | Tool::Cryptsetup
                 | Tool::Mount
                 | Tool::Umount
                 | Tool::Pacstrap
@@ -123,6 +128,10 @@ pub struct Cmd {
     /// Discard the child's stderr instead of passing it on. Set for anything
     /// that handles the password.
     pub silence_stderr: bool,
+    /// A second secret, handed over as `--new-keyfile=<path>` to an unlinked
+    /// in-memory file (`luksAddKey` reads the existing key from stdin). Never on
+    /// the command line, never on disk.
+    pub new_key: Option<Zeroizing<Vec<u8>>>,
 }
 
 impl Cmd {
@@ -132,6 +141,7 @@ impl Cmd {
             args: Vec::new(),
             stdin: None,
             silence_stderr: false,
+            new_key: None,
         }
     }
 
@@ -149,6 +159,12 @@ impl Cmd {
         self
     }
 
+    pub fn new_key(mut self, key: Zeroizing<Vec<u8>>) -> Self {
+        self.new_key = Some(key);
+        self.silence_stderr = true;
+        self
+    }
+
     pub fn stdin(mut self, data: Zeroizing<Vec<u8>>) -> Self {
         self.stdin = Some(data);
         self.silence_stderr = true;
@@ -163,6 +179,7 @@ impl fmt::Debug for Cmd {
             .field("tool", &self.tool.name())
             .field("args", &self.args)
             .field("has_stdin", &self.stdin.is_some())
+            .field("has_new_key", &self.new_key.is_some())
             .finish()
     }
 }
@@ -189,13 +206,34 @@ const MAX_CAPTURE: usize = 4 * 1024 * 1024;
 /// its own environment reaches a child.
 pub struct SysRunner;
 
+/// An unlinked, close-on-exec in-memory file holding `secret`.
+fn secret_memfd(secret: &[u8]) -> std::io::Result<std::fs::File> {
+    let fd = rustix::fs::memfd_create("eclipseos-key", rustix::fs::MemfdFlags::CLOEXEC)?;
+    let mut f = std::fs::File::from(fd);
+    f.write_all(secret)?;
+    Ok(f)
+}
+
 impl SysRunner {
     fn exec(cmd: &Cmd, capture: bool) -> Result<Vec<u8>> {
         let tool = cmd.tool.name();
         let fail = |code| Error::Command { tool, code };
+        // Held until the child exits: closing the memfd destroys the key's copy.
+        let key_file = match &cmd.new_key {
+            Some(k) => Some(secret_memfd(k).map_err(|_| fail(None))?),
+            None => None,
+        };
         let mut c = Command::new(cmd.tool.path());
-        c.args(&cmd.args)
-            .env_clear()
+        c.args(&cmd.args);
+        if let Some(f) = &key_file {
+            // The child opens the helper's own descriptor through /proc.
+            c.arg(format!(
+                "--new-keyfile=/proc/{}/fd/{}",
+                std::process::id(),
+                f.as_raw_fd()
+            ));
+        }
+        c.env_clear()
             .env("PATH", "/usr/bin")
             .env("LC_ALL", "C")
             .stdin(if cmd.stdin.is_some() {

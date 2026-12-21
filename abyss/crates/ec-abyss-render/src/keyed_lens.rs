@@ -12,6 +12,7 @@
 
 use crate::blur::{self, BlurElement, BlurKey};
 use crate::effects::{self, FbMap, GlassPreset, KEYED_LENS_DIST_MAX};
+use crate::glass;
 use crate::gpu_timer::Span;
 use crate::userdata::Keys;
 use ec_abyss_config::GlassBlur;
@@ -312,6 +313,10 @@ fn lens_uniforms(
     let mut tuned = cfg.clone();
     tuned.dispersion = look.dispersion;
     tuned.rim = look.rim;
+    // The window's lens bevel is the global band times its key's scale (ADR
+    // 0141); a zero band is a flat lens (no bend).
+    let bevel = glass::scaled_lens_bevel(look.bevel, req.keys.lens_bevel_scale());
+    let (strength, bevel) = glass::flat_bevel_bend(look.strength, bevel);
     effects::glass_uniforms_lifted_into(
         out,
         GlassPreset::Lens,
@@ -319,8 +324,8 @@ fn lens_uniforms(
         req.fb,
         req.radius,
         fb_size,
-        look.strength,
-        look.bevel,
+        strength,
+        bevel,
         &tuned,
         None,
         0.0,

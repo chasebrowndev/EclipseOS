@@ -74,6 +74,8 @@ pub fn dispatch(state: &mut AbyssState, conn: u64, method: &str, params: &Value)
         "open_window_menu" => open_window_menu(state, params),
         "show_window_preview" => contained(state, Feature::Overview, |s| show_window_preview(s, params)),
         "hide_window_preview" => contained(state, Feature::Overview, |s| hide_window_preview(s, params)),
+        "show_window_thumbs" => contained(state, Feature::Overview, |s| show_window_thumbs(s, params)),
+        "hide_window_thumbs" => contained(state, Feature::Overview, |s| hide_window_thumbs(s, params)),
         "resize" => resize(state, params),
         "move_workspace_to_output" => move_workspace_to_output(state, params),
         "set_output" => set_output(state, params),
@@ -84,7 +86,7 @@ pub fn dispatch(state: &mut AbyssState, conn: u64, method: &str, params: &Value)
         // so a protected surface never takes it.
         "click_at" => scripted(state, |s| click_at(s, params)),
         "type_text" => scripted(state, |s| type_text(s, params)),
-        "press_key" => scripted(state, |s| press_key(s, params)),
+        "press_key" => scripted(state, |s| press_key(s, conn, params)),
         "scroll_at" => scripted(state, |s| scroll_at(s, params)),
         "drag_at" => scripted(state, |s| drag_at(s, params)),
         "capture_screenshot" => capture_screenshot(state, params),
@@ -425,23 +427,58 @@ fn type_text(state: &mut AbyssState, params: &Value) -> Reply {
     Ok(json!({"typed": typed}))
 }
 
-fn press_key(state: &mut AbyssState, params: &Value) -> Reply {
-    only_keys(params, &["key", "modifiers"])?;
-    let key = params_obj(params)
+/// A key chord. `action` is `press` (default: down then up), `down` (keep it
+/// down for this connection; let go on `up`, on disconnect, on a session lock,
+/// or after `timeout_ms`, default 10000, at most 120000) or `up` (let go of the
+/// held chord that includes `key`; no modifiers needed).
+fn press_key(state: &mut AbyssState, conn: u64, params: &Value) -> Reply {
+    only_keys(params, &["key", "modifiers", "action", "timeout_ms"])?;
+    let obj = params_obj(params);
+    let key = obj
         .get("key")
         .and_then(Value::as_str)
         .ok_or_else(|| RpcError::invalid_params("key must be a keysym name"))?;
-    let mods: Vec<&str> = match params_obj(params).get("modifiers") {
+    let mods: Vec<&str> = match obj.get("modifiers") {
         None => Vec::new(),
         Some(v) => v
             .as_array()
             .and_then(|a| a.iter().map(Value::as_str).collect())
             .ok_or_else(|| RpcError::invalid_params("modifiers must be an array of strings"))?,
     };
-    state.inject_key(key, &mods).map_err(RpcError::invalid_params)?;
-    // What went through the seat, so a caller can confirm the chord: the
-    // modifiers were pressed before the key and released after it.
-    Ok(json!({"key": key, "modifiers": mods}))
+    let action = obj.get("action").and_then(Value::as_str).unwrap_or("press");
+    let timeout = match obj.get("timeout_ms") {
+        None => crate::input::inject::HOLD_DEFAULT_MS,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=crate::input::inject::HOLD_MAX_MS).contains(n))
+            .ok_or_else(|| RpcError::invalid_params("timeout_ms is 1 to 120000"))?,
+    };
+    if obj.contains_key("timeout_ms") && action != "down" {
+        return Err(RpcError::invalid_params("timeout_ms goes with action down"));
+    }
+    match action {
+        "press" => {
+            state.inject_key(key, &mods).map_err(RpcError::invalid_params)?;
+            // What went through the seat, so a caller can confirm the chord:
+            // the modifiers were pressed before the key and released after it.
+            Ok(json!({"key": key, "modifiers": mods}))
+        }
+        "down" => {
+            refuse_if_locked(state)?;
+            state
+                .inject_key_down(conn, key, &mods, timeout)
+                .map_err(RpcError::invalid_params)?;
+            Ok(json!({"key": key, "modifiers": mods, "held": true, "timeout_ms": timeout}))
+        }
+        "up" => {
+            if !mods.is_empty() {
+                return Err(RpcError::invalid_params("up takes the key only"));
+            }
+            let was_held = state.inject_key_up(key).map_err(RpcError::invalid_params)?;
+            Ok(json!({"key": key, "released": was_held}))
+        }
+        _ => Err(RpcError::invalid_params("action is press, down or up")),
+    }
 }
 
 // ---------------------------------------------------------------- helpers
@@ -1108,6 +1145,120 @@ fn show_window_preview(state: &mut AbyssState, params: &Value) -> Reply {
 fn hide_window_preview(state: &mut AbyssState, params: &Value) -> Reply {
     only_keys(params, &[])?;
     let hidden = crate::overview::preview::hide(state);
+    Ok(json!({"ok": true, "hidden": hidden}))
+}
+
+/// A rectangle `{x, y, width, height}` of global logical px, rounded to whole
+/// pixels. `what` names it in an error.
+fn rect_object(
+    v: &Value,
+    what: &str,
+) -> Result<smithay::utils::Rectangle<i32, smithay::utils::Logical>, RpcError> {
+    let Some(obj) = v.as_object() else {
+        return Err(RpcError::invalid_params(&format!("{what} must be an object")));
+    };
+    only_keys(v, &["x", "y", "width", "height"])?;
+    let num = |name: &str, lo: f64, hi: f64| -> Result<i32, RpcError> {
+        obj.get(name)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && (lo..=hi).contains(n))
+            .map(|n| n.round() as i32)
+            .ok_or_else(|| RpcError::invalid_params(&format!("{what}.{name} is missing or out of range")))
+    };
+    let (w, h) = (num("width", 0.0, 100_000.0)?, num("height", 0.0, 100_000.0)?);
+    if w == 0 || h == 0 {
+        return Err(RpcError::invalid_params(&format!(
+            "{what} width and height must be positive"
+        )));
+    }
+    Ok(smithay::utils::Rectangle::new(
+        smithay::utils::Point::from((num("x", -100_000.0, 100_000.0)?, num("y", -100_000.0, 100_000.0)?)),
+        smithay::utils::Size::from((w, h)),
+    ))
+}
+
+/// Show live thumbnails of windows in the taskbar's group popup:
+/// `{"cards": [{"handle", "x", "y", "width", "height"}, ...], "clip": {"x",
+/// "y", "width", "height"}}`, global logical px, 1 to 16 cards. A card may
+/// carry `"dim"` (0.0 to 1.0, default 0), a darkening multiply on its picture. Each card's
+/// rectangle is a slot the window's picture is scaled into (aspect kept,
+/// centred, corners rounded like a window's); `clip`, when given, is the
+/// popup's scroll viewport and cuts every card to it. A call replaces the
+/// whole set and renews the 30 s safety timer; the bar re-sends it as it
+/// scrolls. The cards take no input and are drawn above layer surfaces. They
+/// also end when a card's window closes, on the session lock, when the
+/// switcher or overview opens and on leaving `de`.
+///
+/// `{"ok": true, "drawn": [handle, ...]}`: a protected window (COMP-19) is not
+/// in `drawn` and gets no card (the bar draws its own placeholder); a redacted
+/// one is, as a blank padlock card with no title. An unknown window, a window
+/// on no output, a bad rectangle, a duplicate handle, no or too many cards and
+/// an unknown key are `invalid params`; any other mode than `de`, the session
+/// lock and an open switcher or overview are `denied`.
+fn show_window_thumbs(state: &mut AbyssState, params: &Value) -> Reply {
+    only_keys(params, &["cards", "clip"])?;
+    refuse_unless_de(state, "show_window_thumbs")?;
+    refuse_if_locked(state)?;
+    let list = params_obj(params)
+        .get("cards")
+        .and_then(Value::as_array)
+        .ok_or_else(|| RpcError::invalid_params("cards must be an array"))?;
+    if list.is_empty() || list.len() > crate::overview::group::MAX_CARDS {
+        return Err(RpcError::invalid_params(&format!(
+            "cards must hold 1 to {} entries",
+            crate::overview::group::MAX_CARDS
+        )));
+    }
+    let clip = match params_obj(params).get("clip") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(rect_object(v, "clip")?),
+    };
+    let mut cards: Vec<(
+        smithay::desktop::Window,
+        u64,
+        smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+        f32,
+    )> = Vec::with_capacity(list.len());
+    for card in list {
+        only_keys(card, &["handle", "x", "y", "width", "height", "dim"])?;
+        let handle = u64_param(card, "handle")?;
+        let slot = rect_object(
+            &json!({
+                "x": card.get("x"), "y": card.get("y"),
+                "width": card.get("width"), "height": card.get("height"),
+            }),
+            "card",
+        )?;
+        let dim = match card.get("dim") {
+            None | Some(Value::Null) => 0.0,
+            Some(v) => v
+                .as_f64()
+                .filter(|d| (0.0..=1.0).contains(d))
+                .ok_or_else(|| RpcError::invalid_params("dim must be a number from 0 to 1"))?
+                as f32,
+        };
+        if cards.iter().any(|(_, h, ..)| *h == handle) {
+            return Err(RpcError::invalid_params("a window may have one card"));
+        }
+        let window = state
+            .ipc
+            .window_for(handle)
+            .filter(IsAlive::alive)
+            .ok_or_else(|| RpcError::invalid_params("no such window"))?;
+        if crate::shell::output_of_window(state, &window).is_none() {
+            return Err(RpcError::invalid_params("window is not on an output"));
+        }
+        cards.push((window, handle, slot, dim));
+    }
+    let drawn = crate::overview::group::show(state, &cards, clip).map_err(RpcError::denied)?;
+    Ok(json!({"ok": true, "drawn": drawn}))
+}
+
+/// Take the group thumbnails down. `{"ok": true, "hidden": true}` when some
+/// were up; with none it is still `ok`.
+fn hide_window_thumbs(state: &mut AbyssState, params: &Value) -> Reply {
+    only_keys(params, &[])?;
+    let hidden = crate::overview::group::hide(state);
     Ok(json!({"ok": true, "hidden": hidden}))
 }
 

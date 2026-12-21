@@ -93,7 +93,7 @@ REPO
 
 # --- install ------------------------------------------------------------------
 say "installing EclipseOS and the greeter"
-pacstrap -K -C "$PACCONF" /mnt eclipseos-meta greetd greetd-regreet
+pacstrap -K -C "$PACCONF" /mnt eclipseos-meta greetd
 
 # The installed system talks to the repo over the tailnet, so it needs the key
 # in its own keyring too -- the same trap the ISO build hit.
@@ -161,6 +161,13 @@ for conf in /mnt/boot/limine.conf /mnt/boot/limine/limine.conf /mnt/boot/EFI/lim
   grep -q '^timeout:' "$conf" || sed -i '1i timeout: 0' "$conf"
   sed -i -E '/^\s*cmdline:/{/ quiet( |$)/!s/$/ quiet loglevel=3 systemd.show_status=auto rd.udev.log_level=3 vt.global_cursor_default=0/}' "$conf"
 done
+# With the package's helper present it takes over those options (it also adds
+# the gold console palette and lets Settings change all of it later); the seds
+# above stay as the floor for a target without it.
+if [[ -x /mnt/usr/lib/eclipse/ec-boot-apply ]]; then
+  say "setting the startup look"
+  arch-chroot /mnt /usr/lib/eclipse/ec-boot-apply reset || true
+fi
 
 # A UKI carries its splash; the preset archinstall generated embeds Arch's.
 rebuild=0

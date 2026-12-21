@@ -1,52 +1,41 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Content that fades in and out as a sheet opens and closes.
+//! Content that comes and goes as a sheet opens and closes.
 //!
 //! iced has no opacity on a subtree, and a drawer's rows are dozens of widgets
-//! with their own colours, so this draws the content as it is and then lays
-//! the panel's own ground over it at `1 - alpha` (the opaque base, then the
-//! sheet's tint on it, which is what the glass looks like with nothing
-//! interesting behind it), in a layer of its own so the quad lands above the
-//! content's text. At `alpha >= 1` nothing extra is drawn
-//! and the content is untouched; events always reach the content. It is a
-//! widget and not a styled container because a container cannot paint above
-//! its child. The quad is cut to the part of the content the viewport shows,
-//! so a panel that is only partly out is covered only where it is out.
+//! with their own colours, so a true cross-fade is not on offer. This used to
+//! fake one by laying an opaque ground (the base, then the sheet's tint) over
+//! the content at `1 - alpha`. That ground is the bug it was written to hide:
+//! the sheet's glass is the compositor's, drawn *under* the client, and an
+//! opaque quad over it hides the blur and shows a black rounded card for the
+//! whole fold. The content is therefore only ever drawn or not drawn: below
+//! half opacity it is skipped, and what shows through is the glass itself
+//! (or the client's own ground, when blur is off). Events always reach the
+//! content, drawn or not, and layout is unchanged so nothing reflows.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{mouse, overlay, renderer, Clipboard, Shell};
-use iced::{Background, Color, Element, Event, Length, Rectangle, Size, Vector};
+use iced::{Element, Event, Length, Rectangle, Size, Vector};
 
 pub struct Dissolve<'a, Message, Theme, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
     alpha: f32,
-    base: Color,
-    tint: Color,
-    radius: f32,
+}
+
+/// Whether content at `alpha` (`0.0..=1.0`) is drawn at all: from half
+/// opacity up. There is no half-way; see the module doc.
+pub fn is_drawn(alpha: f32) -> bool {
+    alpha >= 0.5
 }
 
 impl<'a, Message, Theme, Renderer> Dissolve<'a, Message, Theme, Renderer> {
-    /// `content` at `alpha` (`0.0..=1.0`) over a ground of `base` with `tint`
-    /// on it.
-    pub fn new(
-        content: impl Into<Element<'a, Message, Theme, Renderer>>,
-        alpha: f32,
-        base: Color,
-        tint: Color,
-    ) -> Self {
+    /// `content`, drawn while `alpha` (`0.0..=1.0`) is at least a half
+    /// ([`is_drawn`]).
+    pub fn new(content: impl Into<Element<'a, Message, Theme, Renderer>>, alpha: f32) -> Self {
         Self {
             content: content.into(),
             alpha: alpha.clamp(0.0, 1.0),
-            base,
-            tint,
-            radius: 0.0,
         }
-    }
-
-    /// The covering quad's corners, to follow the glass it sits on.
-    pub fn radius(mut self, radius: f32) -> Self {
-        self.radius = radius;
-        self
     }
 }
 
@@ -139,6 +128,9 @@ where
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        if !is_drawn(self.alpha) {
+            return;
+        }
         self.content.as_widget().draw(
             &tree.children[0],
             renderer,
@@ -148,25 +140,6 @@ where
             cursor,
             viewport,
         );
-        if self.alpha >= 1.0 {
-            return;
-        }
-        let Some(shown) = layout.bounds().intersection(viewport) else {
-            return;
-        };
-        let k = 1.0 - self.alpha;
-        renderer.with_layer(shown, |renderer| {
-            for layer in [self.base, self.tint] {
-                renderer.fill_quad(
-                    renderer::Quad {
-                        bounds: shown,
-                        border: iced::border::rounded(self.radius),
-                        ..renderer::Quad::default()
-                    },
-                    Background::Color(layer.scale_alpha(k)),
-                );
-            }
-        });
     }
 
     fn overlay<'b>(
@@ -196,5 +169,21 @@ where
 {
     fn from(d: Dissolve<'a, Message, Theme, Renderer>) -> Self {
         Element::new(d)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fold's regression: nothing is ever painted over the content, so a
+    /// closing sheet shows its glass, not an opaque card. Content is drawn from
+    /// half opacity and skipped below it, with no ground in between.
+    #[test]
+    fn content_is_drawn_or_skipped_never_covered() {
+        assert!(is_drawn(1.0));
+        assert!(is_drawn(0.5));
+        assert!(!is_drawn(0.49));
+        assert!(!is_drawn(0.0));
     }
 }

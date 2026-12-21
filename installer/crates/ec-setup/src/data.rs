@@ -672,6 +672,19 @@ pub fn machine_model() -> Option<String> {
     ec_setup_plan::model_slug(&read("sys_vendor"), &[&family, &product])
 }
 
+/// 20 bytes from the kernel's random source, for the disk recovery key. `None`
+/// when it cannot be read: the caller leaves encryption off rather than invent
+/// a key from the clock.
+pub fn urandom20() -> Option<[u8; 20]> {
+    use std::io::Read;
+    let mut b = [0u8; 20];
+    std::fs::File::open("/dev/urandom")
+        .ok()?
+        .read_exact(&mut b)
+        .ok()?;
+    Some(b)
+}
+
 /// Four random hex digits for `eclipse-<suffix>`, from the kernel's
 /// per-read random UUID. Falls back to the low bits of the clock.
 pub fn host_suffix() -> String {

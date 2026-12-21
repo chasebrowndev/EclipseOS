@@ -47,8 +47,16 @@ pub struct Prepared {
 pub struct Layout {
     pub disk: PathBuf,
     pub esp: PathBuf,
+    /// The root partition: the LUKS container when `luks`, else the filesystem.
     pub root: PathBuf,
+    /// The root partition is LUKS2, opened as [`CRYPT_NAME`].
+    pub luks: bool,
+    /// What holds the root filesystem: `root`, or the opened mapper device.
+    pub fs_dev: PathBuf,
 }
+
+/// The device-mapper name of the opened root, and what the initramfs calls it.
+pub const CRYPT_NAME: &str = "cryptroot";
 
 const MAX_PKGS: usize = 2048;
 
@@ -222,6 +230,14 @@ pub fn locale_packages(locale: &str) -> &'static [&'static str] {
 /// explicitly rather than inherited from a default upstream may flip.
 pub const NVIDIA_CMDLINE: &str = " nvidia-drm.modeset=1 nvidia-drm.fbdev=1";
 
+/// Drop-in for an encrypted root: the systemd initramfs, whose `sd-encrypt`
+/// reads `rd.luks.name=` and asks for the passphrase on the console. `+=`
+/// cannot insert in the middle, so the whole array is stated; it is the stock
+/// Arch list with `base udev` -> `base systemd`, `keymap consolefont` ->
+/// `sd-vconsole`, `sd-encrypt` before `filesystems`, and no `fsck` (systemd
+/// checks the root itself).
+pub const MKINITCPIO_ENCRYPT: &str = "HOOKS=(base systemd autodetect microcode modconf kms keyboard sd-vconsole block sd-encrypt filesystems)\n";
+
 /// Drop-in for `mkinitcpio` on the NVIDIA path (D-01 §2.3): the modules load
 /// in early userspace. `+=`, so the stock hooks (`kms` included) stay: the
 /// `modconf` hook carries `nvidia-utils`' nouveau blacklist into the initramfs.
@@ -239,7 +255,32 @@ ACTION==\"bind\", SUBSYSTEM==\"pci\", ATTR{vendor}==\"0x10de\", ATTR{class}==\"0
 ACTION==\"unbind\", SUBSYSTEM==\"pci\", ATTR{vendor}==\"0x10de\", ATTR{class}==\"0x030000\", TEST==\"power/control\", ATTR{power/control}=\"on\"\n\
 ACTION==\"unbind\", SUBSYSTEM==\"pci\", ATTR{vendor}==\"0x10de\", ATTR{class}==\"0x030200\", TEST==\"power/control\", ATTR{power/control}=\"on\"\n";
 
+/// How the kernel finds root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Root<'a> {
+    /// The ext4 filesystem's UUID.
+    Plain(&'a str),
+    /// The LUKS container's UUID: the initramfs unlocks it as [`CRYPT_NAME`].
+    Luks(&'a str),
+}
+
+impl Root<'_> {
+    fn cmdline(self) -> String {
+        match self {
+            Root::Plain(u) => format!("root=UUID={u} rootfstype=ext4 rw"),
+            Root::Luks(u) => {
+                format!("rd.luks.name={u}={CRYPT_NAME} root=/dev/mapper/{CRYPT_NAME} rootfstype=ext4 rw")
+            }
+        }
+    }
+}
+
 pub fn limine_conf(root_uuid: &str, ucode: Option<Ucode>, nvidia: bool) -> String {
+    limine_conf_for(Root::Plain(root_uuid), ucode, nvidia)
+}
+
+pub fn limine_conf_for(root: Root<'_>, ucode: Option<Ucode>, nvidia: bool) -> String {
+    let root = root.cmdline();
     let pstate = if ucode == Some(Ucode::Amd) {
         " amd_pstate=active"
     } else {
@@ -254,18 +295,18 @@ pub fn limine_conf(root_uuid: &str, ucode: Option<Ucode>, nvidia: bool) -> Strin
          /EclipseOS\n\
          \x20   protocol: linux\n\
          \x20   path: boot():/vmlinuz-linux\n\
-         \x20   cmdline: root=UUID={root_uuid} rootfstype=ext4 rw zswap.enabled=0{pstate}{nv}\n\
+         \x20   cmdline: {root} zswap.enabled=0{pstate}{nv}\n\
          {ucode}\
          \x20   module_path: boot():/initramfs-linux.img\n\n\
          /EclipseOS (fallback initramfs)\n\
          \x20   protocol: linux\n\
          \x20   path: boot():/vmlinuz-linux\n\
-         \x20   cmdline: root=UUID={root_uuid} rootfstype=ext4 rw zswap.enabled=0{nv}\n\
+         \x20   cmdline: {root} zswap.enabled=0{nv}\n\
          \x20   module_path: boot():/initramfs-linux-fallback.img\n\n\
          /EclipseOS (LTS kernel)\n\
          \x20   protocol: linux\n\
          \x20   path: boot():/vmlinuz-linux-lts\n\
-         \x20   cmdline: root=UUID={root_uuid} rootfstype=ext4 rw zswap.enabled=0{pstate}{nv}\n\
+         \x20   cmdline: {root} zswap.enabled=0{pstate}{nv}\n\
          {ucode}\
          \x20   module_path: boot():/initramfs-linux-lts.img\n"
     )
@@ -332,7 +373,7 @@ fn sector_size(env: &Env, kernel: &str) -> Option<u64> {
     queue_attr(env, kernel, "logical_block_size").filter(|s| matches!(s, 512 | 1024 | 2048 | 4096))
 }
 
-pub fn partition(env: &Env, d: &DiskEntry) -> Result<Layout> {
+pub fn partition(env: &Env, d: &DiskEntry, secrets: Option<&Secrets>) -> Result<Layout> {
     let p = &env.paths;
     // The link is re-resolved at the point of use: it must still name the disk
     // that was validated and confirmed.
@@ -368,17 +409,80 @@ pub fn partition(env: &Env, d: &DiskEntry) -> Result<Layout> {
         mkfs = mkfs.arg("-S").arg(ss.to_string());
     }
     r.run(&mkfs.arg(&esp))?;
+    let fs_dev = match secrets {
+        Some(s) => {
+            let key = |k: &str| Zeroizing::new(k.as_bytes().to_vec());
+            // Argon2id is the LUKS2 default; stated so a changed default cannot
+            // weaken it. The passphrase goes in on stdin, no newline: that is the
+            // key, byte for byte, and what the unlock prompt will be compared with.
+            r.run(
+                &Cmd::new(Tool::Cryptsetup)
+                    .args([
+                        "luksFormat",
+                        "--batch-mode",
+                        "--type",
+                        "luks2",
+                        "--pbkdf",
+                        "argon2id",
+                    ])
+                    .args(["--label", "eclipseos-crypt", "--key-file=-"])
+                    .arg(&root)
+                    .stdin(key(s.passphrase)),
+            )?;
+            r.run(
+                &Cmd::new(Tool::Cryptsetup)
+                    .args([
+                        "luksAddKey",
+                        "--batch-mode",
+                        "--pbkdf",
+                        "argon2id",
+                        "--key-file=-",
+                    ])
+                    .arg(&root)
+                    .stdin(key(s.passphrase))
+                    .new_key(key(s.recovery_key)),
+            )?;
+            r.run(
+                &Cmd::new(Tool::Cryptsetup)
+                    .args(["open", "--key-file=-"])
+                    .arg(&root)
+                    .arg(CRYPT_NAME)
+                    .stdin(key(s.passphrase)),
+            )?;
+            p.dev.join("mapper").join(CRYPT_NAME)
+        }
+        None => root.clone(),
+    };
     r.run(
         &Cmd::new(Tool::MkfsExt4)
             .args(["-F", "-L", "eclipseos"])
-            .arg(&root),
+            .arg(&fs_dev),
     )?;
-    Ok(Layout { disk: dev, esp, root })
+    Ok(Layout {
+        disk: dev,
+        esp,
+        root,
+        luks: secrets.is_some(),
+        fs_dev,
+    })
+}
+
+/// The two LUKS secrets, borrowed from the request for the partition stage.
+pub struct Secrets<'a> {
+    pub passphrase: &'a str,
+    pub recovery_key: &'a str,
+}
+
+/// Close the opened root. Safe to call when it was never opened: the caller
+/// ignores the error unless the install otherwise succeeded.
+pub fn close_crypt(env: &Env) -> Result<()> {
+    env.runner
+        .run(&Cmd::new(Tool::Cryptsetup).arg("close").arg(CRYPT_NAME))
 }
 
 pub fn mount(env: &Env, l: &Layout) -> Result<()> {
     let t = &env.paths.target;
-    env.runner.run(&Cmd::new(Tool::Mount).arg(&l.root).arg(t))?;
+    env.runner.run(&Cmd::new(Tool::Mount).arg(&l.fs_dev).arg(t))?;
     // `genfstab` copies these, so the installed system keeps the ESP (kernel,
     // initramfs) readable by root only.
     env.runner.run(
@@ -780,6 +884,9 @@ pub fn configure(env: &Env, plan: &Plan, nvidia: bool, nvidia_pm: bool, multilib
         format!("KEYMAP={}\n", plan.keymap).as_bytes(),
     )?;
     target::write(t, TargetFile::ZramGenerator, ZRAM_CONF.as_bytes())?;
+    if plan.encrypt {
+        target::write(t, TargetFile::MkinitcpioEncrypt, MKINITCPIO_ENCRYPT.as_bytes())?;
+    }
     if nvidia {
         target::write(t, TargetFile::MkinitcpioNvidia, MKINITCPIO_NVIDIA.as_bytes())?;
     }
@@ -820,8 +927,24 @@ pub fn bootloader(env: &Env, l: &Layout, ucode: Option<Ucode>, nvidia: bool) -> 
     target::write(
         t,
         TargetFile::LimineConf,
-        limine_conf(uuid, ucode, nvidia).as_bytes(),
+        limine_conf_for(
+            if l.luks {
+                Root::Luks(uuid)
+            } else {
+                Root::Plain(uuid)
+            },
+            ucode,
+            nvidia,
+        )
+        .as_bytes(),
     )?;
+    // The shipped startup look: hidden menu, quiet console, gold palette. The
+    // helper owns those options (Settings changes them later), so the config
+    // above stays the plain reference. Cosmetic, so a missing helper (an older
+    // package) leaves the verbose boot rather than failing the install.
+    let _ = env
+        .runner
+        .run(&chroot(env).args(["/usr/lib/eclipse/ec-boot-apply", "reset"]));
     // A firmware entry as well as the removable path, so machines that prefer
     // NVRAM entries boot it. Best effort: the fallback path is what must work.
     let _ = env.runner.run(

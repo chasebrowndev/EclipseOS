@@ -351,7 +351,8 @@ class TestStepTable(unittest.TestCase):
         text = open(src).read()
         block = text.split("pub const ALL: [Step;")[1].split("];")[0]
         names = [w.strip().rstrip(",").replace("Step::", "").lower() for w in block.splitlines()[1:] if "Step::" in w]
-        self.assertEqual(names, list(sc.SCREENS))
+        self.assertEqual(names, list(sc.SCREENS_ENCRYPT))  # the full wizard, Passphrase included
+        self.assertEqual([n for n in names if n != "passphrase"], list(sc.SCREENS))
 
     def test_typing_is_never_part_of_a_go(self):
         # `go` must change the screen by itself; typing in `go` would fake a transition
@@ -566,6 +567,218 @@ class TestResultsAndSsh(unittest.TestCase):
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
+
+
+def console_frame(extra=0, w=200, h=100):
+    """Sparse grey glyphs on black: what the initrd's passphrase prompt looks like to the heuristics."""
+    data = bytearray(3 * w * h)
+    for y in (8, 24):
+        for x in range(8, 80 + 16 * extra, 4):
+            i = 3 * (y * w + x)
+            data[i:i + 3] = bytes([180, 180, 180])
+    return sc.it.Image(w, h, bytes(data))
+
+
+class FakeSsh:
+    def __init__(self, up=False):
+        self._up = up
+
+    def up(self):
+        return self._up
+
+
+def no_sleep(case):
+    """Replace scenario's `time` with one whose sleep is instant (monotonic stays real)."""
+    old = sc.time
+    sc.time = type("T", (), {"sleep": staticmethod(lambda s: None), "monotonic": staticmethod(old.monotonic)})
+    case.addCleanup(setattr, sc, "time", old)
+
+
+def typed_text(fq):
+    """The typed text and Enter presses, rebuilt from the send-key events."""
+    out = ""
+    for m in fq.cmds("send-key"):
+        keys = [k["data"] for k in m["arguments"]["keys"]]
+        q = keys[-1]
+        if q == "ret":
+            out += "<ret>"
+        elif q == "minus":
+            out += "-"
+        else:
+            out += q.upper() if "shift" in keys else q
+    return out
+
+
+class TestEncryptPlan(unittest.TestCase):
+    ctx = {"by_id": "virtio-eclipse0", "wifi": False, "encrypt": True}
+
+    def test_passphrase_step_follows_disk(self):
+        plan = sc.step_plan(self.ctx)
+        self.assertEqual(sc.screens_covered(plan), list(sc.SCREENS_ENCRYPT[:-1]))
+        names = [p["screen"] for p in plan]
+        self.assertEqual(names[names.index("disk") + 1], "passphrase")
+
+    def test_default_plan_has_no_passphrase_step(self):
+        self.assertNotIn("passphrase", sc.screens_covered(sc.step_plan({"by_id": "x"})))
+
+    def test_disk_step_ticks_encrypt_after_selecting(self):
+        disk = {p["screen"]: p for p in sc.step_plan(self.ctx)}["disk"]
+        self.assertEqual(disk["prep"][0], ("selectdisk",))
+        self.assertEqual(disk["prep"][1][0], "enableencrypt")
+        self.assertEqual(disk["go"], [("key", "ret")])
+
+    def test_passphrase_typed_twice_with_tab_between_and_enter_to_go(self):
+        item = {p["screen"]: p for p in sc.step_plan(self.ctx)}["passphrase"]
+        self.assertEqual([a for a in item["prep"] if a[0] != "sleep"],
+                         [("type", sc.ENC_PASSPHRASE), ("key", "tab"), ("type", sc.ENC_PASSPHRASE)])
+        self.assertEqual(item["go"], [("key", "ret")])
+        self.assertGreaterEqual(len(sc.ENC_PASSPHRASE), 10)  # MIN_PASSPHRASE_CHARS
+
+    def test_identity_still_has_its_own_password(self):
+        item = {p["screen"]: p for p in sc.step_plan(self.ctx)}["identity"]
+        self.assertEqual([a[1] for a in item["prep"] if a[0] == "type"], [sc.USER, sc.PASSWORD, sc.PASSWORD])
+
+    def test_review_ticks_saved_before_the_disk_name(self):
+        prep = {p["screen"]: p for p in sc.step_plan(self.ctx)}["review"]["prep"]
+        kinds = [a[0] for a in prep]
+        self.assertLess(kinds.index("ticksaved"), kinds.index("type"))
+        self.assertEqual(prep[kinds.index("type") - 1], ("key", "tab"))  # refocus the confirm field
+        self.assertEqual([a[1] for a in prep if a[0] == "type"], ["virtio-eclipse0"])
+
+    def test_click_overrides_reach_the_plan(self):
+        ctx = dict(self.ctx, click_more=(0.2, 0.5), click_encrypt=(0.3, 0.55), click_saved=(0.3, 0.7))
+        plan = {p["screen"]: p for p in sc.step_plan(ctx)}
+        self.assertEqual(plan["disk"]["prep"][1], ("enableencrypt", (0.2, 0.5), (0.3, 0.55)))
+        self.assertIn(("ticksaved", (0.3, 0.7)), plan["review"]["prep"])
+
+    def test_progress_bar_targets_shift_after_disk(self):
+        self.assertEqual(sc.step_bar_target("disk", True), sc.step_bar_target("disk"))
+        self.assertEqual(sc.step_bar_target("passphrase", True), 5)
+        self.assertEqual(sc.step_bar_target("identity", True), sc.step_bar_target("identity") + 1)
+        self.assertEqual(sc.step_bar_target("review", True), 13)
+        self.assertIsNone(sc.step_bar_target("install", True))
+
+    def test_bar_reads_the_fourteenth_segment(self):
+        w, h, left = 1920, 1080, (1920 - 776) // 2
+        data = bytearray(3 * w * h)
+        x0 = left + round(26.1 * 13)
+        for x in range(x0, x0 + 41):
+            data[3 * (48 * w + x):3 * (48 * w + x) + 3] = bytes([255, 255, 255])
+        self.assertEqual(sc.bar_index(sc.it.Image(w, h, bytes(data))), 13)
+
+
+class TestEncryptArgs(unittest.TestCase):
+    def test_wrong_pw_implies_encrypt(self):
+        a = sc.parse_args(["--iso", "x", "--encrypt-wrong-pw"])
+        self.assertTrue(a.encrypt and a.encrypt_wrong_pw)
+        self.assertFalse(sc.parse_args(["--iso", "x"]).encrypt)
+
+    def test_click_flags_and_rejections(self):
+        a = sc.parse_args(["--iso", "x", "--encrypt", "--click-more", "0.25,0.46", "--click-saved", ".3,0.7"])
+        self.assertEqual((a.click_more, a.click_saved, a.click_encrypt), ((0.25, 0.46), (0.3, 0.7), None))
+        for argv in (["--click-more", "left"], ["--click-more", "2,3"]):
+            with self.assertRaises(vmmod.HarnessError, msg=argv):
+                sc.parse_args(["--iso", "x", "--encrypt"] + argv)
+        for argv in (["--stop-at", "passphrase"], ["--encrypt", "--bios"], ["--encrypt", "--no-net"]):
+            with self.assertRaises(vmmod.HarnessError, msg=argv):
+                sc.parse_args(["--iso", "x"] + argv)
+        self.assertEqual(sc.parse_args(["--iso", "x", "--encrypt", "--stop-at", "passphrase"]).stop_at, "passphrase")
+
+
+class TestEncryptProbe(unittest.TestCase):
+    def test_plain_script_has_no_cryptsetup(self):
+        s = sc.target_probe_script("virtio-eclipse0", "k")
+        self.assertNotIn("cryptsetup", s)
+        self.assertIn("""awk '$2=="ext4"{print $1; exit}')""", s)
+        self.assertIn("umount -R /mnt/t\nU=$?\n", s)
+
+    def test_encrypted_script_inspects_opens_mounts_and_closes_in_order(self):
+        s = sc.target_probe_script("virtio-eclipse0", "k", encrypt=True)
+        self.assertNotIn("%(", s)
+        order = [s.index(x) for x in ("@@S:luks", "luksDump", "cryptsetup open --key-file=-", 'mount "$ROOT" /mnt/t',
+                                      "umount -R /mnt/t", "cryptsetup close cryptroot")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("'%s' | cryptsetup open" % sc.ENC_PASSPHRASE, s)
+        self.assertIn("ROOT=/dev/mapper/cryptroot", s)
+        self.assertNotIn("ROOT=$(lsblk", s)  # the root is not looked up as a raw ext4 partition
+
+    def test_eval_luks(self):
+        good = "luks_part=/dev/vda2\next4_on_raw=0\nblkid_type=crypto_LUKS\nluks_version=2\nkeyslots=2\npbkdf=argon2id\n"
+        self.assertTrue(sc.eval_luks(good)[0])
+        for bad in (good.replace("keyslots=2", "keyslots=1"), good.replace("argon2id", "pbkdf2"),
+                    good.replace("ext4_on_raw=0", "ext4_on_raw=1"), good.replace("luks_version=2", "luks_version=1"),
+                    "luks_part=none\n", ""):
+            self.assertFalse(sc.eval_luks(bad)[0], bad)
+
+
+class TestUnlockFlow(Base):
+    """unlock_disk against a fake QMP (screens served from a list) and a fake SSH."""
+
+    def setUp(self):
+        super().setUp()
+        self.res = sc.Results(sc.parse_args(["--iso", "x", "--encrypt"]))
+        no_sleep(self)
+        self.d = sc.Driver(self.vm, 1)
+        self.args = sc.parse_args(["--iso", "x", "--encrypt"])
+
+    def test_console_frame_is_what_the_heuristic_calls_a_prompt(self):
+        self.assertTrue(sc.unlock_screen_like(console_frame()))
+        self.assertFalse(sc.unlock_screen_like(solid(200, 100, (30, 20, 10))))
+        self.assertFalse(sc.unlock_screen_like(solid(200, 100, (0, 0, 0))))
+
+    def test_prompt_then_passphrase_then_enter(self):
+        fq = self.fake([console_frame()])
+        sc.unlock_disk(self.args, self.vm, self.d, self.res, FakeSsh(False))
+        names = {c["name"]: c for c in self.res.checks}
+        self.assertTrue(names["unlock_prompt"]["ok"])
+        self.assertNotIn("unlock_wrong_refused", names)
+        self.assertEqual(typed_text(fq), sc.ENC_PASSPHRASE + "<ret>")
+
+    def test_wrong_first_types_wrong_then_right(self):
+        a, b = console_frame(), console_frame(extra=6)
+        fq = self.fake([a] * 12 + [b] * 60)
+        sc.unlock_disk(self.args, self.vm, self.d, self.res, FakeSsh(False), wrong_first=True)
+        names = {c["name"]: c["ok"] for c in self.res.checks}
+        self.assertTrue(names["unlock_prompt"] and names["unlock_wrong_refused"] and names["unlock_wrong_prompts_again"], names)
+        self.assertEqual(typed_text(fq), sc.ENC_WRONG_PASSPHRASE + "<ret>" + sc.ENC_PASSPHRASE + "<ret>")
+
+    def test_booting_without_a_passphrase_fails_the_run(self):
+        self.fake([console_frame()])
+        with self.assertRaises(sc.ScenarioAbort):
+            sc.unlock_disk(self.args, self.vm, self.d, self.res, FakeSsh(True))
+        self.assertFalse([c for c in self.res.checks if c["name"] == "unlock_prompt"][0]["ok"])
+
+
+class TestEncryptDriverActions(Base):
+    def test_passphrase_prep_sends_the_expected_keys(self):
+        fq = self.fake([console_frame()])
+        no_sleep(self)
+        d = sc.Driver(self.vm, 1)
+        item = {p["screen"]: p for p in sc.step_plan({"by_id": "x", "encrypt": True})}["passphrase"]
+        d.do(item["prep"])
+        self.assertEqual(typed_text(fq), sc.ENC_PASSPHRASE + "tab" + sc.ENC_PASSPHRASE)
+
+    def test_click_scan_stops_at_the_first_click_that_changes_the_screen(self):
+        a = solid(40, 40, (0, 0, 0))
+        data = bytearray(a.data)
+        for i in range(0, 3 * 40 * 6, 3):
+            data[i] = 200
+        b = sc.it.Image(40, 40, bytes(data))
+        # each candidate takes a baseline dump and an after-click dump: the first does nothing, the second changes
+        self.fake([a, a, a, b])
+        no_sleep(self)
+        d = sc.Driver(self.vm, 1)
+        d.size = (40, 40)
+        self.assertEqual(d.click_scan([(0.1, 0.1), (0.5, 0.5), (0.9, 0.9)], "t"), (0.5, 0.5))
+
+    def test_click_scan_gives_up_with_a_pointer_to_the_flags(self):
+        self.fake([solid(40, 40, (0, 0, 0))])
+        no_sleep(self)
+        d = sc.Driver(self.vm, 1)
+        d.size = (40, 40)
+        with self.assertRaises(sc.ScenarioAbort) as cm:
+            d.click_scan([(0.1, 0.1), (0.5, 0.5)], "t")
+        self.assertIn("--click-", str(cm.exception))
 
 
 class TestProgressBar(unittest.TestCase):

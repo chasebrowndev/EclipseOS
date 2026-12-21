@@ -86,6 +86,10 @@ pub struct AbyssState {
     /// A scripted drag (`drag_at` with `hold-ms`) holding its button down until
     /// a timer releases it (`input::inject`). `None` between calls.
     pub drag_hold: Option<crate::input::inject::DragHold>,
+    /// Keys a control client holds down with `press_key` `action: "down"`;
+    /// each is let go when the client disconnects, the session locks, the
+    /// client says `up`, or its timeout passes.
+    pub held_keys: Vec<crate::input::inject::HeldKeys>,
     /// The window menu's textures (`ec_abyss_render::menu`).
     pub menu_cache: ec_abyss_render::menu::MenuCache,
     /// Counts focus moves; stamps each workspace's last one so the window
@@ -389,6 +393,8 @@ pub struct AbyssState {
     pub background_effect: crate::protocols::standard::background_effect::BackgroundEffectGlobals,
     /// `eclipse_glass_v1` (COMP-02 §9).
     pub glass: crate::protocols::standard::glass::GlassGlobals,
+    /// `eclipse_lens_v1` (ADR 0141): a layer surface's lens bevel scale.
+    pub lens: crate::protocols::standard::lens::LensGlobals,
     /// `zwlr_output_power_management_v1`.
     pub output_power: crate::protocols::standard::output_power::OutputPowerState,
 
@@ -574,6 +580,7 @@ impl AbyssState {
             weak_dh.clone(),
             config.decoration.blur.mode == crate::config::BlurMode::Glass,
         );
+        let lens = crate::protocols::standard::lens::LensGlobals::new(&dh, weak_dh.clone());
         // Ambient pointer injection: named executables only (COMP-06 §2).
         let virtual_pointer = crate::protocols::standard::virtual_pointer::VirtualPointerState::new(
             &dh,
@@ -634,6 +641,7 @@ impl AbyssState {
             winops: Default::default(),
             winmenu: Default::default(),
             drag_hold: None,
+            held_keys: Vec::new(),
             menu_cache: Default::default(),
             focus_clock: 0,
             switcher: Default::default(),
@@ -757,6 +765,7 @@ impl AbyssState {
             output_power,
             background_effect,
             glass,
+            lens,
             virtual_pointer,
             xwayland_shell_state,
             xwayland: Default::default(),

@@ -97,19 +97,15 @@ pub mod space {
     /// The square a small indicator mark (signal bars, battery gauge) is
     /// drawn into. Deliberately smaller than an icon: a mark reports a
     /// magnitude, it does not identify anything.
-    pub const MARK: f32 = 11.0;
+    pub const MARK: f32 = 13.0;
     pub const MARK_BAR: f32 = 2.0;
     pub const MARK_GAP: f32 = 1.0;
-    pub const MARK_CELL_W: f32 = 18.0;
+    pub const MARK_CELL_W: f32 = 20.0;
     pub const MARK_BORDER: f32 = 1.0;
-    /// The energy particles a charging battery's fill carries: a bright
-    /// core and a faint halo, both small enough to read as dust in the cell.
-    pub const ENERGY_R: f32 = 1.1;
-    pub const ENERGY_HALO_R: f32 = 2.2;
     /// A sidebar nav item's selected bar, and the placeholder square that
     /// stands in for its icon.
     pub const NAV_BAR_H: f32 = 18.0;
-    pub const NAV_GLYPH: f32 = 15.0;
+    pub const NAV_GLYPH: f32 = 17.0;
     /// A sub-page row under an expanded sidebar section: shorter than a
     /// section row, so the two levels read apart before the indent does.
     pub const NAV_SUB_H: f32 = 26.0;
@@ -234,7 +230,7 @@ pub mod size {
     /// enough to be the block you look at, small enough to stay one line.
     pub const PROMPT: f32 = 17.0;
     /// The square an application icon is drawn into, on a bar or in a list.
-    pub const ICON: f32 = 20.0;
+    pub const ICON: f32 = 22.0;
 }
 
 /// The taskbar's own metrics.
@@ -249,7 +245,7 @@ pub mod bar {
     /// air: the pill plus [`MARGIN_Y`] above it. The exclusive zone itself
     /// is [`PILL_H`] alone — layer-shell adds the edge margin, and the
     /// compositor adds `gaps-in` below, the bar being a neighbour.
-    pub const HEIGHT: f32 = PILL_H + MARGIN_Y;
+    pub const HEIGHT: f32 = PILL_H + MARGIN_Y - RAISE;
     /// The thickness of an edge marker on the bar. The bar itself no longer
     /// draws a rule top or bottom — see [`PILL_H`].
     pub const HAIRLINE: f32 = 1.0;
@@ -261,7 +257,11 @@ pub mod bar {
     /// and `docs/STYLE.md` never asked for them: every surface it describes is
     /// a rounded, bordered, softly-lit panel. The margins below are what turns
     /// the strip into a frame around that panel.
-    pub const PILL_H: f32 = 40.0;
+    pub const PILL_H: f32 = 41.0;
+    /// How far the pill's top edge sits closer to its screen edge than the
+    /// compositor's outer gap, in logical px. [`PILL_H`] is that much taller,
+    /// so the pill's far edge (and the zone windows tile against) stays put.
+    pub const RAISE: f32 = 1.0;
     /// Air between the bar's sheet and the edges of the strip it reserves.
     ///
     /// Applied as layer-shell margin, never as padding inside the surface:
@@ -319,14 +319,14 @@ pub mod bar {
     pub const SHEET_MARGIN_X: i32 = MARGIN_X as i32;
     /// A sheet's top margin under the bar: the capsule's bottom edge plus
     /// [`MARGIN_X`], so the air above the sheet matches the air beside it.
-    pub const SHEET_MARGIN_TOP: i32 = (MARGIN_Y + PILL_H + MARGIN_X) as i32;
+    pub const SHEET_MARGIN_TOP: i32 = (MARGIN_Y + PILL_H - RAISE + MARGIN_X) as i32;
     /// The rounded square a stand-in icon is drawn into, matching the
     /// reference panes' 6px-on-18px placeholder squares.
     pub const RADIUS_ICON: f32 = 6.0;
     /// The square a tray mark (wifi, bluetooth) is drawn into. Smaller than
     /// an application icon: a status mark reports a state, it does not
     /// identify a program.
-    pub const MARK: f32 = 14.0;
+    pub const MARK: f32 = 16.0;
     /// Thickness of the launcher mark's ring.
     pub const RING: f32 = 2.0;
 
@@ -376,7 +376,7 @@ pub mod bar {
     pub const EYE_HOLD_MIN_MS: u64 = 400;
     pub const EYE_HOLD_MAX_MS: u64 = 1400;
     /// Frame interval while a dart or resize is in flight — and only then.
-    pub const EYE_FRAME_MS: u64 = 16;
+    pub const EYE_FRAME_MS: u64 = 33;
     /// Task buttons clamp between these. Past the minimum a button is
     /// icon-only rather than overflowing the row.
     pub const TASK_MIN: f32 = 34.0;
@@ -773,10 +773,6 @@ pub mod motion {
     pub const FLING_LOOKAHEAD_S: f32 = 0.12;
     /// Weight of the newest sample in a drag's smoothed velocity.
     pub const VELOCITY_BLEND: f32 = 0.6;
-    /// One pass of a charging battery's energy particles across its fill,
-    /// and how many ride the fill at once (evenly spaced in the pass).
-    pub const ENERGY_MS: u64 = 1800;
-    pub const ENERGY_COUNT: usize = 3;
     /// The first fraction of a cell's travel over which its content stays
     /// fully transparent. Content fades *ahead of* its clip: closing, it is
     /// gone before the edge reaches a glyph; opening, it arrives once there
@@ -811,7 +807,7 @@ pub mod menu {
     pub const ROW_X: f32 = 8.0;
     /// The square a row's leading mark occupies, and the gap after it. Small
     /// on purpose: a verb's mark is a hint at the verb, not a button face.
-    pub const MARK: f32 = 13.0;
+    pub const MARK: f32 = 15.0;
     pub const MARK_GAP: f32 = 12.0;
     /// The placeholder drawn when the host's icon theme has no such mark.
     pub const MARK_INNER: f32 = 7.0;
@@ -928,8 +924,8 @@ pub mod drawer {
     pub const ROW_X: f32 = 8.0;
     /// The square a row's leading mark occupies, and the gap after it. Smaller
     /// than an icon's usual 16: the row's label is the thing read first. The
-    /// same 13px as a context menu's mark, so every drawer's marks are one size.
-    pub const MARK: f32 = 13.0;
+    /// same 15px as a context menu's mark, so every drawer's marks are one size.
+    pub const MARK: f32 = 15.0;
     pub const MARK_GAP: f32 = 9.0;
     /// Corner radius of a hovered row, on the inset-chip scale.
     pub const RADIUS_ROW: f32 = 8.0;
@@ -944,7 +940,7 @@ pub mod drawer {
     /// tall so it cannot be mistaken for a member of the list beneath it.
     pub const CURRENT_H: f32 = 48.0;
     /// The larger mark that leads the hero row.
-    pub const CURRENT_MARK: f32 = 20.0;
+    pub const CURRENT_MARK: f32 = 22.0;
     /// How many list rows a drawer shows before it stops growing. A popup is
     /// sized once at creation, so a room full of access points must not be
     /// allowed to push the sheet off the bottom of a laptop panel.

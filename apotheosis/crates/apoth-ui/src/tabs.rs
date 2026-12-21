@@ -240,23 +240,25 @@ pub fn draw(
     if style == TabStyle::Hidden {
         return;
     }
-    if style == TabStyle::Flat {
-        if out.glass {
-            out.glass_pane(l.strip, 0.0, PaneTone::Plain, PaneState::Rest, 1.0);
-        } else {
-            out.rect(l.strip, 0.0, pal.bar_tint, None);
-            out.rect(
-                Rect::new(
-                    l.strip.x,
-                    l.strip.bottom() - metrics::RIM_W,
-                    l.strip.w,
-                    metrics::RIM_W,
-                ),
-                0.0,
-                pal.hairline,
-                None,
-            );
-        }
+    // The strip's ground is the window's glass in glass mode, for both styles: the same
+    // compositor pane as the content, so the titlebar flows into the strip. Without a
+    // ground the window's clear shows there at window opacity, a dark band under the
+    // titlebar. Off glass, Flat paints its tint and hairline; Floating's clear is the ground.
+    if out.glass {
+        out.glass_pane(l.strip, 0.0, PaneTone::Plain, PaneState::Rest, 1.0);
+    } else if style == TabStyle::Flat {
+        out.rect(l.strip, 0.0, pal.bar_tint, None);
+        out.rect(
+            Rect::new(
+                l.strip.x,
+                l.strip.bottom() - metrics::RIM_W,
+                l.strip.w,
+                metrics::RIM_W,
+            ),
+            0.0,
+            pal.hairline,
+            None,
+        );
     }
     for c in &l.cells {
         let tab = &tabs[c.index];

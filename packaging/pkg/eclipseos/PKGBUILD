@@ -12,7 +12,7 @@
 pkgbase=eclipseos
 pkgname=(eclipseos-abyss eclipseos-hyperion eclipseos-toasts eclipseos-wallpaper
          eclipseos-launcher eclipseos-desktop eclipseos-agents eclipseos-setup eclipseos-fog eclipseos-anim-pack
-         eclipseos-steam-glass eclipseos-firefox-glass eclipseos-remote-shell eclipseos-greeter eclipseos-portal eclipseos-apotheosis eclipseos-meta)
+         eclipseos-steam-glass eclipseos-firefox-glass eclipseos-remote-shell eclipseos-greeter eclipseos-portal eclipseos-apotheosis eclipseos-icon-theme eclipseos-meta)
 pkgver=0.4.3
 pkgrel=1
 pkgdesc="EclipseOS — agent-first Wayland desktop"
@@ -52,6 +52,11 @@ build() {
   # rust needs the `rust-wasm` package for it.
   (cd "$srcdir/$_src/apotheosis" && cargo build --release --locked -p apoth-gateway \
     && cargo build --profile web --locked --target wasm32-unknown-unknown -p apoth-web)
+  # The Eclipse icon and cursor themes (ADR 0141): the icons are the shell's drawn
+  # ones written out as SVG from the same geometry the panes paint, the cursors
+  # the compositor's own shapes in the shipped accent.
+  (cd "$srcdir/$_src/shell" && cargo run --release --locked -p ec-ui --example icon_theme -- "$srcdir/icon-theme")
+  "$srcdir/target/release/ec-cursor-theme" "$srcdir/cursor-theme"
 }
 
 check() {
@@ -79,8 +84,8 @@ package_eclipseos-abyss() {
   # before it lights an output.
   depends=(wayland libxkbcommon libinput libdrm libdisplay-info mesa xorg-xwayland)
   optdepends=('seatd: fallback seat management when logind is unavailable (D-01 §5.3)')
-  # wayland-compositor: greetd-regreet depends on the virtual package, and abyss
-  # hosts it (ADR 0087). Without this, pacman pulls in some other compositor.
+  # wayland-compositor: abyss hosts the greeter (ADR 0087) and provides the
+  # virtual package, so nothing pulls in some other compositor.
   provides=(abyss wayland-compositor)
   install=eclipseos.install
 
@@ -239,6 +244,11 @@ package_eclipseos-desktop() {
     "$pkgdir/usr/lib/eclipse/ec-update-apply"
   install -Dm0644 "$srcdir/$_src/packaging/polkit/org.eclipse.update.apply.policy" \
     "$pkgdir/usr/share/polkit-1/actions/org.eclipse.update.apply.policy"
+  # Startup look (menu, boot text, console palette): Settings pkexecs this to
+  # rewrite limine.conf; the installer runs it in the target chroot.
+  install -Dm0755 "$srcdir/target/release/ec-boot-apply" "$pkgdir/usr/lib/eclipse/ec-boot-apply"
+  install -Dm0644 "$srcdir/$_src/packaging/polkit/org.eclipse.boot.apply.policy" \
+    "$pkgdir/usr/share/polkit-1/actions/org.eclipse.boot.apply.policy"
 }
 
 # The agent stack is one add-on (ADR 0069): installed by the Agentic profile,
@@ -395,16 +405,13 @@ package_eclipseos-firefox-glass() {
 package_eclipseos-greeter() {
   pkgdesc="EclipseOS graphical login: greetd configuration and its customisation (D-01 §3.5, ADR 0089)"
   # No edge to any desktop package: removing one must not take the login with it.
-  depends=(eclipseos-abyss greetd greetd-regreet polkit)
-  # These live under /etc/eclipse, not /etc/greetd: config.toml and
-  # regreet.toml there are owned by the greetd and greetd-regreet packages and
-  # pacman refuses to co-own a file. The drop-in below points greetd at this
-  # copy, and ec-greeter-run passes regreet --config/--style for its siblings.
+  depends=(eclipseos-abyss greetd polkit)
+  # These live under /etc/eclipse, not /etc/greetd: config.toml there is owned
+  # by the greetd package and pacman refuses to co-own a file. The drop-in
+  # below points greetd at this copy.
   # The wallpaper goes under /usr/share because the `greeter` user cannot read
   # any home directory.
   install -Dm0644 "$srcdir/$_src/packaging/greetd/config.toml"  "$pkgdir/etc/eclipse/greetd/config.toml"
-  install -Dm0644 "$srcdir/$_src/packaging/greetd/regreet.toml" "$pkgdir/etc/eclipse/greetd/regreet.toml"
-  install -Dm0644 "$srcdir/$_src/packaging/greetd/regreet.css"  "$pkgdir/etc/eclipse/greetd/regreet.css"
   install -Dm0644 "$srcdir/$_src/packaging/greetd/abyss-greeter.kdl" "$pkgdir/etc/eclipse/greetd/abyss-greeter.kdl"
   install -Dm0644 "$srcdir/$_src/packaging/greetd/10-eclipseos.conf" \
     "$pkgdir/usr/lib/systemd/system/greetd.service.d/10-eclipseos.conf"
@@ -415,7 +422,10 @@ package_eclipseos-greeter() {
   # Root writes the machine's choices, greeter reads them (ADR 0089).
   install -Dm0755 "$srcdir/target/release/ec-greeter-run" "$pkgdir/usr/lib/eclipse/ec-greeter-run"
   install -Dm0755 "$srcdir/target/release/ec-greeter-apply" "$pkgdir/usr/lib/eclipse/ec-greeter-apply"
-  # The glass greeter (ADR 0126); ec-greeter-run execs it, else regreet.
+  # The glass greeter (ADR 0126) and the text login that replaces it, and the
+  # compositor under it, when either fails (amendment 2026-12-15).
+  install -Dm0755 "$srcdir/target/release/ec-greeter-tty" "$pkgdir/usr/lib/eclipse/ec-greeter-tty"
+  install -Dm0755 "$srcdir/$_src/packaging/bin/ec-greeter-session" "$pkgdir/usr/lib/eclipse/ec-greeter-session"
   install -Dm0755 "$srcdir/target/release/ec-greeter-ui" "$pkgdir/usr/lib/eclipse/ec-greeter-ui"
   install -Dm0644 "$srcdir/$_src/packaging/polkit/org.eclipse.greeter.apply.policy" \
     "$pkgdir/usr/share/polkit-1/actions/org.eclipse.greeter.apply.policy"
@@ -448,6 +458,30 @@ package_eclipseos-portal() {
     "$pkgdir/usr/share/xdg-desktop-portal/portals/eclipse.portal"
 }
 
+# EclipseOS does not ship Adwaita. gtk3 and gtk4 hard-depend on adwaita-icon-theme
+# and adwaita-fonts, and the default cursor package on adwaita-cursors, so this
+# provides those names and conflicts with the real ones: pacman never installs
+# them, and GTK apps (Firefox, Thunar, zenity) get Eclipse's drawn icons under the
+# names they ask for. hicolor stays the fallback for application icons.
+package_eclipseos-icon-theme() {
+  pkgdesc="EclipseOS icon and cursor themes; stands in for Adwaita (ADR 0141)"
+  arch=(any)
+  depends=(hicolor-icon-theme)
+  provides=(adwaita-icon-theme adwaita-fonts adwaita-cursors default-cursors)
+  conflicts=(adwaita-icon-theme adwaita-icon-theme-legacy adwaita-fonts adwaita-cursors default-cursors)
+  install -d "$pkgdir/usr/share/icons"
+  cp -a "$srcdir/icon-theme/." "$pkgdir/usr/share/icons/Eclipse"
+  # ec-cursor-theme writes cursors/ as a symlink to a hidden generation dir.
+  install -d "$pkgdir/usr/share/icons/Eclipse/cursors"
+  cp -a "$srcdir"/cursor-theme/.cursors-*/. "$pkgdir/usr/share/icons/Eclipse/cursors"
+  rm -f "$pkgdir/usr/share/icons/Eclipse/cursors/.accent"
+  # What a client with no XCURSOR_THEME gets (the name is owned by default-cursors).
+  install -Dm0644 /dev/stdin "$pkgdir/usr/share/icons/default/index.theme" <<'EOT'
+[Icon Theme]
+Inherits=Eclipse
+EOT
+}
+
 package_eclipseos-meta() {
   pkgdesc="EclipseOS base system (D-01 §1)"
   replaces=(eclipseos-center)  # the notification centre was removed in 0.3.0
@@ -456,6 +490,7 @@ package_eclipseos-meta() {
            eclipseos-launcher eclipseos-desktop eclipseos-fog eclipseos-greeter eclipseos-apotheosis
            networkmanager bluez bluez-utils upower pipewire pipewire-pulse wireplumber
            foot xdg-user-dirs brightnessctl playerctl
+           eclipseos-icon-theme
            paru)  # AUR helper, ready out of the box (ADR 0138)
   # Add-ons (ADR 0066): suggested, not required. The session starts without
   # them; Super+E/R reach the launcher through built-in binds.

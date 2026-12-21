@@ -725,6 +725,10 @@ impl Frame<'_> {
                 scaled: None,
                 alpha: 1.0,
                 sheet: false,
+                // The titlebar owns the window's top edge, as live.
+                bar: bar
+                    .filter(|_| !rolled)
+                    .map_or(0, |b| (b.height as f64 * scale.y).round() as i32),
             });
         }
         if let Some((region, radius, bezel, shape)) = backdrop {
@@ -795,6 +799,7 @@ impl Frame<'_> {
                 scaled: None,
                 alpha: 1.0,
                 sheet: is_bar_strip(surface),
+                bar: 0,
             });
             out.extend(els);
             return;

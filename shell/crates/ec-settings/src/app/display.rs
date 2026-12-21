@@ -234,6 +234,11 @@ fn card<'a>(app: &'a App, o: &'a Output) -> Element<'a, Message, Theme> {
         .spacing(space::ROW_Y)
         .push(
             row![
+                ec_ui::icons::icon(
+                    ec_ui::icons::Icon::for_output(&o.name),
+                    ec_ui::tokens::icon::OUTPUT_CARD,
+                    ec_ui::tokens::color::text_secondary(),
+                ),
                 micro_label(&o.name),
                 Space::new().width(Length::Fill),
                 big_value(
@@ -244,6 +249,7 @@ fn card<'a>(app: &'a App, o: &'a Output) -> Element<'a, Message, Theme> {
                     false,
                 ),
             ]
+            .spacing(space::CHIP_ORDINAL_GAP)
             .align_y(iced::Alignment::Center),
         )
         .push(list_row(

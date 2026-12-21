@@ -965,6 +965,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ec-boot"
+version = "0.4.3"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "ec-cheatsheet"
 version = "0.4.3"
 dependencies = [
@@ -1042,6 +1049,7 @@ dependencies = [
  "ec-theme",
  "libc",
  "png 0.18.1",
+ "serde_json",
 ]
 
 [[package]]
@@ -1148,7 +1156,6 @@ version = "0.4.3"
 dependencies = [
  "ec-services",
  "ec-ui",
- "freedesktop-icons",
  "iced",
  "rustix 1.1.6",
  "serde",
@@ -1178,6 +1185,7 @@ dependencies = [
  "apoth-action",
  "apoth-config",
  "ec-abyss-config",
+ "ec-boot",
  "ec-config-schema",
  "ec-glance",
  "ec-greeter",

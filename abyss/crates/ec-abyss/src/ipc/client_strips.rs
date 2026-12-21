@@ -23,6 +23,7 @@ use smithay::desktop::Window;
 use super::RpcError;
 use crate::state::AbyssState;
 use ec_abyss_render::userdata::{ClientStrip, Keys, Strip, StripFill};
+use ec_protocols::glass::clamp_bevel_scale;
 
 /// Most entries one call may carry: one per browser window, with room to spare.
 const MAX_WINDOWS: usize = 64;
@@ -124,6 +125,15 @@ fn parse(params: &Value) -> Result<Request, RpcError> {
         keys.lens[i] = match k.get("lens") {
             None => false,
             Some(b) => b.as_bool().ok_or_else(|| bad("key lens must be a boolean"))?,
+        };
+        // ADR 0141: a multiplier on the global lens bevel for this key's lens,
+        // only ever a bounded scale of it. Clamped to 0..=4; the default is 1.0.
+        keys.bevel_scale[i] = match k.get("bevel_scale") {
+            None => 1.0,
+            Some(s) => clamp_bevel_scale(
+                s.as_f64()
+                    .ok_or_else(|| bad("key bevel_scale must be a number"))?,
+            ),
         };
     }
     let list = obj
@@ -447,6 +457,24 @@ mod tests {
         assert!(lens.keys.any_lens());
         assert!(lens.keys.everywhere[1] && !lens.keys.everywhere[0]);
         assert_eq!(lens.keys.rgb[1], [0x44, 0x55, 0x66]);
+        // ADR 0141: `bevel_scale` is a bounded multiplier of the global lens
+        // bevel for a key's lens. Default 1.0; clamped to 0..=4.
+        assert_eq!(lens.keys.bevel_scale, [1.0; 4]);
+        let scaled = parse(&json!({
+            "keys": [
+                {"color": "#112233", "opacity": 0.5, "lens": true, "bevel_scale": 2.5},
+                {"color": "#445566", "opacity": 0.6, "lens": true, "bevel_scale": 9},
+                {"color": "#778899", "opacity": 0.7, "lens": true, "bevel_scale": -1},
+                {"color": "#000011", "opacity": 0.7, "lens": true, "bevel_scale": 0}
+            ],
+            "windows": []
+        }))
+        .ok()
+        .unwrap();
+        assert_eq!(scaled.keys.bevel_scale, [2.5, 4.0, 0.0, 0.0]);
+        // The window's lens takes the scale of its first live lens key.
+        assert_eq!(scaled.keys.lens_bevel_scale(), 2.5);
+        assert_eq!(lens.keys.lens_bevel_scale(), 1.0);
         assert_eq!(ok.entries.len(), 2);
         assert!(!ok.entries[0].body && ok.entries[1].body);
         let k = json!([{"color": "#112233", "opacity": 0.5}]);
@@ -475,6 +503,8 @@ mod tests {
             json!({"keys": [{"color": "#112233", "opacity": 0.5, "lens": 1}], "windows": w}),
             json!({"keys": [{"color": "#112233", "opacity": 0.5, "lens": "yes"}], "windows": w}),
             json!({"keys": [{"color": "#112233", "opacity": 0.5, "lens": null}], "windows": w}),
+            json!({"keys": [{"color": "#112233", "opacity": 0.5, "lens": true, "bevel_scale": "2"}], "windows": w}),
+            json!({"keys": [{"color": "#112233", "opacity": 0.5, "lens": true, "bevel_scale": null}], "windows": w}),
             json!({"keys": k, "windows": w, "extra": 1}),
             json!(null),
         ] {

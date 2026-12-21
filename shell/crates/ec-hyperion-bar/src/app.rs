@@ -20,10 +20,11 @@ use iced_layershell::actions::IcedNewPopupSettings;
 use iced_layershell::reexport::PopupGravity;
 use iced_layershell::to_layer_message;
 
-use ec_services::status::{Battery, Charge, Network, Update};
-use ec_ui::tokens::{self, bar, drawer, menu};
+use ec_services::status::{Battery, Network, Update};
+use ec_ui::tokens::{self, bar, drawer};
 
 use crate::conn::{BarConfig, BarPosition, Conn, LauncherStyle};
+use crate::gpanel::Nav;
 use crate::icons::Icons;
 use crate::layout::{self, Pin};
 use crate::model::Snapshot;
@@ -101,6 +102,8 @@ pub enum Drawer {
     Power,
     /// The notification history, opened from the bell (`mode "de"`).
     History,
+    /// A group chip's window cards, opened from the chip (`mode "de"`).
+    Group,
 }
 
 /// The keys the calendar drawer answers to.
@@ -117,6 +120,44 @@ pub enum CalKey {
     Enter,
 }
 
+/// A group's drawer, while it is out (`mode "de"`): which group on which bar,
+/// the cards' geometry it was opened at, and the state its handlers move.
+/// The panel itself is the bar's drawer ([`crate::drawer::DrawerKind::Group`]);
+/// this is what the drawer holds that the others do not.
+#[derive(Debug)]
+pub struct GroupOpen {
+    pub owner: Id,
+    /// The group's key (its case-folded app id).
+    pub key: String,
+    /// How many windows it was opened for; a different count reopens it.
+    pub count: usize,
+    pub geom: crate::gpanel::Geom,
+    /// Where the grid is scrolled to.
+    pub scroll: f32,
+    /// The keyboard's card and the pointer's, by window handle.
+    pub highlight: Option<u64>,
+    /// The keyboard's card as an index, so a close leaves it on the same place.
+    pub highlight_index: Option<usize>,
+    pub hot: Option<u64>,
+    /// The output's global top-left and logical height, when known.
+    pub frame: Option<(f32, f32, f32)>,
+    /// Which windows the compositor drew a thumbnail for, as its last reply
+    /// said. `None`: no reply (no compositor, or not asked yet), so every card
+    /// shows its placeholder.
+    pub drawn: Option<Vec<u64>>,
+    /// What the compositor was last asked to draw (and the hovered card), so the
+    /// same set is never sent twice.
+    pub sent: Option<(crate::gpanel::Thumbs, Option<u64>)>,
+    /// Until then a lost focus does not close the drawer: a window closed from
+    /// it moves the focus, and the drawer stays for the next close.
+    pub keep_until: Option<Instant>,
+}
+
+/// How long after a close the drawer ignores the focus moving away.
+const GROUP_KEEP: Duration = Duration::from_secs(3);
+/// The thumbnails' heartbeat, well inside the compositor's 30 s timer.
+pub const GROUP_BEAT: Duration = Duration::from_secs(10);
+
 /// What an open popup is.
 #[derive(Debug)]
 pub enum Kind {
@@ -128,15 +169,6 @@ pub enum Kind {
     /// [`reflow`]). The wifi and bluetooth drawers are not popups: they grow
     /// the bar's own surface (see [`crate::drawer`]).
     Drawer { which: Drawer, height: u32 },
-    /// The window list of a group chip (`mode "de"`): the group's key (its
-    /// case-folded app id), how many rows the popup was created for, and the
-    /// popup's top-left in global logical pixels when that could be worked
-    /// out (a row's right-click anchors the window menu from it).
-    Group {
-        key: String,
-        rows: usize,
-        origin: Option<(f32, f32)>,
-    },
     /// A StatusNotifierItem's own menu, fetched once when it opened.
     TrayMenu {
         id: String,
@@ -355,11 +387,26 @@ pub enum Message {
     GroupOpen(u64),
     /// A row of a group's list was right-clicked: the window and its row.
     GroupMenu(u64, usize),
+    /// The pointer came onto (`Some`) or left (`None`) a row of the group
+    /// list, which takes its hover card and its close cross.
+    GroupRowHover(Option<u64>),
+    /// A window of the group list is to be closed: its middle click, its
+    /// cross, or the Delete key on the keyboard's row.
+    GroupClose(u64),
+    /// The Delete key: closes the keyboard's row in a group list, and is the
+    /// notification drawer's delete otherwise.
+    GroupDelete,
+    /// The group list's rows were scrolled to this offset (its own content
+    /// space), so a row's card and its menu can be placed where it is drawn.
+    GroupScroll(f32),
     /// The pointer came onto (`Some`) or left (`None`) a window chip, or the
     /// bar (`mode "de"`'s hover preview).
     ChipHover(Option<u64>),
     /// One tick of the hover debounce, alive only while a chip waits.
     HoverTick,
+    /// The group drawer's heartbeat: the compositor drops thumbnails that are
+    /// not refreshed within 30 s, so the current set is sent again.
+    GroupBeat,
     /// The wheel over the desktop grid.
     PagerScroll(iced::mouse::ScrollDelta),
     /// What the notification service reported.
@@ -534,6 +581,11 @@ pub struct App {
     pub grid: Option<ec_ipc::DesktopGrid>,
     /// The chip the pointer rests on, for the hover preview (`de`).
     pub hover: crate::hover::Hover,
+    /// The open group drawer's state.
+    pub group: Option<GroupOpen>,
+    /// Windows that want the human's attention. The compositor does not report
+    /// urgency yet, so this is only ever filled by a debug fixture.
+    pub urgent: Vec<u64>,
     /// The notification history panel (`de`).
     pub history: crate::history::Panel,
     /// What the service was last told about the drawer being in front of the
@@ -696,8 +748,15 @@ impl Air {
     }
 
     /// The air between the sheet and its screen edge, never negative.
-    fn edge(self) -> u32 {
-        self.y.max(0) as u32
+    pub(crate) fn edge(self) -> u32 {
+        self.top() as u32
+    }
+
+    /// Where the pill's top edge sits: [`bar::RAISE`] closer to the screen
+    /// edge than the outer gap. The pill is that much taller, so its far edge
+    /// and the zone-plus-margin sum are where they were.
+    pub(crate) fn top(self) -> i32 {
+        (self.y - bar::RAISE as i32).max(0)
     }
 }
 
@@ -845,8 +904,13 @@ impl FoldState {
 /// crossing an output boundary, short enough not to read as lag.
 const FOLD_GRACE: std::time::Duration = std::time::Duration::from_millis(120);
 
-/// A fold frame. The slide is short, so this is a paint rate, not a poll rate.
-const FOLD_TICK: std::time::Duration = std::time::Duration::from_millis(16);
+/// The bar's frame clock: 30 fps (about 33 ms). Every animation tick in the bar
+/// runs at this rate: the fold slide, the motion clock (chips, drawers, the
+/// start menu, the calendar) and the visualizer's tap. Motion is time-based
+/// (`tick(now)`), so a slower tick only means fewer frames; durations and
+/// curves are unchanged. Bar-local on purpose: the shared `FRAME_MS` token is
+/// also read by the launcher and the toasts.
+const FRAME_TICK: std::time::Duration = std::time::Duration::from_millis(33);
 
 /// A hidden bar still owns a surface; layer-shell has no zero-height one. One
 /// transparent pixel with no exclusive zone is the closest thing to gone.
@@ -883,18 +947,6 @@ impl App {
     /// something spins (see [`App::spinning`]).
     pub fn spin_phase(&self) -> f32 {
         (self.epoch.elapsed().as_secs_f32() / SPIN_PERIOD.as_secs_f32()).fract()
-    }
-
-    /// The energy phase of a charging battery's fill, in revolutions of
-    /// `ENERGY_MS`, or `None` when nothing drifts: not charging, no battery,
-    /// or motion off (`animations.bar-layout`). The frame clock runs exactly
-    /// while this is `Some`, so a settled or discharging bar wakes nothing.
-    pub fn battery_flow(&self) -> Option<f32> {
-        let charging = self.battery.is_some_and(|b| b.state == Charge::Charging);
-        (charging && !self.widget_cfg.motion.snaps()).then(|| {
-            let period = std::time::Duration::from_millis(tokens::motion::ENERGY_MS);
-            (self.epoch.elapsed().as_secs_f32() / period.as_secs_f32()).fract()
-        })
     }
 
     /// The progress ring's turn, in revolutions of `PROGRESS_SPIN_MS`. Read by
@@ -992,6 +1044,8 @@ impl App {
             epoch: Instant::now(),
             grid: None,
             hover: crate::hover::Hover::default(),
+            group: None,
+            urgent: Vec::new(),
             history: crate::history::Panel::default(),
             history_viewing: false,
             pager_wheel: widgets::Notches::default(),
@@ -1787,6 +1841,7 @@ fn settle_panels(app: &mut App) -> Task<Message> {
 fn step(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> {
     let task = step_inner(app, message, at);
     reconcile_hover(app);
+    sync_group(app);
     task
 }
 
@@ -1823,7 +1878,14 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
         Message::Refresh => {
             refetch(app);
             let regrouped = regroup(app);
-            return Task::batch([screens(app, SETTLE), regrouped]);
+            // `HYPERION_PREVIEW_OPEN_GROUP` (debug only): once the compositor
+            // reports a group of several real windows, open its cards, once. For
+            // a capture against a real compositor, where nothing can click.
+            #[cfg(debug_assertions)]
+            let opened = preview_open_group(app);
+            #[cfg(not(debug_assertions))]
+            let opened = Task::none();
+            return Task::batch([screens(app, SETTLE), regrouped, opened]);
         }
         Message::Screens => {
             app.checking = false;
@@ -1891,6 +1953,25 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
                 Err(closed) => Task::batch([closed, open_menu(app, at, handle)]),
             };
         }
+        Message::GroupRowHover(over) => {
+            if let Some(open) = app.group.as_mut() {
+                open.hot = over;
+            }
+            return Task::none();
+        }
+        Message::GroupClose(handle) => return group_close(app, handle),
+        Message::GroupDelete => {
+            if group_popup(app) {
+                return group_close_highlight(app);
+            }
+            return step(app, Message::HistoryDelete, at);
+        }
+        Message::GroupScroll(y) => {
+            if let Some(open) = app.group.as_mut() {
+                open.scroll = y;
+            }
+            return Task::none();
+        }
         Message::ChipHover(over) => {
             if app.mode != crate::model::Mode::De {
                 return Task::none();
@@ -1900,6 +1981,12 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
                 None => app.hover.leave(),
             };
             hover_call(app, call);
+            return Task::none();
+        }
+        Message::GroupBeat => {
+            if let Some(open) = app.group.as_mut() {
+                open.sent = None;
+            }
             return Task::none();
         }
         Message::HoverTick => {
@@ -2203,7 +2290,12 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
                                 .map(|g| g.rep.handle)
                         });
                         match rep {
-                            Some(rep) => open_group(app, id, rep, false),
+                            Some(rep) => {
+                                let opened = open_group(app, id, rep, false);
+                                #[cfg(debug_assertions)]
+                                crate::preview::group_states(app);
+                                opened
+                            }
                             None => Task::none(),
                         }
                     }
@@ -2265,6 +2357,10 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             return Task::none();
         }
         Message::MenuMove(id, delta) => {
+            // The group drawer's keyboard: Up and Down move a row of cards.
+            if group_popup(app) {
+                return group_move(app, if delta < 0 { Nav::Up } else { Nav::Down });
+            }
             if let Some(bar) = owner(app, id).and_then(|at| app.bars.get_mut(&at)) {
                 if bar.menu.open {
                     bar.menu.step(delta);
@@ -2323,6 +2419,16 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
         }
         Message::CalKey(key) => {
             use crate::calendar::Calendar;
+            // Enter on the group list activates the keyboard's row, as a click
+            // on it does; the other keys are the calendar's and do nothing here.
+            if group_popup(app) {
+                return match key {
+                    CalKey::Enter => group_activate(app),
+                    CalKey::Left => group_move(app, Nav::Left),
+                    CalKey::Right => group_move(app, Nav::Right),
+                    _ => Task::none(),
+                };
+            }
             // Enter on the notification drawer reveals the row the keyboard is
             // on; every other key there is someone else's.
             if history_out(app) {
@@ -2411,13 +2517,15 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
         // outranks a layer surface (a trusted prompt, the lock).
         Message::Unfocused(id) => {
             let now = Instant::now();
+            let app_group_keep = app.group.as_ref().map(|g| (g.owner, g.keep_until));
             return with_bar(app, id, |_, bar| {
                 let start = if bar.menu.open {
                     close_start(bar, now)
                 } else {
                     Task::none()
                 };
-                let drawer = if bar.drawer.open {
+                let kept = group_kept(app_group_keep, id, now);
+                let drawer = if bar.drawer.open && !kept {
                     close_drawer(bar, now)
                 } else {
                     Task::none()
@@ -3036,25 +3144,20 @@ fn fold_at(app: &App, bar: &mut Bar, now: Instant) -> Task<Message> {
 /// the surface is configured: [`Message::Sized`] pushes the state it reached
 /// by then.
 ///
-/// A bottom bar's size is not the fold's to ask for ([`surface_h`]), so the
-/// fold never re-asks it there; whoever changes what the size is made of
-/// ([`push_size`]) does.
+/// A bar's size is not the fold's to ask for ([`surface_h`]), so the fold
+/// never re-asks it; whoever changes what the size is made of ([`push_size`])
+/// does.
 fn push_geometry(app: &App, bar: &mut Bar) -> Task<Message> {
     let g = bar.fold.geometry(app.edge);
     if !bar.mapped {
         return Task::none();
     }
     let id = bar.id;
-    let size = match app.edge {
-        BarPosition::Top => push_size(app, bar),
-        BarPosition::Bottom => Task::none(),
-    };
     Task::batch([
         Task::done(Message::AnchorChange {
             id,
             anchor: bar_anchor(app.edge),
         }),
-        size,
         Task::done(Message::MarginChange { id, margin: g.margin }),
         Task::done(Message::ExclusiveZoneChange {
             id,
@@ -3065,61 +3168,28 @@ fn push_geometry(app: &App, bar: &mut Bar) -> Task<Message> {
 
 /// The height the bar's layer surface is asked for.
 ///
-/// A top bar's surface is the fold's sheet plus however much of the start
-/// menu's panel or a drawer is out, and follows both as they move. A panel
+/// Asked for once, at the most the sheet and a panel together ever reach, and
+/// never again while a panel slides or the bar folds. Both edges: a surface
+/// that changes size reconfigures iced's wgpu surface, and Mesa's Wayland WSI
+/// opens a handful of `wl_registry` objects per configure that the
+/// compositor can only free when the client exits (about 290 kB per drawer
+/// open and close, measured).
+///
+/// The compositor also lays a layer out by the size it was last asked for the
+/// moment that is committed, but draws the buffer it was last given, from the
+/// box's top: on a bottom-anchored surface that is the wrong end, so each
+/// resize shows the pill displaced by the size change until the frame sized
+/// to the new box arrives — a wobble for every step of a slide, both ways.
+///
+/// What the human sees is the input region instead ([`sync_region`]): the
+/// sheet, and the panel out of it, on the surface's anchored edge. A panel
 /// never adds to the exclusive zone — it floats over the windows, it does not
 /// push them.
-///
-/// A bottom bar's surface is asked for once, at the most the sheet and a
-/// panel together ever reach, and never again while either moves. The
-/// compositor lays a layer out by the size it was last asked for the moment
-/// that is committed, but draws the buffer it was last given, from the box's
-/// top: on a bottom-anchored surface that is the wrong end, so each resize
-/// shows the pill displaced by the size change until the frame sized to the
-/// new box arrives — a wobble for every step of a slide, both ways. With a
-/// size that never changes the buffer and the box always agree, and the
-/// sheet is shaped by the input region instead ([`sync_region`]).
 fn surface_h(app: &App, bar: &Bar) -> u32 {
-    match app.edge {
-        BarPosition::Top => top_surface_h(
-            bar.fold.geometry(app.edge).height,
-            menu_hold(app, bar),
-            drawer_hold(app, bar),
-        ),
-        BarPosition::Bottom => {
-            FoldState::with_air(bar.fold.air).sheet_height()
-                + panel_reach(app).max(bar.drawer.height.ceil() as u32)
-        }
-    }
+    FoldState::with_air(bar.fold.air).sheet_height() + panel_reach(app).max(bar.drawer.height.ceil() as u32)
 }
 
-/// A top bar's surface height: the sheet plus the room each panel needs
-/// *fully out* ([`menu_hold`], [`drawer_hold`]), nothing for a panel that is
-/// not showing. The animated extent is not in it: it only drives the drawing
-/// and the input region, so the surface is asked for once when a panel opens
-/// and once after it has settled shut, never in between.
-fn top_surface_h(sheet: u32, menu_hold: u32, drawer_hold: u32) -> u32 {
-    sheet + menu_hold + drawer_hold
-}
-
-/// The start menu's panel at full height while it is open or still closing.
-fn menu_hold(app: &App, bar: &Bar) -> u32 {
-    if bar.menu.showing() {
-        bar.menu.full(app.show_key_hints).round() as u32
-    } else {
-        0
-    }
-}
-
-/// The drawer's sheet at full height while it is open or still closing.
-fn drawer_hold(app: &App, bar: &Bar) -> u32 {
-    match bar.drawer.which() {
-        Some(kind) if bar.drawer.showing() => drawer_full(app, kind),
-        _ => 0,
-    }
-}
-
-/// The tallest panel a bottom bar's surface is made to hold: the start menu
+/// The tallest panel a bar's surface is made to hold: the start menu
 /// fully out, or the drawers' reserve. A drawer that needs more than the
 /// reserve (a very long list) raises the surface once, by [`surface_h`].
 fn panel_reach(app: &App) -> u32 {
@@ -3134,7 +3204,9 @@ fn panel_reach(app: &App) -> u32 {
 /// The surface's height alone. See [`surface_h`].
 ///
 /// Nothing when the surface was already asked for this height: the panels'
-/// slides move the extent every frame, and the extent is not the size.
+/// slides move the extent every frame, and the extent is not the size. Only a
+/// drawer taller than the reserve, or the key hints changing the menu's full
+/// height, raises it.
 fn push_size(app: &App, bar: &mut Bar) -> Task<Message> {
     if !bar.mapped {
         return Task::none();
@@ -3150,17 +3222,12 @@ fn push_size(app: &App, bar: &mut Bar) -> Task<Message> {
     })
 }
 
-/// What a slide step of a panel changes: a top bar's surface, a bottom bar's
-/// region.
+/// What a slide step of a panel changes: the region, and only a surface that
+/// a drawer taller than the reserve has to raise. The region goes first, so
+/// the glass has its shape before the surface grows.
 fn size_and_region(app: &App, bar: &mut Bar) -> Task<Message> {
     let region = sync_region(app, bar);
-    // Only asks when the surface's height itself changed: a panel opening,
-    // growing to more content, or settled shut ([`top_surface_h`]).
-    let size = match app.edge {
-        BarPosition::Top => push_size(app, bar),
-        BarPosition::Bottom => Task::none(),
-    };
-    Task::batch([size, region])
+    Task::batch([region, push_size(app, bar)])
 }
 
 /// Apply `ui.show-key-hints`, live. The panel's full height depends on it,
@@ -3206,54 +3273,33 @@ pub const CENTERED: &str = "--centered";
 /// last covering subtract (`render::blur::Shape::from_region`). Any height is
 /// therefore safe to send at.
 ///
-/// On a top bar the surface is full height from the moment a panel opens
-/// until it has settled shut ([`top_surface_h`]), so the boxes follow the
-/// animated extent (`menu::region_top`, `drawer::region_top`) like a bottom
-/// bar's: the transparent rest of the surface passes input through. A bar that
-/// has never had a panel out sends nothing and keeps the plain whole-surface
-/// shape.
-///
-/// A bottom bar's boxes are the sheet and the panel on the surface's far edge
-/// (`menu::region_bottom`, `drawer::region_bottom`), so they follow the fold
-/// and the slides: this is called on every step of either, and the surface
-/// holds still ([`surface_h`]). The region is always there, since the surface
-/// is taller than the sheet.
+/// The boxes are the sheet and the panel on the surface's anchored edge
+/// (`menu::region_top`/`region_bottom`, `drawer::region_top`/`region_bottom`),
+/// so they follow the fold and the slides: this is called on every step of
+/// either, and the surface holds still ([`surface_h`]). The region is always
+/// there, since the surface is taller than the sheet.
 fn sync_region(app: &App, bar: &mut Bar) -> Task<Message> {
     let top = app.edge == BarPosition::Top;
     // A drawer owns the region while it is out, and until the start menu
     // takes it over: the last send was its.
     let drawer = bar.drawer.open || (!bar.menu.open && bar.drawer.region.is_some());
-    let rects = if top {
-        if drawer {
-            if bar.drawer.region.is_none() && !bar.drawer.open {
-                return Task::none();
-            }
-            let left = bar.drawer.anchor_x().round() as i32;
-            let w = bar.drawer.width().round() as i32;
-            let shown = bar.fold.geometry(app.edge).height + drawer_extent(app, bar);
-            crate::drawer::region_top(left, w, shown as i32)
+    let surface = surface_h(app, bar);
+    let sheet = bar.fold.geometry(app.edge).height;
+    let drawer_out = drawer_extent(app, bar);
+    let rects = if drawer && drawer_out > 0 {
+        let left = bar.drawer.anchor_x().round() as i32;
+        let w = bar.drawer.width().round() as i32;
+        if top {
+            crate::drawer::region_top(left, w, drawer_out)
         } else {
-            if !bar.menu.open && bar.menu.region.is_none() {
-                return Task::none();
-            }
-            let shown = bar.fold.geometry(app.edge).height + bar.menu.extent(app.show_key_hints);
-            crate::menu::region_top(app.bar_radius, shown as i32)
+            crate::drawer::region_bottom(left, w, surface, drawer_out)
         }
     } else {
-        let surface = surface_h(app, bar);
-        let sheet = bar.fold.geometry(app.edge).height;
-        let drawer_out = drawer_extent(app, bar);
-        if drawer && drawer_out > 0 {
-            let left = bar.drawer.anchor_x().round() as i32;
-            let w = bar.drawer.width().round() as i32;
-            crate::drawer::region_bottom(left, w, surface, drawer_out)
+        let extent = bar.menu.extent(app.show_key_hints);
+        if top {
+            crate::menu::region_top(app.bar_radius, surface, sheet, extent)
         } else {
-            crate::menu::region_bottom(
-                app.bar_radius,
-                surface,
-                sheet,
-                bar.menu.extent(app.show_key_hints),
-            )
+            crate::menu::region_bottom(app.bar_radius, surface, sheet, extent)
         }
     };
     let sent = if drawer {
@@ -3369,6 +3415,7 @@ fn drawer_kind(drawer: Drawer) -> Option<crate::drawer::DrawerKind> {
         Drawer::Progress => Some(crate::drawer::DrawerKind::Progress),
         Drawer::Power => Some(crate::drawer::DrawerKind::Power),
         Drawer::History => Some(crate::drawer::DrawerKind::History),
+        Drawer::Group => Some(crate::drawer::DrawerKind::Group),
         Drawer::Overflow => None,
     }
 }
@@ -3386,6 +3433,7 @@ fn drawer_full(app: &App, kind: crate::drawer::DrawerKind) -> u32 {
         DrawerKind::Progress => crate::view::drawer_height(app, Drawer::Progress),
         DrawerKind::Power => crate::view::drawer_height(app, Drawer::Power),
         DrawerKind::History => crate::view::drawer_height(app, Drawer::History),
+        DrawerKind::Group => crate::view::drawer_height(app, Drawer::Group),
     }
 }
 
@@ -3668,7 +3716,7 @@ fn eye_placement(
 ) {
     use iced_layershell::reexport::Anchor;
     let left = air.x + bar::EDGE as i32;
-    let off = air.y + ((bar::PILL_H - bar::TASK_H) / 2.0) as i32;
+    let off = air.top() + ((bar::PILL_H - bar::TASK_H) / 2.0) as i32;
     let size = (bar::TASK_MIN as u32, bar::TASK_H as u32);
     match edge {
         BarPosition::Top => (Anchor::Top | Anchor::Left, (off, 0, 0, left), size),
@@ -3886,7 +3934,7 @@ fn report_chips(app: &mut App) {
             continue;
         }
         let air = bar.fold.air;
-        let inset = air.y as f32 + (bar::PILL_H - bar::TASK_H) / 2.0;
+        let inset = air.top() as f32 + (bar::PILL_H - bar::TASK_H) / 2.0;
         let groups = crate::view::strip_groups(app, bar);
         for (g, c) in groups.iter().zip(&bar.layout.chips) {
             // An idle pinned chip has no window to shrink into it.
@@ -4400,8 +4448,8 @@ pub(crate) fn global_point(
 ) -> (f32, f32) {
     let x = frame.0 + air.x as f32 + local.0;
     let y = match edge {
-        BarPosition::Top => frame.1 + air.y as f32 + local.1,
-        BarPosition::Bottom => frame.1 + frame.2 - air.y as f32 - surface_h + local.1,
+        BarPosition::Top => frame.1 + air.top() as f32 + local.1,
+        BarPosition::Bottom => frame.1 + frame.2 - air.top() as f32 - surface_h + local.1,
     };
     (x, y)
 }
@@ -4414,7 +4462,7 @@ pub(crate) fn chip_box(
     frame: (f32, f32, f32),
     span: (f32, f32),
 ) -> (f64, f64, f64, f64) {
-    let inset = air.y as f32 + (bar::PILL_H - bar::TASK_H) / 2.0;
+    let inset = air.top() as f32 + (bar::PILL_H - bar::TASK_H) / 2.0;
     let y = match edge {
         BarPosition::Top => frame.1 + inset,
         BarPosition::Bottom => frame.1 + frame.2 - inset - bar::TASK_H,
@@ -4515,91 +4563,338 @@ fn window_menu(
     }
 }
 
-/// The global top-left of a group popup's row `index`, for its window menu.
-fn group_row_anchor(app: &App, index: usize) -> Option<(f32, f32)> {
-    let Some(Popup {
-        kind: Kind::Group {
-            origin: Some((x, y)), ..
-        },
-        ..
-    }) = app.popup.as_ref()
-    else {
-        return None;
-    };
-    Some((
-        x + drawer::PAD + menu::ROW_X,
-        y + drawer::PAD + drawer::HEAD_H + (index as f32 + 0.5) * drawer::ROW_H,
+/// The group drawer is out: the one the human is looking at, not one sliding
+/// back in.
+fn group_live(app: &App) -> bool {
+    app.group.as_ref().is_some_and(|g| {
+        app.bars
+            .get(&g.owner)
+            .is_some_and(|b| b.drawer.is_open(crate::drawer::DrawerKind::Group))
+    })
+}
+
+/// Whether the open drawer is a group's cards.
+fn group_popup(app: &App) -> bool {
+    group_live(app)
+}
+
+/// The keyboard's card of the open group drawer, by window handle.
+fn group_highlight(app: &App) -> Option<u64> {
+    app.group.as_ref().and_then(|g| g.highlight)
+}
+
+/// The group panel's top-left in global logical pixels, fully out. `None` when
+/// the output's frame is not known.
+fn group_origin(app: &App) -> Option<(f32, f32)> {
+    let open = app.group.as_ref()?;
+    let bar = app.bars.get(&open.owner)?;
+    Some(crate::gpanel::panel_origin(
+        app.edge == BarPosition::Top,
+        (bar.fold.air.x as f32, bar.fold.air.y as f32),
+        open.frame?,
+        surface_h(app, bar) as f32,
+        bar::PILL_H,
+        bar.drawer.anchor_x(),
+        open.geom.height as f32,
     ))
 }
 
-/// Open the window list of the group the chip of `rep` stands for, under that
-/// chip. A chip with fewer than two windows has no list. `toggle`: a second
-/// click on the chip whose list is open closes it; a reflow reopening it at a
-/// new height must not read as that click.
+/// The global top-left of card `index`'s content, for its window menu.
+fn group_row_anchor(app: &App, index: usize) -> Option<(f32, f32)> {
+    let open = app.group.as_ref()?;
+    let (ox, oy) = group_origin(app)?;
+    let (x, y, _, _) = open.geom.card(index, open.scroll);
+    Some((
+        ox + x + tokens::group_list::CARD_PAD,
+        oy + y + tokens::group_list::CARD_PAD,
+    ))
+}
+
+/// Keep the compositor's thumbnails in step with the group drawer, after every
+/// message. It is the one place thumbnails are sent or taken down, so every way
+/// out of the drawer (Escape, a click outside, another drawer, the compositor
+/// closing the surface, the group going) ends in the same `hide_window_thumbs`.
+///
+/// Sent only once the panel is fully out (a card sliding in would have its
+/// picture ahead of it), and only when what the compositor was last asked
+/// differs: the set, the slots, the scroll or the hovered card.
+fn sync_group(app: &mut App) {
+    let Some(open) = app.group.as_ref() else {
+        return;
+    };
+    let owner = open.owner;
+    let height = open.geom.height;
+    let (live, showing, revealed) = app.bars.get(&owner).map_or((false, false, false), |b| {
+        (
+            b.drawer.is_open(crate::drawer::DrawerKind::Group),
+            b.drawer.showing(),
+            b.drawer.extent(height) >= height,
+        )
+    });
+    if !live || !revealed {
+        let sent = app.group.as_mut().is_some_and(|g| g.sent.take().is_some());
+        if sent {
+            app.conn.hide_window_thumbs();
+        }
+        if !live {
+            if let Some(g) = app.group.as_mut() {
+                g.hot = None;
+                g.highlight = None;
+                g.highlight_index = None;
+            }
+            // Held while the panel slides back in, so it has its cards to draw.
+            if !showing {
+                app.group = None;
+            }
+        }
+        return;
+    }
+    let Some(origin) = group_origin(app) else {
+        return;
+    };
+    let Some(open) = app.group.as_ref() else {
+        return;
+    };
+    let Some(bar) = app.bars.get(&owner) else {
+        return;
+    };
+    let windows: Vec<(u64, bool)> = crate::view::group_rows(app, bar, &open.key)
+        .iter()
+        .map(|r| (r.handle, r.minimized))
+        .collect();
+    let thumbs = crate::gpanel::thumbs(&open.geom, &windows, open.scroll, origin);
+    let sig = (thumbs.clone(), open.hot);
+    if open.sent.as_ref() == Some(&sig) {
+        return;
+    }
+    let drawn = app.conn.show_window_thumbs(&thumbs);
+    if let Some(open) = app.group.as_mut() {
+        open.drawn = drawn;
+        open.sent = Some(sig);
+    }
+}
+
+/// Whether a lost focus on bar `id` is ignored: its group drawer was just used
+/// to close a window.
+fn group_kept(keep: Option<(Id, Option<Instant>)>, id: Id, now: Instant) -> bool {
+    matches!(keep, Some((owner, Some(until))) if owner == id && now < until)
+}
+
+/// The keyboard moves the group drawer's selection by a key; the grid scrolls
+/// the card into view when it is cut off.
+fn group_move(app: &mut App, key: Nav) -> Task<Message> {
+    let Some(open) = app.group.as_ref() else {
+        return Task::none();
+    };
+    let Some(bar) = app.bars.get(&open.owner) else {
+        return Task::none();
+    };
+    let rows = crate::view::group_rows(app, bar, &open.key);
+    let geom = open.geom;
+    let current = open
+        .highlight
+        .and_then(|h| rows.iter().position(|r| r.handle == h));
+    let Some(next) = crate::gpanel::navigate(current, key, geom.cols, rows.len()) else {
+        return Task::none();
+    };
+    let handle = rows[next].handle;
+    let target = if geom.scrolls {
+        crate::group::scroll_for(geom.card_top(next), geom.card_h, open.scroll, geom.view_h)
+    } else {
+        None
+    };
+    if let Some(open) = app.group.as_mut() {
+        open.highlight = Some(handle);
+        open.highlight_index = Some(next);
+        // A scroll the keyboard makes is not reported back by the scrollable
+        // (only the wheel is), so the offset is recorded here: the next key must
+        // know the cards have moved, and the thumbnails are placed from it.
+        if let Some(y) = target {
+            open.scroll = y;
+        }
+    }
+    match target {
+        Some(y) => iced::widget::operation::scroll_to(
+            iced::widget::Id::new(crate::view::GROUP_LIST),
+            iced::widget::scrollable::AbsoluteOffset { x: None, y: Some(y) },
+        ),
+        None => Task::none(),
+    }
+}
+
+/// Enter on the keyboard's card: what a click on it does.
+fn group_activate(app: &mut App) -> Task<Message> {
+    let Some(handle) = group_highlight(app) else {
+        return Task::none();
+    };
+    let Some(row) = group_row(app, handle) else {
+        return Task::none();
+    };
+    let msg = crate::view::press(&row);
+    step(app, msg, None)
+}
+
+/// The row of window `handle` in the open group drawer.
+fn group_row(app: &App, handle: u64) -> Option<crate::group::Row> {
+    let open = app.group.as_ref()?;
+    let bar = app.bars.get(&open.owner)?;
+    crate::view::group_rows(app, bar, &open.key)
+        .into_iter()
+        .find(|r| r.handle == handle)
+}
+
+/// Close window `handle` from its group drawer. The drawer stays up: it is the
+/// group's, and it shrinks or closes as the snapshot that follows says.
+fn group_close(app: &mut App, handle: u64) -> Task<Message> {
+    if let Some(open) = app.group.as_mut() {
+        open.keep_until = Some(Instant::now() + GROUP_KEEP);
+    }
+    app.conn.close_window(handle);
+    refetch(app);
+    Task::none()
+}
+
+/// The Delete key on the keyboard's card of the group drawer.
+fn group_close_highlight(app: &mut App) -> Task<Message> {
+    match group_highlight(app) {
+        Some(handle) => group_close(app, handle),
+        None => Task::none(),
+    }
+}
+
+/// See `Message::Refresh`: open the first group once, when asked to.
+#[cfg(debug_assertions)]
+fn preview_open_group(app: &mut App) -> Task<Message> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static DONE: AtomicBool = AtomicBool::new(false);
+    // The value is how many windows the group must have: a window mapping
+    // afterwards moves the focus and the drawer would close under it.
+    let want = std::env::var("HYPERION_PREVIEW_OPEN_GROUP")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    if want == 0 || DONE.load(Ordering::Relaxed) || app.mode != crate::model::Mode::De {
+        return Task::none();
+    }
+    let found = app.bars.iter().find_map(|(id, bar)| {
+        if bar.width <= 0.0 || !bar.mapped {
+            return None;
+        }
+        crate::view::strip_groups(app, bar)
+            .iter()
+            .find(|g| g.members.len() >= want)
+            .map(|g| (*id, g.rep.handle))
+    });
+    match found {
+        Some((id, rep)) => {
+            DONE.store(true, Ordering::Relaxed);
+            open_group(app, id, rep, false)
+        }
+        None => Task::none(),
+    }
+}
+
+/// Open the window cards of the group the chip of `rep` stands for, rolled out
+/// of the bar under that chip. A chip with fewer than two windows has none.
+/// `toggle`: a second click on the chip whose cards are out closes them; a
+/// reflow reopening them at a new size must not read as that click.
 fn open_group(app: &mut App, at: Id, rep: u64, toggle: bool) -> Task<Message> {
     let key = window(app, rep).and_then(crate::group::key_of);
-    let same = matches!(
-        app.popup.as_ref(),
-        Some(Popup { owner, kind: Kind::Group { key: k, .. }, .. }) if *owner == at && Some(k) == key.as_ref()
-    );
-    let closed = dismiss(app);
+    let same = group_live(app)
+        && app
+            .group
+            .as_ref()
+            .is_some_and(|g| g.owner == at && Some(&g.key) == key.as_ref());
     if same && toggle {
-        return closed;
+        return dismiss(app);
     }
     let Some(key) = key else {
-        return closed;
+        return dismiss(app);
     };
     let Some(bar) = app.bars.get(&at) else {
-        return closed;
+        return dismiss(app);
     };
-    let count = crate::view::group_rows(app, bar, &key).len();
-    if count < 2 {
-        return closed;
+    // Only a bar showing its pill has a chip to grow from.
+    if !bar.fold.pill() {
+        return dismiss(app);
     }
-    let rows = count.min(tokens::group::MAX_ROWS);
-    let height = crate::view::group_height(app, at, &key);
-    let rect = anchor(app, bar, crate::view::chip_span(app, bar, rep), Edge::Left);
-    let (name, air, surface) = (bar.output_name.clone(), bar.fold.air, surface_h(app, bar) as f32);
-    let edge = app.edge;
-    // Where the popup's top-left lands, for a row's window menu.
-    let origin = app.conn.output_frame(&name).map(|frame| {
-        let (gx, gy) = global_point(edge, air, surface, frame, (rect.0 as f32, rect.1 as f32));
-        match edge {
-            BarPosition::Top => (gx, gy),
-            BarPosition::Bottom => (gx, gy - height as f32),
-        }
-    });
-    let size = (crate::view::GROUP_W, height);
-    let settings = IcedNewPopupSettings::new(at, size, rect).gravity(popup_gravity(app.edge, Edge::Left));
-    let (id, open) = Message::popup_open(settings);
-    app.popup = Some(Popup {
-        id,
+    let count = crate::view::list_of(app, bar, &key).map_or(0, |l| l.items.len());
+    if count < 2 {
+        return dismiss(app);
+    }
+    let name = bar.output_name.clone();
+    let span = crate::view::chip_span(app, bar, rep);
+    // Hung from the chip's left edge, so the cards sit under what they are of;
+    // only a panel that would run off the surface is pushed back in.
+    let chip_left = span.map_or(bar.cursor.x, |(l, _)| l);
+    let surface_w = bar.width;
+    let switching = bar.drawer.open;
+    let frame = app.conn.output_frame(&name);
+    let bar = &app.bars[&at];
+    let (room_w, room_h) = crate::view::group_room(bar, frame.map(|f| f.2));
+    let geom = crate::gpanel::geom(count, room_w, room_h);
+    let left = crate::drawer::panel_left_from(geom.width, chip_left, surface_w);
+    let closed = dismiss_with(app, !switching, Some(at));
+    app.group = Some(GroupOpen {
         owner: at,
-        kind: Kind::Group { key, rows, origin },
+        key,
+        count,
+        geom,
+        scroll: 0.0,
+        highlight: None,
+        highlight_index: None,
+        hot: None,
+        frame,
+        drawn: None,
+        sent: None,
+        keep_until: None,
     });
+    let now = Instant::now();
+    let open = with_bar(app, at, |app, bar| {
+        // The region goes out ahead of the resize.
+        bar.drawer.open_wide(
+            crate::drawer::DrawerKind::Group,
+            left,
+            geom.width,
+            geom.height as f32,
+            now,
+        );
+        let region = sync_region(app, bar);
+        Task::batch([
+            region,
+            // On-demand, so the arrows, Enter, Delete and Escape reach the bar; a
+            // click on a window takes it back and the leave closes us.
+            Task::done(Message::KeyboardInteractivityChange {
+                id: at,
+                keyboard_interactivity: iced_layershell::reexport::KeyboardInteractivity::OnDemand,
+            }),
+            size_and_region(app, bar),
+        ])
+    })
+    .unwrap_or_else(Task::none);
     Task::batch([closed, open])
 }
 
-/// Keep an open group list the size of its group: closed when the group is
-/// down to one window, reopened when it gained or lost rows.
+/// Keep an open group drawer the size of its group: closed when the group is
+/// down to one window, reopened when it gained or lost windows.
 fn regroup(app: &mut App) -> Task<Message> {
-    let Some(Popup {
-        owner,
-        kind: Kind::Group { key, rows, .. },
-        ..
-    }) = app.popup.as_ref()
-    else {
+    if !group_live(app) {
+        return Task::none();
+    }
+    let Some(open) = app.group.as_ref() else {
         return Task::none();
     };
-    let (owner, key, rows) = (*owner, key.clone(), *rows);
+    let (owner, key, count) = (open.owner, open.key.clone(), open.count);
     let now = app
         .bars
         .get(&owner)
         .map_or(0, |b| crate::view::group_rows(app, b, &key).len());
     if now < 2 {
-        return dismiss_popup(app);
+        return dismiss(app);
     }
-    if now.min(tokens::group::MAX_ROWS) == rows {
+    // Titles and states change under an open drawer all the time; only a change
+    // of how many windows it holds moves its size, so only that reopens it.
+    if now == count {
         return Task::none();
     }
     let rep = app.bars.get(&owner).and_then(|b| {
@@ -4608,10 +4903,31 @@ fn regroup(app: &mut App) -> Task<Message> {
             .find(|g| crate::group::key_of(g.rep).as_deref() == Some(key.as_str()))
             .map(|g| g.rep.handle)
     });
-    match rep {
+    // The set shrank or grew under the human's hand: the drawer stays, on the
+    // same index (clamped), and keeps ignoring the focus that closing moved.
+    let index = app.group.as_ref().and_then(|g| {
+        let bar = app.bars.get(&owner)?;
+        let rows = crate::view::group_rows(app, bar, &key);
+        g.highlight_index.map(|i| i.min(rows.len().saturating_sub(1)))
+    });
+    let keep = app.group.as_ref().and_then(|g| g.keep_until);
+    let task = match rep {
         Some(rep) => open_group(app, owner, rep, false),
-        None => dismiss_popup(app),
+        None => return dismiss(app),
+    };
+    let rows = app
+        .bars
+        .get(&owner)
+        .map(|b| crate::view::group_rows(app, b, &key))
+        .unwrap_or_default();
+    if let Some(open) = app.group.as_mut() {
+        open.keep_until = keep;
+        if let Some(i) = index {
+            open.highlight = rows.get(i).map(|r| r.handle);
+            open.highlight_index = Some(i);
+        }
     }
+    task
 }
 
 /// What `mode` adds to the widget area and the services behind it: under `de`
@@ -4640,15 +4956,12 @@ pub(crate) fn apply_mode(app: &mut App) -> Task<Message> {
         let call = app.hover.dismiss();
         hover_call(app, call);
         // So do the things only `de` has: a group list, the notification drawer.
-        let de_popup = matches!(app.popup.as_ref().map(|p| &p.kind), Some(Kind::Group { .. }));
-        let drawer = if history_out(app) {
+        let de_drawer = group_popup(app);
+        let drawer = if history_out(app) || de_drawer {
             dismiss(app)
         } else {
             Task::none()
         };
-        if de_popup {
-            return Task::batch([drawer, dismiss_popup(app)]);
-        }
         return drawer;
     }
     Task::none()
@@ -4821,6 +5134,8 @@ fn radio(app: &mut App, feed: crate::radio::Feed) -> Task<Message> {
     app.radios.note(&feed);
     match feed {
         Feed::WifiEnabled(_) | Feed::Joined(_) | Feed::JoinFailed { .. } => {}
+        // A debug preview's fixture room is not replaced by the live scan.
+        Feed::Networks(_) if cfg!(debug_assertions) && std::env::var_os("HYPERION_PREVIEW").is_some() => {}
         Feed::Networks(networks) => app.radios.networks = networks,
         Feed::Bluetooth(picture) => app.radios.bluetooth = picture,
         // A preview's fixture tray is the thing being screenshotted: the
@@ -4897,15 +5212,7 @@ fn subscription_inner(app: &App) -> Subscription<Message> {
     }
     // The bars' own motion clock, on the same rule: frames only while a
     // chip or a widget is moving or a grip is held, on any bar.
-    if app.bars.values().any(|b| {
-        b.motion.animating() || b.menu.reveal.animating() || b.drawer.reveal.animating() || b.fold.sliding()
-    }) || app.spinning()
-        || !start_baselines(app).is_empty()
-        || b_fold_animating(app)
-        || app.battery_flow().is_some()
-        || app.progress_turning()
-        || fixture_moves(app)
-    {
+    if frames_wanted(app) {
         subs.push(frames());
     }
     // The wait for the window of an app the start menu launched.
@@ -4915,6 +5222,10 @@ fn subscription_inner(app: &App) -> Subscription<Message> {
     // The hover debounce's clock, alive only while a chip waits for its card.
     if app.hover.pending() {
         subs.push(hover_ticks());
+    }
+    // The group drawer's thumbnail heartbeat, alive only while it is out.
+    if group_live(app) {
+        subs.push(group_beats());
     }
     #[cfg(debug_assertions)]
     if app.fixture.is_some() {
@@ -4938,13 +5249,25 @@ fn fold_ticks() -> Subscription<Message> {
     Subscription::run(|| {
         iced::stream::channel(8, async move |mut sender| {
             std::thread::spawn(move || loop {
-                std::thread::sleep(FOLD_TICK);
+                std::thread::sleep(FRAME_TICK);
                 if !send(&mut sender, Message::FoldTick) {
                     return;
                 }
             });
         })
     })
+}
+
+/// Whether the frame clock runs: something on a bar is moving or waiting. A
+/// charging battery is not in the list: its bolt is static and wakes nothing.
+fn frames_wanted(app: &App) -> bool {
+    app.bars.values().any(|b| {
+        b.motion.animating() || b.menu.reveal.animating() || b.drawer.reveal.animating() || b.fold.sliding()
+    }) || app.spinning()
+        || !start_baselines(app).is_empty()
+        || b_fold_animating(app)
+        || app.progress_turning()
+        || fixture_moves(app)
 }
 
 /// A clock for the hover debounce: a tick well inside [`crate::hover::DELAY`],
@@ -4955,6 +5278,20 @@ fn hover_ticks() -> Subscription<Message> {
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_millis(50));
                 if !send(&mut sender, Message::HoverTick) {
+                    return;
+                }
+            });
+        })
+    })
+}
+
+/// See [`Message::GroupBeat`].
+fn group_beats() -> Subscription<Message> {
+    Subscription::run(|| {
+        iced::stream::channel(8, async move |mut sender| {
+            std::thread::spawn(move || loop {
+                std::thread::sleep(GROUP_BEAT);
+                if !send(&mut sender, Message::GroupBeat) {
                     return;
                 }
             });
@@ -5036,15 +5373,31 @@ fn watch_for_window(baseline: &std::collections::BTreeSet<u64>) -> bool {
 /// every message, so while this is subscribed each frame begets the next, and
 /// dropping it (nothing animates) stops the loop.
 fn frames() -> Subscription<Message> {
-    iced::window::frames().map(Message::Frame)
+    Subscription::run(|| {
+        iced::stream::channel(8, async move |mut sender| {
+            std::thread::spawn(move || loop {
+                std::thread::sleep(FRAME_TICK);
+                if !send(&mut sender, Message::Frame(Instant::now())) {
+                    return;
+                }
+            });
+        })
+    })
 }
 
 /// Where the pointer (or a finger) is, and on which surface. The only source
 /// of a popup's anchor.
 fn pointer() -> Subscription<Message> {
+    iced::event::listen_with(pointer_event)
+}
+
+/// What a window event means to the bar: [`pointer`]'s mapping, as a function
+/// so the keys can be checked without a window. `status` is whether a widget
+/// took the event first.
+fn pointer_event(event: iced::Event, status: iced::event::Status, id: iced::window::Id) -> Option<Message> {
     use iced::event::Status;
     use iced::keyboard::key::Named;
-    iced::event::listen_with(|event, status, id| match event {
+    match event {
         // A press no cell took is a press on bare bar: it closes the popup.
         // Only uncaptured ones — a press a cell took has already acted, and
         // may have just opened the popup this would close.
@@ -5106,10 +5459,15 @@ fn pointer() -> Subscription<Message> {
         }) if status == Status::Ignored && c.eq_ignore_ascii_case("t") => {
             Some(Message::CalKey(CalKey::Today))
         }
-        // The notification drawer's Delete; `update` drops it unless that
-        // drawer is out.
+        // Delete closes the group list's keyboard row, and is the notification
+        // drawer's delete otherwise; `update` decides which. Backspace is only
+        // ever the drawer's, so it can never close a window.
         iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Named(Named::Delete | Named::Backspace),
+            key: iced::keyboard::Key::Named(Named::Delete),
+            ..
+        }) if status == Status::Ignored => Some(Message::GroupDelete),
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Named(Named::Backspace),
             ..
         }) if status == Status::Ignored => Some(Message::HistoryDelete),
         // The start menu's selection. Whichever surface has the keyboard, the
@@ -5127,7 +5485,7 @@ fn pointer() -> Subscription<Message> {
         iced::Event::Window(iced::window::Event::Opened { size, .. })
         | iced::Event::Window(iced::window::Event::Resized(size)) => Some(Message::Sized(id, size)),
         _ => None,
-    })
+    }
 }
 
 /// The compositor dismisses a popup on its own — a click outside it, a focus
@@ -5260,7 +5618,7 @@ fn compositor() -> Subscription<Message> {
                     // The visualizer's levels arrive a frame apart, so while
                     // the tap is open the wait is a frame, not a poll.
                     let wait_for = if crate::services::tapping() {
-                        std::time::Duration::from_millis(tokens::motion::FRAME_MS)
+                        FRAME_TICK
                     } else {
                         POLL
                     };
@@ -5275,6 +5633,7 @@ fn compositor() -> Subscription<Message> {
 pub(crate) mod tests {
     use super::*;
     use crate::model::{Trust, Window, Workspace};
+    use ec_services::status::Charge;
 
     /// An app whose bars are the test's own. `App::new` talks to the
     /// session's control socket, which on a machine running abyss lists real
@@ -5285,22 +5644,20 @@ pub(crate) mod tests {
         a
     }
 
+    /// The charging bolt is static: a charging battery with nothing else
+    /// moving holds no frame clock, the same as a discharging one.
     #[test]
-    fn battery_flow_runs_only_while_charging_with_motion_on() {
+    fn a_charging_battery_alone_holds_no_frame_clock() {
         let mut a = app();
         let battery = |state| Battery {
             percent: 50,
             state,
             remaining: None,
         };
-        a.battery = Some(battery(Charge::Discharging));
-        assert!(a.battery_flow().is_none());
-        a.battery = Some(battery(Charge::Full));
-        assert!(a.battery_flow().is_none());
-        a.battery = Some(battery(Charge::Charging));
-        assert!(a.battery_flow().is_some());
-        a.widget_cfg.motion = ec_ui::motion::Motion::SNAP;
-        assert!(a.battery_flow().is_none());
+        for state in [Charge::Charging, Charge::Discharging, Charge::Full] {
+            a.battery = Some(battery(state));
+            assert!(!frames_wanted(&a), "{state:?} must not tick frames");
+        }
     }
 
     /// A bar on `name` as [`open_bar`] makes it, already configured at a
@@ -6326,68 +6683,97 @@ pub(crate) mod tests {
         (a, id)
     }
 
-    /// Clicking a group of several opens a list; a second click closes it.
+    /// An app with `n` foot windows (handles 1..=n, none focused) whose bar
+    /// shows its drawer at once (reduced motion), on an output whose frame is
+    /// known, with the group drawer's cards open under the chip.
+    fn open_cards(n: u64) -> (App, Id) {
+        let (mut a, id) = windows_app(
+            crate::model::Mode::De,
+            (1..=n).map(|h| foot_win(h, false)).collect(),
+        );
+        a.bars
+            .get_mut(&id)
+            .unwrap()
+            .drawer
+            .reveal
+            .set_motion(ec_ui::motion::Motion::SNAP);
+        let _ = step(&mut a, Message::GroupOpen(1), Some(id));
+        assert!(group_popup(&a), "the cards are out");
+        // The output's frame (a headless compositor answers `get_outputs`).
+        a.group.as_mut().unwrap().frame = Some((0.0, 0.0, 1012.0));
+        a.conn.sent.clear();
+        sync_group(&mut a);
+        (a, id)
+    }
+
+    /// The last thing the compositor was asked about thumbnails.
+    fn last_thumbs(a: &App) -> Option<&crate::conn::Sent> {
+        a.conn
+            .sent
+            .iter()
+            .rev()
+            .find(|s| matches!(s, crate::conn::Sent::Thumbs(..) | crate::conn::Sent::HideThumbs))
+    }
+
+    fn cards(a: &App) -> (Option<u64>, Option<u64>, f32) {
+        let g = a.group.as_ref().expect("a group drawer");
+        (g.hot, g.highlight, g.scroll)
+    }
+
+    /// Clicking a group of several rolls its cards out of the bar; a second click
+    /// closes them. They are the bar's drawer, not a popup.
     #[test]
-    fn a_group_with_several_windows_opens_a_list_and_a_second_click_closes_it() {
+    fn a_group_with_several_windows_opens_its_cards_and_a_second_click_closes_them() {
         let (mut a, id) = windows_app(
             crate::model::Mode::De,
             vec![foot_win(1, false), foot_win(2, false), foot_win(3, true)],
         );
         let _ = step(&mut a, Message::GroupOpen(1), Some(id));
-        match a.popup.as_ref().map(|p| &p.kind) {
-            Some(Kind::Group { key, rows, .. }) => {
-                assert_eq!(key, "foot");
-                assert_eq!(*rows, 3);
-            }
-            other => panic!("expected the group list, got {other:?}"),
-        }
+        let open = a.group.as_ref().expect("open");
+        assert_eq!(open.key, "foot");
+        assert_eq!(open.count, 3);
+        assert!(a.popup.is_none(), "no popup surface: the glass is the bar's");
+        assert!(a.bars[&id].drawer.is_open(crate::drawer::DrawerKind::Group));
+        assert_eq!(
+            a.bars[&id].drawer.width(),
+            open.geom.width,
+            "the panel is the cards' width"
+        );
         let _ = step(&mut a, Message::GroupOpen(1), Some(id));
-        assert!(a.popup.is_none(), "the chip toggles its list");
+        assert!(!group_popup(&a), "the chip toggles its cards");
     }
 
-    /// A chip that is one window has no list; it acts as it always did.
+    /// A chip that is one window has no cards; it acts as it always did.
     #[test]
-    fn a_group_of_one_opens_no_list() {
+    fn a_group_of_one_opens_no_cards() {
         let (mut a, id) = windows_app(crate::model::Mode::De, vec![foot_win(1, false)]);
         let _ = step(&mut a, Message::GroupOpen(1), Some(id));
-        assert!(a.popup.is_none());
+        assert!(a.group.is_none());
+        assert!(!a.bars[&id].drawer.open);
     }
 
-    /// A list follows its group: down to one window it closes, and a change
-    /// of count reopens it at the new height.
+    /// The cards follow their group: down to one window they close, and a change
+    /// of count reopens them at the new geometry.
     #[test]
-    fn the_group_list_follows_its_group() {
-        let (mut a, id) = windows_app(
-            crate::model::Mode::De,
-            vec![foot_win(1, false), foot_win(2, false), foot_win(3, false)],
-        );
-        let _ = step(&mut a, Message::GroupOpen(1), Some(id));
-        let first = a.popup.as_ref().map(|p| p.id).expect("open");
+    fn the_group_cards_follow_their_group() {
+        let (mut a, _id) = open_cards(3);
+        assert_eq!(a.group.as_ref().unwrap().geom.cols, 3);
         a.snapshot.windows.pop();
         let _ = regroup(&mut a);
-        let second = a.popup.as_ref().map(|p| p.id).expect("still open");
-        assert_ne!(first, second, "reopened at two rows");
-        assert!(matches!(
-            a.popup.as_ref().map(|p| &p.kind),
-            Some(Kind::Group { rows: 2, .. })
-        ));
+        let open = a.group.as_ref().expect("still open");
+        assert_eq!((open.count, open.geom.cols), (2, 2), "reopened for two cards");
         a.snapshot.windows.pop();
         let _ = regroup(&mut a);
-        assert!(a.popup.is_none(), "one window left is not a group");
+        assert!(!group_popup(&a), "one window left is not a group");
     }
 
-    /// Picking a row acts on that window and closes the list: the same messages
-    /// a chip sends, so there is one focus path.
+    /// Picking a card acts on that window and closes the drawer: the same
+    /// messages a chip sends, so there is one focus path.
     #[test]
-    fn a_group_row_activates_its_window_and_closes_the_list() {
-        let (mut a, id) = windows_app(
-            crate::model::Mode::De,
-            vec![foot_win(1, false), foot_win(2, false)],
-        );
-        let _ = step(&mut a, Message::GroupOpen(1), Some(id));
-        assert!(a.popup.is_some());
+    fn a_group_card_activates_its_window_and_closes_the_drawer() {
+        let (mut a, id) = open_cards(2);
         let _ = step(&mut a, Message::Focus(2), Some(id));
-        assert!(a.popup.is_none());
+        assert!(!group_popup(&a));
     }
 
     /// `wm` and `hybrid` keep their chips and their menu: a group message is
@@ -6493,13 +6879,10 @@ pub(crate) mod tests {
         );
         let _ = (id, id2);
         let _ = step(&mut a, Message::GroupOpen(1), Some(id2));
-        assert!(matches!(
-            a.popup.as_ref().map(|p| &p.kind),
-            Some(Kind::Group { .. })
-        ));
+        assert!(group_popup(&a));
         a.mode = crate::model::Mode::Hybrid;
         let _ = apply_mode(&mut a);
-        assert!(a.popup.is_none());
+        assert!(!a.bars[&id2].drawer.open, "the cards go with the mode");
     }
 
     /// Middle-click and right-click on a group chip name the same window: the
@@ -6529,6 +6912,414 @@ pub(crate) mod tests {
             a.popup.as_ref().map(|p| &p.kind),
             Some(Kind::Menu { .. })
         ));
+    }
+
+    /// Thumbnails go out once the panel is out, for the cards that show, with the
+    /// clip the grid's viewport; the same state sends nothing twice.
+    #[test]
+    fn thumbs_are_sent_once_the_panel_is_out_and_not_twice() {
+        use crate::conn::Sent;
+        let (mut a, _) = open_cards(4);
+        match a.conn.sent.as_slice() {
+            [Sent::Thumbs(handles, clip)] => {
+                assert_eq!(handles, &[1, 2, 3, 4]);
+                let open = a.group.as_ref().unwrap();
+                let origin = group_origin(&a).unwrap();
+                let want = crate::gpanel::thumbs(
+                    &open.geom,
+                    &[(1, false), (2, false), (3, false), (4, false)],
+                    0.0,
+                    origin,
+                );
+                assert_eq!(*clip, want.clip);
+            }
+            other => panic!("one send expected, got {other:?}"),
+        }
+        sync_group(&mut a);
+        assert_eq!(a.conn.sent.len(), 1, "unchanged: nothing re-sent");
+        assert_eq!(a.group.as_ref().unwrap().drawn, None, "no compositor answered");
+    }
+
+    /// A window put away has its thumbnail dimmed, and a change in that is a
+    /// re-send like any other change.
+    #[test]
+    fn a_minimized_window_is_sent_dimmed() {
+        let (mut a, id) = open_cards(3);
+        let dims = |a: &App| -> Vec<f32> {
+            a.group
+                .as_ref()
+                .and_then(|g| g.sent.as_ref())
+                .map(|(t, _)| t.cards.iter().map(|c| c.dim).collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(dims(&a), [0.0, 0.0, 0.0]);
+        a.snapshot.windows[1].minimized = true;
+        let before = a.conn.sent.len();
+        let _ = step(&mut a, Message::GroupRowHover(None), Some(id));
+        assert_eq!(a.conn.sent.len(), before + 1, "the change re-sends");
+        assert_eq!(dims(&a), [0.0, ec_ui::tokens::group_list::THUMB_DIM_AWAY, 0.0]);
+    }
+
+    /// The heartbeat clock exists only while the drawer is out, and a beat
+    /// re-sends the same set.
+    #[test]
+    fn the_heartbeat_runs_only_while_the_drawer_is_out_and_resends() {
+        use crate::conn::Sent;
+        let (mut a, id) = open_cards(3);
+        assert!(group_live(&a));
+        assert!(GROUP_BEAT < Duration::from_secs(30));
+        a.conn.sent.clear();
+        let _ = step(&mut a, Message::GroupBeat, Some(id));
+        assert!(
+            matches!(a.conn.sent.as_slice(), [Sent::Thumbs(..)]),
+            "{:?}",
+            a.conn.sent
+        );
+        let _ = step(&mut a, Message::Dismiss, Some(id));
+        assert!(!group_live(&a), "no clock once dismissed");
+        let (mut b, _) = open_cards(3);
+        let _ = step(&mut b, Message::Focus(2), None);
+        assert!(!group_live(&b));
+        let (mut c, _) = open_cards(3);
+        c.snapshot.windows.truncate(1);
+        let _ = regroup(&mut c);
+        assert!(!group_live(&c));
+    }
+
+    /// Closing a window keeps the drawer: the focus the close moves does not
+    /// shut it, the set shrinks, and the selection stays on its index.
+    #[test]
+    fn closing_a_window_keeps_the_drawer_and_the_selection_index() {
+        let (mut a, id) = open_cards(4);
+        let _ = step(&mut a, Message::MenuMove(id, 1), Some(id));
+        let _ = step(&mut a, Message::CalKey(CalKey::Right), Some(id));
+        assert_eq!(a.group.as_ref().unwrap().highlight_index, Some(1));
+        let _ = group_close(&mut a, 2);
+        assert!(a.group.as_ref().unwrap().keep_until.is_some());
+        assert!(a.conn.sent.contains(&crate::conn::Sent::Close(2)));
+        // The unit has no compositor: restore the snapshot a refetch emptied.
+        a.snapshot.windows = (1..=4).map(|h| foot_win(h, false)).collect();
+        let _ = step(&mut a, Message::Unfocused(id), None);
+        assert!(group_live(&a), "the lost focus does not close it");
+        a.snapshot.windows.retain(|w| w.handle != 2);
+        let _ = regroup(&mut a);
+        let open = a.group.as_ref().expect("still open");
+        assert_eq!(open.count, 3);
+        assert_eq!(open.highlight_index, Some(1));
+        assert_eq!(open.highlight, Some(3), "the next window now sits at index 1");
+        // Down to one window: the popup goes.
+        a.snapshot.windows.truncate(1);
+        let _ = regroup(&mut a);
+        assert!(!group_live(&a));
+    }
+
+    /// Without a recent close, losing focus still closes it.
+    #[test]
+    fn losing_focus_closes_the_drawer_unless_a_close_just_happened() {
+        let (mut a, id) = open_cards(3);
+        let _ = step(&mut a, Message::Unfocused(id), None);
+        assert!(!group_live(&a));
+    }
+
+    /// While the panel is still sliding out nothing is drawn: the pictures would
+    /// be ahead of their cards.
+    #[test]
+    fn nothing_is_sent_while_the_panel_slides() {
+        let (mut a, id) = windows_app(
+            crate::model::Mode::De,
+            vec![foot_win(1, false), foot_win(2, false)],
+        );
+        let _ = step(&mut a, Message::GroupOpen(1), Some(id));
+        a.group.as_mut().unwrap().frame = Some((0.0, 0.0, 1012.0));
+        // Pull the panel back to mid-slide.
+        a.bars.get_mut(&id).unwrap().drawer.reveal.snap(0.0);
+        a.conn.sent.clear();
+        sync_group(&mut a);
+        assert!(a.conn.sent.is_empty());
+    }
+
+    /// Moving onto a card and off it, and scrolling, re-send; nothing else does.
+    #[test]
+    fn hover_and_scroll_resend_the_thumbnails() {
+        use crate::conn::Sent;
+        let (mut a, id) = open_cards(12);
+        a.conn.sent.clear();
+        let _ = step(&mut a, Message::GroupRowHover(Some(2)), Some(id));
+        assert_eq!(cards(&a).0, Some(2), "the card is hot");
+        assert_eq!(a.conn.sent.len(), 1, "a hover change is a re-send");
+        let _ = step(&mut a, Message::GroupRowHover(Some(2)), Some(id));
+        assert_eq!(a.conn.sent.len(), 1, "the same hover is not");
+        let _ = step(&mut a, Message::GroupRowHover(None), Some(id));
+        assert_eq!(cards(&a).0, None);
+        assert_eq!(a.conn.sent.len(), 2);
+        let before = a.conn.sent.last().cloned();
+        let _ = step(&mut a, Message::GroupScroll(60.0), Some(id));
+        assert_eq!(a.conn.sent.len(), 3, "a scroll is a re-send");
+        let (Some(Sent::Thumbs(h0, c0)), Some(Sent::Thumbs(h1, c1))) = (before, a.conn.sent.last().cloned())
+        else {
+            panic!("thumbs")
+        };
+        assert_eq!(c0, c1, "the clip is the viewport and does not scroll");
+        assert_eq!(h0.len(), h1.len());
+    }
+
+    /// Every way out takes the thumbnails down: Escape, a click on a window, a
+    /// click outside, another drawer, the group falling to one window, the
+    /// compositor closing the bar's surface, leaving `de`.
+    #[test]
+    fn every_dismiss_path_hides_the_thumbnails() {
+        use crate::conn::Sent;
+        let hidden = |a: &App| last_thumbs(a) == Some(&Sent::HideThumbs);
+        // Escape.
+        let (mut a, id) = open_cards(3);
+        assert!(!hidden(&a));
+        let _ = step(&mut a, Message::Dismiss, Some(id));
+        assert!(hidden(&a), "Escape");
+        assert!(a.group.is_some() || !group_popup(&a));
+        // A window picked.
+        let (mut a, id) = open_cards(3);
+        let _ = step(&mut a, Message::Focus(2), Some(id));
+        assert!(hidden(&a), "a card picked");
+        // The chip's second click.
+        let (mut a, id) = open_cards(3);
+        let _ = step(&mut a, Message::GroupOpen(1), Some(id));
+        assert!(hidden(&a), "the chip toggled");
+        // Another drawer taking over.
+        let (mut a, id) = open_cards(3);
+        let _ = toggle_drawer(&mut a, id, Drawer::Power, crate::drawer::DrawerKind::Power);
+        sync_group(&mut a);
+        assert!(hidden(&a), "another drawer");
+        // The group down to one window.
+        let (mut a, _) = open_cards(3);
+        a.snapshot.windows.truncate(1);
+        let _ = regroup(&mut a);
+        sync_group(&mut a);
+        assert!(hidden(&a), "no longer a group");
+        // The compositor closing the surface.
+        let (mut a, id) = open_cards(3);
+        let _ = step(&mut a, Message::Closed(id), None);
+        assert!(hidden(&a), "compositor-closed");
+        assert!(a.group.is_none(), "the state goes with the bar");
+        // Leaving `de`.
+        let (mut a, _) = open_cards(3);
+        a.mode = crate::model::Mode::Hybrid;
+        let _ = apply_mode(&mut a);
+        sync_group(&mut a);
+        assert!(hidden(&a), "mode left");
+    }
+
+    /// The group change: a different count reopens at new slots, so the next
+    /// send carries them (the old ones are replaced, not left).
+    #[test]
+    fn a_changed_group_sends_its_new_slots() {
+        use crate::conn::Sent;
+        let (mut a, _) = open_cards(3);
+        a.snapshot.windows.pop();
+        let _ = regroup(&mut a);
+        a.group.as_mut().unwrap().frame = Some((0.0, 0.0, 1012.0));
+        sync_group(&mut a);
+        match last_thumbs(&a) {
+            Some(Sent::Thumbs(h, _)) => assert_eq!(h, &[1, 2]),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Window calls recorded under test have no drawn reply, so no card is
+    /// known drawn and every one shows its placeholder.
+    #[test]
+    fn without_a_reply_every_card_is_undrawn() {
+        let (a, _) = open_cards(2);
+        assert!(a.group.as_ref().unwrap().drawn.is_none());
+    }
+
+    /// GroupRowHover marks the card hot and the leave clears it; there is no
+    /// hover card for group rows any more (the thumbnails replace it).
+    #[test]
+    fn a_group_cards_hover_makes_no_preview_card() {
+        use crate::conn::Sent;
+        let (mut a, id) = open_cards(3);
+        a.conn.sent.clear();
+        let _ = step(&mut a, Message::GroupRowHover(Some(2)), Some(id));
+        let _ = step(&mut a, Message::HoverTick, None);
+        assert!(!a
+            .conn
+            .sent
+            .iter()
+            .any(|s| matches!(s, Sent::ShowCard(_) | Sent::HideCard)));
+    }
+
+    /// MenuMove (Up, Down) and Left and Right step the selection in the grid;
+    /// the ends hold.
+    #[test]
+    fn the_arrows_step_the_selection_through_the_grid() {
+        // Five windows: three columns, two rows.
+        let (mut a, id) = open_cards(5);
+        assert_eq!(a.group.as_ref().unwrap().geom.cols, 3);
+        assert_eq!(cards(&a).1, None);
+        let _ = step(&mut a, Message::MenuMove(id, 1), Some(id));
+        assert_eq!(cards(&a).1, Some(1), "Down from nothing is the first card");
+        let _ = step(&mut a, Message::CalKey(CalKey::Right), Some(id));
+        assert_eq!(cards(&a).1, Some(2));
+        let _ = step(&mut a, Message::MenuMove(id, 1), Some(id));
+        assert_eq!(cards(&a).1, Some(5), "Down holds the column");
+        let _ = step(&mut a, Message::MenuMove(id, -1), Some(id));
+        assert_eq!(cards(&a).1, Some(2));
+        let _ = step(&mut a, Message::CalKey(CalKey::Left), Some(id));
+        let _ = step(&mut a, Message::CalKey(CalKey::Left), Some(id));
+        let _ = step(&mut a, Message::CalKey(CalKey::Left), Some(id));
+        assert_eq!(cards(&a).1, Some(1), "Left holds at the first");
+    }
+
+    /// Enter on the keyboard's card does what a click on it does.
+    #[test]
+    fn enter_activates_the_selected_card() {
+        let (mut a, id) = open_cards(3);
+        let _ = step(&mut a, Message::CalKey(CalKey::Enter), Some(id));
+        assert!(group_popup(&a), "Enter with no card selected does nothing");
+        let _ = step(&mut a, Message::MenuMove(id, 1), Some(id));
+        let _ = step(&mut a, Message::CalKey(CalKey::Right), Some(id));
+        assert_eq!(cards(&a).1, Some(2));
+        let row = group_row(&a, 2).expect("row");
+        assert!(matches!(crate::view::press(&row), Message::Focus(2)));
+        let _ = step(&mut a, Message::CalKey(CalKey::Enter), Some(id));
+        assert!(!group_popup(&a), "activating a window closes the drawer");
+    }
+
+    /// Delete closes the keyboard's card only; the cross and the middle press
+    /// close their own.
+    #[test]
+    fn group_delete_and_group_close_close_the_right_window() {
+        use crate::conn::Sent;
+        let (mut a, id) = open_cards(3);
+        a.conn.sent.clear();
+        let _ = step(&mut a, Message::GroupDelete, Some(id));
+        assert!(
+            !a.conn.sent.iter().any(|s| matches!(s, Sent::Close(_))),
+            "no card selected"
+        );
+        let _ = step(&mut a, Message::MenuMove(id, 1), Some(id));
+        let _ = step(&mut a, Message::CalKey(CalKey::Right), Some(id));
+        let _ = step(&mut a, Message::GroupDelete, Some(id));
+        assert!(a.conn.sent.contains(&Sent::Close(2)), "the keyboard's card");
+        let _ = step(&mut a, Message::GroupClose(3), Some(id));
+        assert!(a.conn.sent.contains(&Sent::Close(3)), "the cross of card 3");
+    }
+
+    /// The wiring of a card's targets: middle and the cross close that window,
+    /// right asks for its menu at its card, enter says which card.
+    #[test]
+    fn a_cards_targets_send_what_they_promise() {
+        let row = crate::group::Row {
+            handle: 9,
+            title: "t".into(),
+            focused: false,
+            minimized: false,
+        };
+        let m = crate::view::row_messages(&row, 4);
+        assert!(matches!(m.middle, Message::GroupClose(9)), "middle-click closes");
+        assert!(matches!(m.close, Message::GroupClose(9)));
+        assert!(matches!(m.right, Message::GroupMenu(9, 4)));
+        assert!(matches!(m.enter, Message::GroupRowHover(Some(9))));
+        assert!(matches!(m.press, Message::Focus(9)));
+        let away = crate::group::Row {
+            minimized: true,
+            ..row
+        };
+        assert!(matches!(
+            crate::view::row_messages(&away, 0).press,
+            Message::ToggleMinimize(9)
+        ));
+    }
+
+    /// The keys reach the drawer: Escape, Up, Down, Enter, Delete map to the
+    /// messages it answers, when no widget took them first.
+    #[test]
+    fn the_group_keys_map_to_the_messages_the_drawer_answers() {
+        use iced::event::Status;
+        use iced::keyboard::{key::Named, Event, Key, Location, Modifiers};
+        let id = iced::window::Id::unique();
+        let key = |named: Named, status: Status| {
+            pointer_event(
+                iced::Event::Keyboard(Event::KeyPressed {
+                    key: Key::Named(named),
+                    modified_key: Key::Named(named),
+                    physical_key: iced::keyboard::key::Physical::Unidentified(
+                        iced::keyboard::key::NativeCode::Unidentified,
+                    ),
+                    location: Location::Standard,
+                    modifiers: Modifiers::empty(),
+                    text: None,
+                    repeat: false,
+                }),
+                status,
+                id,
+            )
+        };
+        assert!(matches!(
+            key(Named::Escape, Status::Ignored),
+            Some(Message::Dismiss)
+        ));
+        assert!(matches!(
+            key(Named::ArrowDown, Status::Ignored),
+            Some(Message::MenuMove(_, 1))
+        ));
+        assert!(matches!(
+            key(Named::ArrowUp, Status::Ignored),
+            Some(Message::MenuMove(_, -1))
+        ));
+        assert!(matches!(
+            key(Named::ArrowLeft, Status::Ignored),
+            Some(Message::CalKey(CalKey::Left))
+        ));
+        assert!(matches!(
+            key(Named::ArrowRight, Status::Ignored),
+            Some(Message::CalKey(CalKey::Right))
+        ));
+        assert!(matches!(
+            key(Named::Enter, Status::Ignored),
+            Some(Message::CalKey(CalKey::Enter))
+        ));
+        assert!(matches!(
+            key(Named::Delete, Status::Ignored),
+            Some(Message::GroupDelete)
+        ));
+        assert!(
+            matches!(
+                key(Named::Backspace, Status::Ignored),
+                Some(Message::HistoryDelete)
+            ),
+            "Backspace is the drawer's and never closes a window"
+        );
+        assert!(
+            key(Named::Delete, Status::Captured).is_none(),
+            "a key a widget took is not ours"
+        );
+    }
+
+    /// A long grid scrolls to keep the keyboard's card in view, down and back up.
+    #[test]
+    fn the_grid_scrolls_to_keep_the_selection_visible() {
+        let (mut a, id) = open_cards(12);
+        let g = a.group.as_ref().unwrap().geom;
+        assert!(g.scrolls);
+        let step_to = |a: &mut App, key: crate::gpanel::Nav| {
+            let _ = group_move(a, key);
+        };
+        let _ = id;
+        step_to(&mut a, crate::gpanel::Nav::Down); // card 0
+        step_to(&mut a, crate::gpanel::Nav::Down); // row 1
+        assert_eq!(cards(&a).2, 0.0, "two rows are in view: no scroll");
+        step_to(&mut a, crate::gpanel::Nav::Down); // row 2, cut by the peek
+        let at2 = cards(&a).2;
+        assert!(at2 > 0.0, "row 3 was below the fold and the grid moved");
+        assert!(
+            (g.card_top(6) + g.card_h - g.view_h - at2).abs() < 0.01,
+            "its row sits flush at the bottom of the viewport"
+        );
+        for _ in 0..4 {
+            step_to(&mut a, crate::gpanel::Nav::Up);
+        }
+        assert_eq!(cards(&a).2, 0.0, "the first row is back in view");
     }
 
     /// The bell is `de`'s: added before the clock under it, gone elsewhere,
@@ -6811,11 +7602,11 @@ pub(crate) mod tests {
             inner: 4,
         };
         let top = global_point(BarPosition::Top, air, 40.0, (0.0, 0.0, 1080.0), (100.0, 20.0));
-        assert_eq!(top, (110.0, 26.0));
+        assert_eq!(top, (110.0, 25.0));
         let bottom = global_point(BarPosition::Bottom, air, 40.0, (0.0, 0.0, 1080.0), (100.0, 20.0));
-        assert_eq!(bottom, (110.0, 1080.0 - 6.0 - 40.0 + 20.0));
+        assert_eq!(bottom, (110.0, 1080.0 - 5.0 - 40.0 + 20.0));
         let second = global_point(BarPosition::Top, air, 40.0, (1920.0, 0.0, 1080.0), (0.0, 0.0));
-        assert_eq!(second, (1930.0, 6.0));
+        assert_eq!(second, (1930.0, 5.0));
     }
 
     /// The chip's box is what `report_chips` sends, with the output's origin.
@@ -6826,7 +7617,7 @@ pub(crate) mod tests {
             y: 6,
             inner: 4,
         };
-        let inset = 6.0 + (bar::PILL_H - bar::TASK_H) / 2.0;
+        let inset = 5.0 + (bar::PILL_H - bar::TASK_H) / 2.0;
         let (x, y, w, h) = chip_box(BarPosition::Top, air, (0.0, 0.0, 1080.0), (50.0, 150.0));
         assert_eq!(
             (x, y, w, h),
@@ -7047,7 +7838,7 @@ mod fold_tests {
         assert_eq!(
             g.margin,
             (
-                bar::MARGIN_Y as i32,
+                (bar::MARGIN_Y - bar::RAISE) as i32,
                 bar::MARGIN_X as i32,
                 0,
                 bar::MARGIN_X as i32
@@ -7067,13 +7858,16 @@ mod fold_tests {
             inner: 12,
         };
         let g = FoldState::with_air(air).geometry(BarPosition::Top);
-        assert_eq!(g.margin, (12, 7, 0, 7));
+        assert_eq!(g.margin, (11, 7, 0, 7));
         assert_eq!(g.zone, bar::PILL_H as i32);
         // Pill → window takes `gaps-in-vertical` in place of the tiling
         // area's `gaps-out-vertical` inset.
         let tight = Air { x: 7, y: 9, inner: 6 };
         let t = FoldState::with_air(tight).geometry(BarPosition::Top);
-        assert_eq!(t.margin.0 + t.zone + tight.y, 9 + bar::PILL_H as i32 + 6);
+        assert_eq!(
+            t.margin.0 + t.zone + tight.y,
+            9 + bar::PILL_H as i32 + 6 - bar::RAISE as i32
+        );
         assert_eq!(
             target_height(&BarConfig::default(), FoldTarget::Shown, air),
             air.shown_height()
@@ -7093,7 +7887,7 @@ mod fold_tests {
         let g = b.fold.geometry(BarPosition::Top);
         assert_eq!(g.height, a.bar.fold_height);
         assert_eq!(g.zone, a.bar.fold_height as i32);
-        assert_eq!((g.margin.0, g.margin.2), (bar::MARGIN_Y as i32, 0));
+        assert_eq!((g.margin.0, g.margin.2), ((bar::MARGIN_Y - bar::RAISE) as i32, 0));
     }
 
     /// The fold is one capsule shrinking in place: every frame of the slide
@@ -7135,7 +7929,7 @@ mod fold_tests {
         });
         let g = b.fold.geometry(BarPosition::Bottom);
         assert_eq!(g.height, a.bar.fold_height);
-        assert_eq!(g.margin, (0, 3, 12, 3));
+        assert_eq!(g.margin, (0, 3, 11, 3));
     }
 
     /// `Hidden` gives the zone up entirely; `Folded` keeps its sliver.
@@ -7148,7 +7942,7 @@ mod fold_tests {
         );
         assert_eq!(
             target_height(&bar, FoldTarget::Folded, Air::default()),
-            bar.fold_height + bar::MARGIN_Y as u32
+            bar.fold_height + (bar::MARGIN_Y - bar::RAISE) as u32
         );
         assert_eq!(
             target_height(&bar, FoldTarget::Shown, Air::default()),
@@ -7175,9 +7969,9 @@ mod fold_tests {
         assert!(a.bars[&second].menu.region.as_ref().unwrap().len() >= 2);
     }
 
-    /// A top bar's surface is full height for the whole slide, so its region
-    /// follows the visible panel: one send per step, the panel's box ending
-    /// at the sheet plus the extent.
+    /// A top bar's surface never changes size, so its region follows the
+    /// visible panel: one send per step, the panel's box ending at the sheet
+    /// plus the extent.
     #[test]
     fn a_top_bar_region_follows_the_extent_through_the_slide() {
         let mut a = app();
@@ -7186,7 +7980,7 @@ mod fold_tests {
         a.bars.get_mut(&id).unwrap().menu.open = true;
         let t = with_bar(&mut a, id, sync_region).unwrap();
         assert_eq!(t.units(), 1);
-        let sheet = a.bars[&id].fold.geometry(a.edge).height;
+        let sheet = bar::PILL_H as u32;
         for v in [0.2, 0.5, 0.9, 1.0] {
             a.bars.get_mut(&id).unwrap().menu.reveal.snap(v);
             let t = with_bar(&mut a, id, sync_region).unwrap();
@@ -7263,48 +8057,56 @@ mod fold_tests {
         }
     }
 
-    /// A top bar's surface is the sheet plus the panel fully out while the
-    /// panel is showing, and the sheet alone once it has settled shut.
+    /// A top bar holds its size like a bottom bar, whatever the menu does:
+    /// the surface is asked for once, and the region follows the slide from
+    /// the top edge.
     #[test]
-    fn a_top_surface_is_full_while_a_panel_shows_and_rest_after() {
-        assert_eq!(top_surface_h(40, 0, 0), 40);
-        assert_eq!(top_surface_h(40, 300, 0), 340);
-        assert_eq!(top_surface_h(40, 0, 200), 240);
+    fn a_top_bar_holds_its_size_and_moves_its_region_through_the_menu_slide() {
         let mut a = app();
         a.edge = BarPosition::Top;
         a.bar.launcher = LauncherStyle::Menu;
         let id = bar_on(&mut a, "DP-1", 0);
-        let rest = surface_h(&a, &a.bars[&id]);
+        let steady = surface_h(&a, &a.bars[&id]);
+        assert!(steady > bar::PILL_H as u32, "room for the panel");
+        // The closed bar already has its region: the surface is taller than
+        // its pill.
+        let t = with_bar(&mut a, id, sync_region).unwrap();
+        assert_eq!(t.units(), 1);
         let now = Instant::now();
-        let hints = a.show_key_hints;
         let rows = a.launcher_menu;
         a.bars
             .get_mut(&id)
             .unwrap()
             .menu
             .open(Vec::new(), None, rows, now);
-        let full = surface_h(&a, &a.bars[&id]);
-        assert!(full > rest, "full as soon as it opens, at extent 0");
-        for v in [0.0, 0.3, 0.7, 1.0, 0.5, 0.1] {
+        assert_eq!(surface_h(&a, &a.bars[&id]), steady, "opening does not resize");
+        for v in [0.1, 0.4, 0.8, 1.0, 0.6, 0.2, 0.0] {
             a.bars.get_mut(&id).unwrap().menu.reveal.snap(v);
-            assert_eq!(surface_h(&a, &a.bars[&id]), full, "reveal={v}");
+            assert_eq!(surface_h(&a, &a.bars[&id]), steady, "reveal={v}");
+            let extent = a.bars[&id].menu.extent(a.show_key_hints);
+            let t = with_bar(&mut a, id, sync_region).unwrap();
+            assert_eq!(t.units(), 1, "reveal={v}");
+            let want = crate::menu::region_top(a.bar_radius, steady, bar::PILL_H as u32, extent);
+            assert_eq!(a.bars[&id].menu.region.as_ref(), Some(&want));
         }
+        // And a fold step moves the region, not the size.
         let b = a.bars.get_mut(&id).unwrap();
-        b.menu.close(now);
-        b.menu.reveal.snap(0.0);
-        assert_eq!(surface_h(&a, &a.bars[&id]), rest, "rest after it settles");
-        let _ = hints;
+        b.fold.target = FoldTarget::Folded;
+        b.fold.height = 12;
+        assert_eq!(surface_h(&a, &a.bars[&id]), steady);
     }
 
-    /// A drawer on a top bar: one size ask when it opens, none while it
-    /// slides, the input region following the extent, one ask when it ends.
+    /// A drawer on a top bar: no size ask while it opens, slides or closes
+    /// (the surface was asked for once, at its reserve), the input region
+    /// following the extent from the top edge.
     #[test]
-    fn a_top_drawer_asks_its_size_once_and_the_region_follows_the_extent() {
+    fn a_top_drawer_never_resizes_the_surface_and_the_region_follows_the_extent() {
         let mut a = app();
         a.edge = BarPosition::Top;
         let id = bar_on(&mut a, "DP-1", 0);
         a.bars.get_mut(&id).unwrap().mapped = true;
         let rest = surface_h(&a, &a.bars[&id]);
+        assert_eq!(a.bars[&id].asked_h, rest, "asked once, at open_bar");
         let now = Instant::now();
         let full = drawer_full(&a, crate::drawer::DrawerKind::Wifi);
         a.bars
@@ -7312,10 +8114,6 @@ mod fold_tests {
             .unwrap()
             .drawer
             .open(crate::drawer::DrawerKind::Wifi, 300.0, full as f32, now);
-        let t = with_bar(&mut a, id, size_and_region).unwrap();
-        assert_eq!(t.units(), 2, "the size and the region, ahead of the slide");
-        assert_eq!(a.bars[&id].asked_h, rest + full);
-        let sheet = a.bars[&id].fold.geometry(a.edge).height;
         for frac in [0.2, 0.6, 1.0, 0.6, 0.2] {
             a.bars
                 .get_mut(&id)
@@ -7325,16 +8123,25 @@ mod fold_tests {
                 .snap(full as f32 * frac);
             let t = with_bar(&mut a, id, size_and_region).unwrap();
             assert_eq!(t.units(), 1, "frac={frac}: the region only, no resize");
+            assert_eq!(a.bars[&id].asked_h, rest, "frac={frac}");
             let extent = drawer_extent(&a, &a.bars[&id]);
-            let panel = a.bars[&id].drawer.region.as_ref().unwrap()[0];
-            assert_eq!(panel.3, (sheet + extent) as i32, "frac={frac}");
-            assert!(panel.3 as u32 <= rest + full, "frac={frac}");
+            let b = &a.bars[&id];
+            let boxes = b.drawer.region.as_ref().unwrap();
+            let panel = boxes[0];
+            assert_eq!(panel.1, 0, "the panel hangs from the top edge");
+            assert_eq!(panel.3, (bar::PILL_H as u32 + extent) as i32, "frac={frac}");
+            let pill = boxes.iter().find(|r| r.2 == crate::menu::BIG).unwrap();
+            assert_eq!(
+                (pill.1, pill.3),
+                (0, bar::PILL_H as i32),
+                "the pill stays on the top edge"
+            );
         }
         let b = a.bars.get_mut(&id).unwrap();
         b.drawer.close(now);
         b.drawer.reveal.snap(0.0);
         let t = with_bar(&mut a, id, size_and_region).unwrap();
-        assert_eq!(t.units(), 2, "settled shut: region and the rest size");
+        assert_eq!(t.units(), 1, "settled shut: the region only");
         assert_eq!(a.bars[&id].asked_h, rest);
         let t = with_bar(&mut a, id, size_and_region).unwrap();
         assert_eq!(t.units(), 0, "nothing left to say");
@@ -7371,18 +8178,17 @@ mod fold_tests {
             .drawer
             .open(crate::drawer::DrawerKind::Wifi, 300.0, full as f32, now);
         let _ = settle_panels(&mut a);
-        assert_eq!(a.bars[&id].asked_h, rest + full, "out: the full surface");
+        assert_eq!(a.bars[&id].asked_h, rest, "out: the surface did not move");
         let _ = step(&mut a, Message::Dismiss, None);
         assert!(!a.bars[&id].drawer.reveal.animating(), "nothing left to clock");
         let _ = settle_panels(&mut a);
         let b = &a.bars[&id];
         assert_eq!(b.asked_h, rest, "the surface is back at rest");
-        let sheet = b.fold.geometry(a.edge).height as i32;
-        let left = b.drawer.anchor_x().round() as i32;
-        let w = b.drawer.width().round() as i32;
+        let sheet = b.fold.geometry(a.edge).height;
+        // The drawer still owns the region's dedupe until the menu takes it.
         assert_eq!(
             b.drawer.region.as_deref(),
-            Some(&crate::drawer::region_top(left, w, sheet)[..]),
+            Some(&crate::menu::region_top(a.bar_radius, rest, sheet, 0)[..]),
             "the region is the bare pill"
         );
     }
@@ -7401,15 +8207,15 @@ mod fold_tests {
             .menu
             .open(Vec::new(), None, rows, Instant::now());
         let _ = settle_panels(&mut a);
-        assert!(a.bars[&id].asked_h > rest, "out: the full surface");
+        assert_eq!(a.bars[&id].asked_h, rest, "out: the surface did not move");
         let _ = step(&mut a, Message::Dismiss, None);
         let _ = settle_panels(&mut a);
         let b = &a.bars[&id];
         assert_eq!(b.asked_h, rest);
-        let sheet = b.fold.geometry(a.edge).height as i32;
+        let sheet = b.fold.geometry(a.edge).height;
         assert_eq!(
             b.menu.region.as_deref(),
-            Some(&crate::menu::region_top(a.bar_radius, sheet)[..])
+            Some(&crate::menu::region_top(a.bar_radius, rest, sheet, 0)[..])
         );
     }
 
@@ -7431,19 +8237,22 @@ mod fold_tests {
         let b = &a.bars[&id];
         assert!(!b.menu.showing());
         assert_eq!(b.asked_h, rest, "the surface is back at rest");
-        let sheet = b.fold.geometry(a.edge).height as i32;
+        let sheet = b.fold.geometry(a.edge).height;
         assert_eq!(
             b.menu.region.as_deref(),
-            Some(&crate::menu::region_top(a.bar_radius, sheet)[..])
+            Some(&crate::menu::region_top(a.bar_radius, rest, sheet, 0)[..])
         );
     }
 
-    /// A top bar whose panels have never been out sends nothing.
+    /// A top bar's surface is taller than its pill, so even one whose panels
+    /// have never been out sends its region once: the sheet and the dot.
     #[test]
-    fn a_top_bar_that_never_opened_a_panel_sends_no_region() {
+    fn a_top_bar_that_never_opened_a_panel_sends_its_closed_region_once() {
         let mut a = app();
         a.edge = BarPosition::Top;
         let id = bar_on(&mut a, "DP-1", 0);
+        let t = with_bar(&mut a, id, sync_region).unwrap();
+        assert_eq!(t.units(), 1);
         let t = with_bar(&mut a, id, sync_region).unwrap();
         assert_eq!(t.units(), 0);
     }

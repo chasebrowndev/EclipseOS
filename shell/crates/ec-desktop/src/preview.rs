@@ -90,12 +90,7 @@ pub fn apply(app: &mut App) {
         .desktop
         .entries
         .iter()
-        .map(|e| {
-            (
-                e.name.clone(),
-                crate::icons::for_entry(e, crate::desktop::ICON_LOOKUP),
-            )
-        })
+        .map(|e| (e.name.clone(), crate::icons::for_entry(e)))
         .collect();
     let names = ["Documents", "budget-2026.ods"];
     match which.as_str() {

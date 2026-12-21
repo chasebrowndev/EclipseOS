@@ -18,7 +18,7 @@
     client never receives them. Panes restrict nothing and grant nothing.
   </description>
 
-  <interface name="eclipse_glass_manager_v1" version="3">
+  <interface name="eclipse_glass_manager_v1" version="4">
     <description summary="glass pane factory">
       The global. It sends `capability` on bind and again whenever the
       compositor starts or stops drawing glass panes (for example a change
@@ -57,7 +57,7 @@
     </request>
   </interface>
 
-  <interface name="eclipse_glass_surface_v1" version="3">
+  <interface name="eclipse_glass_surface_v1" version="4">
     <description summary="the glass panes of one wl_surface">
       The pane list is double-buffered surface state: `set_panes` writes the
       pending list and the next wl_surface.commit makes it current, together
@@ -160,6 +160,28 @@
       <arg name="y" type="int"/>
       <arg name="width" type="int"/>
       <arg name="height" type="int"/>
+    </request>
+
+    <request name="set_bevel_scale" since="4">
+      <description summary="scale the bevel of this surface's lens panes">
+        Double-buffered with set_panes and applied at the same commit.
+        `scale` multiplies the lens bevel band of every pane on the surface
+        that takes its band from `decoration.blur.glass.lens.bevel` (a pane
+        with bezel 0). The effective band is that global width times
+        `scale`, then capped by the compositor's lens rules (at most 40% of
+        the pane's shorter side). Refraction, rim and dispersion are not
+        scaled; they stay the user's global settings.
+
+        The compositor clamps `scale` to 0.0..=4.0. A non-finite value is
+        taken as 1.0. A scale of 0.0 is a flat edge: the band is zero and the
+        pane is not bent at all.
+
+        The scale persists across set_panes, as set_clip does, until it is
+        set again. A new object starts at 1.0, so a client that never sends
+        this request is drawn exactly as before. A compositor below version 4
+        never sees this request.
+      </description>
+      <arg name="scale" type="fixed" summary="bevel multiplier, 0.0..=4.0; default 1.0"/>
     </request>
 
     <request name="destroy" type="destructor">

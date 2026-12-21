@@ -86,6 +86,7 @@ pub enum Page {
     // System
     Rendering,
     Xwayland,
+    Startup,
     Setup,
     General,
     Privacy,
@@ -257,7 +258,13 @@ impl Section {
             Section::Bluetooth => &[Page::Bluetooth],
             Section::Input => &[Page::Keyboard, Page::Pointer, Page::Touchpad],
             Section::Session => &[Page::Session],
-            Section::System => &[Page::Rendering, Page::Xwayland, Page::Setup, Page::General],
+            Section::System => &[
+                Page::Rendering,
+                Page::Xwayland,
+                Page::Startup,
+                Page::Setup,
+                Page::General,
+            ],
             Section::Privacy => &[Page::Privacy],
             Section::Accounts => &[Page::Accounts],
             Section::Addons => &[Page::Addons],
@@ -379,7 +386,7 @@ impl Page {
             Page::Bluetooth => Section::Bluetooth,
             Page::Keyboard | Page::Pointer | Page::Touchpad => Section::Input,
             Page::Session => Section::Session,
-            Page::Rendering | Page::Xwayland | Page::Setup | Page::General => Section::System,
+            Page::Rendering | Page::Xwayland | Page::Startup | Page::Setup | Page::General => Section::System,
             Page::Privacy => Section::Privacy,
             Page::Accounts => Section::Accounts,
             Page::Addons => Section::Addons,
@@ -431,6 +438,7 @@ impl Page {
             Page::Touchpad => "Touchpad",
             Page::Rendering => "Rendering",
             Page::Xwayland => "XWayland",
+            Page::Startup => "Startup",
             Page::Setup => "Setup",
             Page::General => "General",
             Page::OeGeneral => "Model & capture",
@@ -489,6 +497,7 @@ impl Page {
             Page::Session => "Idle, lock and power.",
             Page::Rendering => "The render device and direct scanout.",
             Page::Xwayland => "Running X11 apps.",
+            Page::Startup => "What this computer shows between power-on and the login screen.",
             Page::Setup => "The first-run profile.",
             Page::General => "Settings that apply across the desktop.",
             Page::Privacy => "Capture, clipboard, input methods and injected input.",
@@ -537,7 +546,7 @@ impl Page {
             Page::LockScreen => Glyph::Lock,
             Page::Pointer => Glyph::Mouse,
             Page::Touchpad => Glyph::Touchpad,
-            Page::Rendering => Glyph::Chip,
+            Page::Rendering | Page::Startup => Glyph::Chip,
             Page::Xwayland => Glyph::Tiles,
             Page::OeColours => Glyph::Panes,
             other => other.section().glyph(),
@@ -586,6 +595,7 @@ impl Page {
                 | Page::Accounts
                 | Page::LoginScreen
                 | Page::LockScreen
+                | Page::Startup
         ) || self.is_terminal()
     }
 
@@ -836,7 +846,7 @@ mod tests {
             assert_eq!(owners, 1, "{page:?}");
             assert!(page.section().pages().contains(&page));
         }
-        assert_eq!(Page::all().count(), 52);
+        assert_eq!(Page::all().count(), 53);
     }
 
     #[test]
