@@ -18,7 +18,7 @@ pub const TASK_H: f32 = 34.0;
 /// `bar::RING`: thickness of the resting ring.
 pub const RING: f32 = 2.0;
 /// `bar::EYE_DISC` (`size::ICON * 0.85`): the mark's outer diameter.
-pub const EYE_DISC: f32 = 20.0 * 0.85;
+pub const EYE_DISC: f32 = 22.0 * 0.85;
 /// `bar::EYE_PUPIL`: pupil radius, fraction of the iris radius.
 pub const EYE_PUPIL: f32 = 0.4;
 /// `bar::EYE_WANDER`: how far the pupil's centre may stray, fraction of the iris radius.
