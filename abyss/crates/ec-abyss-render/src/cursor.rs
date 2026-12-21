@@ -98,6 +98,9 @@ const MIN_CURSOR_PLANE: u32 = 64;
 #[derive(Default)]
 pub struct Fallback {
     accent: Option<u32>,
+    /// `XCURSOR_SIZE` (logical px, 24 when unset): the built-ins scale by
+    /// `base / 24`, the same factor an X client or a theme applies.
+    base: Option<u32>,
     shapes: HashMap<(Shape, u32), (MemoryRenderBuffer, Point<i32, Physical>)>,
     themed: Themed,
 }
@@ -146,6 +149,7 @@ impl Fallback {
     /// A fallback that draws named shapes from `theme` where it has them.
     pub fn with_theme(theme: Arc<Theme>) -> Self {
         Self {
+            base: Some(theme.base_size()),
             themed: Themed {
                 theme: (!theme.is_empty()).then_some(theme),
                 buffers: HashMap::new(),
@@ -183,6 +187,16 @@ impl Fallback {
         Some((&*buf, Point::from(frame.hot)))
     }
 
+    /// Device px per grid unit at output `scale`: the xcursor nominal size
+    /// `XCURSOR_SIZE * scale` (rounded, as an X client asks for it), drawn at
+    /// `nib::unit_px_for_nominal`. The generated xcursor theme and the X root
+    /// cursor draw that same nominal size the same way, so every path is pixel
+    /// for pixel the same pointer.
+    fn unit_px(&self, scale: f64) -> f32 {
+        let base = self.base.unwrap_or(nib::NOMINAL_1X);
+        nib::unit_px_for_nominal(nib::nominal_for_scale(base, scale as f32))
+    }
+
     /// The built-in buffer and hotspot (device px) for `shape` at output
     /// `scale` in the current accent. Rasterised on first use only.
     fn builtin(&mut self, shape: Shape, scale: f64) -> (&MemoryRenderBuffer, Point<i32, Physical>) {
@@ -194,8 +208,8 @@ impl Fallback {
         // Scales are quantised to 1/256 for the key; fractional scales are
         // multiples of 1/120 so this never merges two real ones.
         let key = (shape, (scale * 256.0).round() as u32);
+        let px_per_unit = self.unit_px(scale);
         let (buf, hot) = self.shapes.entry(key).or_insert_with(|| {
-            let px_per_unit = nib::UNIT_PX_AT_1X * scale as f32;
             let img = nib::render(shape, px_per_unit, fill_rgb(fill_for(accent)));
             let buf = MemoryRenderBuffer::from_slice(
                 &img.bgra,
@@ -357,6 +371,17 @@ pub fn elements(
 mod tests {
     use super::*;
 
+    /// `ACCENT` is process-global and one test mutates it: every test that
+    /// reads it through `Fallback::builtin` holds this, or a concurrent change
+    /// drops the cache mid-test and its buffer pointers stop being comparable.
+    static ACCENT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn accent_lock() -> std::sync::MutexGuard<'static, ()> {
+        ACCENT_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn alpha_at(img: &nib::Image, x: u32, y: u32) -> u8 {
         img.bgra[((y * img.width + x) * 4 + 3) as usize]
     }
@@ -411,6 +436,7 @@ mod tests {
 
     #[test]
     fn every_builtin_shape_fits_a_cursor_plane_at_common_scales() {
+        let _g = accent_lock();
         let mut fallback = Fallback::default();
         for scale in [1.0, 1.898_438, 3.0] {
             for shape in Shape::ALL {
@@ -435,6 +461,7 @@ mod tests {
 
     #[test]
     fn fallback_builds_once_and_reuses_the_buffer() {
+        let _g = accent_lock();
         let mut fallback = Fallback::default();
         let first: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 1.5).0;
         let second: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 1.5).0;
@@ -444,6 +471,24 @@ mod tests {
         );
         let other: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 2.0).0;
         assert!(!std::ptr::eq(first, other), "a new scale is its own buffer");
+    }
+
+    #[test]
+    fn the_builtin_pointer_scales_with_xcursor_size_like_a_theme_does() {
+        use crate::cursor_theme::{Env, Theme};
+        let size = |base: Option<&str>| {
+            let env = Env {
+                size: base.map(Into::into),
+                ..Env::default()
+            };
+            Fallback::with_theme(Arc::new(Theme::load(&env))).unit_px(2.0)
+        };
+        let (plain, same, big) = (size(None), size(Some("24")), size(Some("48")));
+        assert_eq!(plain, same);
+        assert_eq!(plain, nib::unit_px_for_nominal(48));
+        assert!((big - 2.0 * plain).abs() < 1e-4, "{big} vs {plain}");
+        // And with no theme at all the built-ins are at 24.
+        assert_eq!(Fallback::default().unit_px(2.0), plain);
     }
 
     #[test]
@@ -480,6 +525,7 @@ mod tests {
     #[test]
     fn fallback_rebuilds_only_when_the_accent_changes() {
         // ACCENT is process-global: keep every mutation in this one test.
+        let _g = accent_lock();
         set_accent(0x4da3ff);
         let mut fallback = Fallback::default();
         let first: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 1.0).0;
