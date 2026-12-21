@@ -117,6 +117,12 @@ noto-fonts-cjk
 ttf-jetbrains-mono-nerd
 
 ## EclipseOS itself (D-01 §1) — pulls abyss and desktop; the agents add-on is per profile (ADR 0069)
+# Named explicitly so pacman resolves these as targets. As dependencies they lose
+# to the real packages of the same name: gtk asks for adwaita-icon-theme (exact name
+# in extra beats our provides, then conflicts with eclipseos-icon-theme), and
+# wayland-compositor has seven providers, so --noconfirm would take cage.
+eclipseos-abyss
+eclipseos-icon-theme
 eclipseos-meta
 
 ## The graphical installer (D-07); live medium only, not in eclipseos-packages.txt
