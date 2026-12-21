@@ -462,7 +462,8 @@ impl Frame<'_> {
         // Panes that draw take the whole-body glass with them, as on the live
         // path (`glass_source`). The titlebar still gets its own glass below.
         let panes_drawn = pane.is_some();
-        let panes_replace = glass_source(panes_drawn, backdrop.is_some()) == GlassSource::Panes;
+        let asked_blur = matches!(explicit, Some(a) if a != blur::BlurArea::Nothing);
+        let panes_replace = glass_source(panes_drawn, backdrop.is_some(), asked_blur) == GlassSource::Panes;
         let backdrop = if panes_replace { None } else { backdrop };
         // The titlebar is glass whatever the client is, as in `window_elements`
         // (a still has no bezel, so the region is simply grown over the bar).

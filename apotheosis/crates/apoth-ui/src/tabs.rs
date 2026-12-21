@@ -5,7 +5,9 @@ use crate::draw::{DrawList, IconId, PaneState, PaneTone, Rim};
 use crate::frame::TabStyle;
 use crate::geom::{Point, Rect};
 use crate::hit::{HitTree, Layer};
-use crate::state::{UiState, WidgetId, accent_label, accent_surface, chip, label_colour, surface};
+use crate::state::{
+    UiState, WidgetId, accent_label, accent_surface, chip_over_glass, label_colour, surface,
+};
 use crate::text::{Measure, TextRun, geometry};
 use crate::tokens::{Palette, Rgba, alpha, metrics, radius, size, space};
 
@@ -269,7 +271,14 @@ pub fn draw(
         let show_bg =
             style == TabStyle::Floating || tab.active || st.hover || st.focus_kb || st.pressed;
         if show_bg {
-            chip(out, c.rect, radius::INSET, st, (fill, rim));
+            chip_over_glass(
+                out,
+                c.rect,
+                radius::INSET,
+                st,
+                (fill, rim),
+                metrics::TAB_PANE_ALPHA,
+            );
         }
         if let Some(b) = tab.badges.iter().find(|b| is_progress(**b)) {
             progress_line(c.rect, *b, pal, out);
@@ -331,7 +340,14 @@ pub fn draw(
             let cst = ui.control(c.close_id, false, false);
             if cst.hover || cst.pressed || cst.focus_kb {
                 let (cf, cr) = surface(pal, cst);
-                chip(out, c.close, radius::INSET, cst, (cf, cr));
+                chip_over_glass(
+                    out,
+                    c.close,
+                    radius::INSET,
+                    cst,
+                    (cf, cr),
+                    metrics::TAB_PANE_ALPHA,
+                );
             }
             let ic = icon_box(c.close);
             out.icon(IconId::Close, ic, label_colour(pal, cst));
@@ -340,7 +356,14 @@ pub fn draw(
     let nst = ui.control(l.new_tab_id, false, false);
     let (nf, nr) = surface(pal, nst);
     if style == TabStyle::Floating || nst.hover || nst.pressed || nst.focus_kb {
-        chip(out, l.new_tab, radius::INSET, nst, (nf, nr));
+        chip_over_glass(
+            out,
+            l.new_tab,
+            radius::INSET,
+            nst,
+            (nf, nr),
+            metrics::TAB_PANE_ALPHA,
+        );
     }
     out.icon(IconId::Plus, icon_box(l.new_tab), label_colour(pal, nst));
 }
