@@ -97,6 +97,9 @@ ttf-jetbrains-mono-nerd
 eclipseos-abyss
 eclipseos-icon-theme
 eclipseos-meta
+# paru (a dependency of eclipseos-meta) no longer pulls this in, and an AUR helper
+# without a compiler is not ready out of the box (ADR 0138).
+base-devel
 
 # NetworkManager runs on iwd here so the live medium's saved wifi carries over.
 iwd
