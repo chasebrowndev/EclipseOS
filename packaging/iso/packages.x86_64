@@ -31,7 +31,6 @@ cryptsetup
 lvm2
 mdadm
 arch-install-scripts
-archinstall
 
 ## base userland
 sudo
