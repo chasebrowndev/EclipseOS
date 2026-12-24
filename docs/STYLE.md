@@ -202,16 +202,21 @@ Candidate panes: appearance, network, display, sound, input, notifications, powe
 privacy, storage, keybinds, autostart, accounts.
 
 ## Wallpaper
-The default wallpaper is an eclipse ring: a corona ring arcing across the top of the screen over a deep
-indigo ground with broad gold, blue and pink glows, so glass laid over it has rich colour to bend. It is
-generated, not drawn: `ec-assetgen wallpapers` (abyss/crates/ec-assetgen) writes
-`eclipse-{dark,light}-{3840x2160,1920x1080}.png` into `packaging/backgrounds/` (deterministic); every length is a
-fraction of the screen height, so every size is the same picture. `--all` also writes the variants (`fill`,
-`totality`, `crescent`, `twin`, `orbit`, `horizon`, `tilt`) as `eclipse-<variant>-*`; they are not packaged.
+The default wallpaper is a total solar eclipse in black and gold (v0.5.0 "Xanthic"): a black moon disc right of
+centre, a hot gold rim with a bead of light on its upper-left limb, and a corona that falls off into black, a little wider
+than tall like the equatorial streamers. Gold is the only colour: every ramp stop sits between 35 and 48 degrees of hue,
+and #f2c33c is the 0.70 stop. It is low frequency on purpose (large bright gold regions and large black ones, no fine
+detail), because the compositor's blur and the lens glass bend whatever is behind them. The light scheme keeps the same
+contrast on paper white (#faf9f6): the same black moon (warm ink, not blue-black) and the corona laid on the paper in gold,
+never pastel. The moon is the only ink: no outline, ring or dark halo around the gold rim, and the corona never goes darker
+than gold. It is generated, not drawn: `ec-assetgen wallpapers`
+(abyss/crates/ec-assetgen) writes `eclipse-{dark,light}-{3840x2160,1920x1080}.png` into `packaging/backgrounds/`
+(deterministic). The 4K image is the render and the 1080p one is its box-filtered downscale; a faint monochrome grain is
+added before the 8-bit quantisation so the dark gradients do not band. Every length is a fraction of the screen height,
+so every size is the same picture. `--all` also writes the variants (`horizon`, `crescent`) as `eclipse-<variant>-*`;
+`--preview` writes every variant at 1920x1080 only. The variants are not packaged.
 The package installs the default as `/usr/share/backgrounds/eclipseos/eclipse-{dark,light}.png` (and `-1080p`);
-`packaging/etc/abyss.kdl` points `wallpaper.path` at the dark one, and the login screen ships it as
-`greeter.png`. The light variant is the same picture over a pale ground, with near-black rim lines under a
-strong orange glow, for the light scheme.
+`packaging/etc/abyss.kdl` points `wallpaper.path` at the dark one, and the login screen ships it as `greeter.png`.
 
 ## Login and lock builders
 The Settings builders show each tile exactly as the screen draws it: the same plan (`ec_glance::tile`,

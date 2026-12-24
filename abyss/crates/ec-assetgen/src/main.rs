@@ -4,7 +4,7 @@
 //! ```text
 //! ec-assetgen hud-atlas --font F --px N --scale S --charset C --out O [--fallback G] [--embolden PX]
 //! ec-assetgen trusted-sans <fontdir> <outdir>
-//! ec-assetgen wallpapers [OUT_DIR] [--all] [--preview]
+//! ec-assetgen wallpapers [OUT_DIR] [--all] [--preview]   # black-and-gold eclipse
 //! ```
 //!
 //! Run from `abyss/` as `cargo run -p ec-assetgen -- <command> ...`. The
