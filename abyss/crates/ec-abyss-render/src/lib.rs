@@ -526,12 +526,16 @@ enum GlassSource {
 /// Whether a window's own glass gives way to its panes. `panes_drawn`: its
 /// root surface's panes draw this frame (see [`window_takes_panes`], a
 /// committed set, and the glass program ready). `had_glass`: the window would
-/// have drawn a backdrop (and bezel) of its own anyway. Panes replace glass
-/// only where there was glass to replace. A window with no panes, or whose
-/// panes cannot draw, keeps its backdrop and bezel exactly as before, and so
-/// does an opaque window with panes, which never had glass to give up.
-fn glass_source(panes_drawn: bool, had_glass: bool) -> GlassSource {
-    if panes_drawn && had_glass {
+/// have drawn a backdrop (and bezel) of its own anyway. `asked_blur`: the
+/// client committed an `ext_background_effect` region over the window, so the
+/// whole body is glass by request and its panes are chips on top of it (a
+/// terminal's tab strip), not the only glass it has (the greeter's tiles).
+/// Panes replace glass only where there was glass to replace and none was
+/// asked for. A window with no panes, or whose panes cannot draw, keeps its
+/// backdrop and bezel exactly as before, and so does an opaque window with
+/// panes, which never had glass to give up.
+fn glass_source(panes_drawn: bool, had_glass: bool, asked_blur: bool) -> GlassSource {
+    if panes_drawn && had_glass && !asked_blur {
         GlassSource::Panes
     } else {
         GlassSource::Window
@@ -3594,7 +3598,8 @@ fn window_elements(
         // Panes that draw take the whole-body glass with them: a window whose
         // surface is transparent would otherwise be one backdrop and bezel
         // under its tiles. The titlebar below still gets its own glass.
-        let panes_replace = glass_source(panes_drawn, backdrop.is_some()) == GlassSource::Panes;
+        let asked_blur = matches!(explicit, Some(a) if a != blur::BlurArea::Nothing);
+        let panes_replace = glass_source(panes_drawn, backdrop.is_some(), asked_blur) == GlassSource::Panes;
         let backdrop = if panes_replace { None } else { backdrop };
         // The titlebar is glass whatever the client under it is: an opaque
         // window gets a backdrop over just the bar, and a client that asked
@@ -5117,28 +5122,33 @@ mod tests {
         let panes = window_takes_panes(BlurMode::Glass, false, false, false, true);
         let had = wants_backdrop(BlurMode::Glass, 1.0, body, 0, vec![]);
         assert!(had);
-        assert_eq!(glass_source(panes, had), GlassSource::Panes);
+        assert_eq!(glass_source(panes, had, false), GlassSource::Panes);
         let opaque = wants_backdrop(BlurMode::Glass, 1.0, body, 0, vec![body]);
         assert!(!opaque);
-        assert_eq!(glass_source(panes, opaque), GlassSource::Window);
+        assert_eq!(glass_source(panes, opaque, false), GlassSource::Window);
     }
 
     /// The panes take over only when they draw and there is glass to replace;
     /// every other combination keeps the window's own backdrop and bezel.
     #[test]
     fn panes_replace_a_window_backdrop_only_when_they_draw() {
-        assert_eq!(glass_source(true, true), GlassSource::Panes);
+        assert_eq!(glass_source(true, true, false), GlassSource::Panes);
         assert_eq!(
-            glass_source(false, true),
+            glass_source(false, true, false),
             GlassSource::Window,
             "no panes, or they cannot draw"
         );
         assert_eq!(
-            glass_source(true, false),
+            glass_source(true, false, false),
             GlassSource::Window,
             "nothing to give up"
         );
-        assert_eq!(glass_source(false, false), GlassSource::Window);
+        assert_eq!(glass_source(false, false, false), GlassSource::Window);
+        assert_eq!(
+            glass_source(true, true, true),
+            GlassSource::Window,
+            "a client that asked for whole-window blur keeps it under its chips"
+        );
     }
 
     /// Panes that replaced a window's backdrop have none at their splice index

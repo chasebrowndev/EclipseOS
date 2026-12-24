@@ -225,6 +225,9 @@ pub mod metrics {
     /// Keyboard-origin focus rim (crisp, replaces the hairline; never a halo).
     pub const FOCUS_RIM_W: f32 = 2.0;
     pub const TAB_H: f32 = 32.0;
+    /// How much of the window ground a tab-strip pane erases (the window keeps its own
+    /// backdrop under it, so a full hole would show a clearer chip than the body).
+    pub const TAB_PANE_ALPHA: f32 = 0.55;
     pub const TAB_MIN_W: f32 = 96.0;
     pub const TAB_MAX_W: f32 = 220.0;
     pub const TAB_GAP: f32 = 4.0;
