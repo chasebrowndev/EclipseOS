@@ -38,9 +38,9 @@
   <sub>Lo que ve una pantalla compartida: el administrador de contraseñas queda cubierto en el origen.</sub>
 </p>
 
-### Última versión: ASCENSIONISM
+### Última versión: Xanthic (v0.5.0)
 
-El vidrio es ahora un solo material en todas partes, en oscuro y en claro: el lanzador, Ajustes, la pantalla de bloqueo, la de inicio de sesión, las notificaciones y las confirmaciones de seguridad del propio compositor. Una sola tipografía, Onest, recorre todo, desde el logotipo hasta las barras de título. Ajustes tiene una página de Resumen, navegación real y vistas previas en vivo, y el modo claro es blanco papel. Las notas completas están en el [CHANGELOG](CHANGELOG.md) (en inglés).
+Xanthic significa amarillento. Los nuevos fondos de pantalla por defecto son un eclipse solar total en negro y oro, y el acento dorado ahora descansa sobre una imagen a su altura. EclipseOS tiene además sus propios iconos y su propio puntero, y ya no incluye Adwaita. El instalador puede cifrar el disco (opcional, LUKS2). La barra de tareas se rehízo en cristal líquido, con cajones unidos a la barra y miniaturas de ventanas en vivo. Bluetooth, los perfiles de energía, las estimaciones de progreso y la reapertura de tus aplicaciones tras un fallo funcionan solos. Si el inicio de sesión gráfico no puede arrancar, entra un inicio de sesión de texto. Las notas completas están en el [CHANGELOG](CHANGELOG.md) (en inglés).
 
 <table>
   <tr>
@@ -124,7 +124,7 @@ La pila de agentes se distribuye por separado, como el paquete opcional `eclipse
 
 ## Estado
 
-**v0.4.3, temprano.** El autor lo usa como su escritorio de todos los días, pero espera asperezas. [STATUS.md](docs/STATUS.md) registra lo que está construido y verificado, y [KNOWNBUGS.md](docs/KNOWNBUGS.md) lista lo que aún no funciona.
+**v0.5.0, temprano.** El autor lo usa como su escritorio de todos los días, pero espera asperezas. [STATUS.md](docs/STATUS.md) registra lo que está construido y verificado, y [KNOWNBUGS.md](docs/KNOWNBUGS.md) lista lo que aún no funciona.
 
 ## Instalación
 

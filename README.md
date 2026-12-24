@@ -38,9 +38,9 @@
   <sub>What a screen share sees: the password manager is covered at the source.</sub>
 </p>
 
-### Latest release: ASCENSIONISM (v0.4.3)
+### Latest release: Xanthic (v0.5.0)
 
-Glass is one material everywhere now, in dark and in light: the launcher, Settings, the lock screen, the login screen, toasts and the compositor's own security prompts. One typeface, Onest, runs from the logo to the window titlebars. Settings has an Overview page, real navigation and live previews, and light mode is paper white. The point releases since then added a lock screen with a wallpaper of its own, a login screen with a session picker and per-tile looks, the remote-shell add-on, and a lot of hybrid-GPU and hardware-key fixes. Read the full patch notes in the [CHANGELOG](CHANGELOG.md).
+Xanthic means yellowish. The new default wallpapers are a black and gold solar eclipse, and the gold accent now sits on a picture that matches it. EclipseOS also has its own icon theme and its own pointer now, and no longer ships Adwaita. The installer can encrypt the disk. The taskbar is rebuilt in liquid glass, with drawers joined to the bar and live window thumbnails. Bluetooth, power profiles, progress estimates and reopening your apps after a crash work without being asked. If the graphical login can't start, a text login takes over. Read the full patch notes in the [CHANGELOG](CHANGELOG.md).
 
 <table>
   <tr>
@@ -96,6 +96,8 @@ Other desktops have some of this. EclipseOS was designed around it from the star
 - **One typeface.** Onest is the interface font everywhere, from the logo to titlebars and prompts. Security prompts keep fixed cells for the text you must verify.
 - **A complete desktop, not a parts bin.** The taskbar, launcher with search, notification toasts and history, control centre, Settings, Fog and the screen locker share one design system.
 - **Login and lock as Glance tiles.** Both screens are built from content-sized tiles on one layout engine. Pick the tiles and their looks in Settings, choose a session at login, and give the lock screen its own wallpaper per user.
+- **Its own icons and pointer.** The shell draws its icons itself from one geometry, and the same set is exported as an icon theme so GTK apps match. The Nib pointer is sharp and follows your accent, in the compositor and for X11 apps. EclipseOS ships no Adwaita.
+- **Things that heal themselves.** Bluetooth devices stay connected, the power profile follows what you are doing, a progress gauge estimates time left, and after a crash the shell offers to reopen your apps.
 - **Fog, the file manager.** A GPU-drawn explorer with an undo journal for every change. Nothing is ever silently overwritten, and its privileged helper runs only for the one tab that asked for it.
 - **A desktop portal that matches.** Apps that ask for a file, a screen to share or a permission get EclipseOS panes, not a foreign toolkit's dialogs.
 - **Settings you can't break.** Everything lives in one KDL file that hot-reloads. A bad edit is reported and never takes the session down. Settings has an Overview page, grouped navigation, search that shows where a setting lives, live previews and no Apply button: changes take effect as you make them.
@@ -105,7 +107,7 @@ Other desktops have some of this. EclipseOS was designed around it from the star
 
 - **Screen sharing hides what it should.** The compositor redacts at the source. Password managers and marked-secret windows are covered with police tape in shares, recordings and screenshots. Notification toasts are redacted, held back or sent straight to history. Alt-Tab and overview thumbnails never leave the compositor, and a window holding something sensitive is never scanned out directly, so no frame slips past redaction.
 - **You always know when you're being captured.** While anything captures the screen, the eclipse eye on the taskbar shows a moving red pupil. The compositor draws it, so an app can't hide it or fake it.
-- **Passwords only go where they belong.** The login screen runs inside Abyss in a locked-down kiosk mode. Admin (polkit) password prompts are drawn by the compositor and sent straight to the root helper, so the desktop-side agent never sees your password.
+- **Passwords only go where they belong.** The login screen runs inside Abyss in a locked-down kiosk mode, with a plain text login as the last resort if it can't start. Password fields never reach the input method. Admin (polkit) password prompts are drawn by the compositor and sent straight to the root helper, so the desktop-side agent never sees your password.
 - **Only approved apps can capture.** Screen capture, input methods, virtual pointers and the clipboard manager admit only the programs you list, by their full path. Everyone else is refused.
 - **A real lock screen.** `ec-lock` holds the session until you unlock it. Its glass shows your wallpaper and nothing else, and a test pins that no window content can reach it. If it crashes, it is relaunched and the session stays locked.
 - **Prompts no app can fake.** Confirmations are drawn by the compositor above every window, never by a client. They are glass, with the command or path you must check in fixed cells.
@@ -129,7 +131,7 @@ The agent stack ships separately, as the optional `eclipseos-agents` add-on, and
 
 ## Status
 
-**v0.4.3, early.** The author uses it as their everyday desktop, but expect rough edges. [STATUS.md](docs/STATUS.md) records what is built and verified, and [KNOWNBUGS.md](docs/KNOWNBUGS.md) lists what isn't working yet.
+**v0.5.0, early.** The author uses it as their everyday desktop, but expect rough edges. [STATUS.md](docs/STATUS.md) records what is built and verified, and [KNOWNBUGS.md](docs/KNOWNBUGS.md) lists what isn't working yet.
 
 **Hardware.** The author daily-drives it on three machines: an AMD laptop (Framework 13), a desktop with an NVIDIA-only GPU (games included), and a hybrid Intel + NVIDIA laptop. The remaining rough spots are around hybrid setups with several or rotated displays (GPU-03 to GPU-05 in KNOWNBUGS). Secure Boot must be off. Other hardware is likely to work but hasn't been seen.
 
@@ -154,7 +156,7 @@ Early users should treat the agent and policy layer as experimental.
    ```
    On Windows or macOS, use [balenaEtcher](https://etcher.balena.io/) or Rufus (DD mode).
 3. **Boot from it.** Restart, open your firmware's boot menu (usually F12, F10, F2 or Esc), and choose the USB stick.
-4. **Follow the installer.** It is graphical. Pick a profile (Minimal, Standard, Full or Agentic) and it walks you through the rest.
+4. **Follow the installer.** It is graphical. Pick a profile (Minimal, Standard, Full or Agentic) and it walks you through the rest. Two optional ticks are off by default: **encrypt the disk** (LUKS2 on the root partition, with a passphrase you type at every boot and a recovery key you must save; the boot partition is not encrypted) under More options on the Disk step, and **Gaming** (Steam and 32-bit graphics drivers) on the Apps step. Disk encryption has been tested in a VM only.
 
 Once installed, updates come from the signed EclipseOS package repository with `pacman -Syu`.
 
