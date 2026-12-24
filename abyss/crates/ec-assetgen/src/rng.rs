@@ -120,6 +120,7 @@ impl Pcg64 {
     }
 
     /// `random()`: 53 random bits, in [0, 1).
+    #[cfg(test)]
     pub fn next_f64(&mut self) -> f64 {
         (self.next_u64() >> 11) as f64 * (1.0f64 / 9_007_199_254_740_992.0f64)
     }
