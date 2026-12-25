@@ -23,6 +23,9 @@ pub enum Problem {
     Disconnected(String),
     /// Everything else.
     Other(String),
+    /// This app refused the input itself, before asking the compositor
+    /// anything. Nothing was written.
+    Refused { headline: String, detail: String },
 }
 
 impl Problem {
@@ -37,7 +40,21 @@ impl Problem {
             Problem::Config { .. } => "invalid value".into(),
             Problem::Disconnected(_) => "the compositor closed the socket".into(),
             Problem::Other(_) => "the compositor rejected that".into(),
+            Problem::Refused { headline, .. } => headline.clone(),
         }
+    }
+
+    /// A picture this page refused to send, with the refusal's own words.
+    pub fn picture_refused(detail: String) -> Self {
+        Problem::Refused {
+            headline: "Not a picture this page can read".into(),
+            detail,
+        }
+    }
+
+    /// Whether the app itself refused (so the banner may float, not push).
+    pub fn is_local(&self) -> bool {
+        matches!(self, Problem::Refused { .. })
     }
 
     pub fn detail(&self) -> &str {
@@ -45,6 +62,7 @@ impl Problem {
             Problem::Denied { reason, .. } => reason,
             Problem::Config { message, .. } => message,
             Problem::Disconnected(m) | Problem::Other(m) => m,
+            Problem::Refused { detail, .. } => detail,
         }
     }
 
@@ -354,5 +372,21 @@ impl Conn {
             }
             problem
         })
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn a_local_refusal_names_itself_and_floats() {
+        let p = Problem::picture_refused(
+            "a.txt is not a PNG or JPEG the page can read. Nothing was changed.".into(),
+        );
+        assert_eq!(p.headline(), "Not a picture this page can read");
+        assert!(p.detail().starts_with("a.txt is not"));
+        assert!(p.is_local());
+        assert!(!Problem::Other("x".into()).is_local());
     }
 }
