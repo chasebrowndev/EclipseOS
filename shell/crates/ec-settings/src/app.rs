@@ -171,6 +171,8 @@ pub enum Message {
     /// newer toast up).
     ToastExpire(u64),
     ToastDismiss,
+    /// A local refusal's timer ran out (by serial).
+    RefusalExpire(u64),
     /// The Taskbar pane's own messages.
     Bar(crate::taskbar::Msg),
     /// The Wallpaper page's per-display pictures.
@@ -353,6 +355,11 @@ pub struct App {
     scales: HashMap<u64, f64>,
     calibrating: Option<u64>,
     pub(crate) banner: Option<Problem>,
+    /// Bumped per local refusal, so an old refusal's timer leaves a newer one up.
+    pub(crate) refusal_serial: u64,
+    /// The window's width as the last `view` saw it (the canvas tiles' name
+    /// budget needs it; a `view` cannot read it any other way).
+    pub(crate) win_w: std::cell::Cell<f32>,
     restart_pending: bool,
     pub(crate) net: Net,
     /// The Bluetooth page's picture and its pending commands.
@@ -490,6 +497,8 @@ impl App {
             scales: HashMap::new(),
             calibrating: None,
             banner: None,
+            refusal_serial: 0,
+            win_w: std::cell::Cell::new(0.0),
             restart_pending: false,
             net: Net::default(),
             bt: Bt::default(),
@@ -549,7 +558,7 @@ impl App {
             #[cfg(debug_assertions)]
             crate::term_open::preview_env(&mut app);
         }
-        if app.page == Page::LoginScreen {
+        if app.page == Page::LoginScreen || app.page == Page::Wallpaper {
             crate::login_screen::load(&mut app);
             #[cfg(debug_assertions)]
             crate::login_screen::preview_env(&mut app.login);
@@ -934,6 +943,25 @@ fn toast_timer(serial: u64) -> Task<Message> {
     )
 }
 
+/// Show a refusal this app made itself: the floating note, which expires on
+/// its own like the undo toast and is replaced by the next refusal.
+pub(crate) fn refuse(app: &mut App, detail: String) -> Task<Message> {
+    app.banner = Some(Problem::picture_refused(detail));
+    app.refusal_serial += 1;
+    let serial = app.refusal_serial;
+    let (tx, rx) = iced::futures::channel::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(ec_ui::tokens::motion::TOAST_MS));
+        let _ = tx.send(());
+    });
+    Task::perform(
+        async move {
+            let _ = rx.await;
+        },
+        move |()| Message::RefusalExpire(serial),
+    )
+}
+
 fn boot_inner(page: Page) -> (App, Task<Message>) {
     #[allow(unused_mut)]
     let mut app = App::with_page(page);
@@ -942,7 +970,10 @@ fn boot_inner(page: Page) -> (App, Task<Message>) {
     } else if page == Page::LockScreen {
         crate::login_screen::lock::reload(&mut app)
     } else if page == Page::Wallpaper {
-        crate::wallpaper::thumb_task(&mut app)
+        Task::batch([
+            crate::wallpaper::thumb_task(&mut app),
+            crate::login_screen::refresh_pictures(&mut app.login),
+        ])
     } else {
         Task::none()
     };
@@ -950,6 +981,15 @@ fn boot_inner(page: Page) -> (App, Task<Message>) {
     if std::env::var("SETTINGS_PREVIEW_OUTPUTS").is_ok() {
         app.outputs = crate::output::preview_fixture();
         app.selected = app.outputs.first().map(|o| o.id);
+        crate::wallpaper::relist(&mut app);
+    }
+    // `SETTINGS_PREVIEW_REFUSE=1`: open with a local refusal note up, so it can
+    // be screenshotted without the file chooser.
+    #[cfg(debug_assertions)]
+    if std::env::var("SETTINGS_PREVIEW_REFUSE").is_ok() {
+        app.banner = Some(Problem::picture_refused(
+            "notes.txt is not a PNG or JPEG the page can read. Nothing was changed.".into(),
+        ));
     }
     // `SETTINGS_PREVIEW_NAV=1`: open on the page list a navigation shows.
     #[cfg(debug_assertions)]
@@ -1121,7 +1161,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 app.terminal.reload();
                 crate::terminal::sync_theme(app);
             }
-            if app.page == Page::LoginScreen {
+            if app.page == Page::LoginScreen || app.page == Page::Wallpaper {
                 return crate::login_screen::reload(app);
             }
             if app.page == Page::LockScreen {
@@ -1364,6 +1404,11 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::ToastExpire(serial) => app.undo.expire(serial),
         Message::ToastDismiss => app.undo.dismiss(),
+        Message::RefusalExpire(serial) => {
+            if serial == app.refusal_serial && app.banner.as_ref().is_some_and(Problem::is_local) {
+                app.banner = None;
+            }
+        }
         Message::Bar(m) => {
             let before = app.undo.serial();
             let task = crate::taskbar::update(app, m);
@@ -1421,7 +1466,7 @@ fn go(app: &mut App, page: Page) -> Task<Message> {
         app.terminal.reload();
         crate::terminal::sync_theme(app);
     }
-    let pictures = if page == Page::LoginScreen {
+    let pictures = if page == Page::LoginScreen || page == Page::Wallpaper {
         crate::login_screen::reload(app)
     } else if page == Page::LockScreen {
         crate::login_screen::lock::reload(app)
@@ -1819,6 +1864,7 @@ pub fn view(app: &App) -> Element<'_, Message, Theme> {
     // The frame is the only thing that reads the window's width; every row
     // below folds on its own.
     ec_ui::glass::root_sole(iced::widget::responsive(move |size| {
+        app.win_w.set(size.width);
         frame(
             app,
             Density::for_width(size.width),
@@ -2030,7 +2076,9 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
         .into()
     };
     let mut blocks = vec![head];
-    if let Some(problem) = &app.banner {
+    // A refusal this app made itself floats over the top of the page (see
+    // `banner_layer`), so the controls under the pointer do not move.
+    if let Some(problem) = app.banner.as_ref().filter(|p| !p.is_local()) {
         blocks.push(banner(problem, app.glass_radius, app.hairline_cards));
     }
     match app.page {
@@ -2067,16 +2115,14 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
         }
         Page::Accounts => blocks.extend(crate::accounts::blocks(app)),
         Page::LoginScreen => blocks.extend(crate::login_screen::blocks(app)),
-        // The displays, then the picked display's card. "All displays" keeps
-        // the page's own global rows.
+        // The displays, then the picked target's card (the only place the
+        // global picture, sizing and colour are set).
         // The lock picture goes under the desktop picture, for every choice.
         Page::Wallpaper => {
             blocks.push(crate::wallpaper::hero(app));
-            match app.wall.card_for() {
-                Some(name) => blocks.push(crate::wallpaper::card(app, name)),
-                None => blocks.push(schema_page(app)),
-            }
+            blocks.push(crate::wallpaper::card(app, app.wall.card_target()));
             blocks.push(crate::wallpaper::lock_block(app));
+            blocks.push(crate::login_screen::picture_block(app));
         }
         Page::LockScreen => blocks.extend(crate::login_screen::lock::blocks(app)),
         Page::Startup => blocks.extend(crate::startup::blocks(app)),
@@ -2175,18 +2221,37 @@ fn narrow_list<'a>(
     .into()
 }
 
-/// The undo toast, bottom-centre of the content column, or nothing.
+/// What floats over the foot of the content column: a refusal this app made
+/// itself (above), then the undo toast, both on the toast's own ground with a
+/// crisp rim; or nothing. It never moves the page, and the space around the
+/// notes takes no clicks. A refusal expires like a toast and goes on Dismiss.
 fn toast_layer(app: &App) -> Element<'_, Message, Theme> {
-    let Some(t) = app.undo.toast() else {
-        return Space::new().into();
-    };
-    let undo = (t.undoable && app.undo.can_undo()).then(|| {
-        (
-            "Undo",
-            Message::Bar(crate::taskbar::Msg::Key(crate::taskbar::Stroke::Undo)),
+    let refusal = app.banner.as_ref().filter(|p| p.is_local()).map(|p| {
+        ec_ui::widget::toast(
+            p.detail().trim_end_matches(" Nothing was changed."),
+            None,
+            Message::Dismiss,
         )
     });
-    iced::widget::container(ec_ui::widget::toast(&t.note, undo, Message::ToastDismiss))
+    let undo = app.undo.toast().map(|t| {
+        let action = (t.undoable && app.undo.can_undo()).then(|| {
+            (
+                "Undo",
+                Message::Bar(crate::taskbar::Msg::Key(crate::taskbar::Stroke::Undo)),
+            )
+        });
+        ec_ui::widget::toast(&t.note, action, Message::ToastDismiss)
+    });
+    if refusal.is_none() && undo.is_none() {
+        return Space::new().into();
+    }
+    let mut notes = Column::new()
+        .spacing(space::CONTROL_GAP)
+        .align_x(iced::Alignment::Center);
+    for n in [refusal, undo].into_iter().flatten() {
+        notes = notes.push(n);
+    }
+    iced::widget::container(notes)
         .width(Length::Fill)
         .height(Length::Fill)
         .padding([ec_ui::tokens::canvas::TOAST_OFFSET + space::BLOCK, 0.0])
@@ -2251,6 +2316,9 @@ fn schema_page(app: &App) -> Element<'_, Message, Theme> {
                 crate::maximize::TOGGLE | crate::maximize::EXEMPT => false,
                 // The lock picture has its own block on the Wallpaper page.
                 crate::wallpaper::LOCK_PATH => false,
+                // The global picture, sizing and colour are the Wallpaper
+                // card's: one place to set them, so no second row can disagree.
+                crate::wallpaper::PATH | crate::wallpaper::MODE | crate::wallpaper::COLOR => false,
                 _ => true,
             }
     };
