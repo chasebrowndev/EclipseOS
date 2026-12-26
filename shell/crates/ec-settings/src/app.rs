@@ -23,9 +23,8 @@ use ec_ui::theme;
 use ec_ui::tokens::{color, font, radius, size, space};
 use ec_ui::widget::{
     color_picker, content_at, dimmed_at, dropdown, edge_note, glass_panel as panel, hairline, header,
-    list_row, list_row_at, micro_label, nav_item_with, nav_page_with, nav_section_with, pill, pill_group,
-    row_caption, sidebar_with, status_chip, subtitle, swatch_button, value as mono, Density, NumericSlider,
-    Toggle,
+    list_row, micro_label, nav_item_with, nav_page_with, nav_section_with, pill, pill_group, row_caption,
+    sidebar_with, status_chip, subtitle, swatch_button, value as mono, Density, NumericSlider, Toggle,
 };
 
 mod display;
@@ -128,6 +127,10 @@ pub enum Message {
     /// iced 0.14's `text_input` has no blur hook, so focus loss is observed
     /// at the application level instead.
     NumberBlur,
+    /// The keys are leaving a field: its pending draft is committed when it
+    /// is good (`true`) and dropped either way when it is not; `false` drops
+    /// every draft (Escape).
+    Leave(bool),
     Wire(EventKind, Value),
     /// eclipse_glass_v1: the window exists; bind its glass object.
     GlassWindow(iced::window::Id),
@@ -334,7 +337,7 @@ pub struct App {
     /// Drafts `validate_config` has rejected, with the compositor's reason.
     /// Written on every keystroke so the field can say no, and why, before
     /// the user commits.
-    invalid: HashMap<String, String>,
+    pub(crate) invalid: HashMap<String, String>,
     /// The colour key whose picker is open under its row.
     picker: Option<String>,
     /// Text typed into a numeric entry, per control. Absent means "show the
@@ -1129,9 +1132,13 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
         }
 
-        Message::Toggled(path, on) => app.write(&path, Value::Bool(on)),
+        Message::Toggled(path, on) => {
+            ring_to(app, &path);
+            app.write(&path, Value::Bool(on))
+        }
 
         Message::SliderMoved(path, v) => {
+            ring_to(app, &path);
             // A key its schema says needs a restart gains nothing from a
             // live write but a pile of "restart to apply" churn.
             if app.key(&path).is_some_and(|k| !k.needs_restart && !k.locked()) {
@@ -1158,9 +1165,13 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
         }
 
-        Message::Chose(path, choice) => app.write(&path, Value::String(choice)),
+        Message::Chose(path, choice) => {
+            ring_to(app, &path);
+            app.write(&path, Value::String(choice))
+        }
 
         Message::Edited(path, text) => {
+            ring_to(app, &path);
             // Validation is per keystroke so the field can refuse before the
             // write. It is a `dry_run`-shaped call: nothing is spliced.
             match app.conn.validate(&path, app.typed(&path, &text)) {
@@ -1208,6 +1219,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         },
 
         Message::NumberTyped(id, text) => {
+            if let Num::Key(path) = &id {
+                ring_to(app, path);
+            }
             app.nums.insert(id, text);
         }
         Message::NumberCommitted(id) => {
@@ -1216,6 +1230,21 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     app.commit_num(&id, v);
                 }
             }
+        }
+        Message::Leave(commit) => {
+            let drafts = std::mem::take(&mut app.drafts);
+            for (path, text) in drafts {
+                let bad = app.invalid.remove(&path).is_some();
+                let same = app.key(&path).is_some_and(|k| k.text() == text);
+                if commit && !bad && !same {
+                    let v = app.typed(&path, &text);
+                    app.write(&path, v);
+                }
+            }
+            if commit {
+                return update_inner(app, Message::NumberBlur);
+            }
+            app.nums.clear();
         }
         Message::NumberBlur => {
             // Take first: a write reloads, and a reload clears the map out
@@ -1668,7 +1697,10 @@ fn subscription_inner(app: &App) -> Subscription<Message> {
         subs.push(crate::search_ui::keys(&app.search));
         // While results show, the arrows, Enter and Escape are the search's.
         if !app.search.active() {
-            subs.push(crate::focus::keys(app.focus.is_some()));
+            subs.push(crate::focus::keys(
+                app.focus.is_some(),
+                !app.drafts.is_empty() || !app.nums.is_empty(),
+            ));
         }
     }
     if app.terminal.open.editing() {
@@ -2006,6 +2038,10 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
             let (state, measure) = crate::startup::status(app);
             controls.push(status_chip(&state, &measure));
         }
+        _ if app.page == Page::NightLight => {
+            let (state, measure) = crate::nightlight::status(app);
+            controls.push(status_chip(&state, &measure));
+        }
         _ if app.page == Page::Animations => {
             let (state, measure) = crate::animations::status(app);
             controls.push(status_chip(&state, &measure));
@@ -2061,6 +2097,7 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
             blocks.extend(crate::maximize::view(app));
         }
         Page::Animations => blocks.extend(crate::animations::blocks(app)),
+        Page::NightLight => blocks.extend(crate::nightlight::blocks(app)),
         Page::Graphics => {
             blocks.push(crate::graphics::hero(app));
             blocks.push(schema_page(app));
@@ -2228,6 +2265,147 @@ fn banner(problem: &Problem, radius: f32, hairline_cards: bool) -> Element<'_, M
 /// same-shaped cards is the silhouette COMPOSITION.md rules out. Groups are
 /// a hairline and a micro label inside it, and the label is dropped when the
 /// page has one group — the page title already says what it is.
+/// Whether `k` is one of the rows `schema_page` draws on the shown page.
+fn row_shown(app: &App, k: &Key) -> bool {
+    page_of(&k.path) == Some(app.page)
+        && match k.path.as_str() {
+            crate::gpu::MODE | crate::gpu::SECONDARY => app.discrete_gpu.is_some(),
+            crate::gpu::APPS => false,
+            crate::maximize::TOGGLE | crate::maximize::EXEMPT => false,
+            // The lock picture has its own block on the Wallpaper page.
+            crate::wallpaper::LOCK_PATH => false,
+            _ => true,
+        }
+}
+
+/// The settings the keyboard ring visits on the shown page, in reading order:
+/// the paths of the rows a person can operate. A bespoke page has none of its
+/// own, except Night Light, which names its rows.
+pub(crate) fn focus_rows(app: &App) -> Vec<String> {
+    if app.page == Page::NightLight {
+        return crate::nightlight::focus_paths(app)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+    }
+    if app.page.is_bespoke() || app.page == Page::Wallpaper {
+        return Vec::new();
+    }
+    let keys: Vec<&Key> = app.rows.iter().filter(|k| row_shown(app, k)).collect();
+    let n_advanced = keys
+        .iter()
+        .filter(|k| crate::schema::is_advanced(&k.path))
+        .count();
+    let fold = n_advanced > 0 && n_advanced < keys.len() && !app.advanced;
+    keys.into_iter()
+        .filter(|k| !k.locked() && !hidden_mirror(k))
+        .filter(|k| !(fold && crate::schema::is_advanced(&k.path)))
+        .filter(|k| !matches!(k.control, Control::List))
+        .map(|k| k.path.clone())
+        .collect()
+}
+
+/// A click or a keystroke on a setting's control puts the keyboard ring on
+/// its row, so Tab and Space carry on from where the person is.
+fn ring_to(app: &mut App, path: &str) {
+    if let Some(i) = focus_rows(app).iter().position(|p| p == path) {
+        app.focus = Some(crate::focus::Focus::Row(i));
+    }
+}
+
+/// The path the ring is on, if it is on a setting.
+pub(crate) fn ring_path(app: &App) -> Option<String> {
+    match app.focus {
+        Some(crate::focus::Focus::Row(i)) => focus_rows(app).into_iter().nth(i),
+        _ => None,
+    }
+}
+
+/// The id of a setting's typed field, so the keys can hand it the caret.
+pub(crate) fn field_id(path: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("field:{path}"))
+}
+
+/// Scroll the content column so the ringed row is in view.
+pub(crate) fn row_reveal(path: &str) -> Task<Message> {
+    iced::advanced::widget::operate(Measure::new(row_id(path))).then(|at| match at {
+        Some(y) => iced::widget::operation::scroll_to(
+            SCROLL,
+            iced::widget::scrollable::AbsoluteOffset {
+                x: None,
+                y: Some((y - space::BLOCK).max(0.0)),
+            },
+        ),
+        None => Task::none(),
+    })
+}
+
+/// Drop the caret from whichever field has it: focusing an id nothing has
+/// unfocuses them all.
+pub(crate) fn drop_caret() -> Task<Message> {
+    iced::widget::operation::focus(iced::widget::Id::new("no-field"))
+}
+
+/// Space or Enter on a ringed setting: flip a switch, step a choice to its
+/// next value, or hand a typed field the caret.
+pub(crate) fn row_press(app: &App, path: &str) -> Task<Message> {
+    let Some(key) = app.key(path) else {
+        return Task::none();
+    };
+    match &key.control {
+        Control::Toggle => Task::done(Message::Toggled(path.to_owned(), !key.as_bool())),
+        Control::Segmented(values) | Control::Dropdown(values) => {
+            let at = values.iter().position(|v| Some(v.as_str()) == key.value.as_str());
+            let next = values[at.map_or(0, |i| (i + 1) % values.len())].clone();
+            Task::done(Message::Chose(path.to_owned(), next))
+        }
+        Control::Slider { .. } | Control::Text { .. } => iced::widget::operation::focus(field_id(path)),
+        Control::List => Task::none(),
+    }
+}
+
+/// Where a slider at `cur` goes when nudged `dir` (1 or -1) by `step`: to the
+/// next multiple of `step` in that direction, so a value off the grid (3492
+/// after a drag) lands on one (3500, 3400) rather than carrying its offset.
+pub(crate) fn nudge_to(cur: f64, min: f64, max: f64, step: f64, dir: f64) -> f64 {
+    let at = cur / step;
+    let on_grid = (at - at.round()).abs() < 1e-9;
+    let n = if dir > 0.0 {
+        at.floor() + 1.0
+    } else {
+        at.ceil() - 1.0
+    };
+    let n = if on_grid { at.round() + dir } else { n };
+    (n * step).clamp(min, max)
+}
+
+/// Left or Right on a ringed setting: a slider moves a step (a hundredth of
+/// its range unless the row names one), a choice moves to its neighbour.
+pub(crate) fn row_nudge(app: &mut App, path: &str, dir: f64) {
+    let Some(key) = app.key(path) else {
+        return;
+    };
+    match &key.control {
+        Control::Slider {
+            min, max, integral, ..
+        } => {
+            let step = crate::nightlight::step(path)
+                .unwrap_or_else(|| ((max - min) / 100.0).max(if *integral { 1.0 } else { 0.01 }));
+            let to = nudge_to(app.effective(key), *min, *max, step, dir);
+            let json = app.slider_json(path, to);
+            app.write(path, json);
+        }
+        Control::Segmented(values) => {
+            let at = values.iter().position(|v| Some(v.as_str()) == key.value.as_str());
+            let to = at.map(|i| (i as f64 + dir).clamp(0.0, (values.len() - 1) as f64) as usize);
+            if let Some(v) = to.and_then(|i| values.get(i)).cloned() {
+                app.write(path, Value::String(v));
+            }
+        }
+        _ => {}
+    }
+}
+
 fn schema_page(app: &App) -> Element<'_, Message, Theme> {
     let mut groups: Vec<(&str, Vec<Element<'_, Message, Theme>>)> = Vec::new();
     let mode_path = format!("{}.mode", crate::schema::BLUR);
@@ -2243,17 +2421,7 @@ fn schema_page(app: &App) -> Element<'_, Message, Theme> {
 
     // The graphics controls mean nothing without a discrete GPU, so they are
     // not drawn (the list has its own block, under hybrid only).
-    let shown = |k: &&Key| {
-        page_of(&k.path) == Some(app.page)
-            && match k.path.as_str() {
-                crate::gpu::MODE | crate::gpu::SECONDARY => app.discrete_gpu.is_some(),
-                crate::gpu::APPS => false,
-                crate::maximize::TOGGLE | crate::maximize::EXEMPT => false,
-                // The lock picture has its own block on the Wallpaper page.
-                crate::wallpaper::LOCK_PATH => false,
-                _ => true,
-            }
-    };
+    let shown = |k: &&Key| row_shown(app, k);
     let mut keys: Vec<&Key> = app.rows.iter().filter(shown).collect();
     // The terminal command decides whether terminal apps are offered at
     // all: it goes directly above the switch it gates.
@@ -2657,22 +2825,52 @@ pub(crate) fn setting_row_at<'a>(
     key: &'a Key,
     dim: bool,
 ) -> Element<'a, Message, Theme> {
+    setting_row_with(app, label, key, dim, false, None)
+}
+
+/// [`setting_row_at`] for a row whose refusal is said by the caller (its own
+/// caption line): `quiet` leaves the compositor's message out of the row. The
+/// row also draws the keyboard ring when the keys are on it ([`focus_rows`]).
+pub(crate) fn setting_row_with<'a>(
+    app: &'a App,
+    label: &str,
+    key: &'a Key,
+    dim: bool,
+    quiet: bool,
+    lead: Option<f32>,
+) -> Element<'a, Message, Theme> {
     let lit = app.lit(&key.path);
-    let reason = app.invalid.get(&key.path).map_or("", String::as_str);
+    let ringed = ring_path(app).as_deref() == Some(key.path.as_str());
+    let said = app.invalid.get(&key.path).map(String::as_str);
+    let line = refusal(if quiet { "" } else { said.unwrap_or("") });
     iced::widget::container(column![
-        list_row_at(label, control(app, key), dim),
-        refusal(reason)
+        ec_ui::widget::list_row_lead(label, control(app, key), dim, lead),
+        line
     ])
     .id(row_id(&key.path))
     .width(Length::Fill)
-    .style(move |_t: &Theme| iced::widget::container::Style {
-        background: Some(iced::Background::Color(color::highlight().scale_alpha(lit))),
-        border: iced::Border {
-            color: color::border_strong().scale_alpha(lit),
-            width: space::HAIRLINE,
-            radius: radius::INSET.into(),
-        },
-        ..iced::widget::container::Style::default()
+    .style(move |_t: &Theme| {
+        // The keyboard ring: a brighter fill and a crisp rim, no glow.
+        if ringed {
+            return iced::widget::container::Style {
+                background: Some(iced::Background::Color(color::highlight_soft())),
+                border: iced::Border {
+                    color: color::text_secondary(),
+                    width: 2.0 * space::HAIRLINE,
+                    radius: radius::INSET.into(),
+                },
+                ..iced::widget::container::Style::default()
+            };
+        }
+        iced::widget::container::Style {
+            background: Some(iced::Background::Color(color::highlight().scale_alpha(lit))),
+            border: iced::Border {
+                color: color::border_strong().scale_alpha(lit),
+                width: space::HAIRLINE,
+                radius: radius::INSET.into(),
+            },
+            ..iced::widget::container::Style::default()
+        }
     })
     .into()
 }
@@ -2683,8 +2881,9 @@ pub(crate) fn setting_row_at<'a>(
 /// height while there is nothing to say, so the field keeps its focus and an
 /// accepted row is no taller.
 fn refusal<'a>(reason: &str) -> Element<'a, Message, Theme> {
+    let shown = reason;
     let line = iced::widget::container(
-        iced::widget::text(reason.to_owned())
+        iced::widget::text(shown.to_owned())
             .font(font::UI)
             .size(size::BODY_SMALL)
             .style(theme::text_danger),
@@ -2778,6 +2977,8 @@ pub(crate) fn control<'a>(app: &'a App, key: &'a Key) -> Element<'a, Message, Th
             .on_release(Message::SliderReleased(released))
             .on_commit(Message::NumberCommitted(id))
             .invalid(invalid)
+            .idle(crate::nightlight::idle(app, &key.path))
+            .field_id(field_id(&key.path))
             .unit(key.unit())
             .into()
         }
@@ -2791,6 +2992,8 @@ pub(crate) fn control<'a>(app: &'a App, key: &'a Key) -> Element<'a, Message, Th
                         pill(
                             if key.path == crate::schema::COLOR_SCHEME {
                                 crate::schema::scheme_label(v)
+                            } else if key.path == crate::nightlight::SCHEDULE && v == "custom" {
+                                "Custom hours"
                             } else {
                                 crate::schema::value_label(v)
                             },
@@ -2820,6 +3023,7 @@ pub(crate) fn control<'a>(app: &'a App, key: &'a Key) -> Element<'a, Message, Th
             let submit = path.clone();
             let invalid = app.invalid.contains_key(&key.path);
             let mut input = text_input(hint, &shown)
+                .id(field_id(&key.path))
                 .on_input(move |t| Message::Edited(path.clone(), t))
                 // The row label's face and size: the field is part of the
                 // row, not a different voice beside it.
@@ -3010,7 +3214,9 @@ fn scale_control(app: &App, id: u64, scale: f64) -> Element<'_, Message, Theme> 
 
 /// A row's one-line caption, inset like `list_row`'s label so it reads as
 /// that row's.
-fn caption_text<'a>(blurb: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Message, Theme> {
+pub(crate) fn caption_text<'a>(
+    blurb: impl iced::widget::text::IntoFragment<'a>,
+) -> Element<'a, Message, Theme> {
     iced::widget::container(
         iced::widget::text(blurb)
             .font(ec_ui::tokens::font::UI)
@@ -3048,6 +3254,35 @@ mod tests {
     fn shape(t: &iced::advanced::widget::Tree) -> String {
         let kids: Vec<String> = t.children.iter().map(shape).collect();
         format!("{:?}[{}]", t.tag, kids.join(","))
+    }
+
+    #[test]
+    fn a_nudge_lands_on_the_next_round_number() {
+        // Off the grid: the next multiple in the direction of travel.
+        assert_eq!(nudge_to(3492.0, 1900.0, 6500.0, 100.0, 1.0), 3500.0);
+        assert_eq!(nudge_to(3492.0, 1900.0, 6500.0, 100.0, -1.0), 3400.0);
+        // On the grid: one step.
+        assert_eq!(nudge_to(3400.0, 1900.0, 6500.0, 100.0, 1.0), 3500.0);
+        assert_eq!(nudge_to(30.0, 0.0, 70.0, 5.0, -1.0), 25.0);
+        // And never past either end.
+        assert_eq!(nudge_to(6500.0, 1900.0, 6500.0, 100.0, 1.0), 6500.0);
+        assert_eq!(nudge_to(0.0, 0.0, 70.0, 5.0, -1.0), 0.0);
+        assert_eq!(crate::nightlight::step("night-light.temperature"), Some(100.0));
+        assert_eq!(crate::nightlight::step("night-light.dim"), Some(5.0));
+        assert_eq!(crate::nightlight::step("decoration.shadow.size"), None);
+    }
+
+    #[test]
+    fn leaving_a_field_drops_a_bad_draft_and_escape_drops_every_draft() {
+        let mut app = App::new();
+        app.drafts.insert("night-light.from".into(), "25:99".into());
+        app.invalid.insert("night-light.from".into(), "bad".into());
+        let _ = update(&mut app, Message::Leave(true));
+        assert!(app.drafts.is_empty() && app.invalid.is_empty());
+
+        app.drafts.insert("night-light.to".into(), "09:45".into());
+        let _ = update(&mut app, Message::Leave(false));
+        assert!(app.drafts.is_empty());
     }
 
     #[test]

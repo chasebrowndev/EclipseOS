@@ -1130,6 +1130,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ec-nightlight"
+version = "0.5.0"
+dependencies = [
+ "ec-ipc",
+ "libc",
+ "serde_json",
+ "wayland-client",
+ "wayland-protocols-wlr",
+]
+
+[[package]]
 name = "ec-policy-viewer"
 version = "0.5.0"
 dependencies = [
