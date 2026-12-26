@@ -56,6 +56,7 @@ pub enum Page {
     Rounding,
     Animations,
     Graphics,
+    NightLight,
     // Desktop
     Mode,
     Components,
@@ -231,6 +232,7 @@ impl Section {
                 Page::Rounding,
                 Page::Animations,
                 Page::Graphics,
+                Page::NightLight,
             ],
             Section::Desktop => &[
                 Page::Mode,
@@ -367,9 +369,12 @@ impl Page {
         match self {
             Page::Overview => Section::Overview,
             Page::Layout | Page::Gaps | Page::Borders | Page::Focus => Section::Windows,
-            Page::Blur | Page::Shadow | Page::Rounding | Page::Animations | Page::Graphics => {
-                Section::Effects
-            }
+            Page::Blur
+            | Page::Shadow
+            | Page::Rounding
+            | Page::Animations
+            | Page::Graphics
+            | Page::NightLight => Section::Effects,
             Page::Mode | Page::Components | Page::Wallpaper | Page::LoginScreen | Page::LockScreen => {
                 Section::Desktop
             }
@@ -418,6 +423,7 @@ impl Page {
             Page::Rounding => "Rounding & opacity",
             Page::Animations => "Animations",
             Page::Graphics => "Graphics",
+            Page::NightLight => "Night Light",
             Page::Mode => "Mode",
             Page::Components => "Components",
             Page::Wallpaper => "Wallpaper",
@@ -471,6 +477,7 @@ impl Page {
             Page::Rounding => "Window corners, and how see-through windows are.",
             Page::Animations => "Whether windows move or snap into place.",
             Page::Graphics => "How much the desktop draws, matched to this computer.",
+            Page::NightLight => "Warm or dim the screen so evenings are easier on the eyes.",
             Page::Mode => "How much desktop there is around your windows.",
             Page::Components => "The programs that draw the desktop's notifications and panels.",
             Page::Wallpaper => "The picture behind everything.",
@@ -539,6 +546,7 @@ impl Page {
             Page::Shadow => Glyph::Shadow,
             Page::Rounding => Glyph::Corner,
             Page::Graphics => Glyph::Chip,
+            Page::NightLight => Glyph::Moon,
             Page::Animations | Page::BarMotion => Glyph::Motion,
             Page::Mode | Page::General | Page::Setup => Glyph::Sliders,
             Page::Components => Glyph::Dots,
@@ -592,6 +600,7 @@ impl Page {
                 | Page::BarAppearance
                 | Page::BarFolding
                 | Page::Animations
+                | Page::NightLight
                 | Page::Accounts
                 | Page::LoginScreen
                 | Page::LockScreen
@@ -846,7 +855,7 @@ mod tests {
             assert_eq!(owners, 1, "{page:?}");
             assert!(page.section().pages().contains(&page));
         }
-        assert_eq!(Page::all().count(), 53);
+        assert_eq!(Page::all().count(), 54);
     }
 
     #[test]
@@ -964,6 +973,8 @@ mod tests {
         assert_eq!(page_of("decoration.profile-governor"), Some(Page::Graphics));
         assert_eq!(Page::from_arg("effects/graphics"), Some(Page::Graphics));
         assert_eq!(Page::Graphics.path(), "effects/graphics");
+        assert_eq!(page_of("night-light.from"), Some(Page::NightLight));
+        assert_eq!(Page::NightLight.path(), "effects/night-light");
         assert_eq!(page_of("decoration.shadow.range"), Some(Page::Shadow));
         assert_eq!(page_of("decoration.glow.strength"), Some(Page::Shadow));
         assert_eq!(page_of("decoration.rounding"), Some(Page::Rounding));

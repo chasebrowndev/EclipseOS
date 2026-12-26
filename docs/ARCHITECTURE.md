@@ -45,6 +45,7 @@ shell/crates/   DE panes and services (iced via ec-ui; TCB only where stated: ec
   ec-hyperion-bar ec-toasts ec-launcher ec-settings ec-policy-viewer
   ec-secret-prompt ec-lock ec-desktop ec-wallpaper ec-cheatsheet ec-console
   ec-console-client ec-glance ec-glass-host ec-greeter ec-greeter-ui ec-layout ec-steam-glass
+  ec-nightlight               headless user daemon: wlr_gamma_control night light (ADR 0142)
   ec-services                 D-Bus: notifications, tray, status, screensaver, portal
 apotheosis/     the terminal (docs/ECLIPSEOS_SPECS_APOTHEOSIS.md)
                   apoth-gateway and apoth-web are the remote-shell add-on's gateway and wasm terminal (ADR 0133)

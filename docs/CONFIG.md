@@ -312,6 +312,17 @@ Legacy forms still load, and `ec-ctl config migrate` rewrites them: `enabled #fa
 | `idle.suspend-timeout-seconds` | int 0..86400 | _unset_ | live | Inactivity before the machine suspends (`systemctl suspend`). Unset or 0 never suspends on idle, the default. Idle inhibitors hold it off like the other stages (ADR 0099). |
 | `idle.lock-before-suspend` | bool | `#true` | live | Run `idle.lock-command` before an idle suspend and suspend only once the session reports locked. A session that does not lock within 10 s is not suspended (ADR 0099). |
 
+### `night-light`
+
+| setting | type | default | reload | what it does |
+| --- | --- | --- | --- | --- |
+| `night-light.enabled` | bool | `#false` | live | Master switch for night light. With `night-light.schedule` `off` the screen is warm all the time; with `custom` only inside the scheduled window. Changes fade over a few seconds. `ec-nightlight` (a user unit) applies it through `wlr_gamma_control`; it has no effect on a nested or headless session, which refuses gamma control. |
+| `night-light.temperature` | int 1900..6500 | `3400` | live | Colour temperature in Kelvin while night light is on. 6500 is the display's own white point (no change); lower is warmer. |
+| `night-light.dim` | int 0..70 | `0` | live | Percent the screen is dimmed while night light is on, on top of the colour temperature: 0 is no dimming, 70 is the most (the screen never goes near black). Independent of `night-light.temperature`: dim only (temperature 6500), warm only (dim 0) or both. It scales the gamma ramp, which lowers contrast and brightness on the display's own output; it is not the backlight. |
+| `night-light.schedule` | off \| custom | `"off"` | live | `off`: warm whenever `night-light.enabled` is on. `custom`: warm only between `night-light.from` and `night-light.to` in local time, and only while enabled. There is no sunrise or sunset mode: night light never uses your location (ADR 0084). |
+| `night-light.from` | string | `"21:00"` | live | Local time (24-hour `HH:MM`) the `custom` schedule starts warming. A window that ends before it starts wraps past midnight; equal times mean an empty window. |
+| `night-light.to` | string | `"07:00"` | live | Local time (24-hour `HH:MM`) the `custom` schedule stops warming. |
+
 ### `input`
 
 | setting | type | default | reload | what it does |

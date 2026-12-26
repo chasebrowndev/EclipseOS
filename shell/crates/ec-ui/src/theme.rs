@@ -711,6 +711,40 @@ pub fn eclipse_slider(frac: f32) -> impl Fn(&Theme, slider::Status) -> slider::S
     }
 }
 
+/// [`eclipse_slider`] for a control that does not apply right now: the run and
+/// the knob are neutral, not gold, so a switched-off setting does not read as
+/// live. Still draggable. No halo, no gradient: only the ink changes.
+pub fn eclipse_slider_idle() -> impl Fn(&Theme, slider::Status) -> slider::Style {
+    move |_t: &Theme, status: slider::Status| {
+        let (ground, neutral) = inset_colors();
+        let knob = if matches!(status, slider::Status::Dragged) {
+            space::SLIDER_KNOB_DRAG
+        } else {
+            space::SLIDER_KNOB
+        };
+        slider::Style {
+            rail: slider::Rail {
+                backgrounds: (
+                    Background::Color(color::text_tertiary()),
+                    Background::Color(ground),
+                ),
+                width: space::SLIDER_RAIL,
+                border: Border {
+                    color: neutral,
+                    width: 1.0,
+                    radius: radius::PILL.into(),
+                },
+            },
+            handle: slider::Handle {
+                shape: slider::HandleShape::Circle { radius: knob },
+                background: Background::Color(color::text_secondary()),
+                border_color: Color::TRANSPARENT,
+                border_width: 0.0,
+            },
+        }
+    }
+}
+
 pub fn eclipse_radio(_t: &Theme, status: radio::Status) -> radio::Style {
     let selected = match status {
         radio::Status::Active { is_selected } | radio::Status::Hovered { is_selected } => is_selected,

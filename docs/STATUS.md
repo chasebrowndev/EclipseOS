@@ -957,6 +957,7 @@ Welcome (input is ignored for the first minute, now pressed until the language s
 Not yet given their own rows above; each is specified in its ADR.
 
 - **Greeter and login layout** (ADR 0126): `ec-greeter`, `ec-greeter-ui`, `ec-glance`, `ec-layout`, `abyss --kiosk`, the greetd backend, the drag-to-arrange layout editor in `ec-settings`; the lock screen draws the same tile layout.
+- **Night light** (ADR 0142, proposed): `ec-nightlight` user unit, a `zwlr_gamma_control_v1` client; `night-light.*` config keys (warmth `temperature` and brightness `dim` as independent controls under one switch, a fixed local-time schedule, no location), `ec-ctl nightlight on|off`. Unit-tested (ramp, schedule, fade, config); a no-op on nested sessions. DRM tint on real hardware and the Settings page are owed.
 - **Shell crates** with no row: `ec-desktop`, `ec-wallpaper`, `ec-cheatsheet`, `ec-glass-host`, `ec-steam-glass`.
 - **Agent inference path** (ADR 0076): `ec-inferenced`, `ec-inference-wire`, `ec-claude-agent`.
 - **ADRs 0100–0108**: portal file chooser, update rollback, panic containment, one workspace one lockfile, shell process consolidation, render thread and frame baselines, redacted screen sharing, config schema single source, compositor owns the lid.
