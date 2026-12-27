@@ -159,25 +159,38 @@ pub fn run_action(run: &Runner, action: Action, frame: &[u8]) -> Outcome {
 }
 
 /// Read, decode and downscale a chosen file. As the user, off the UI thread.
+///
+/// Every refusal is one plain sentence naming the file, the wording the lock
+/// picture's refusal uses; the detail goes to the log only.
 pub fn convert_file(path: &Path) -> Result<Image, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("could not open the image: {e}"))?;
+    let name = crate::wallpaper::file_name(&path.to_string_lossy());
+    let unreadable = |e: std::io::Error| {
+        eprintln!("ec-settings: {name}: {e}");
+        format!("{name} could not be read. Nothing was changed.")
+    };
+    let file = std::fs::File::open(path).map_err(unreadable)?;
     let mut bytes = Vec::new();
     file.take(MAX_FILE + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("could not read the image: {e}"))?;
+        .map_err(unreadable)?;
     if bytes.len() as u64 > MAX_FILE {
-        return Err("that image file is too large".into());
+        return Err(format!("{name} is too large. Nothing was changed."));
     }
     convert_bytes(&bytes)
+        .map_err(|_| format!("{name} is not a PNG or JPEG the page can read. Nothing was changed."))
 }
 
 /// Decode `bytes`, fit them in `MAX_WIDTH` x `MAX_HEIGHT` keeping aspect (never
 /// enlarging), and convert to RGBA8. Bad or oversized input is an `Err`.
 pub fn convert_bytes(bytes: &[u8]) -> Result<Image, String> {
-    let bad = |e: image::ImageError| format!("could not read that image: {e}");
+    // The decoder's own words are for the log; the person gets one sentence.
+    let bad = |e: image::ImageError| {
+        eprintln!("ec-settings: image decode: {e}");
+        "that is not a PNG or JPEG the page can read. Nothing was changed.".to_owned()
+    };
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(|e| format!("could not read that image: {e}"))?;
+        .map_err(|e| bad(image::ImageError::IoError(e)))?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16384);
     limits.max_image_height = Some(16384);
@@ -292,6 +305,9 @@ pub struct LoginScreen {
     shipped: Option<iced::widget::image::Handle>,
     /// Bumped per picture refresh so a late decode cannot overwrite a newer one.
     picture_gen: u64,
+    /// The preview of a picture the Wallpaper page's block has sent, held
+    /// until the helper answers so the thumbnail does not flash back.
+    sent_preview: Option<iced::widget::image::Handle>,
 }
 
 impl LoginScreen {
@@ -345,6 +361,11 @@ impl LoginScreen {
         !self.applying && self.stored() != Settings::default()
     }
 
+    /// Whether the Wallpaper page's block may start a change.
+    pub fn can_set_picture(&self) -> bool {
+        !self.applying && !self.converting
+    }
+
     /// The picture behind the preview, if one is decoded.
     fn backdrop(&self) -> Option<&iced::widget::image::Handle> {
         match &self.wallpaper {
@@ -382,6 +403,13 @@ pub enum Msg {
     Pictures(u64, Pictures),
     /// "Revert to shipped wallpaper".
     UseShippedWallpaper,
+    /// The Wallpaper page's login block: Choose... (the portal).
+    PicBrowse,
+    PicBrowsed(Result<Option<PathBuf>, String>),
+    /// The block's chosen file is converted (internal; carries the generation).
+    PicConverted(u64, Result<Image, String>),
+    /// The block's "Use the shipped picture".
+    PicShipped,
     /// "Use my theme" toggle.
     UseTheme(bool),
     /// The greeting field.
@@ -518,6 +546,32 @@ fn run(p: &mut LoginScreen, action: Action, runner: Arc<Runner>) -> Task<Message
     )
 }
 
+/// The helper's stdin for a picture-only change: the machine's stored settings,
+/// not the page's pending edits, with the wallpaper flag set to match `image`.
+fn picture_frame(p: &LoginScreen, image: Option<&Image>) -> Vec<u8> {
+    let mut settings = p.stored();
+    settings.wallpaper = image.is_some();
+    ec_greeter::frame(&settings, image.map(|i| (i.width, i.height, i.rgba.as_slice())))
+}
+
+/// Set only the login picture, from the Wallpaper page: what the machine has
+/// now, with the wallpaper changed (`None` is the shipped one), through the
+/// same helper and frame as Apply. Unsent edits on the Login screen page are
+/// not part of it. The polkit prompt is the confirmation; there is no Apply.
+fn set_picture(p: &mut LoginScreen, image: Option<Image>, runner: Arc<Runner>) -> Task<Message> {
+    if !p.can_set_picture() {
+        return Task::none();
+    }
+    let frame = picture_frame(p, image.as_ref());
+    p.sent_preview = image.map(|i| i.preview);
+    p.applying = true;
+    p.last = None;
+    off_thread(
+        move || run_action(&*runner, Action::Apply, &frame),
+        |o| Msg::Done(Action::Apply, o),
+    )
+}
+
 /// The runner the page uses: pkexec. A debug build can swap in one that
 /// succeeds without running anything (`SETTINGS_STUB_RUNNER=1`), so a
 /// screenshot session can press Apply without a polkit prompt.
@@ -590,6 +644,45 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             p.wallpaper = Wallpaper::Shipped;
             p.image_error = None;
         }
+        Msg::PicBrowse => {
+            // A new action: the last answer is stale.
+            p.last = None;
+            p.image_error = None;
+            return Task::perform(crate::portal::pick_image(), |r| msg(Msg::PicBrowsed(r)));
+        }
+        Msg::PicBrowsed(Ok(Some(path))) => {
+            if !p.can_set_picture() {
+                return Task::none();
+            }
+            p.generation += 1;
+            p.converting = true;
+            p.image_error = None;
+            p.last = None;
+            let generation = p.generation;
+            return off_thread(
+                move || convert_file(&path),
+                move |r| Msg::PicConverted(generation, r),
+            );
+        }
+        Msg::PicBrowsed(Ok(None)) => {}
+        Msg::PicBrowsed(Err(e)) => {
+            eprintln!("ec-settings: file chooser: {e}");
+            p.image_error = Some("No file chooser is available.".into());
+        }
+        Msg::PicConverted(g, r) => {
+            if g == p.generation {
+                p.converting = false;
+                match r {
+                    Ok(img) => return set_picture(p, Some(img), runner()),
+                    Err(e) => p.image_error = Some(e),
+                }
+            }
+        }
+        Msg::PicShipped => {
+            if p.stored().wallpaper {
+                return set_picture(p, None, runner());
+            }
+        }
         Msg::UseTheme(on) => p.use_theme = on && p.theme.is_some(),
         Msg::Greeting(s) => p.greeting = clean_greeting(&s),
         Msg::Clock(c) => p.clock = c,
@@ -617,8 +710,12 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::Reset => return run(p, Action::Reset, runner()),
         Msg::Done(action, outcome) => {
             p.applying = false;
+            let sent = p.sent_preview.take();
             let mut task = Task::none();
             if outcome.is_success() {
+                if let Some(h) = sent {
+                    p.stored = Some(h);
+                }
                 // Keep drawing the image just sent until the stored one is read.
                 if let Wallpaper::New(i) = &p.wallpaper {
                     p.stored = Some(i.preview.clone());
@@ -982,6 +1079,78 @@ fn wallpaper_row(p: &LoginScreen) -> Element<'_, Message, Theme> {
     padded(col)
 }
 
+/// The Wallpaper page's "Login screen" block: the picture the login screen
+/// shows, with the same convert, polkit-gated helper and preview as the Login
+/// screen page (`set_picture`). Choosing a file sends it at once; the system
+/// prompt is the confirmation. A link goes to the rest of the login settings.
+///
+/// No accent: the Wallpaper page's one yellow is elsewhere.
+pub fn picture_block(app: &App) -> Element<'_, Message, Theme> {
+    use ec_ui::widget::{fold, picture_tile};
+    let p = &app.login;
+    let custom = p.stored().wallpaper;
+    let busy = p.converting || p.applying;
+    let empty = if busy { "Working\u{2026}" } else { "No preview" };
+    let tile = picture_tile(p.backdrop().cloned(), empty);
+
+    let state = if p.converting {
+        "Reading the image\u{2026}"
+    } else if p.applying {
+        "Waiting for authorisation\u{2026}"
+    } else if custom {
+        "Your picture"
+    } else {
+        "Shipped picture"
+    };
+    let choices = row![
+        pick_pill(
+            "Choose\u{2026}",
+            false,
+            p.can_set_picture().then(|| msg(Msg::PicBrowse))
+        ),
+        pick_pill(
+            "Use the shipped picture",
+            false,
+            (custom && p.can_set_picture()).then(|| msg(Msg::PicShipped)),
+        ),
+        button(small("More login screen settings").font(font::UI_MEDIUM))
+            .padding([space::PILL_Y, space::PILL_X])
+            .on_press(Message::Open(crate::pane::Page::LoginScreen))
+            .style(theme::link),
+    ]
+    .spacing(space::PILL_GAP)
+    .align_y(Alignment::Center)
+    .wrap()
+    .vertical_spacing(space::PILL_GAP);
+    let trail = column![body(state).style(theme::text_secondary), choices].spacing(space::ROW_Y);
+
+    let mut col = column![
+        micro_label("Login screen"),
+        fold(tile, trail),
+        small(
+            "Shown behind the login prompt for every user of this computer. Changing it asks for an \
+             administrator password in a system prompt drawn by the compositor.",
+        )
+        .style(theme::text_tertiary),
+    ]
+    .spacing(space::ROW_Y);
+    if let Some(e) = &p.image_error {
+        col = col.push(small(e.clone()).style(theme::text_danger));
+    }
+    // The last answer stays until the next action or a reload. A cancelled
+    // prompt is not an error: neutral text; a real failure is danger.
+    if let Some((action, outcome)) = &p.last {
+        if !outcome.is_success() {
+            let line = small(outcome.message(*action));
+            col = col.push(match outcome {
+                Outcome::Dismissed => line.style(theme::text_secondary),
+                _ => line.style(theme::text_danger),
+            });
+        }
+    }
+    panel(app.glass_radius, app.hairline_cards, col)
+}
+
 /// A label and its hint at the left, a control at the right.
 fn setting_row<'a>(
     label: &str,
@@ -1274,6 +1443,57 @@ pub fn preview_env(p: &mut LoginScreen) {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn a_picture_only_change_sends_the_stored_settings_not_unsent_edits() {
+        let mut p = LoginScreen::default();
+        p.adopt(Some(Settings {
+            greeting: Some("Stored".into()),
+            ..Settings::default()
+        }));
+        p.greeting = "Typed on the other page".into();
+        let img = convert_bytes(&png(4, 4)).unwrap();
+        let sent = picture_frame(&p, Some(&img));
+        let want = ec_greeter::frame(
+            &Settings {
+                wallpaper: true,
+                greeting: Some("Stored".into()),
+                ..Settings::default()
+            },
+            Some((img.width, img.height, img.rgba.as_slice())),
+        );
+        assert_eq!(sent, want);
+        // The shipped picture carries no image and the flag off.
+        let shipped = picture_frame(&p, None);
+        assert_eq!(
+            shipped,
+            ec_greeter::frame(
+                &Settings {
+                    greeting: Some("Stored".into()),
+                    ..Settings::default()
+                },
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn a_refused_file_is_one_plain_sentence_naming_it() {
+        let dir = std::env::temp_dir().join(format!("ec-login-refuse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("notes.txt");
+        std::fs::write(&bad, b"not an image at all").unwrap();
+        let e = convert_file(&bad).unwrap_err();
+        assert_eq!(
+            e,
+            "notes.txt is not a PNG or JPEG the page can read. Nothing was changed."
+        );
+        let e = convert_file(&dir.join("gone.png")).unwrap_err();
+        assert_eq!(e, "gone.png could not be read. Nothing was changed.");
+        std::fs::remove_dir_all(&dir).unwrap();
+        let e = convert_bytes(b"junk").unwrap_err();
+        assert!(!e.contains("Format") && !e.contains("Error"), "{e}");
+    }
 
     fn png(w: u32, h: u32) -> Vec<u8> {
         let img = image::RgbaImage::from_pixel(w, h, image::Rgba([10, 20, 30, 255]));
