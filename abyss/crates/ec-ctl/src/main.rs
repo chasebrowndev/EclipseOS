@@ -58,6 +58,8 @@ ec-ctl — control the abyss compositor
   ec-ctl open-power              open the bar's power drawer
   ec-ctl lock                    run idle.lock-command (there is no unlock)
   ec-ctl lock --status           locked, pending, locker_alive
+  ec-ctl nightlight on|off       set night-light.enabled (the schedule and
+                                 temperature are `ec-ctl set night-light.*`)
   ec-ctl click X Y [left|right|middle] [COUNT]
   ec-ctl scroll X Y DX DY        scripted pointer input (needs misc { scripted-input })
   ec-ctl screenshot [--window H | --output NAME | --region X Y W H]
@@ -463,6 +465,18 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
             "--status" | "status" => ("get_lock_state".into(), json!({}), None),
             other => return Err(format!("lock takes --status or nothing, not {other:?}")),
         },
+        "nightlight" => {
+            let on = match a(1) {
+                "on" => true,
+                "off" => false,
+                other => return Err(format!("nightlight takes on or off, not {other:?}")),
+            };
+            (
+                "set_config_value".into(),
+                json!({"path": "night-light.enabled", "value": on, "dry_run": flags.dry_run}),
+                None,
+            )
+        }
         "addons" => ("get_config".into(), json!({}), Some(Table::Addons)),
         "watch" => {
             let events: Vec<Value> = args[1..].iter().map(|s| Value::String(s.clone())).collect();
@@ -1419,6 +1433,21 @@ mod tests {
         assert!(parsed(&["thumbs", "7", "1", "2", "30", "40", "clip", "1"], &f).is_err());
         let (m, p, _) = parsed(&["thumbs-hide"], &f).unwrap();
         assert_eq!((m.as_str(), p), ("hide_window_thumbs", Value::Null));
+    }
+
+    #[test]
+    fn nightlight_on_off_sets_only_the_enabled_key() {
+        let f = Flags::default();
+        let (m, p, _) = parsed(&["nightlight", "on"], &f).unwrap();
+        assert_eq!(m, "set_config_value");
+        assert_eq!(
+            p,
+            json!({"path": "night-light.enabled", "value": true, "dry_run": false})
+        );
+        let (_, p, _) = parsed(&["nightlight", "off"], &f).unwrap();
+        assert_eq!(p["value"], json!(false));
+        assert!(parsed(&["nightlight"], &f).is_err());
+        assert!(parsed(&["nightlight", "toggle"], &f).is_err());
     }
 
     #[test]

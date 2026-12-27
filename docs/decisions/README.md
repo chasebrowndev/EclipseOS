@@ -145,6 +145,7 @@ writing a new ADR that says so.
 | 0139 | [Password and PIN text inputs never reach the input method](0139-smithay-text-input-password.md) | accepted |
 | 0140 | [Cancellable update download: the helper's second verb, `staged`](0140-cancellable-update-download.md) | proposed |
 | 0141 | [EclipseOS ships no Adwaita](0141-no-adwaita.md) | proposed |
+| 0142 | [Night light: a gamma-control daemon, manual switch and fixed schedule](0142-night-light.md) | proposed |
 
 Numbers 0001–0015 are the seeded list from F-08 §"Seeded ADRs"; the ones marked
 "not yet written up" are decided in the spec and reserved here so numbering

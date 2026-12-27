@@ -559,6 +559,10 @@ pub const SYNONYMS: &[(&[&str], &[&str])] = &[
     (&["copy paste", "paste", "clipboard manager"], &["clipboard"]),
     (&["x11", "xorg", "x server", "legacy apps"], &["xwayland"]),
     (&["gpu", "graphics card", "video card"], &["render device"]),
+    (
+        &["blue light", "warm", "evening", "eye strain", "flux"],
+        &["night light"],
+    ),
     (&["time", "date", "24 hour", "12 hour", "am pm"], &["clock"]),
     (
         &["system tray", "status icons", "applets", "indicators"],

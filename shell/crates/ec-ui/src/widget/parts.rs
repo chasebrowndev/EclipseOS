@@ -3953,20 +3953,35 @@ pub fn list_row_at<'a, Message: 'a>(
     value: impl Into<Element<'a, Message, Theme>>,
     dim: bool,
 ) -> Element<'a, Message, Theme> {
-    container(fold(
-        text(label.to_string())
-            .font(font::UI)
-            .size(size::BODY)
-            .style(if dim {
-                theme::text_tertiary
-            } else {
-                theme::text_secondary
-            }),
-        value,
-    ))
-    .padding([space::ROW_Y, space::CARD])
-    .width(Length::Fill)
-    .into()
+    list_row_lead(label, value, dim, None)
+}
+
+/// [`list_row_at`] whose label holds a fixed `lead` width, so rows of one panel
+/// fold under their labels at the same width whatever the labels say (a
+/// "Dimming" row would otherwise stay beside its control a few pixels after a
+/// "Temperature" row had stacked).
+pub fn list_row_lead<'a, Message: 'a>(
+    label: &str,
+    value: impl Into<Element<'a, Message, Theme>>,
+    dim: bool,
+    lead: Option<f32>,
+) -> Element<'a, Message, Theme> {
+    let label = text(label.to_string())
+        .font(font::UI)
+        .size(size::BODY)
+        .style(if dim {
+            theme::text_tertiary
+        } else {
+            theme::text_secondary
+        });
+    let label: Element<'a, Message, Theme> = match lead {
+        Some(w) => container(label).width(Length::Fixed(w)).into(),
+        None => label.into(),
+    };
+    container(fold(label, value))
+        .padding([space::ROW_Y, space::CARD])
+        .width(Length::Fill)
+        .into()
 }
 
 /// A setting that does not apply right now, drawn at reduced strength and
@@ -5639,6 +5654,8 @@ pub struct NumericSlider<'a, Message> {
     on_commit: Option<Message>,
     /// `None`: no unit slot. `Some("")`: the slot, reserved and empty.
     unit: Option<&'a str>,
+    idle: bool,
+    field_id: Option<iced::widget::Id>,
 }
 
 impl<'a, Message: Clone + 'a> NumericSlider<'a, Message> {
@@ -5660,7 +5677,22 @@ impl<'a, Message: Clone + 'a> NumericSlider<'a, Message> {
             on_type: Box::new(on_type),
             on_commit: None,
             unit: None,
+            idle: false,
+            field_id: None,
         }
+    }
+
+    /// The typed entry's widget id, so a key handler can hand it the caret.
+    pub fn field_id(mut self, id: iced::widget::Id) -> Self {
+        self.field_id = Some(id);
+        self
+    }
+
+    /// The setting does not apply right now (its master switch is off): the
+    /// track is drawn neutral instead of gold. Still editable.
+    pub fn idle(mut self, idle: bool) -> Self {
+        self.idle = idle;
+        self
     }
 
     pub fn step(mut self, step: f64) -> Self {
@@ -5707,8 +5739,12 @@ impl<'a, Message: Clone + 'a> From<NumericSlider<'a, Message>> for Element<'a, M
         };
         let mut track = iced::widget::slider(n.range, n.value, n.on_slide)
             .step(n.step)
-            .style(theme::eclipse_slider(frac))
             .width(Length::Fixed(space::SLIDER_W));
+        track = if n.idle {
+            track.style(theme::eclipse_slider_idle())
+        } else {
+            track.style(theme::eclipse_slider(frac))
+        };
         if let Some(release) = n.on_release {
             track = track.on_release(release);
         }
@@ -5725,6 +5761,9 @@ impl<'a, Message: Clone + 'a> From<NumericSlider<'a, Message>> for Element<'a, M
             } else {
                 theme::eclipse_input
             });
+        if let Some(id) = n.field_id {
+            entry = entry.id(id);
+        }
         if let (false, Some(commit)) = (n.invalid, n.on_commit) {
             entry = entry.on_submit(commit);
         }
@@ -5732,11 +5771,13 @@ impl<'a, Message: Clone + 'a> From<NumericSlider<'a, Message>> for Element<'a, M
         // A fixed track, not a filling one: a `Shrink` row compresses its
         // main axis, so a fill child would get no width at all. [`fold`]
         // stacks the pair under its label when the row is too narrow.
-        let mut pair = row![track, entry]
-            .spacing(space::CONTROL_GAP)
-            .align_y(Alignment::Center);
+        // A wrapping row: in a card too narrow for all three the entry (and
+        // its unit) drops under the track at full width, never squeezed to a
+        // sliver.
+        // The entry and its unit travel together.
+        let mut reading = row![entry].spacing(space::CONTROL_GAP).align_y(Alignment::Center);
         if let Some(unit) = n.unit {
-            pair = pair.push(
+            reading = reading.push(
                 iced::widget::text(unit)
                     .font(font::DATA)
                     .size(size::MONO)
@@ -5744,6 +5785,10 @@ impl<'a, Message: Clone + 'a> From<NumericSlider<'a, Message>> for Element<'a, M
                     .width(Length::Fixed(space::UNIT_W)),
             );
         }
+        let pair = row![track, reading]
+            .spacing(space::CONTROL_GAP)
+            .align_y(Alignment::Center);
+        let pair = pair.wrap().vertical_spacing(space::CONTROL_GAP);
         pair.into()
     }
 }

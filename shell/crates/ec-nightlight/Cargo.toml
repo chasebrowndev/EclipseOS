@@ -1,0 +1,24 @@
+[package]
+name = "ec-nightlight"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Night light: a headless user daemon that holds wlr_gamma_control and warms the screen on a manual switch or a fixed local-time schedule (ADR 0142)."
+publish = false
+
+[lib]
+name = "ec_nightlight"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ec-nightlight"
+path = "src/main.rs"
+
+[dependencies]
+ec-ipc = { path = "../../../abyss/crates/ec-ipc" }
+serde_json.workspace = true
+libc = "0.2"
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", default-features = false, features = ["client"] }

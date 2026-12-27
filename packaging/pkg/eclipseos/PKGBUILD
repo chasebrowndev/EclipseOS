@@ -217,6 +217,10 @@ package_eclipseos-desktop() {
   _want ec-polkit-agent.service
   _unit ec-lock-trigger.service
   _want ec-lock-trigger.service
+  # Night light (ADR 0142): warms the screen through wlr_gamma_control.
+  _bin ec-nightlight
+  _unit ec-nightlight.service
+  _want ec-nightlight.service
   # xdg-desktop-portal backend: colour scheme and accent for GTK, Qt and
   # browsers (ADR 0084), and Fog as their file chooser (ADR 0100).
   # Bus-activated, so no _want.

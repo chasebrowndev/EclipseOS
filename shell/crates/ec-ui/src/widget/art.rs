@@ -96,6 +96,8 @@ pub enum Glyph {
     Phone,
     /// An arrow pointing up: a shaft and a chevron head, in line. "Update".
     ArrowUp,
+    /// A crescent moon and one star. "Night Light".
+    Moon,
 }
 
 impl Glyph {
@@ -132,6 +134,7 @@ impl Glyph {
         Glyph::Keyboard,
         Glyph::Phone,
         Glyph::ArrowUp,
+        Glyph::Moon,
     ];
 }
 
@@ -389,6 +392,16 @@ pub fn parts(glyph: Glyph, side: f32) -> Vec<Part> {
         Glyph::ArrowUp => {
             b.line(&[(0.5, 0.86), (0.5, 0.16)]);
             b.line(&[(0.24, 0.42), (0.5, 0.16), (0.76, 0.42)]);
+        }
+        Glyph::Moon => {
+            let crescent = Path::new(|p| {
+                p.move_to(b.p(0.62, 0.1));
+                p.bezier_curve_to(b.p(0.0, 0.1), b.p(0.0, 0.9), b.p(0.62, 0.9));
+                p.bezier_curve_to(b.p(0.3, 0.75), b.p(0.3, 0.25), b.p(0.62, 0.1));
+                p.close();
+            });
+            b.shell(crescent);
+            b.dot(0.78, 0.32, 0.05);
         }
         Glyph::Cube => {
             let hex = [
@@ -709,6 +722,6 @@ mod tests {
     fn glyphs_are_distinct_pictures() {
         let shape = |g: Glyph| parts(g, 64.0).len();
         assert!(Glyph::ALL.iter().any(|g| shape(*g) != shape(Glyph::Overview)));
-        assert_eq!(Glyph::ALL.len(), 32);
+        assert_eq!(Glyph::ALL.len(), 33);
     }
 }

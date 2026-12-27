@@ -256,7 +256,8 @@ The distribution path (D-01..D-03), all under `packaging/`:
   `/usr/share/eclipse/addons/hyperion.kdl`, ADR 0066), `-toasts`, `-center`,
   `-launcher`, `-desktop` (settings, policy viewer, `ec-screensaver`, the
   `ec-pairing` Bluetooth agent, `ec-secret-prompt`, and the `ec-lock` locker
-  with `ec-lock-trigger`, ADR 0095), `-policyd`,
+  with `ec-lock-trigger`, ADR 0095, and the `ec-nightlight` night-light daemon,
+  ADR 0142), `-policyd`,
   and `-meta`, which depends on all of them except `-hyperion` (an
   optdepend) plus greetd, NetworkManager, BlueZ, UPower, PipeWire
   and foot, and ships `/etc/eclipse/{abyss,policy}.kdl`, the greetd config under

@@ -26,6 +26,7 @@ pub mod icons;
 pub mod login_screen;
 pub mod maximize;
 pub mod network;
+pub mod nightlight;
 pub mod oracle;
 pub mod output;
 pub mod overview;

@@ -498,6 +498,19 @@ pub mod icon {
     pub const SHEET_SIZES: [f32; 3] = [16.0, 24.0, 48.0];
 }
 
+pub mod night {
+    //! The Night Light page's tint strip.
+
+    /// Height of the before/after strip.
+    pub const STRIP_H: f32 = 56.0;
+    /// The label column of the page's two slider rows, wide enough for
+    /// "Temperature": both fold under it at the same width.
+    pub const LABEL_W: f32 = 104.0;
+    /// How much of its full light the "normal" half shows: a pure-white
+    /// block on a dark pane is a glare, not a preview.
+    pub const WHITE_LEVEL: f32 = 0.82;
+}
+
 pub mod art {
     //! Settings' drawn art: the icon tile every category carries, the header
     //! vignette, and the previews. Hues are data (restrained, mid-chroma),
