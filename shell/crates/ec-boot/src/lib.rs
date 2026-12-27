@@ -7,6 +7,7 @@
 //! world-readable, because the ESP is not; `ec-boot-apply` is the only writer and
 //! rewrites `limine.conf` to match. Nothing else in `limine.conf` is touched.
 
+use ec_style_tokens::accent;
 use std::fmt;
 use std::fs;
 use std::io::Write;
@@ -166,7 +167,7 @@ impl BootConfig {
             g.push(format!("term_palette_bright: {}", hex(8..16)));
             g.push("term_background: 000b0906".into());
             g.push("term_foreground: d9cdb8".into());
-            g.push("interface_branding_colour: f2c33c".into());
+            g.push(format!("interface_branding_colour: {:06x}", accent::FILL));
         }
         g
     }
@@ -178,7 +179,11 @@ impl BootConfig {
 pub const VT_PALETTE: [[u8; 3]; 16] = [
     [0x0b, 0x09, 0x06],
     [0xe0, 0x45, 0x2b],
-    [0xf2, 0xc3, 0x3c],
+    [
+        (accent::FILL >> 16) as u8,
+        (accent::FILL >> 8) as u8,
+        accent::FILL as u8,
+    ],
     [0xf2, 0x9a, 0x2e],
     [0xb5, 0x53, 0x2a],
     [0xc2, 0x39, 0x2f],

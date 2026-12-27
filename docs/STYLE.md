@@ -126,9 +126,18 @@ the same rules (ADR 0084).
   with the frames, wells and buttons opaque; the blur and tint are not themeable
 
 ## Accent discipline
+**Never hard-code gold; use the accent colour.** A surface reads `accent` and `accent_text` from
+the live palette, so `general.accent` reaches it. Code that runs before a palette exists takes the
+default from `ec_style_tokens::accent`, the only place its value is written in Rust. Where a
+language cannot import that (CSS, JS, ini, artwork), the literal is a default only. Trusted prompts
+use the compiled-in default and never the user's colour (COMP-10 §5). Where this file says "gold",
+it means the accent.
+
 The accent (yellow by default) marks state and one live value per screen: the active nav item, the selected
 option, the current slider fill, an "in use" status. Never decorative, never two
-competing yellow areas in one pane, no gradients of it.
+competing yellow areas in one pane, no gradients of it. The bar is the exception to the
+one-per-screen limit: the focused window chip and the active workspace number both take
+the accent.
 
 ## Type
 - **Onest is the one UI face** (SIL OFL, `assets/fonts/Onest-*.ttf`): labels, titles, data, units,

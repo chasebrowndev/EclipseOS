@@ -113,7 +113,7 @@ The compositor draws the wallpaper itself (ADR 0104): one picture per output, de
 | `general.col-active-border` | colour `#rrggbb[aa]` | `#f2c33c73` | live | Border colour of the focused window. |
 | `general.col-inactive-border` | colour `#rrggbb[aa]` | `#ffffff1a` | live | Border colour of every unfocused window. |
 | `general.drop-guides` | bool | `#true` | live | Draw the drop zones and a ghost of where a dragged window will land (radiant layout). |
-| `general.drop-guide-color` | colour `#rrggbb[aa]` | `#e8a33dff` | live | Colour of the drop guides. |
+| `general.drop-guide-color` | colour `#rrggbb[aa]` | `#f2c33cff` | live | Colour of the drop guides. Follows the accent unless set. |
 | `general.drop-edge-band` | int 0..512 | `40` | live | Width of the edge strip a dragged window's centre aims at to drop it as a full-height column or full-width row, logical px. 0 disables edge drops. |
 | `general.snap` | bool | `#true` | live | Under `mode "de"`, snap a window being moved or resized to the usable-area edges and to the frames of other visible windows on the same output and workspace. Hold Shift to move or resize without snapping. |
 | `general.snap-distance` | int 0..512 | `10` | live | How close, logical px, an edge must come to another edge to snap to it (KDE's border and window snap zones are both 10). 0 disables snapping. |

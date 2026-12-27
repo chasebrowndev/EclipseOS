@@ -21,6 +21,7 @@
 //! for setting the secret. What is typed is held as [`Typed`], whose `Debug`
 //! never shows it: human input is never logged by content.
 
+use ec_style_tokens::accent;
 use smithay::input::keyboard::Keysym;
 
 use crate::render::{
@@ -63,7 +64,7 @@ pub struct Colors {
     /// irreversible request's edge, twice as heavy, so habituation on routine
     /// prompts does not carry over.
     pub(super) warn: Rgba,
-    /// The accent (#f2c33c): the armed control.
+    /// The built-in accent, never the user's: the armed control.
     pub(super) gold: Rgba,
     /// The entry field's caret. The accent where it reads on the well; the
     /// accent's text tint where it would not.
@@ -107,6 +108,24 @@ impl Colors {
     }
 }
 
+/// `from` moved `t` of the way to `to`, for tints of the built-in accent.
+const fn mix(from: Rgba, to: Rgba, t: f32) -> Rgba {
+    [
+        from[0] + (to[0] - from[0]) * t,
+        from[1] + (to[1] - from[1]) * t,
+        from[2] + (to[2] - from[2]) * t,
+        1.0,
+    ]
+}
+
+/// Compiled in: trusted UI takes no user-supplied colour (COMP-10 §5).
+const GOLD: Rgba = accent::rgba(accent::FILL, 1.0);
+const GOLD_TEXT: Rgba = accent::rgba(accent::TEXT, 1.0);
+const GOLD_ON_LIGHT: Rgba = accent::rgba(accent::TEXT_ON_LIGHT, 1.0);
+const DARK_INSET: Rgba = [0.118, 0.110, 0.090, 1.0];
+const DARK_WELL: Rgba = [0.035, 0.031, 0.024, 1.0];
+const LIGHT_INSET: Rgba = [0.980, 0.975, 0.960, 1.0];
+
 pub const DARK: Colors = Colors {
     panel: [0.071, 0.063, 0.043, 1.0],
     glass_alpha: 0.4,
@@ -116,15 +135,15 @@ pub const DARK: Colors = Colors {
     value: [1.0, 1.0, 1.0, 0.92],
     label: [1.0, 1.0, 1.0, 0.62],
     warn: [1.0, 0.48, 0.35, 1.0],
-    gold: [0.949, 0.765, 0.235, 1.0],
-    caret: [0.949, 0.765, 0.235, 1.0],
-    phrase_ground: [0.118, 0.110, 0.090, 1.0],
-    phrase_rim: [0.333, 0.275, 0.102, 1.0],
-    phrase_text: [0.961, 0.812, 0.361, 1.0],
-    well: [0.035, 0.031, 0.024, 1.0],
+    gold: GOLD,
+    caret: GOLD,
+    phrase_ground: DARK_INSET,
+    phrase_rim: mix(DARK_INSET, GOLD, 0.25),
+    phrase_text: GOLD_TEXT,
+    well: DARK_WELL,
     well_edge: [0.110, 0.106, 0.098, 1.0],
     well_text: [0.80, 0.78, 0.75, 1.0],
-    entry_edge: [0.470, 0.390, 0.140, 1.0],
+    entry_edge: mix(DARK_WELL, GOLD, 0.48),
     btn: [0.118, 0.110, 0.090, 1.0],
     btn_line: [0.180, 0.175, 0.157, 1.0],
     btn_focus: [0.180, 0.175, 0.157, 1.0],
@@ -143,15 +162,15 @@ pub const LIGHT: Colors = Colors {
     value: [0.102, 0.086, 0.063, 0.94],
     label: [0.102, 0.086, 0.063, 0.95],
     warn: [0.360, 0.070, 0.030, 1.0],
-    gold: [0.949, 0.765, 0.235, 1.0],
-    caret: [0.522, 0.376, 0.0, 1.0],
-    phrase_ground: [0.980, 0.975, 0.960, 1.0],
-    phrase_rim: [0.953, 0.864, 0.611, 1.0],
-    phrase_text: [0.522, 0.376, 0.0, 1.0],
+    gold: GOLD,
+    caret: GOLD_ON_LIGHT,
+    phrase_ground: LIGHT_INSET,
+    phrase_rim: mix(LIGHT_INSET, GOLD, 0.5),
+    phrase_text: GOLD_ON_LIGHT,
     well: [0.902, 0.882, 0.839, 1.0],
     well_edge: [0.792, 0.776, 0.745, 1.0],
     well_text: [0.29, 0.27, 0.24, 1.0],
-    entry_edge: [0.62, 0.47, 0.08, 1.0],
+    entry_edge: mix(GOLD_ON_LIGHT, GOLD, 0.25),
     btn: [0.980, 0.975, 0.960, 1.0],
     btn_line: [0.800, 0.790, 0.760, 1.0],
     btn_focus: [1.0, 1.0, 1.0, 1.0],

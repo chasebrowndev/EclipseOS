@@ -1,16 +1,19 @@
 [package]
 name = "ec-theme"
-description = "Desktop palette derived from a few seed colours (ADR 0084): state-free, no deps"
+description = "Desktop palette derived from a few seed colours (ADR 0084): state-free"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+# Never published; keeps cargo-deny's `allow-wildcard-paths` applicable to ec-style-tokens.
+publish = false
 
 [lib]
 name = "ec_theme"
 path = "src/lib.rs"
 
-# No smithay, no iced, no dependencies at all: the compositor, the DE panes and
+# No smithay, no iced, no external dependencies: the compositor, the DE panes and
 # ec-ctl all link this, and none of them may drag the others in.
 [dependencies]
+ec-style-tokens = { path = "../ec-style-tokens" }

@@ -8,6 +8,27 @@
 
 #![forbid(unsafe_code)]
 
+/// The default accent, before `general.accent` or a theme replaces it. The only
+/// place its value is written; a surface that can read the live palette must.
+pub mod accent {
+    /// Fills, rims and marks.
+    pub const FILL: u32 = 0xf2c33c;
+    /// The accent as text on dark.
+    pub const TEXT: u32 = 0xf5cf5c;
+    /// The accent as text on light.
+    pub const TEXT_ON_LIGHT: u32 = 0x856000;
+
+    /// `0xRRGGBB` as sRGB components.
+    pub const fn rgba(hex: u32, alpha: f32) -> [f32; 4] {
+        [
+            ((hex >> 16) & 0xff) as f32 / 255.0,
+            ((hex >> 8) & 0xff) as f32 / 255.0,
+            (hex & 0xff) as f32 / 255.0,
+            alpha,
+        ]
+    }
+}
+
 pub mod accent_presets {
     pub const ALL: [(&str, &str); 7] = [
         ("Gold", "#f2c33c"),

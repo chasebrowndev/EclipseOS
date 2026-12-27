@@ -22,6 +22,7 @@ path = "src/lib.rs"
 test-hooks = []
 
 [dependencies]
+ec-style-tokens = { path = "../ec-style-tokens" }
 ec-theme = { path = "../ec-theme" }
 ec-config-schema = { path = "../ec-config-schema" }
 tracing.workspace = true

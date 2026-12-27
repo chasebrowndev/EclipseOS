@@ -61,6 +61,7 @@ pub const fn alpha(c: Color, a: f32) -> Color {
 
 pub mod color {
     use super::{black, rgb, white, Color};
+    use ec_style_tokens::accent as token;
 
     /// tokens `BASE`: the window tint. Warm, never blue-grey.
     pub const BASE: Color = rgb(0x0b0906);
@@ -99,18 +100,30 @@ pub mod color {
     pub const TEXT_SECONDARY: Color = white(0.64);
     pub const TEXT_TERTIARY: Color = white(0.40);
 
-    /// tokens `ACCENT`. The single gold: the focused cursor's fill, the
+    /// tokens `ACCENT`, the user's when set: the focused cursor's fill, the
     /// focus caret and the active tab's marker, nothing else.
-    pub const ACCENT: Color = rgb(0xf2c33c);
+    pub fn accent() -> Color {
+        rgb(super::accent_rgb())
+    }
     /// tokens `ACCENT_TEXT`: accent as text, lifted for small sizes.
-    pub const ACCENT_TEXT: Color = rgb(0xf5cf5c);
+    pub fn accent_text() -> Color {
+        let fill = super::accent_rgb();
+        if fill == token::FILL {
+            return rgb(token::TEXT);
+        }
+        let text = ec_theme::accent_text_for(ec_theme::Rgba::rgb(fill), ec_theme::DARK_SEEDS.base);
+        let [r, g, b, a] = text.0;
+        Color { r, g, b, a }
+    }
     /// tokens `ACCENT_FILL` (STYLE.md: accent tints ".09 fill"): the
     /// focused cursor's wash, flat, with no edge and no glow. The name on
-    /// it takes [`ACCENT_TEXT`], which carries the gold.
-    pub const ACCENT_FILL: Color = Color {
-        a: 0.09,
-        ..rgb(0xf2c33c)
-    };
+    /// it takes [`accent_text`].
+    pub fn accent_fill() -> Color {
+        Color {
+            a: 0.09,
+            ..accent()
+        }
+    }
 
     /// tokens `DANGER`, `OK`, `NEUTRAL`.
     pub const DANGER: Color = rgb(0xe0553f);
@@ -544,6 +557,14 @@ impl Look {
 
 /// The desktop theme, read once before iced starts.
 static THEME: OnceLock<Theme> = OnceLock::new();
+
+/// The accent from the desktop theme, else the built-in one.
+fn accent_rgb() -> u32 {
+    THEME
+        .get()
+        .and_then(|t| t.accent)
+        .unwrap_or(ec_style_tokens::accent::FILL)
+}
 /// The look now: rebuilt when fog.kdl's `appearance` changes.
 static LOOK: RwLock<Option<Look>> = RwLock::new(None);
 

@@ -13,6 +13,8 @@ name = "ec-fog-ui"
 path = "src/main.rs"
 
 [dependencies]
+ec-theme = { path = "../../../abyss/crates/ec-theme" }
+ec-style-tokens = { path = "../../../abyss/crates/ec-style-tokens" }
 ec-fog-proto.workspace = true
 ec-fog-config.workspace = true
 ec-fog-widgets.workspace = true

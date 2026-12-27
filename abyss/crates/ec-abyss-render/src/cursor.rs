@@ -43,7 +43,7 @@ use crate::{
 /// built-in gold. Process-global because this crate is state-free: the
 /// compositor sets it when the effective accent changes and [`Fallback`]
 /// rebuilds its buffer when it sees a different value.
-static ACCENT: AtomicU32 = AtomicU32::new(0xf2c33c);
+static ACCENT: AtomicU32 = AtomicU32::new(ec_style_tokens::accent::FILL);
 
 /// The pointer's current accent (`0xRRGGBB`), as last set.
 pub fn accent() -> u32 {

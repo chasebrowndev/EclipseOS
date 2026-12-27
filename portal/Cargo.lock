@@ -782,6 +782,9 @@ version = "0.5.0"
 [[package]]
 name = "ec-theme"
 version = "0.5.0"
+dependencies = [
+ "ec-style-tokens",
+]
 
 [[package]]
 name = "ec-ui"
@@ -821,6 +824,7 @@ dependencies = [
 name = "ecl-portal-core"
 version = "0.5.0"
 dependencies = [
+ "ec-style-tokens",
  "ecl-portal-proto",
  "postcard",
  "serde",

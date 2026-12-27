@@ -10,7 +10,7 @@ not yet reflect, the decision wins and the row in section 8 says what is left.
 
 | What | Source |
 |---|---|
-| Spacing, radii, type sizes, motion | `abyss/crates/ec-style-tokens/src/lib.rs` |
+| Default accent, spacing, radii, type sizes, motion | `abyss/crates/ec-style-tokens/src/lib.rs` |
 | Colour seeds, derived dark and light palettes | `abyss/crates/ec-theme/src/lib.rs` |
 | DE transcription (the only one) | `shell/crates/ec-ui` (`tokens`, `theme`, `surface`, `motion`) |
 | Login and lock shapes | `shell/crates/ec-glance/src/cells.rs` |
@@ -30,7 +30,11 @@ not yet reflect, the decision wins and the row in section 8 says what is left.
 
 ## 3. Accent
 
-- One live gold per pane: a label, a rim, a small mark or the selected state.
+- **Never hard-code gold; use the accent colour.** Read `accent` and `accent_text` from the
+  live palette. Before a palette exists, use `ec_style_tokens::accent`. Trusted prompts use
+  that compiled-in default, never the user's colour (COMP-10 §5). "Gold" below means the accent.
+- One live gold per pane: a label, a rim, a small mark or the selected state. The bar is
+  the exception: its focused window chip and its active workspace number both take the accent.
 - Gold is never a ground for a pill, chip, row or button.
 - No gradients of the accent.
 
@@ -84,3 +88,6 @@ not yet reflect, the decision wins and the row in section 8 says what is left.
 - Light-scheme rim alphas differ between `ec-abyss-render/src/glass.rs` and `ec-theme`.
 - STYLE.md's window shadow and blur figures are heavier than the compositor's
   defaults (range 16; blur size 8, 4 passes).
+- These still use the default accent whatever `general.accent` says: the Steam add-on's
+  stylesheet, the remote shell's web page, the `ecl-desktop-portal` appearance default (it
+  reads `appearance.conf`), and the boot menu and first-boot welcome.

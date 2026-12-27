@@ -923,8 +923,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ec-style-tokens"
+version = "0.5.0"
+
+[[package]]
 name = "ec-theme"
 version = "0.5.0"
+dependencies = [
+ "ec-style-tokens",
+]
 
 [[package]]
 name = "endi"
