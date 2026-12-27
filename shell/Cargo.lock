@@ -1179,6 +1179,7 @@ name = "ec-services"
 version = "0.5.0"
 dependencies = [
  "ec-ipc",
+ "ec-style-tokens",
  "libc",
  "nvml-wrapper",
  "nvml-wrapper-sys",

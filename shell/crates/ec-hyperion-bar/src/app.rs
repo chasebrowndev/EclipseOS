@@ -44,7 +44,7 @@ pub const LAUNCHER: &str = "ec-launcher";
 const POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// One turn of a drawer's spinner.
-const SPIN_PERIOD: std::time::Duration = std::time::Duration::from_millis(900);
+const SPIN_PERIOD: std::time::Duration = std::time::Duration::from_millis(ec_ui::tokens::motion::SPINNER_MS);
 
 /// How long the event thread waits out a full channel before offering the
 /// same message again. A paint, roughly.
@@ -984,7 +984,7 @@ impl App {
             .unwrap_or(ec_ui::tokens::bar::RADIUS_SHEET);
         let menu_radius = conn
             .glass_radius("decoration.rounding")
-            .unwrap_or(ec_ui::tokens::radius::CARD);
+            .unwrap_or(ec_ui::tokens::radius::WINDOW);
         let blur = conn.blur().unwrap_or(false);
         let eye_accent = conn.eye_accent().unwrap_or(ec_ui::tokens::color::accent());
         let air = conn.air().unwrap_or_default();

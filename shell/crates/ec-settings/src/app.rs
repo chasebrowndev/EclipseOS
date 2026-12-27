@@ -470,7 +470,7 @@ impl App {
     /// from the taskbar, `ec-settings desktop/wallpaper`.
     pub fn with_page(page: Page) -> Self {
         let mut conn = Conn::new();
-        let glass_radius = conn.glass_radius().unwrap_or(ec_ui::tokens::radius::CARD);
+        let glass_radius = conn.glass_radius().unwrap_or(ec_ui::tokens::radius::WINDOW);
         let blur = conn.blur().unwrap_or(false);
         let hairline_cards = conn.hairline_cards().unwrap_or(false);
         conn.sync_surface();

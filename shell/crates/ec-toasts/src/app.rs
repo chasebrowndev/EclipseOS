@@ -28,7 +28,7 @@ pub fn group_key(n: &Notification) -> String {
 }
 
 /// How long the silence drawer takes to open or close, ease-out.
-const DRAWER_MS: u64 = 180;
+const DRAWER_MS: u64 = ec_ui::tokens::motion::DRAWER_MS;
 
 /// The drawer's duration in ms. Debug builds only: `EC_TOASTS_SLOW=10` slows it
 /// tenfold so a headless session can capture frames from the middle of it.
@@ -473,7 +473,7 @@ pub struct App {
     /// not ask the compositor to resize to the size it already has.
     height: u32,
     /// `decoration.rounding`, read once at startup (BLUR-06);
-    /// `crate::conn::fetch_glass` is fail-soft, so this is `radius::CARD`
+    /// `crate::conn::fetch_glass` is fail-soft, so this is `radius::WINDOW`
     /// when nothing answers. Not the card's radius by itself: see
     /// [`App::card_radius`].
     pub glass_radius: f32,
@@ -558,7 +558,7 @@ impl App {
             toasts: Vec::new(),
             surface: None,
             height: 0,
-            glass_radius: radius.unwrap_or(ec_ui::tokens::radius::CARD),
+            glass_radius: radius.unwrap_or(ec_ui::tokens::radius::WINDOW),
             blur: blur.unwrap_or(false),
             anim: crate::conn::fetch_anim().unwrap_or_else(still),
             now: Instant::now(),
@@ -1256,7 +1256,7 @@ mod tests {
             toasts: Vec::new(),
             surface: None,
             height: 0,
-            glass_radius: ec_ui::tokens::radius::CARD,
+            glass_radius: ec_ui::tokens::radius::WINDOW,
             blur: false,
             anim: still(),
             now: Instant::now(),

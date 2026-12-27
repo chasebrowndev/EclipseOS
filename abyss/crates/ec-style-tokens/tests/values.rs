@@ -10,7 +10,7 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(accent_presets::ALL[0], ("Gold", "#f2c33c"));
     assert_eq!(accent_presets::ALL[6], ("Green", "#7fae5e"));
     assert_eq!(popup::ANCHOR, popup::Anchor::Cell);
-    assert_eq!(radius::WINDOW, 16.0);
+    assert_eq!(radius::WINDOW, 9.0);
     assert_eq!(radius::CARD, 13.0);
     assert_eq!(radius::TOAST, 20.0);
     assert_eq!(radius::INSET, 10.0);

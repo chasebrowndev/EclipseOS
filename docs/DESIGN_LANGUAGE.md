@@ -20,7 +20,7 @@ not yet reflect, the decision wins and the row in section 8 says what is left.
 
 - Dark seeds: base `#0b0906`, ink `#ffffff`, accent `#f2c33c`, accent text `#f5cf5c`.
   Light seeds: base `#faf9f6`, ink `#1a1610`, accent text `#856000`.
-- Frost tint `#17140f` at .4.
+- Frost tint `#17140f` at .4. Dark glass smoke `#0e0c09`.
 - Danger: `#e0553f` dark, `#bd3a26` light. The greeter on light glass uses
   `#701609`, because it sits straight on the wallpaper and needs the contrast.
 - Light cell fill (ink intent): .065 rest, .105 hover, .145 press.
@@ -46,7 +46,8 @@ not yet reflect, the decision wins and the row in section 8 says what is left.
 - Window corner radius: **9**, the compositor's `decoration.rounding`. A surface
   reads it from the compositor and falls back to the same value.
 - Cards 13, insets 10, pills 99, chips 6, toast cards `max(rounding, 20)`.
-- Login and lock: 22 for cards and panes, 14 for cells, pill for controls.
+- Login and lock: 22 for cards and panes, 14 for cells, pill for controls, and
+  one card shadow (offset 16, blur 36), defined in `ec-glance`.
 - Spacing comes from `space::*`, hairlines from `space::HAIRLINE`.
 - Onest only. Sizes from `size::*`: pane title 24, card title and body 13,
   small body 12, data 11.5, micro 10, big numbers 32. Weights 400, 500, 600.
@@ -62,23 +63,24 @@ not yet reflect, the decision wins and the row in section 8 says what is left.
 - First-party marks are drawn in-process (`ec_ui::icons`, `ec_ui::widget::art`).
 - Applications' own icons (app icons, tray items, notification art) are theirs and
   are loaded as supplied.
+- A name a user writes in their config (a quick action or custom widget `icon`)
+  is drawn if the set has it, and otherwise loaded from the icon theme.
 
 ## 8. Owner decisions (2026-12-13)
 
-| # | Decision | State |
-|---|---|---|
-| 1 | Window radius 9 | Code ships 9. STYLE.md still says 16, and `radius::WINDOW`, the fallback, is 16 |
-| 2 | Draw our own icons | Drawn set exists; theme lookup remains as a fallback for named marks |
-| 3 | Light cell .065 / .105 / .145 | Done |
-| 4 | Frost tint `#17140f` | Done |
-| 5 | Warm the smoke tint toward the base | Not done: still `#0c0c0e` in `effects.rs` |
-| 6 | Keep the Glance card radius, add it to STYLE.md | Not done. Recorded as 23; the code draws 22. `cells.rs` still cites a STYLE.md line that does not exist |
-| 7 | Delete the dead lock constants | Done |
-| 8 | STYLE.md follows the shipped dark cell alphas | Done |
+| # | Decision |
+|---|---|
+| 1 | Window radius 9 |
+| 2 | Draw our own icons |
+| 3 | Light cell .065 / .105 / .145 |
+| 4 | Frost tint `#17140f` |
+| 5 | Warm the smoke tint toward the base |
+| 6 | Keep the Glance card radius (22) and record it in STYLE.md |
+| 7 | Delete the dead lock constants |
+| 8 | STYLE.md follows the shipped dark cell alphas |
 
 ## 9. Not yet decided
 
-- Lock and greeter card shadows differ: 16/36 against 20/44 (offset / blur, px).
 - Light-scheme rim alphas differ between `ec-abyss-render/src/glass.rs` and `ec-theme`.
 - STYLE.md's window shadow and blur figures are heavier than the compositor's
   defaults (range 16; blur size 8, 4 passes).

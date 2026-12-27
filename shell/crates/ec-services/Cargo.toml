@@ -45,6 +45,7 @@ path = "src/bin/ec-bluetoothd.rs"
 # and talks to the GUI over a channel, exactly like ec-settings' watcher.
 zbus = "5.19"
 ec-ipc = { path = "../../../abyss/crates/ec-ipc" }
+ec-style-tokens = { path = "../../../abyss/crates/ec-style-tokens" }
 serde_json.workspace = true
 # Only for the bound on the history client's call helper; already in the tree via zbus.
 serde = "1"

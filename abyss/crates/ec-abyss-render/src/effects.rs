@@ -927,7 +927,7 @@ uniform float scheme_light; // 0 dark (the original look, exactly), 1 light (ADR
 uniform float adapt;        // effective adaptive strength; 0 off
 uniform float adapt_layers; // glass layers over this backdrop: 1 window, 2 pane on a window; 0 unset = 1
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);    // Rec.709
-const vec3 SURFACE_D = vec3(0.047, 0.047, 0.055);  // #0c0c0e
+const vec3 SURFACE_D = vec3(0.055, 0.047, 0.035);  // #0e0c09
 const vec3 SURFACE_L = vec3(0.992, 0.989, 0.980);  // paper white
 
 // Luma (display-encoded) of the blurred backdrop around this fragment that
@@ -1179,8 +1179,8 @@ void main() {
 /// blurred backdrop (`tex`) is sampled. Inside the outer `bevel` it rolls off
 /// by at most `strength` px toward the centre, a lens that is felt rather
 /// than seen; the plateau is untouched. The colour is then saturated about
-/// Rec.709 luma, its highlights compressed and smoked toward a near-neutral
-/// `#0c0c0e`, and a crisp near-white hairline lit from the top-left (with a
+/// Rec.709 luma, its highlights compressed and smoked toward a warm near-black
+/// `#0e0c09`, and a crisp near-white hairline lit from the top-left (with a
 /// weaker bottom-right lobe) is laid along the mask edge. A ±0.5/255 dither
 /// removes 8-bit banding. Everything is in physical pixels with a y-down axis
 /// (`to_phys` undoes the framebuffer orientation of [`FbMap`]), so the
@@ -1222,7 +1222,7 @@ const vec2 LIGHT = vec2(-0.70710678, -0.70710678); // top-left, y down
 const float WINDOW_RIM_K = 0.85;   // floor of the size fade for a translucent window's rim
 const float SATURATE = 1.7;
 const float COMPRESS = 1.0;  // highlight knee: c / (1 + COMPRESS * luma)
-const vec3 SMOKE = vec3(0.047, 0.047, 0.055);       // #0c0c0e
+const vec3 SMOKE = vec3(0.055, 0.047, 0.035);       // #0e0c09
 const float SMOKE_MIX = 0.28;
 // Hairline alphas at rim 0.5: all-round base, top-left and bottom-right lobes.
 const float LINE_BASE = 0.05;
@@ -2419,7 +2419,7 @@ pub const ADAPT_GHOST: f32 = 0.22;
 /// Weight of the worst tap over the mean in [`adaptive_luma`].
 const ADAPT_WORST: f32 = 0.75;
 /// The scheme's surface colour the tint moves toward (the glass smoke).
-pub const ADAPT_SURFACE_DARK: [f32; 3] = [0.047, 0.047, 0.055];
+pub const ADAPT_SURFACE_DARK: [f32; 3] = [0.055, 0.047, 0.035];
 pub const ADAPT_SURFACE_LIGHT: [f32; 3] = [0.992, 0.989, 0.980];
 
 /// The luma adaptive glass judges: the mean of the sampled backdrop pulled

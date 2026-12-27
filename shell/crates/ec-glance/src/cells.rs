@@ -18,7 +18,7 @@ use ec_layout::AccountVariant;
 
 // ---- shapes ----------------------------------------------------------------
 
-/// The card's corner radius (STYLE.md: 22-24px on the login screen). Glass
+/// The card's corner radius (STYLE.md: 22px for login and lock cards). Glass
 /// panes are clamped to half their short side, so a small card stays round.
 pub const CARD_RADIUS: f32 = 22.0;
 /// A cell inside a card: a user row, the password field.
@@ -29,6 +29,24 @@ pub const PILL_RADIUS: f32 = 999.0;
 /// clamped to half of it.
 pub fn radius(ask: f32, short: f32) -> f32 {
     ask.min(short / 2.0).max(0.0)
+}
+
+/// The drop under a login or lock card painted without compositor glass
+/// (STYLE.md: 0 16px 36px on both screens). Its colour is the screen's own
+/// `cell_shadow`.
+pub const CARD_SHADOW_Y: f32 = 16.0;
+pub const CARD_SHADOW_BLUR: f32 = 36.0;
+
+/// The motion the lock and the greeter share: a tile springs up and fades in
+/// when the screen appears, a damped spring with about a tenth overshoot.
+pub mod motion {
+    /// Spring stiffness (1/s^2) and damping (1/s).
+    pub const STIFFNESS: f32 = 300.0;
+    pub const DAMPING: f32 = 20.0;
+    /// The delay between tiles on appearance, ms, in layout order.
+    pub const STAGGER_MS: u64 = 70;
+    /// How far a tile rises as it appears, px.
+    pub const RISE: f32 = 28.0;
 }
 
 /// The frosted look of a pane: ink laid over what is behind it, as `(fill,

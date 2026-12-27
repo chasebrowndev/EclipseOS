@@ -62,7 +62,7 @@ impl App {
             entries,
             changed,
             mode: format!("{:?}", config.mode).to_lowercase(),
-            glass_radius: radius.unwrap_or(ec_ui::tokens::radius::CARD),
+            glass_radius: radius.unwrap_or(ec_ui::tokens::radius::WINDOW),
             blur: blur.unwrap_or(false),
         }
     }

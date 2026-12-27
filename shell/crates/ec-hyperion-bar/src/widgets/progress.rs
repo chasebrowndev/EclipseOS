@@ -24,7 +24,7 @@
 //! sweep.
 //!
 //! Ledger: none. The gauge and the bar are the neutral ink. The strip already
-//! carries the one live yellow (the focused chip's label, a full battery), and
+//! carries the one live yellow (the focused chip's label), and
 //! a second one here would compete with it. In-flight work is state, but the
 //! strip has no room for a second yellow.
 
