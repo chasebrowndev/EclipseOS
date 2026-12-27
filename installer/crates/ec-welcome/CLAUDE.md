@@ -41,9 +41,9 @@ Native Rust, not a webview: ADR 0038 (`decisions/0038-de-userland-is-native-rust
 
 - This is a full-screen cinematic, not a settings pane, so it does not use
   `ec_ui` widgets or `docs/COMPOSITION.md` anatomy. `palette.rs` is the
-  only file with colour literals. Its gold is the reference's `#f4bb3c`, not
-  the `ACCENT` token (`#f2c33c`); the two are 1 unit apart per channel but the
-  reference is the source of truth here and this is not a themed surface.
+  only file with colour literals. The reference's gold is not one of them: the
+  screen paints in the desktop accent (`get_theme`, else the shipped token),
+  and `logo.rs` repaints the art's gold to match.
 - **Alpha compensation.** iced blends in linear light, browsers in sRGB
   (there is no `web-colors` feature). `draw.rs` remaps every translucent
   layer's alpha (`lit`, `dim`, `sheen`) so the composite lands on the sRGB

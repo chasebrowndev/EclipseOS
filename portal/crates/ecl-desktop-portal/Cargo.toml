@@ -9,6 +9,7 @@ description = "Eclipse desktop portal daemon (frontend + backends)."
 publish = false
 
 [dependencies]
+ec-ipc = { path = "../../../abyss/crates/ec-ipc" }
 ecl-portal-proto.workspace = true
 ecl-portal-core.workspace = true
 ecl-portal-store.workspace = true

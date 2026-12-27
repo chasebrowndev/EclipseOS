@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* The remote-shell page (ADR 0133). docs/STYLE.md: glass, not glowy. Focus, selection and press are a
-   brighter fill and a crisp 1px rim; gold marks labels only; no gradient, no glow. Motion is transform
+   brighter fill and a crisp 1px rim; the accent marks labels only; no gradient, no glow. Motion is transform
    and opacity over 160-240ms, and it stops once a surface has settled. */
 :root{color-scheme:dark light;
 --bg:#0b0906;--term:#0b0906;--glass:rgba(22,21,19,.88);--card:rgba(31,30,28,.86);
 --f:rgba(255,255,255,.05);--fh:rgba(255,255,255,.09);--fp:rgba(255,255,255,.14);--fo:rgba(255,255,255,.13);
 --r:rgba(255,255,255,.1);--rh:rgba(255,255,255,.18);--rf:rgba(255,255,255,.7);--hair:rgba(255,255,255,.08);
---t1:#fff;--t2:rgba(255,255,255,.66);--gold:#f5cf5c;--bad:#ff9d8a;--badr:rgba(255,157,138,.4);
+--t1:#fff;--t2:rgba(255,255,255,.66);--accent:#f5cf5c;--bad:#ff9d8a;--badr:rgba(255,157,138,.4);
 --sh:0 24px 60px -20px rgba(0,0,0,.9);--blur:blur(28px) saturate(1.4);
 --rs:12px;--rk:20px;--pill:99px;
 --d:.16s;--in:.24s;--mv:.24s;--ease:cubic-bezier(.22,1,.36,1)}
@@ -14,7 +14,7 @@
 --bg:#faf9f6;--glass:rgba(250,249,246,.94);--card:rgba(255,255,255,.97);
 --f:rgba(26,22,16,.05);--fh:rgba(26,22,16,.09);--fp:rgba(26,22,16,.13);--fo:#fff;
 --r:rgba(26,22,16,.12);--rh:rgba(26,22,16,.18);--rf:rgba(26,22,16,.55);--hair:rgba(26,22,16,.08);
---t1:#1a1610;--t2:rgba(26,22,16,.66);--gold:#856000;--bad:#bd3a26;--badr:rgba(189,58,38,.42);
+--t1:#1a1610;--t2:rgba(26,22,16,.66);--accent:#856000;--bad:#bd3a26;--badr:rgba(189,58,38,.42);
 --sh:0 18px 56px -10px rgba(60,45,20,.28)}}
 @media(prefers-reduced-motion:reduce){:root{--mv:0s}}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -36,7 +36,7 @@ button:disabled{opacity:.38;cursor:default}
 input{width:100%;min-height:48px;padding:0 16px;font-size:16px;cursor:text}
 input::placeholder{color:var(--t2)}
 input:focus{outline:none;background:var(--fo);border-color:var(--rf)}
-.pri{color:var(--gold)}
+.pri{color:var(--accent)}
 .bad,#tl.low{color:var(--bad)}
 .err{color:var(--bad);font-size:14px}
 .err:empty{display:none}
@@ -106,7 +106,7 @@ form.busy input{opacity:.7}
 .kb #xk{padding-bottom:6px}
 #xk button{flex:none;min-height:44px;min-width:44px;padding:0 10px;font:500 14px/1 ui-monospace,"SF Mono",Menlo,monospace}
 #xk button:nth-child(5),#xk button:nth-child(9),#xk button:nth-child(14){margin-left:8px}
-#xk [aria-pressed=true]{background:var(--fo);border-color:var(--rh);color:var(--gold)}
+#xk [aria-pressed=true]{background:var(--fo);border-color:var(--rh);color:var(--accent)}
 #ta{position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;border:0;padding:0;font-size:16px;caret-color:transparent;resize:none;pointer-events:none}
 
 @keyframes fade{from{opacity:0}}

@@ -653,6 +653,8 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 name = "ec-ipc"
 version = "0.5.0"
 dependencies = [
+ "ec-style-tokens",
+ "ec-theme",
  "libc",
  "serde_json",
 ]
@@ -733,6 +735,7 @@ dependencies = [
 name = "ec-welcome"
 version = "0.5.0"
 dependencies = [
+ "ec-ipc",
  "ec-style-tokens",
  "iced",
  "image",

@@ -17,5 +17,6 @@ name = "ec-boot-apply"
 path = "src/bin/ec-boot-apply.rs"
 
 [dependencies]
+ec-theme = { path = "../../../abyss/crates/ec-theme" }
 ec-style-tokens = { path = "../../../abyss/crates/ec-style-tokens" }
 libc = "0.2"

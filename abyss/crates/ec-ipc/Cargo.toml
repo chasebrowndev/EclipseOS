@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 description = "Client for the abyss human control socket (COMP-13 §2)."
 
+# Never published; keeps cargo-deny's `allow-wildcard-paths` applicable to the path deps.
+publish = false
+
 [dependencies]
+ec-style-tokens = { path = "../ec-style-tokens" }
+ec-theme = { path = "../ec-theme" }
 serde_json.workspace = true
 libc = "0.2"

@@ -13,6 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use ec_ipc::accent::Accent;
 use serde_json::json;
 
 use cdp::{Target, Ws};
@@ -47,14 +48,20 @@ impl Mode {
     }
 }
 
-/// The script that goes into a page: the stylesheet bound to `CSS` and the
-/// mode to `MODE`, then the add-on's script, which installs it and replaces
+/// The script that goes into a page: the stylesheet bound to `CSS`, the mode
+/// to `MODE` and the desktop accent to `ACCENT_RGB`, `ACCENT` and
+/// `ACCENT_TEXT`, then the add-on's script, which installs it and replaces
 /// any earlier install.
-pub fn bundle_source(css: &str, js: &str, mode: Mode) -> String {
+pub fn bundle_source(css: &str, js: &str, mode: Mode, accent: Accent) -> String {
+    let (fill, text) = (accent.fill, accent.text_dark);
+    let css = format!("{css}\n:root{{--ec-accent:#{fill:06x};--ec-accent-text:#{text:06x}}}\n");
     format!(
-        "(()=>{{const CSS={};const MODE={:?};\n{js}\n}})();",
+        "(()=>{{const CSS={};const MODE={:?};const ACCENT_RGB=[{},{},{}];const ACCENT=\"#{fill:06x}\";const ACCENT_TEXT=\"#{text:06x}\";\n{js}\n}})();",
         json!(css),
-        mode.name()
+        mode.name(),
+        fill >> 16,
+        (fill >> 8) & 0xff,
+        fill & 0xff,
     )
 }
 
@@ -64,7 +71,7 @@ struct Bundle {
     stamp: [Option<SystemTime>; 2],
 }
 
-fn load(dir: &Path, mode: Mode) -> io::Result<Bundle> {
+fn load(dir: &Path, mode: Mode, accent: Accent) -> io::Result<Bundle> {
     let (css, js) = (dir.join(CSS_FILE), dir.join(JS_FILE));
     let mtime = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     Ok(Bundle {
@@ -72,6 +79,7 @@ fn load(dir: &Path, mode: Mode) -> io::Result<Bundle> {
             &std::fs::read_to_string(&css)?,
             &std::fs::read_to_string(&js)?,
             mode,
+            accent,
         ),
         stamp: [mtime(&css), mtime(&js)],
     })
@@ -104,16 +112,23 @@ fn install(ws: &mut Ws, source: &str, previous: Option<&str>) -> io::Result<Stri
 /// connection open rather than injecting and leaving.
 pub fn serve(port: u16, target: &Target, assets: &Path, mode: Mode) -> io::Result<()> {
     let mut ws = Ws::connect(port, &target.ws_path)?;
-    let mut bundle = load(assets, mode)?;
+    let mut accent = ec_ipc::accent::accent().unwrap_or_default();
+    let mut bundle = load(assets, mode, accent)?;
     let mut id = install(&mut ws, &bundle.source, None)?;
     loop {
         if ws.readable(Duration::from_secs(1))? {
             ws.recv_text()?; // an event; nothing here subscribes to any
-        } else if stamp(assets) != bundle.stamp {
+        } else {
+            // An unanswered read keeps the accent already on screen.
+            let now = ec_ipc::accent::accent().unwrap_or(accent);
+            if now == accent && stamp(assets) == bundle.stamp {
+                continue;
+            }
             // A half-written file is retried on the next tick.
-            if let Ok(next) = load(assets, mode) {
+            if let Ok(next) = load(assets, mode, now) {
                 id = install(&mut ws, &next.source, Some(&id))?;
                 bundle = next;
+                accent = now;
             }
         }
     }
@@ -137,10 +152,11 @@ mod tests {
 
     #[test]
     fn the_bundle_binds_the_stylesheet_as_a_json_string() {
-        let src = bundle_source("a{b:\"c\"}\n", "install(CSS);", Mode::Glass);
-        assert!(src.starts_with("(()=>{const CSS=\"a{b:\\\"c\\\"}\\n\";"));
+        let src = bundle_source("a{b:\"c\"}\n", "install(CSS);", Mode::Glass, Accent::default());
+        assert!(src.starts_with("(()=>{const CSS=\"a{b:\\\"c\\\"}\\n\\n:root{--ec-accent:#f2c33c;"));
+        assert!(src.contains("const ACCENT_RGB=[242,195,60];const ACCENT=\"#f2c33c\";"));
         assert!(src.contains("const MODE=\"glass\";"));
         assert!(src.ends_with("install(CSS);\n})();"));
-        assert!(bundle_source("", "", Mode::default()).contains("const MODE=\"backed\";"));
+        assert!(bundle_source("", "", Mode::default(), Accent::default()).contains("const MODE=\"backed\";"));
     }
 }

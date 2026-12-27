@@ -88,6 +88,5 @@ not yet reflect, the decision wins and the row in section 8 says what is left.
 - Light-scheme rim alphas differ between `ec-abyss-render/src/glass.rs` and `ec-theme`.
 - STYLE.md's window shadow and blur figures are heavier than the compositor's
   defaults (range 16; blur size 8, 4 passes).
-- These still use the default accent whatever `general.accent` says: the Steam add-on's
-  stylesheet, the remote shell's web page, the `ecl-desktop-portal` appearance default (it
-  reads `appearance.conf`), and the boot menu and first-boot welcome.
+- The boot menu takes the accent only when a Startup setting is next changed: Limine's file
+  is static and writing it needs a password, so changing the accent does not rewrite it.

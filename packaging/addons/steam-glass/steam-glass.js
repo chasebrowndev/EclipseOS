@@ -8,13 +8,11 @@
 // glass equivalent. A Steam update that renames every class still matches.
 //
 // The injector wraps this file: `CSS` is the add-on's stylesheet, bound by
-// ec-steam-glass. Reinjecting replaces the previous install.
+// ec-steam-glass, as are MODE and the desktop accent (ACCENT_RGB, ACCENT,
+// ACCENT_TEXT). Reinjecting replaces the previous install.
 
 const NS = "__ecSteamGlass";
 window[NS]?.dispose();
-
-const ACCENT = "#f2c33c";
-const ACCENT_TEXT = "#f5cf5c";
 
 // "r,g,b" of an opaque Steam colour -> [r, g, b, a] of the glass it becomes.
 // Dark grounds become the compositor's smoked tint; the greys Steam uses for
@@ -50,7 +48,7 @@ function paint([r, g, b, a]) {
   const mix = (c, k) => Math.round(c * a + k * (1 - a));
   return `rgb(${mix(r, BASE[0])},${mix(g, BASE[1])},${mix(b, BASE[2])})`;
 }
-const ACCENT_FILL = MODE === "glass" ? "rgba(242,195,60,.14)" : paint([242, 195, 60, 0.14]);
+const ACCENT_FILL = paint([...ACCENT_RGB, 0.14]);
 
 // The glass for an opaque Steam colour "r,g,b": the table, else, for any dark
 // blue-leaning grey Steam might add next release, a step chosen by how bright
@@ -72,7 +70,7 @@ const RAMP = {
   6: "35,38,46", 7: "45,50,61", 8: "61,68,80", 9: "72,80,94",
 };
 
-// Steam's blue is the one accent it has; ours is gold, used for state only.
+// Steam's blue is the one accent it has; ours is the desktop's, for state only.
 const BLUE = new Set(["26,159,255", "0,153,209"]);
 
 const COLOR_PROPS = ["background-color", "background"];

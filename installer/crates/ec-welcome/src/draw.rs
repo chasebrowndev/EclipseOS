@@ -176,6 +176,7 @@ pub struct Stage<'a> {
     pub label: &'a str,
     pub faces: &'a Faces,
     pub logo: &'a Layers,
+    pub accent: Color,
     /// Logo height over width.
     pub logo_aspect: f32,
     /// The logo's resampled size in physical pixels, once known.
@@ -206,7 +207,7 @@ impl Program<Message> for Stage<'_> {
 
         let mut scene = canvas::Frame::new(renderer, bounds.size());
         let rect = logo_rect(u, self.logo_px, self.logo_aspect, self.pixel_ratio);
-        paint_eclipse(&mut scene, u, &self.frame.eclipse, rect);
+        paint_eclipse(&mut scene, u, &self.frame.eclipse, rect, self.accent);
         // The letters, then the O over the eclipse that has landed on it: the
         // same rectangle, so the two are one picture.
         if self.frame.logo_opacity > 0.0 {
@@ -230,6 +231,7 @@ impl Program<Message> for Stage<'_> {
             self.frame.key_opacity,
             self.frame.pulse,
             self.faces.label(),
+            self.accent,
         );
         if self.frame.version_opacity > 0.0 {
             paint_version(
@@ -348,14 +350,14 @@ fn moon_radius_em(land: f32) -> f32 {
 /// The sun and moon are opaque throughout: the logo's own O is faded in over
 /// them (see `logo`), and only then is the eclipse dropped. Only the corona
 /// and glow are translucent, and they fade by `halo`.
-fn paint_eclipse(frame: &mut canvas::Frame, u: Units, e: &Eclipse, logo: Rectangle) {
+fn paint_eclipse(frame: &mut canvas::Frame, u: Units, e: &Eclipse, logo: Rectangle, accent: Color) {
     if e.merged {
         return;
     }
     let (centre, em) = eclipse_box(u, logo, e.land);
 
     if e.corona > 0.0 && e.halo > 0.0 {
-        radial(frame, centre, 1.154 * em, 0.0, 72, palette::GOLD, None, |r| {
+        radial(frame, centre, 1.154 * em, 0.0, 72, accent, None, |r| {
             corona_profile(r / em) * e.corona * e.halo
         });
     }
@@ -369,13 +371,13 @@ fn paint_eclipse(frame: &mut canvas::Frame, u: Units, e: &Eclipse, logo: Rectang
             (reach + 3.0 * sigma) * em,
             0.5 * em,
             96,
-            palette::GOLD,
+            accent,
             None,
             |r| e.glow_alpha * e.halo * blurred_edge(r / em - reach, sigma),
         );
     }
 
-    frame.fill(&Path::circle(centre, 0.5 * em), solid(palette::GOLD));
+    frame.fill(&Path::circle(centre, 0.5 * em), solid(accent));
 
     let radius = moon_radius_em(e.land) * em;
     let moon = Point::new(centre.x + e.moon_pct / 100.0 * 2.0 * radius, centre.y);
@@ -564,7 +566,7 @@ fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Path {
 
 /// The key: a translucent keycap with a hard lower edge, a soft drop
 /// shadow and a rim that warms while pressed. `d` is the press, `0..=1`.
-fn paint_keycap(frame: &mut canvas::Frame, u: Units, opacity: f32, d: f32, font: Font) {
+fn paint_keycap(frame: &mut canvas::Frame, u: Units, opacity: f32, d: f32, font: Font, accent: Color) {
     if opacity <= 0.0 {
         return;
     }
@@ -621,8 +623,8 @@ fn paint_keycap(frame: &mut canvas::Frame, u: Units, opacity: f32, d: f32, font:
         &rrect(x, y, w, h, r),
         solid(scaled(palette::WHITE, sheen((0.08 + d * 0.04) * opacity))),
     );
-    // `border: 1px solid rgba(244,187,60, .18 + d*.5)`, inside the box.
-    let edge = scaled(palette::GOLD, lit((0.18 + d * 0.5) * opacity));
+    // `border: 1px solid rgba(accent, .18 + d*.5)`, inside the box.
+    let edge = scaled(accent, lit((0.18 + d * 0.5) * opacity));
     frame.stroke(
         &rrect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, r - 0.5),
         Stroke::default().with_width(1.0).with_color(edge),

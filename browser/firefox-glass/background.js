@@ -65,6 +65,10 @@ function connect() {
   port = p;
   lastSent = null;
   p.onMessage.addListener((msg) => {
+    if (msg && msg.type === "theme") {
+      Glass.api.storage.local.set({ desktopAccent: String(msg.accent) });
+      return;
+    }
     if (!msg || msg.type !== "status") return;
     if (msg.connected) backoff = BACKOFF_MIN;
     const st = { connected: !!msg.connected };

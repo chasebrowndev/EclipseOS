@@ -29,7 +29,7 @@ pub fn make_shared() -> anyhow::Result<(Arc<Shared>, Option<UnboundedReceiver<St
     let config_dir = apps::config_home()
         .ok_or_else(|| anyhow::anyhow!("no config home"))?
         .join("eclipse");
-    let appearance = settings::load(&config_dir);
+    let appearance = settings::load(&config_dir, settings::desktop().unwrap_or_default());
     let backend = crate::cast::CastBackend::real();
     let revoked = backend.take_revocations();
     Ok((

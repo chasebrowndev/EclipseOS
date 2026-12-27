@@ -4,7 +4,8 @@
 //! Extension -> host: native messaging on stdin, a 4-byte native-endian length
 //! then JSON. A `{"type":"strips", ...}` message is forwarded to abyss as
 //! `set_client_strips`. Host -> extension: `{"type":"status","connected":bool}`
-//! on connect, on every change, and after each strips call.
+//! on connect, on every change, and after each strips call, and
+//! `{"type":"theme","accent":"#rrggbb"}` with the desktop accent.
 //!
 //! Abyss ties the strips to this process's control-socket connection, so
 //! exiting on stdin EOF is what takes them off the windows.
@@ -43,9 +44,22 @@ pub fn write_message<W: Write>(w: &mut W, msg: &Value) -> io::Result<()> {
     if body.len() > MAX_MESSAGE {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "message too large"));
     }
-    w.write_all(&(body.len() as u32).to_ne_bytes())?;
-    w.write_all(body.as_bytes())?;
+    // One write, so the accent thread and the relay never interleave on stdout.
+    let mut frame = (body.len() as u32).to_ne_bytes().to_vec();
+    frame.extend_from_slice(body.as_bytes());
+    w.write_all(&frame)?;
     w.flush()
+}
+
+/// Tell the extension the accent when it differs from `last`.
+pub fn send_accent<W: Write>(out: &mut W, last: &mut Option<u32>, now: Option<u32>) -> io::Result<()> {
+    match now {
+        Some(rgb) if *last != Some(rgb) => {
+            *last = Some(rgb);
+            write_message(out, &json!({"type": "theme", "accent": format!("#{rgb:06x}")}))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The abyss end, behind a trait so the loop is testable without a compositor.
@@ -266,6 +280,21 @@ mod tests {
         let got = replies(&out);
         assert_eq!(got[0], json!({"type": "status", "connected": true}));
         assert_eq!(got[1]["connected"], false);
+    }
+
+    #[test]
+    fn the_accent_is_sent_once_per_change() {
+        let (mut out, mut last) = (Vec::new(), None);
+        for now in [None, Some(0x4f9fe0), Some(0x4f9fe0), None, Some(0xe0553f)] {
+            send_accent(&mut out, &mut last, now).unwrap();
+        }
+        assert_eq!(
+            replies(&out),
+            vec![
+                json!({"type": "theme", "accent": "#4f9fe0"}),
+                json!({"type": "theme", "accent": "#e0553f"}),
+            ]
+        );
     }
 
     #[test]
