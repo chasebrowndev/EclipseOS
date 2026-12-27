@@ -179,6 +179,8 @@ pub fn preview_fixture() -> Vec<Output> {
     };
     let mut panel_modes = modes(2880, 1920, &[120, 60]);
     panel_modes.extend(modes(1920, 1280, &[60]));
+    // `SETTINGS_PREVIEW_OUTPUT_NAME` renames the monitor, for a long connector.
+    let second = std::env::var("SETTINGS_PREVIEW_OUTPUT_NAME").unwrap_or_else(|_| "HDMI-A-1".into());
     let reply = serde_json::json!([
         {
             "id": 1, "name": "eDP-1", "identity": "BOE NE135A1M-NY1", "enabled": true,
@@ -187,7 +189,7 @@ pub fn preview_fixture() -> Vec<Output> {
             "modes": panel_modes, "position": {"x": 0, "y": 0}
         },
         {
-            "id": 2, "name": "HDMI-A-1", "identity": "Dell U2723QE", "enabled": true,
+            "id": 2, "name": second, "identity": "Dell U2723QE", "enabled": true,
             "focused": false, "scale": 1.0, "transform": "normal",
             "mode": {"width": 2560, "height": 1440, "refresh": 60000},
             "modes": modes(2560, 1440, &[60, 30]), "position": {"x": 1517, "y": 0}

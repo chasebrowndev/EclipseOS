@@ -55,6 +55,13 @@ mkroot kiosk_failed 'exit 3'
 go kiosk_failed
 case_ kiosk_failed 0 '--reason kiosk'
 
+# Stopped by a signal (greetd stopping, shutdown): no text login.
+for sig in 129 130 143; do
+    mkroot "sig$sig" "exit $sig"
+    go "sig$sig"
+    case_ "sig$sig" 0 ''
+done
+
 # ec-greeter-run's marker wins when both happened: the greeter is what broke.
 mkroot both 'echo greeter >"$marker"; exit 1'
 go both

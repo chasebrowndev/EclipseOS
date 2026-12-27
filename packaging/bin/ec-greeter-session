@@ -30,6 +30,14 @@ systemd-cat -t greeter "$launch" "${ECLIPSE_ROOT:-}/usr/bin/ec-abyss" --backend 
     --config "$root/etc/eclipse/greetd/abyss-greeter.kdl" -- \
     "$root/usr/lib/eclipse/ec-greeter-run" || status=$?
 
+# The system going down or greetd stopping us (SIGHUP/INT/TERM, 129/130/143) is
+# not a failed login: the compositor dies with its VT, and a text login there
+# would flash over the shutdown screen.
+stopping=0
+case $status in 129 | 130 | 143) stopping=1 ;; esac
+case $(systemctl is-system-running 2>/dev/null) in stopping) stopping=1 ;; esac
+[ "$stopping" = 0 ] || { rm -f "$marker"; exit 0; }
+
 if [ -e "$marker" ]; then
     reason=greeter
     rm -f "$marker"
