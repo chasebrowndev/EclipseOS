@@ -134,7 +134,8 @@ use the compiled-in default and never the user's colour (COMP-10 §5).
 
 Surfaces outside `ec-ui` get it from `ec_ipc::accent` (`get_theme`): the Steam add-on, the remote
 shell's page, the desktop portal, the welcome screen, and the Firefox add-on through its native
-helper. The boot menu cannot ask; Settings passes it to `ec-boot-apply` with each Startup change.
+helper. The boot menu cannot ask; the installer passes it to `ec-boot-apply` once and Settings
+with each Startup change.
 Where this file says "gold",
 it means the accent.
 

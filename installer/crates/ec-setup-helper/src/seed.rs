@@ -45,7 +45,7 @@ enum Verdict {
     Drop,
 }
 
-/// The allowlist, and the whole of it: `input.kb-*`, `general.{layout,color-scheme}`,
+/// The allowlist, and the whole of it: `input.kb-*`, `general.{layout,color-scheme,accent}`,
 /// `decoration.rounding`, `decoration.blur.{mode,enabled}`, `animations.preset` (and the legacy
 /// `animations.enabled|animation`, which still load),
 /// `bar.position`, `mode`, `components.{bar,launcher,notifications}`,
@@ -60,7 +60,7 @@ fn verdict(path: &[&str]) -> Verdict {
         ["input"] => Verdict::Partial,
         ["input", k] if k.starts_with("kb-") => Verdict::Full,
         ["general"] => Verdict::Partial,
-        ["general", "layout" | "color-scheme"] => Verdict::Full,
+        ["general", "layout" | "color-scheme" | "accent"] => Verdict::Full,
         ["decoration"] | ["animations"] | ["bar"] | ["components"] | ["setup"] => Verdict::Partial,
         ["decoration", "rounding"]
         | ["animations", "preset" | "enabled" | "animation"]
@@ -71,6 +71,17 @@ fn verdict(path: &[&str]) -> Verdict {
         ["setup", "complete" | "profile"] => Verdict::Full,
         _ => Verdict::Drop,
     }
+}
+
+/// `accent "#rrggbb"` and nothing else: it also reaches the boot loader.
+fn accent_hex(node: &KdlNode) -> Option<u32> {
+    let [e] = node.entries() else { return None };
+    let hex = e.value().as_string()?.strip_prefix('#')?;
+    let shaped = e.name().is_none()
+        && node.children().is_none()
+        && hex.len() == 6
+        && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    shaped.then(|| u32::from_str_radix(hex, 16).ok()).flatten()
 }
 
 struct Walk {
@@ -144,7 +155,9 @@ fn filter_level(doc: &KdlDocument, path: &mut Vec<String>, w: &mut Walk) -> Vec<
         let refs: Vec<&str> = path.iter().map(String::as_str).collect();
         match verdict(&refs) {
             Verdict::Drop => w.rejected += 1,
-            Verdict::Full => match rebuild(node, path.len(), w) {
+            Verdict::Full => match rebuild(node, path.len(), w)
+                .filter(|n| refs != ["general", "accent"] || accent_hex(n).is_some())
+            {
                 Some(n) => out.push(n),
                 None => w.rejected += 1,
             },
@@ -353,6 +366,28 @@ impl SeedOutcome {
     }
 }
 
+/// The accent the seed will carry, as `0xrrggbb`, for the boot menu, which is
+/// written before the new user exists. `None` on any seed problem: the Seed
+/// stage is what reports those.
+pub fn accent(env: &Env) -> Option<u32> {
+    let p = &env.paths;
+    let live_pw = fs::read_to_string(&p.passwd).ok()?;
+    let caller = resolve_caller(env.caller_uid_hint.as_deref(), &live_pw, p.uid_min)?;
+    let SeedRead::Bytes(bytes) = read_seed(&caller.home, caller.uid) else {
+        return None;
+    };
+    let (out, _) = filter_seed(&bytes).ok()?;
+    let doc = KdlDocument::parse_v2(std::str::from_utf8(&out).ok()?).ok()?;
+    doc.nodes()
+        .iter()
+        .filter(|n| n.name().value() == "general")
+        .filter_map(KdlNode::children)
+        .flat_map(KdlDocument::nodes)
+        .filter(|n| n.name().value() == "accent")
+        .filter_map(accent_hex)
+        .next_back()
+}
+
 /// The Seed stage. A seed that cannot be carried never fails the install: the
 /// target boots on shipped defaults and the outcome is reported (D-07 §5). Only
 /// a failure on the *target* side is an error.
@@ -409,7 +444,7 @@ mod tests {
         s
     }
 
-    const GOOD: &str = r#"
+    const GOOD: &str = r##"
 // a comment that must not travel: SECRET-COMMENT
 input {
     kb-layout "us"
@@ -420,6 +455,7 @@ input {
 general {
     layout "dwindle"
     color-scheme "light"
+    accent "#4f9fe0"
     gaps-in 5
 }
 decoration {
@@ -433,7 +469,7 @@ bar { position "top" }
 mode "wm"
 components { bar "hyperion" }
 setup { complete #true; profile "standard" }
-"#;
+"##;
 
     #[test]
     fn keeps_exactly_the_allowlisted_keys() {
@@ -444,6 +480,7 @@ setup { complete #true; profile "standard" }
             "input.kb-variant",
             "general.layout",
             "general.color-scheme",
+            "general.accent",
             "decoration.rounding",
             "decoration.blur.enabled",
             "decoration.blur.mode",
@@ -504,6 +541,25 @@ input { kb-layout "us" }
         let text = String::from_utf8(out).unwrap();
         for bad in ["foot", "curl", "swaylock", "evil-terminal", "spawn", "exec"] {
             assert!(!text.contains(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_a_plain_hex_accent_travels() {
+        for bad in [
+            r##""#4f9fe0ff""##,
+            r##""4f9fe0""##,
+            r##""#+f9fe0""##,
+            r##""blue""##,
+            r##""""##,
+            r##""#4f9fe0" "x""##,
+            r##"c="#4f9fe0""##,
+            r##""#4f9fe0" { spawn "x"; }"##,
+        ] {
+            let src = format!("general {{ accent {bad} }}\n");
+            let (out, rejected) = filter_seed(src.as_bytes()).unwrap();
+            assert!(out.is_empty(), "{bad}");
+            assert_eq!(rejected, 1, "{bad}");
         }
     }
 

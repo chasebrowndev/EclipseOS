@@ -11,7 +11,9 @@ use crate::env::Env;
 use crate::error::{io, Error, Result};
 use crate::hw::Ucode;
 use crate::runner::{Cmd, Tool};
+use crate::seed;
 use crate::target::{self, TargetFile};
+use ec_boot::BootConfig;
 use ec_setup_plan::{Plan, Request};
 use std::ffi::OsString;
 use std::fs;
@@ -905,6 +907,26 @@ pub fn configure(env: &Env, plan: &Plan, nvidia: bool, nvidia_pm: bool, multilib
 
 // ---- Bootloader --------------------------------------------------------------
 
+/// The shipped startup look (hidden menu, quiet console), in the live session's
+/// accent if one was set. `ec-boot-apply` owns those options (Settings changes
+/// them later), so the config above stays the plain reference. Cosmetic, so a
+/// missing helper (an older package) leaves the verbose boot rather than failing
+/// the install.
+fn boot_look(env: &Env) {
+    let helper = |verb| chroot(env).args(["/usr/lib/eclipse/ec-boot-apply", verb]);
+    if let Some(accent) = seed::accent(env) {
+        let look = BootConfig {
+            accent,
+            ..BootConfig::default()
+        };
+        let apply = helper("apply").stdin(Zeroizing::new(look.render().into_bytes()));
+        if env.runner.run(&apply).is_ok() {
+            return;
+        }
+    }
+    let _ = env.runner.run(&helper("reset"));
+}
+
 pub fn bootloader(env: &Env, l: &Layout, ucode: Option<Ucode>, nvidia: bool) -> Result<()> {
     let t = &env.paths.target;
     // Limine's UEFI install is two files: the stub at the removable fallback
@@ -938,13 +960,7 @@ pub fn bootloader(env: &Env, l: &Layout, ucode: Option<Ucode>, nvidia: bool) -> 
         )
         .as_bytes(),
     )?;
-    // The shipped startup look: hidden menu, quiet console, gold palette. The
-    // helper owns those options (Settings changes them later), so the config
-    // above stays the plain reference. Cosmetic, so a missing helper (an older
-    // package) leaves the verbose boot rather than failing the install.
-    let _ = env
-        .runner
-        .run(&chroot(env).args(["/usr/lib/eclipse/ec-boot-apply", "reset"]));
+    boot_look(env);
     // A firmware entry as well as the removable path, so machines that prefer
     // NVRAM entries boot it. Best effort: the fallback path is what must work.
     let _ = env.runner.run(

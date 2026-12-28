@@ -11,4 +11,5 @@ Read the root `CLAUDE.md` first. Not in the TCB list, but `ec-boot-apply` runs a
 - Default: hidden menu (`timeout: 1` + `quiet: yes`, a key reveals it), quiet console (`show_status=auto`, so a
   failure still surfaces), accent/orange/red VT palette for any text that is shown.
 - Callers: Settings (Startup page), the installers (`ec-setup-helper`, `install-eclipseos.sh`, `eclipseos-postinstall.sh`)
-  via `ec-boot-apply reset` in the target chroot. Only Limine is handled; a UKI's embedded cmdline is not.
+  via `ec-boot-apply reset` in the target chroot; `ec-setup-helper` uses `apply` instead when the live session set
+  an accent. Only Limine is handled; a UKI's embedded cmdline is not.

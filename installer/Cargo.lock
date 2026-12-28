@@ -650,6 +650,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
+name = "ec-boot"
+version = "0.5.0"
+dependencies = [
+ "ec-style-tokens",
+ "ec-theme",
+ "libc",
+]
+
+[[package]]
 name = "ec-ipc"
 version = "0.5.0"
 dependencies = [
@@ -689,6 +698,7 @@ dependencies = [
 name = "ec-setup-helper"
 version = "0.5.0"
 dependencies = [
+ "ec-boot",
  "ec-setup-plan",
  "kdl",
  "rustix 1.1.6",
