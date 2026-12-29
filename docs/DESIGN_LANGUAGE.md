@@ -24,6 +24,8 @@ not yet reflect, the decision wins and the row in section 8 says what is left.
 - Danger: `#e0553f` dark, `#bd3a26` light. The greeter on light glass uses
   `#701609`, because it sits straight on the wallpaper and needs the contrast.
 - Light cell fill (ink intent): .065 rest, .105 hover, .145 press.
+- Light cell rim (ink intent): .12 rest, .18 hover and focus, .24 focus and hover, .05
+  minimized. The compositor and `ec-theme` use the same figures.
 - Dark cell fill (sRGB intent): .09 rest, .13 hover, .17 press.
 - Panes take colour from the palette. No literal colour, except where the colour
   is the data (a swatch, a picker, a preview of a user's setting).
@@ -37,6 +39,8 @@ not yet reflect, the decision wins and the row in section 8 says what is left.
   the exception: its focused window chip and its active workspace number both take the accent.
 - Gold is never a ground for a pill, chip, row or button.
 - No gradients of the accent.
+- The boot menu takes the accent at install and on the next Startup change, not when the
+  accent changes. This is intended: Limine's file is static and writing it needs a password.
 
 ## 4. Focus, hover and glass
 
@@ -52,6 +56,8 @@ not yet reflect, the decision wins and the row in section 8 says what is left.
 - Cards 13, insets 10, pills 99, chips 6, toast cards `max(rounding, 20)`.
 - Login and lock: 22 for cards and panes, 14 for cells, pill for controls, and
   one card shadow (offset 16, blur 36), defined in `ec-glance`.
+- Window shadow and blur are the compositor's shipped defaults: a 16px halo with no drop,
+  blur `size` 8 with 4 passes.
 - Spacing comes from `space::*`, hairlines from `space::HAIRLINE`.
 - Onest only. Sizes from `size::*`: pane title 24, card title and body 13,
   small body 12, data 11.5, micro 10, big numbers 32. Weights 400, 500, 600.
@@ -70,7 +76,7 @@ not yet reflect, the decision wins and the row in section 8 says what is left.
 - A name a user writes in their config (a quick action or custom widget `icon`)
   is drawn if the set has it, and otherwise loaded from the icon theme.
 
-## 8. Owner decisions (2026-12-13)
+## 8. Owner decisions (1-8: 2026-12-13; 9-11: 2026-12-29)
 
 | # | Decision |
 |---|---|
@@ -82,12 +88,10 @@ not yet reflect, the decision wins and the row in section 8 says what is left.
 | 6 | Keep the Glance card radius (22) and record it in STYLE.md |
 | 7 | Delete the dead lock constants |
 | 8 | STYLE.md follows the shipped dark cell alphas |
+| 9 | Light cell rim follows the compositor's alphas |
+| 10 | Keep the shipped window shadow and blur defaults |
+| 11 | The boot menu keeps taking the accent at install and on a Startup change |
 
 ## 9. Not yet decided
 
-- Light-scheme rim alphas differ between `ec-abyss-render/src/glass.rs` and `ec-theme`.
-- STYLE.md's window shadow and blur figures are heavier than the compositor's
-  defaults (range 16; blur size 8, 4 passes).
-- The boot menu takes the accent at install and when a Startup setting is next changed:
-  Limine's file is static and writing it needs a password, so changing the accent does not
-  rewrite it.
+Nothing open.
