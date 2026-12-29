@@ -148,7 +148,8 @@ impl LogoSource {
         let gold = if ring_n > 0.0 {
             ring_sum.map(|s| s / ring_n)
         } else {
-            [1.0, 0.75, 0.24]
+            let [r, g, b, _] = ec_style_tokens::accent::rgba(ec_style_tokens::accent::FILL, 1.0);
+            [r, g, b]
         };
 
         let mut body = Premul::new(w, h);

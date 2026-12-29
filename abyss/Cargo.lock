@@ -612,6 +612,7 @@ dependencies = [
  "ec-brokerd",
  "ec-policy-eval",
  "ec-protocols",
+ "ec-style-tokens",
  "ec-term-pub",
  "ec-theme",
  "ed25519-dalek",
@@ -651,6 +652,7 @@ version = "0.5.0"
 dependencies = [
  "blake3",
  "ec-config-schema",
+ "ec-style-tokens",
  "ec-theme",
  "kdl",
  "regex",
@@ -665,6 +667,7 @@ version = "0.5.0"
 dependencies = [
  "ec-abyss-config",
  "ec-protocols",
+ "ec-style-tokens",
  "ec-theme",
  "serde_json",
  "smithay",
@@ -858,6 +861,9 @@ version = "0.5.0"
 [[package]]
 name = "ec-theme"
 version = "0.5.0"
+dependencies = [
+ "ec-style-tokens",
+]
 
 [[package]]
 name = "ed25519"

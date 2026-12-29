@@ -595,7 +595,10 @@ pub const TABLE: &[Key] = &[
     k(
         "general.col-active-border",
         Ty::Color,
-        Color([242.0 / 255.0, 195.0 / 255.0, 60.0 / 255.0, 115.0 / 255.0]),
+        Color(ec_style_tokens::accent::rgba(
+                ec_style_tokens::accent::FILL,
+                crate::general::COL_ACTIVE_ALPHA,
+            )),
         Abyss,
         Live,
         "Border colour of the focused window.",
@@ -619,10 +622,10 @@ pub const TABLE: &[Key] = &[
     k(
         "general.drop-guide-color",
         Ty::Color,
-        Color([0.91, 0.64, 0.24, 1.0]),
+        Color(ec_style_tokens::accent::rgba(ec_style_tokens::accent::FILL, 1.0)),
         Abyss,
         Live,
-        "Colour of the drop guides.",
+        "Colour of the drop guides. Follows the accent unless set.",
     ),
     k(
         "general.drop-edge-band",

@@ -12,7 +12,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let accent = match args.next() {
-        None => 0xf2c33c,
+        None => ec_style_tokens::accent::FILL,
         Some(a) => match u32::from_str_radix(a.trim_start_matches('#'), 16) {
             Ok(v) if v <= 0xff_ffff => v,
             _ => {

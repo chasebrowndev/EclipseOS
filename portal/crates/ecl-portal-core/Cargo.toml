@@ -9,6 +9,7 @@ description = "Request/Session lifecycle, option parsing, app identity (pure)."
 publish = false
 
 [dependencies]
+ec-style-tokens = { path = "../../../abyss/crates/ec-style-tokens" }
 ecl-portal-proto.workspace = true
 serde.workspace = true
 postcard.workspace = true

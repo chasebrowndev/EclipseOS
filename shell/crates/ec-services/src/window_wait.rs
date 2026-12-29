@@ -31,7 +31,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(10);
 pub const FALLBACK: Duration = Duration::from_millis(1500);
 
 /// One turn of the "Starting" spinner.
-pub const SPIN_PERIOD: Duration = Duration::from_millis(900);
+pub const SPIN_PERIOD: Duration = Duration::from_millis(ec_style_tokens::motion::SPINNER_MS);
 
 /// One launch being waited on.
 #[derive(Debug, Clone)]

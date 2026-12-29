@@ -114,7 +114,7 @@ the same rules (ADR 0084).
   buffer carries `c*a` and alpha `a`, the same effective .70-.72 as a terminal's `alpha=0.72` in either scheme
 - Compositor glass (`eclipse_glass_v1` panes, layer and window glass) in light has no dark smoke
   and no highlight knee. The backdrop is saturated (1.6) and veiled 12% toward paper white
-  (.992,.989,.980), the light twin of dark's 28% smoke, thin enough that the wallpaper's colour and contrast survive. Whitening happens once, in the window
+  (.992,.989,.980), the light twin of dark's 28% `#0e0c09` smoke, thin enough that the wallpaper's colour and contrast survive. Whitening happens once, in the window
   tint: the shader only veils, or the backdrop is whitened twice and the glass reads opaque.
   The bezel seam is .08 and the rim stays white. `Appearance::glass_light()` drives this
 - Compositor titlebars (`mode "de"`) follow the scheme: #faf9f6 (GROUND_L, .980 .976 .965) at the light window tint
@@ -126,9 +126,18 @@ the same rules (ADR 0084).
   with the frames, wells and buttons opaque; the blur and tint are not themeable
 
 ## Accent discipline
+**Never hard-code gold; use the accent colour.** A surface reads `accent` and `accent_text` from
+the live palette, so `general.accent` reaches it. Code that runs before a palette exists takes the
+default from `ec_style_tokens::accent`, the only place its value is written in Rust. Where a
+language cannot import that (CSS, JS, ini, artwork), the literal is a default only. Trusted prompts
+use the compiled-in default and never the user's colour (COMP-10 §5). Where this file says "gold",
+it means the accent.
+
 The accent (yellow by default) marks state and one live value per screen: the active nav item, the selected
 option, the current slider fill, an "in use" status. Never decorative, never two
-competing yellow areas in one pane, no gradients of it.
+competing yellow areas in one pane, no gradients of it. The bar is the exception to the
+one-per-screen limit: the focused window chip and the active workspace number both take
+the accent.
 
 ## Type
 - **Onest is the one UI face** (SIL OFL, `assets/fonts/Onest-*.ttf`): labels, titles, data, units,
@@ -144,7 +153,7 @@ competing yellow areas in one pane, no gradients of it.
   data 10.5-12px, big numbers 19-38px
 
 ## Structure
-- Window: 1120x720, radius 16px, 1px light border. No traffic-light dots — this is a
+- Window: 1120x720, radius 9px (`decoration.rounding`), 1px light border. No traffic-light dots — this is a
   window manager, so the titlebar is either absent or a thin label row.
 - Notification toast cards: radius 20px (`radius::TOAST`), rounder than windows; with compositor glass, `max(decoration.rounding, 20)`; without it (frost/blur mode) `decoration.rounding`, so the card matches the compositor sheet behind it.
 - Left sidebar 214px: the window tint (rgba(11,9,6,.70) by default) + blur(30px), the same tint as the content column, nav items each with a drawn
@@ -158,7 +167,9 @@ competing yellow areas in one pane, no gradients of it.
   charge bar + 24h histogram, status metric grid)
 - Then one or two inset list panels: header row, hairline rows
   (rgba(255,255,255,.05-.06)), label left, mono value right
-- Radii: window 16, cards 13-14, inset chips 9-11, pills 99px
+- Radii: window 9, cards 13-14, inset chips 9-11, pills 99px
+- Login and lock: cards and panes 22px, cells 14px, controls pill. Card shadow 0 16px 36px,
+  the same on both screens
 
 ## Controls
 - Toggle: 44x25 pill, yellow with a #0b0906 knob when on; rgba(255,255,255,.13) with a

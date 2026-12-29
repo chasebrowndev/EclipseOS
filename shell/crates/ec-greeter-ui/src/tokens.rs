@@ -121,8 +121,7 @@ pub const RIM: f32 = 1.0;
 /// Drop shadows painted without glass. The compositor casts them with glass on.
 pub const CELL_SHADOW_Y: f32 = 1.0;
 pub const CELL_SHADOW_BLUR: f32 = 6.0;
-pub const CARD_SHADOW_Y: f32 = 20.0;
-pub const CARD_SHADOW_BLUR: f32 = 44.0;
+pub use ec_glance::cells::{CARD_SHADOW_BLUR, CARD_SHADOW_Y};
 
 /// The wallpaper and the frosted look of a pane painted without glass.
 pub mod backdrop {
@@ -197,19 +196,13 @@ pub mod looks {
 
 /// Motion. A pane springs to its place and rises in when the screen appears.
 pub mod motion {
-    /// Spring stiffness (1/s²) and damping (1/s). The period is about a third
-    /// of a second with about a tenth overshoot: a bubble, not a slide.
-    pub const STIFFNESS: f32 = 300.0;
-    pub const DAMPING: f32 = 20.0;
+    /// The spring the lock shares: a period of about a third of a second.
+    pub use ec_glance::cells::motion::{DAMPING, RISE, STAGGER_MS, STIFFNESS};
     /// Integration steps per frame. Semi-implicit Euler is stable at these numbers.
     pub const SUBSTEPS: u32 = 4;
     /// A spring is at rest within these (px, px/s).
     pub const REST_POS: f32 = 0.05;
     pub const REST_VEL: f32 = 0.5;
-    /// The delay between tiles on appearance, ms, in layout order.
-    pub const STAGGER_MS: u64 = 70;
-    /// How far a tile rises as it appears, px.
-    pub const RISE: f32 = 28.0;
     /// The frame step: the first frame and the cap on a stalled one.
     pub const FIRST_DT: f32 = 1.0 / 60.0;
     pub const MAX_DT: f32 = 1.0 / 30.0;

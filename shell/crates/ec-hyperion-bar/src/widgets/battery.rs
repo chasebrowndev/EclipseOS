@@ -122,14 +122,15 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
 }
 
 /// Low and not charging is the one status the human has to act on, so it is
-/// the one status allowed to leave the neutral palette. Full takes the
-/// accent, on the gauge and the reading alike; charging stays neutral and the
-/// static bolt over the gauge carries the state.
+/// the one status allowed to leave the neutral palette. Full is the ink at
+/// full strength, on the gauge and the reading alike: the strip's one gold is
+/// the active workspace's. Charging stays neutral and the static bolt over the
+/// gauge carries the state.
 fn gauge_and_reading(battery: Battery) -> (Color, Color) {
     if battery.percent <= LOW && battery.state == Charge::Discharging {
         (color::danger(), color::danger())
     } else if battery.state == Charge::Full {
-        (color::accent(), color::accent_text())
+        (color::text(), color::text())
     } else {
         (color::text_secondary(), color::text_secondary())
     }
@@ -210,9 +211,9 @@ pub(crate) fn note_for(snap: &Snapshot) -> Option<String> {
 /// management is off; one line of why, or the daemon's refusal in danger ink;
 /// then, once the service is ready, the smart power switch under a rule.
 ///
-/// Ledger: the reading is the one live value. It takes the accent only when
-/// the battery is full (the bar's own rule), danger when it is low and
-/// draining, and the text ink otherwise. The selection is neutral.
+/// Ledger: the reading is the one live value, and it never takes the accent:
+/// danger when it is low and draining, the text ink otherwise (the bar's own
+/// rule). The selection is neutral.
 pub(crate) fn sheet(app: &App) -> Sheet {
     let mut s = Sheet::new(parts::drawer_sheet_head("battery"), drawer::HEAD_H);
     let Some(battery) = app.battery else {
@@ -366,14 +367,17 @@ mod tests {
     }
 
     #[test]
-    fn a_low_battery_on_battery_is_danger_and_full_is_the_accent() {
+    fn a_low_battery_on_battery_is_danger_and_full_is_neutral() {
         let b = |percent, state| Battery {
             percent,
             state,
             remaining: None,
         };
         assert_eq!(gauge_and_reading(b(LOW, Charge::Discharging)).1, color::danger());
-        assert_eq!(gauge_and_reading(b(100, Charge::Full)).1, color::accent_text());
+        assert_eq!(
+            gauge_and_reading(b(100, Charge::Full)),
+            (color::text(), color::text())
+        );
         assert_eq!(
             gauge_and_reading(b(LOW, Charge::Charging)).1,
             color::text_secondary()

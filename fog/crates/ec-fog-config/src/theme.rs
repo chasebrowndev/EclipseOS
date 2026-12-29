@@ -35,6 +35,8 @@ pub struct Theme {
     pub shadow_range: u32,
     /// `animations.enabled`.
     pub animations: bool,
+    /// `general.accent` as `0xRRGGBB`; `None` keeps the built-in accent.
+    pub accent: Option<u32>,
 }
 
 impl Default for Theme {
@@ -49,6 +51,7 @@ impl Default for Theme {
             shadow: false,
             shadow_range: 20,
             animations: true,
+            accent: None,
         }
     }
 }
@@ -62,6 +65,15 @@ impl Theme {
         for node in doc.nodes() {
             match node.name().value() {
                 "decoration" => self.decoration(node),
+                "general" => {
+                    for n in children(node) {
+                        if n.name().value() == "accent" {
+                            if let Some(v) = first(n).and_then(KdlValue::as_string) {
+                                self.accent = hex(v);
+                            }
+                        }
+                    }
+                }
                 "animations" => {
                     for n in children(node) {
                         if n.name().value() == "enabled" {
@@ -154,6 +166,14 @@ fn first(n: &KdlNode) -> Option<&KdlValue> {
         .map(|e| e.value())
 }
 
+/// `#rrggbb`; anything else (including `""`) is the built-in accent.
+fn hex(s: &str) -> Option<u32> {
+    let h = s.strip_prefix('#')?;
+    (h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| u32::from_str_radix(h, 16).ok())
+        .flatten()
+}
+
 fn number(v: &KdlValue) -> Option<f64> {
     match v {
         KdlValue::Integer(i) => Some(*i as f64),
@@ -177,6 +197,13 @@ fn set_int(slot: &mut u32, n: &KdlNode, min: u32, max: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_accent_follows_general_accent() {
+        let t = Theme::default().overlay("general { accent \"#1e90ff\"; }");
+        assert_eq!(t.accent, Some(0x1e90ff));
+        assert_eq!(t.overlay("general { accent \"\"; }").accent, None);
+    }
 
     #[test]
     fn user_file_overrides_schema_defaults() {

@@ -8,6 +8,27 @@
 
 #![forbid(unsafe_code)]
 
+/// The default accent, before `general.accent` or a theme replaces it. The only
+/// place its value is written; a surface that can read the live palette must.
+pub mod accent {
+    /// Fills, rims and marks.
+    pub const FILL: u32 = 0xf2c33c;
+    /// The accent as text on dark.
+    pub const TEXT: u32 = 0xf5cf5c;
+    /// The accent as text on light.
+    pub const TEXT_ON_LIGHT: u32 = 0x856000;
+
+    /// `0xRRGGBB` as sRGB components.
+    pub const fn rgba(hex: u32, alpha: f32) -> [f32; 4] {
+        [
+            ((hex >> 16) & 0xff) as f32 / 255.0,
+            ((hex >> 8) & 0xff) as f32 / 255.0,
+            (hex & 0xff) as f32 / 255.0,
+            alpha,
+        ]
+    }
+}
+
 pub mod accent_presets {
     pub const ALL: [(&str, &str); 7] = [
         ("Gold", "#f2c33c"),
@@ -21,13 +42,16 @@ pub mod accent_presets {
 }
 
 pub mod radius {
-    pub const WINDOW: f32 = 16.0;
+    /// The compositor's default `decoration.rounding`.
+    pub const WINDOW: f32 = 9.0;
     pub const CARD: f32 = 13.0;
     pub const INSET: f32 = 10.0;
     /// A notification toast card: rounder than a window so a transient card
     /// reads as a pebble over the desktop. A floor, not a fixed value: the
     /// toasts use `max(decoration.rounding, TOAST)` when glass panes are live.
     pub const TOAST: f32 = 20.0;
+    /// Where stacked toast cards meet.
+    pub const JOIN: f32 = 12.0;
     /// Anything fully round: pills, toggles, knobs.
     pub const PILL: f32 = 99.0;
     /// A canvas chip: squarer than a pill, so an object never reads as a verb.
@@ -786,6 +810,10 @@ pub mod motion {
     /// One turn of an indeterminate progress ring. Slower than the radio
     /// spinner: a copy in flight is not a scan in flight.
     pub const PROGRESS_SPIN_MS: u64 = 1600;
+    /// One turn of the radio and launch spinner.
+    pub const SPINNER_MS: u64 = 900;
+    /// The notification drawer's slide.
+    pub const DRAWER_MS: u64 = 180;
     /// Travel past which a held object is in hand (`ec-ui`'s `widget::draggable`).
     /// Tighter than [`TAP_SLOP`]: an object lifts the moment it is pulled,
     /// as a desktop drag does, while a grip still forgives a shaky click.

@@ -322,7 +322,6 @@ pub mod layout_edit {
     pub const BADGE_ALPHA: f32 = 0.78;
     /// A held tile lifts: this much bigger, with this much shadow.
     pub const LIFT: f32 = 1.03;
-    pub const SHADOW: f32 = 0.32;
     pub const SHADOW_SPREAD: f32 = 7.0;
     pub const SHADOW_DROP: f32 = 5.0;
     /// The tile that arrives pops from this scale.

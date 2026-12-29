@@ -21,6 +21,7 @@ name = "ec-abyss"
 path = "src/main.rs"
 
 [dependencies]
+ec-style-tokens = { path = "../ec-style-tokens" }
 smithay = { workspace = true, features = [
   "wayland_frontend",
   "desktop",

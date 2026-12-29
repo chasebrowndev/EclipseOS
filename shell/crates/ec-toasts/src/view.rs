@@ -67,7 +67,7 @@ const ERR_H: f32 = 20.0;
 /// Air between the card and the drawer floating off it.
 /// The fillet where the drawer's side meets the card's edge: the card's glass
 /// radius family, as the bar's drawer fillet is the bar's rounding.
-const JOIN_R: f32 = 12.0;
+const JOIN_R: f32 = radius::JOIN;
 /// Height of the action-button row, when there is one.
 const ACTIONS_H: f32 = 36.0;
 /// The button itself, set to the bottom of its row so there is air between the

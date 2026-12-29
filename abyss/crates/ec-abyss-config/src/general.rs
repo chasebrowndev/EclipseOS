@@ -4,6 +4,7 @@
 //! Eyes and setup records (COMP-13 §1.1).
 
 use super::*;
+use ec_style_tokens::accent;
 
 /// Where a floating window lands when nothing else decides for it — no
 /// `position` window rule, no remembered rectangle (COMP-05 §4).
@@ -198,12 +199,12 @@ impl Default for General {
             refocus_on_scene_change: true,
             cursor_follows_moved_window: true,
             follow_window_to_workspace: true,
-            // #f2c33c73 / #ffffff1a: a translucent accent and a faint white
+            // A translucent accent / #ffffff1a and a faint white
             // hairline, which glass mode turns into the bezel (C-15, C-16)
-            col_active: [242.0 / 255.0, 195.0 / 255.0, 60.0 / 255.0, 115.0 / 255.0],
+            col_active: accent::rgba(accent::FILL, COL_ACTIVE_ALPHA),
             col_inactive: [1.0, 1.0, 1.0, 26.0 / 255.0],
             drop_guides: true,
-            drop_guide_color: [0.91, 0.64, 0.24, 1.0],
+            drop_guide_color: accent::rgba(accent::FILL, 1.0),
             drop_edge_band: 40,
             snap: true,
             snap_distance: 10,
@@ -729,10 +730,13 @@ pub struct AnnotationColors {
     pub danger: [f32; 4],
 }
 
+/// The active border's alpha over the accent.
+pub(crate) const COL_ACTIVE_ALPHA: f32 = 115.0 / 255.0;
+
 impl AnnotationColors {
     pub const DEFAULT: AnnotationColors = AnnotationColors {
-        accent: rgba8(0xf2, 0xc3, 0x3c, 0xff),
-        accent_text: rgba8(0xf5, 0xcf, 0x5c, 0xff),
+        accent: accent::rgba(accent::FILL, 1.0),
+        accent_text: accent::rgba(accent::TEXT, 1.0),
         text: rgba8(0xff, 0xff, 0xff, 0xff),
         panel_tint: rgba8(0x17, 0x14, 0x0f, 0xb8),
         panel_rim: rgba8(0xff, 0xff, 0xff, 0x1f),

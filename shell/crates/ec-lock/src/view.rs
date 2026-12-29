@@ -297,7 +297,7 @@ fn pane_style(radius: f32, fade: f32) -> container::Style {
         background: Some(iced::Background::Color(pane_ground().scale_alpha(fade))),
         border: iced::Border {
             color: color::border_strong().scale_alpha(fade * tokens::RIM),
-            width: 1.0,
+            width: space::HAIRLINE,
             radius: radius.into(),
         },
         shadow: Shadow {

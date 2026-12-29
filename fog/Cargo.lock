@@ -585,6 +585,8 @@ dependencies = [
  "ec-fog-config",
  "ec-fog-proto",
  "ec-fog-widgets",
+ "ec-style-tokens",
+ "ec-theme",
  "iced",
  "jiff",
  "libc",
@@ -596,6 +598,17 @@ version = "0.5.0"
 dependencies = [
  "iced",
  "iced_wgpu",
+]
+
+[[package]]
+name = "ec-style-tokens"
+version = "0.5.0"
+
+[[package]]
+name = "ec-theme"
+version = "0.5.0"
+dependencies = [
+ "ec-style-tokens",
 ]
 
 [[package]]

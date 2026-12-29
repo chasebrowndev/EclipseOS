@@ -710,6 +710,9 @@ version = "0.5.0"
 [[package]]
 name = "ec-theme"
 version = "0.5.0"
+dependencies = [
+ "ec-style-tokens",
+]
 
 [[package]]
 name = "ec-ui"
@@ -730,6 +733,7 @@ dependencies = [
 name = "ec-welcome"
 version = "0.5.0"
 dependencies = [
+ "ec-style-tokens",
  "iced",
  "image",
 ]

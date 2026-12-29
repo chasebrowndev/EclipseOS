@@ -5,6 +5,7 @@
 //! defined) and a bad theme is refused whole, leaving the last good config.
 
 use super::*;
+use crate::general::COL_ACTIVE_ALPHA;
 use ec_theme::{Rgba as ThemeRgba, Scheme, Seeds, DARK_SEEDS, LIGHT_SEEDS};
 
 /// `general.color-scheme`.
@@ -246,6 +247,13 @@ impl Config {
         if !self.look_set.glass_rim {
             self.decoration.blur.glass.rim = l.rim;
         }
+        let fill = a.seeds.accent.0;
+        if !self.look_set.col_active {
+            self.general.col_active = [fill[0], fill[1], fill[2], COL_ACTIVE_ALPHA];
+        }
+        if !self.look_set.drop_guide_color {
+            self.general.drop_guide_color = [fill[0], fill[1], fill[2], 1.0];
+        }
         let set = self.look_set.annotations;
         let slots = ANNOTATION_KEYS
             .iter()
@@ -431,6 +439,8 @@ pub(crate) struct ExplicitLook {
     pub(crate) frost_tint: bool,
     pub(crate) glass_rim: bool,
     pub(crate) annotations: u16,
+    pub(crate) col_active: bool,
+    pub(crate) drop_guide_color: bool,
 }
 
 fn arg_entry(node: &KdlNode) -> Option<&KdlEntry> {

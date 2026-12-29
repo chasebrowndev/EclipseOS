@@ -18,6 +18,7 @@
 //! [`switcher_layout`], [`strip_layout`] and [`preview_layout`]. Cards never
 //! overlap, keep the window's aspect and are never enlarged past its size.
 
+use ec_style_tokens::accent;
 use std::collections::{HashMap, HashSet};
 
 use smithay::{
@@ -72,7 +73,14 @@ const INSET_RADIUS: f32 = 6.0;
 const GROUND: [f32; 3] = [0.043, 0.035, 0.024];
 /// Gold marks the label of the selected card or the current desktop, never a
 /// fill, a rim or a glow (STYLE.md, bar cells).
-const ACCENT: Rgba = [0.961, 0.812, 0.361, 1.0];
+/// The live accent's text tint. The overview is dark in both schemes.
+fn accent_text() -> Rgba {
+    let fill = crate::cursor::accent();
+    if fill == accent::FILL {
+        return accent::rgba(accent::TEXT, 1.0);
+    }
+    ec_theme::accent_text_for(ec_theme::Rgba::rgb(fill), ec_theme::DARK_SEEDS.base).0
+}
 /// The panel's and the strip's hairline.
 const RIM: Rgba = [1.0, 1.0, 1.0, 0.14];
 /// A cell's white fill and inside hairline at rest, under the pointer and
@@ -607,7 +615,7 @@ fn paint(look: &Look) -> crate::text::Raster {
                     if *minimized {
                         INK_DIM
                     } else if *selected {
-                        ACCENT
+                        accent_text()
                     } else {
                         INK
                     },
@@ -646,7 +654,7 @@ fn paint(look: &Look) -> crate::text::Raster {
                 (look.w as usize).saturating_sub(w) / 2,
                 top,
                 &num,
-                if *current { ACCENT } else { INK },
+                if *current { accent_text() } else { INK },
             );
             if *windows > 0 {
                 let count = windows.to_string();

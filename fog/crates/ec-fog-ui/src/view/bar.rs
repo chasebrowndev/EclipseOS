@@ -124,7 +124,7 @@ fn top_row<'a>(req: &'a PickRequest, ui: &'a Ui, b: &'a Browser) -> Option<Eleme
         PickMode::Save => {
             let (before, after) = ui.name.halves();
             let caret = if ui.typing {
-                color::ACCENT
+                color::accent()
             } else {
                 color::TEXT_TERTIARY
             };
@@ -409,7 +409,7 @@ pub fn menu<'a>(app: &'a App, m: Menu) -> Option<Element<'a, Message>> {
         let cursor = i == m.at;
         let used = i == current;
         let fg = if cursor {
-            color::ACCENT_TEXT
+            color::accent_text()
         } else {
             color::TEXT
         };
@@ -433,7 +433,7 @@ pub fn menu<'a>(app: &'a App, m: Menu) -> Option<Element<'a, Message>> {
                         (_, _, button::Status::Hovered | button::Status::Pressed) => {
                             color::MARK_FILL
                         }
-                        (true, _, _) => color::ACCENT_FILL,
+                        (true, _, _) => color::accent_fill(),
                         (_, true, _) => color::HOVER,
                         _ => Color::TRANSPARENT,
                     };

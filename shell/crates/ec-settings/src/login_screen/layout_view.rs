@@ -1097,7 +1097,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for Editor<'_, M> {
                             bounds: rect,
                             border: border::rounded(tile_radius(rect, g.pv.width)),
                             shadow: Shadow {
-                                color: Color::BLACK.scale_alpha(t::SHADOW * alpha),
+                                color: color::to_iced(self.skin.pal.cell_shadow).scale_alpha(alpha),
                                 offset: Vector::new(0.0, t::SHADOW_DROP),
                                 blur_radius: t::SHADOW_SPREAD * 2.0,
                             },
@@ -1106,7 +1106,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for Editor<'_, M> {
                         Color::TRANSPARENT,
                     );
                 }
-                self.tile(r, s.kind, rect, base, hot, alpha, lifted, g.pv.width);
+                self.tile(r, s.kind, rect, base, hot, alpha, lifted, g.pv.width, clip);
                 if !s.kind.is_intrinsic() {
                     grip_marks(r, rect, ink, alpha, hot, !removable);
                 }
@@ -1158,7 +1158,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for Editor<'_, M> {
                         bounds: rect,
                         border: border::rounded(tile_radius(rect, g.pv.width)),
                         shadow: Shadow {
-                            color: Color::BLACK.scale_alpha(t::SHADOW),
+                            color: color::to_iced(self.skin.pal.cell_shadow),
                             offset: Vector::new(0.0, t::SHADOW_DROP),
                             blur_radius: t::SHADOW_SPREAD * 2.0,
                         },
@@ -1166,7 +1166,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for Editor<'_, M> {
                     },
                     Color::TRANSPARENT,
                 );
-                self.tile(r, k, rect, base, 1.0, 1.0, true, g.pv.width);
+                self.tile(r, k, rect, base, 1.0, 1.0, true, g.pv.width, clip);
             });
         }
 
@@ -1297,7 +1297,7 @@ impl<M> Editor<'_, M> {
                     bounds: rect,
                     border: border::rounded(t::BAR_RADIUS),
                     shadow: Shadow {
-                        color: Color::BLACK.scale_alpha(t::SHADOW * a),
+                        color: color::cell_shadow().scale_alpha(a),
                         offset: Vector::new(0.0, t::SHADOW_DROP),
                         blur_radius: t::SHADOW_SPREAD * 2.0,
                     },
@@ -1848,6 +1848,7 @@ impl<M: Clone> Editor<'_, M> {
         alpha: f32,
         lifted: bool,
         pv_w: f32,
+        clip: Rectangle,
     ) {
         let sk = &self.skin;
         let look = self.layout.variant(kind);
@@ -1866,6 +1867,7 @@ impl<M: Clone> Editor<'_, M> {
         let pane = gauges.map_or(b, |g| g.0);
         let b = pane;
         let radius = tile_radius(b, pv_w);
+        card_shadow(r, b, radius, clip, sk, alpha, k);
         // Frosted ground, then the light tint a step brighter when held.
         fill(
             r,
@@ -1992,6 +1994,46 @@ fn gauge_mock(r: &mut iced::Renderer, pane: Rectangle, n: usize, scale: f32, sk:
             pal.text,
             text::Alignment::Center,
         );
+    }
+}
+
+/// The greeter card's drop (`cells::CARD_SHADOW_*`), cast outside the card
+/// only: its frost is translucent here, so a shadow under it would show
+/// through and darken the card, where the screen's card covers its own.
+fn card_shadow(
+    r: &mut iced::Renderer,
+    b: Rectangle,
+    radius: f32,
+    clip: Rectangle,
+    sk: &Skin,
+    a: f32,
+    k: f32,
+) {
+    let reach = (cells::CARD_SHADOW_BLUR + cells::CARD_SHADOW_Y) * k;
+    let (w, h) = (b.width + 2.0 * reach, b.height);
+    let x = b.x - reach;
+    let strips = [
+        Rectangle::new(Point::new(x, b.y - reach), Size::new(w, reach)),
+        Rectangle::new(Point::new(x, b.y + h), Size::new(w, reach)),
+        Rectangle::new(Point::new(x, b.y), Size::new(reach, h)),
+        Rectangle::new(Point::new(b.x + b.width, b.y), Size::new(reach, h)),
+    ];
+    for strip in strips.iter().filter_map(|s| s.intersection(&clip)) {
+        r.with_layer(strip, |r| {
+            r.fill_quad(
+                renderer::Quad {
+                    bounds: b,
+                    border: border::rounded(radius),
+                    shadow: Shadow {
+                        color: color::to_iced(sk.pal.cell_shadow).scale_alpha(a),
+                        offset: Vector::new(0.0, cells::CARD_SHADOW_Y * k),
+                        blur_radius: cells::CARD_SHADOW_BLUR * k,
+                    },
+                    ..renderer::Quad::default()
+                },
+                Color::TRANSPARENT,
+            );
+        });
     }
 }
 
