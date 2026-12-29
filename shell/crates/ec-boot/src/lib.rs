@@ -2,8 +2,9 @@
 //! What the machine shows between power-on and the greeter.
 //!
 //! Three switches, all off or warm by default: `menu` (Limine's menu), `messages`
-//! (kernel and systemd text) and `palette` (the gold/orange/red console colours
-//! used whenever text *is* shown). The choice lives in `/etc/eclipse/boot.conf`,
+//! (kernel and systemd text) and `palette` (the accent/orange/red console colours
+//! used whenever text *is* shown); `accent` is the desktop accent they are drawn
+//! in, carried here because neither Limine nor the root helper can read it. The choice lives in `/etc/eclipse/boot.conf`,
 //! world-readable, because the ESP is not; `ec-boot-apply` is the only writer and
 //! rewrites `limine.conf` to match. Nothing else in `limine.conf` is touched.
 
@@ -34,8 +35,10 @@ pub struct BootConfig {
     pub menu: bool,
     /// Show kernel and systemd messages. Off: `quiet`, and only failures surface.
     pub messages: bool,
-    /// Gold/orange/red console colours instead of the stock VT palette.
+    /// Accent/orange/red console colours instead of the stock VT palette.
     pub palette: bool,
+    /// `0xrrggbb`, the accent at the time of the last change.
+    pub accent: u32,
 }
 
 impl Default for BootConfig {
@@ -44,13 +47,15 @@ impl Default for BootConfig {
             menu: false,
             messages: false,
             palette: true,
+            accent: accent::FILL,
         }
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The input is not `menu=…`, `messages=…`, `palette=…` with `on` or `off`.
+    /// The input is not `menu=…`, `messages=…`, `palette=…` with `on` or `off`,
+    /// plus an optional `accent=rrggbb`.
     Invalid(String),
     Io(String),
     /// No `limine.conf` where any installer puts one.
@@ -68,13 +73,25 @@ impl fmt::Display for Error {
 }
 
 impl BootConfig {
-    /// Strict: three known keys, each once, each `on` or `off`; blank lines ok.
+    /// Strict: three switches, each once, each `on` or `off`, and at most one
+    /// `accent` of exactly six hex digits; blank lines ok.
     pub fn parse(text: &str) -> Result<Self, Error> {
         let mut out = [None; 3];
+        let mut colour = None;
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let (k, v) = line
                 .split_once('=')
                 .ok_or_else(|| Error::Invalid(format!("no `=` in {line:?}")))?;
+            if k == "accent" {
+                let c = (v.len() == 6 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .then(|| u32::from_str_radix(v, 16).ok())
+                    .flatten()
+                    .ok_or_else(|| Error::Invalid("accent must be rrggbb".into()))?;
+                if colour.replace(c).is_some() {
+                    return Err(Error::Invalid("accent twice".into()));
+                }
+                continue;
+            }
             let i = match k {
                 "menu" => 0,
                 "messages" => 1,
@@ -99,17 +116,38 @@ impl BootConfig {
             menu,
             messages,
             palette,
+            accent: colour.unwrap_or(accent::FILL),
         })
     }
 
     pub fn render(&self) -> String {
         let f = |b| if b { "on" } else { "off" };
-        format!(
+        let mut out = format!(
             "menu={}\nmessages={}\npalette={}\n",
             f(self.menu),
             f(self.messages),
             f(self.palette)
-        )
+        );
+        if self.accent != accent::FILL {
+            out.push_str(&format!("accent={:06x}\n", self.accent));
+        }
+        out
+    }
+
+    /// The 16 VT colours, ANSI order (black, red, green, yellow, blue, magenta,
+    /// cyan, white, then bright). Green, the colour of `[ OK ]`, is the accent;
+    /// yellow is the orange of a warning, red the failure; the background is the
+    /// session's `#0b0906`.
+    pub fn vt_palette(&self) -> [[u8; 3]; 16] {
+        let rgb = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+        let mut p = VT_PALETTE;
+        if self.accent != accent::FILL {
+            p[2] = rgb(self.accent);
+            let bright =
+                ec_theme::accent_text_for(ec_theme::Rgba::rgb(self.accent), ec_theme::DARK_SEEDS.base);
+            p[10] = [0, 1, 2].map(|i| (bright.0[i] * 255.0).round() as u8);
+        }
+        p
     }
 
     /// The saved choice under `root`; the default when the file is missing or
@@ -138,7 +176,7 @@ impl BootConfig {
         }
         if self.palette {
             for (name, ch) in [("red", 0), ("grn", 1), ("blu", 2)] {
-                let v: Vec<String> = VT_PALETTE.iter().map(|c| c[ch].to_string()).collect();
+                let v: Vec<String> = self.vt_palette().iter().map(|c| c[ch].to_string()).collect();
                 t.push(format!("vt.default_{name}={}", v.join(",")));
             }
         }
@@ -156,8 +194,9 @@ impl BootConfig {
             g.push("quiet: yes".into());
         }
         if self.palette {
+            let vt = self.vt_palette();
             let hex = |r: std::ops::Range<usize>| {
-                VT_PALETTE[r]
+                vt[r]
                     .iter()
                     .map(|c| format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2]))
                     .collect::<Vec<_>>()
@@ -167,15 +206,14 @@ impl BootConfig {
             g.push(format!("term_palette_bright: {}", hex(8..16)));
             g.push("term_background: 000b0906".into());
             g.push("term_foreground: d9cdb8".into());
-            g.push(format!("interface_branding_colour: {:06x}", accent::FILL));
+            g.push(format!("interface_branding_colour: {:06x}", self.accent));
         }
         g
     }
 }
 
-/// The 16 VT colours, ANSI order (black, red, green, yellow, blue, magenta, cyan,
-/// white, then bright). Green is the gold of `[ OK ]`, yellow the orange of a
-/// warning, red the failure; the background is the session's `#0b0906`.
+/// The palette under the default accent; [`BootConfig::vt_palette`] applies the
+/// desktop's.
 pub const VT_PALETTE: [[u8; 3]; 16] = [
     [0x0b, 0x09, 0x06],
     [0xe0, 0x45, 0x2b],
@@ -320,6 +358,7 @@ mod tests {
                 menu: b & 1 != 0,
                 messages: b & 2 != 0,
                 palette: b & 4 != 0,
+                accent: if b & 1 != 0 { 0x4f9fe0 } else { accent::FILL },
             };
             assert_eq!(BootConfig::parse(&c.render()), Ok(c));
         }
@@ -330,6 +369,8 @@ mod tests {
             "x=on\nmenu=on\nmessages=on\npalette=on",
             "menu=on\nmenu=on\nmessages=on\npalette=on",
             "menu on",
+            "menu=on\nmessages=on\npalette=on\naccent=#4f9fe0",
+            "menu=on\nmessages=on\npalette=on\naccent=+f9fe0",
         ] {
             assert!(
                 matches!(BootConfig::parse(bad), Err(Error::Invalid(_))),
@@ -356,11 +397,25 @@ mod tests {
     }
 
     #[test]
+    fn the_accent_colours_the_menu_and_console_but_not_the_warnings() {
+        let c = BootConfig {
+            accent: 0x4f9fe0,
+            ..BootConfig::default()
+        };
+        let out = rewrite(CONF_IN, &c);
+        assert!(out.contains("term_palette: 0b0906;e0452b;4f9fe0;f29a2e;"));
+        assert!(out.contains("interface_branding_colour: 4f9fe0\n"));
+        assert!(!out.contains("f2c33c"));
+        assert_eq!(c.vt_palette()[11], VT_PALETTE[11]);
+    }
+
+    #[test]
     fn menu_and_messages_overrides() {
         let c = BootConfig {
             menu: true,
             messages: true,
             palette: false,
+            ..BootConfig::default()
         };
         let out = rewrite(CONF_IN, &c);
         assert!(out.starts_with("timeout: 5\n# keep me\n"));
@@ -377,6 +432,7 @@ mod tests {
             menu: true,
             messages: true,
             palette: false,
+            ..BootConfig::default()
         };
         assert_eq!(rewrite(&rewrite(&once, &b), &a), once);
     }
@@ -392,6 +448,7 @@ mod tests {
             menu: true,
             messages: false,
             palette: true,
+            accent: 0x4f9fe0,
         };
         apply(&d, &c).unwrap();
         assert_eq!(BootConfig::read(&d), c);

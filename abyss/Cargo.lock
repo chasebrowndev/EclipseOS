@@ -792,6 +792,8 @@ dependencies = [
 name = "ec-ipc"
 version = "0.5.0"
 dependencies = [
+ "ec-style-tokens",
+ "ec-theme",
  "libc",
  "serde_json",
 ]

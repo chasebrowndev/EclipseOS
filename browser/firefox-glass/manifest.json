@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Glass for Firefox",
-  "version": "0.3.1",
-  "description": "Makes Firefox match the EclipseOS desktop: warm dark, gold accent, liquid glass. The compositor supplies the translucency.",
+  "version": "0.4.0",
+  "description": "Makes Firefox match the EclipseOS desktop: warm dark, desktop accent, liquid glass. The compositor supplies the translucency.",
   "browser_specific_settings": {
     "gecko": {
       "id": "glass@eclipseos",

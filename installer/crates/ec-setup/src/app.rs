@@ -103,6 +103,14 @@ pub fn welcome(version: &str, reduced_motion: bool, scale: f32) -> Welcome {
     Welcome::new(version)
         .reduced_motion(reduced_motion)
         .ui_scale(scale)
+        .accent(accent())
+}
+
+/// The accent the wizard's panes are painted in, `0xrrggbb`.
+fn accent() -> u32 {
+    let c = ec_ui::tokens::color::accent();
+    let q = |v: f32| (v * 255.0).round() as u32;
+    q(c.r) << 16 | q(c.g) << 8 | q(c.b)
 }
 
 /// Run `work` on its own thread and map what it returns. `None` means the
@@ -141,7 +149,10 @@ impl App {
             Msg::Welcome(ec_welcome::Message::Begin) => self.wizard(Message::Begin),
             Msg::Welcome(m) => self.welcome.update(m).map(Msg::Welcome),
             Msg::Wizard(m) => self.wizard(m),
-            Msg::ThemeChanged => Task::none(),
+            Msg::ThemeChanged => {
+                self.welcome.set_accent(accent());
+                Task::none()
+            }
             Msg::GlassReady(_) => Task::none(),
             Msg::GlassWindow(id) => ec_ui::glass::attach_window(id).map(Msg::GlassReady),
         }

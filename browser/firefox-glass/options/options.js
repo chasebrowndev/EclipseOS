@@ -52,7 +52,7 @@ function buildStatic() {
     b.title = a.name;
     b.setAttribute("role", "radio");
     b.setAttribute("aria-label", a.name);
-    b.style.background = a.value;
+    b.style.background = a.value === "desktop" ? "var(--desktop-accent)" : a.value;
     b.addEventListener("click", () => change((s) => (s.accent = a.value)));
     $("accents").append(b);
   }
@@ -102,6 +102,10 @@ function paint() {
   if (document.activeElement !== $("tint")) $("tint").value = s.tint;
   setRange($("strength"), $("strength-v"), s.strength);
   setToggle($("lens"), s.lens);
+  document.documentElement.style.setProperty(
+    "--desktop-accent",
+    Glass.resolveAccent({ accent: "desktop" })
+  );
   for (const b of $("accents").children) {
     b.setAttribute("aria-checked", String(b.dataset.v === s.accent));
   }

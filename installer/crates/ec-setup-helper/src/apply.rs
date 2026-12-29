@@ -1293,6 +1293,42 @@ mod tests {
         assert!(!dbg.contains("horse"));
     }
 
+    /// The boot helper runs once, in the seeded accent, or `reset` without one.
+    #[test]
+    fn the_boot_menu_takes_the_live_accent() {
+        for (seed, verb, stdin) in [
+            (
+                Some("general { accent \"#4f9fe0\" }\n"),
+                "apply",
+                Some("menu=off\nmessages=off\npalette=on\naccent=4f9fe0\n"),
+            ),
+            (Some("general { layout \"dwindle\" }\n"), "reset", None),
+            (None, "reset", None),
+        ] {
+            let (_t, p) = live();
+            if let Some(text) = seed {
+                let dir = p.target.parent().unwrap().join("home/liveuser/.config/eclipse");
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join("abyss.kdl"), text).unwrap();
+            }
+            let r = machine_runner(&p);
+            let mut out = Vec::new();
+            assert!(apply(
+                &env(p, &r, &AllowConfirm, Some(my_uid().to_string())),
+                &req(),
+                &mut out
+            ));
+            let log = r.log.borrow();
+            let calls: Vec<_> = log
+                .iter()
+                .filter(|l| l.args.iter().any(|a| a.ends_with("/ec-boot-apply")))
+                .collect();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].args.last().unwrap(), verb);
+            assert_eq!(calls[0].stdin.as_deref(), stdin.map(str::as_bytes));
+        }
+    }
+
     #[test]
     fn seed_problems_do_not_fail_the_install() {
         let (_t, p) = live();

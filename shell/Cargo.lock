@@ -970,6 +970,7 @@ name = "ec-boot"
 version = "0.5.0"
 dependencies = [
  "ec-style-tokens",
+ "ec-theme",
  "libc",
 ]
 
@@ -1094,6 +1095,8 @@ dependencies = [
 name = "ec-ipc"
 version = "0.5.0"
 dependencies = [
+ "ec-style-tokens",
+ "ec-theme",
  "libc",
  "serde_json",
 ]
@@ -1222,6 +1225,7 @@ dependencies = [
 name = "ec-steam-glass"
 version = "0.5.0"
 dependencies = [
+ "ec-ipc",
  "serde_json",
 ]
 

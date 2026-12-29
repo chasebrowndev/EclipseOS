@@ -130,7 +130,13 @@ the same rules (ADR 0084).
 the live palette, so `general.accent` reaches it. Code that runs before a palette exists takes the
 default from `ec_style_tokens::accent`, the only place its value is written in Rust. Where a
 language cannot import that (CSS, JS, ini, artwork), the literal is a default only. Trusted prompts
-use the compiled-in default and never the user's colour (COMP-10 §5). Where this file says "gold",
+use the compiled-in default and never the user's colour (COMP-10 §5).
+
+Surfaces outside `ec-ui` get it from `ec_ipc::accent` (`get_theme`): the Steam add-on, the remote
+shell's page, the desktop portal, the welcome screen, and the Firefox add-on through its native
+helper. The boot menu cannot ask; the installer passes it to `ec-boot-apply` once and Settings
+with each Startup change.
+Where this file says "gold",
 it means the accent.
 
 The accent (yellow by default) marks state and one live value per screen: the active nav item, the selected

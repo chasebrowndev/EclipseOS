@@ -17,12 +17,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use ec_boot::{BootConfig, VT_PALETTE};
+use ec_boot::BootConfig;
 use iced::widget::{column, container, row, text, Row, Space};
 use iced::{Alignment, Color, Element, Length, Task, Theme};
 
 use ec_ui::theme;
-use ec_ui::tokens::{font, size, space};
+use ec_ui::tokens::{color, font, size, space};
 use ec_ui::widget::{
     glass_panel as panel, hairline, list_row_at, micro_label, pick_pill, status_cell, status_grid, swatch,
     Toggle,
@@ -66,7 +66,7 @@ pub enum Msg {
 }
 
 /// The page's state.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Startup {
     /// What `boot.conf` holds.
     pub conf: BootConfig,
@@ -76,6 +76,27 @@ pub struct Startup {
     pub pending: Option<Request>,
     /// The last failure, in a sentence.
     pub error: Option<String>,
+    /// The desktop accent, `0xrrggbb`, sent with every change.
+    pub accent: u32,
+}
+
+impl Default for Startup {
+    fn default() -> Self {
+        Startup {
+            conf: BootConfig::default(),
+            installed: false,
+            pending: None,
+            error: None,
+            accent: BootConfig::default().accent,
+        }
+    }
+}
+
+/// The accent the panes are painted in.
+fn live_accent() -> u32 {
+    let c = color::accent();
+    let q = |v: f32| (v * 255.0).round() as u32;
+    q(c.r) << 16 | q(c.g) << 8 | q(c.b)
 }
 
 impl Startup {
@@ -86,6 +107,15 @@ impl Startup {
             installed: installed(root),
             pending: None,
             error: None,
+            accent: live_accent(),
+        }
+    }
+
+    /// The defaults, in the desktop accent.
+    fn defaults(&self) -> BootConfig {
+        BootConfig {
+            accent: self.accent,
+            ..BootConfig::default()
         }
     }
 
@@ -97,7 +127,7 @@ impl Startup {
     pub fn shown(&self) -> BootConfig {
         match self.pending {
             Some(Request::Set(c)) => c,
-            Some(Request::Reset) => BootConfig::default(),
+            Some(Request::Reset) => self.defaults(),
             None => self.conf,
         }
     }
@@ -122,6 +152,11 @@ impl Startup {
                 argv: [ec_boot::HELPER, "apply"],
                 stdin: c.render().into_bytes(),
             },
+            // `reset` would restore the shipped accent too, so keep ours.
+            Request::Reset if self.accent != BootConfig::default().accent => Job {
+                argv: [ec_boot::HELPER, "apply"],
+                stdin: self.defaults().render().into_bytes(),
+            },
             Request::Reset => Job {
                 argv: [ec_boot::HELPER, "reset"],
                 stdin: Vec::new(),
@@ -142,7 +177,7 @@ impl Startup {
             Outcome::Done => {
                 self.conf = match req {
                     Request::Set(c) => c,
-                    Request::Reset => BootConfig::default(),
+                    Request::Reset => self.defaults(),
                 };
             }
             Outcome::Dismissed => {}
@@ -152,7 +187,10 @@ impl Startup {
 
     /// The request for flipping one switch.
     pub fn flipped(&self, field: Field, on: bool) -> Request {
-        let mut c = self.conf;
+        let mut c = BootConfig {
+            accent: self.accent,
+            ..self.conf
+        };
         match field {
             Field::Menu => c.menu = on,
             Field::Messages => c.messages = on,
@@ -213,6 +251,10 @@ pub fn load(app: &mut App) {
 }
 
 pub fn update(app: &mut App, m: Msg) -> Task<Message> {
+    // The accent may have changed since the page was entered.
+    if matches!(m, Msg::Set(..) | Msg::Reset) {
+        app.startup.accent = live_accent();
+    }
     let req = match m {
         Msg::Set(field, on) => app.startup.flipped(field, on),
         Msg::Reset => Request::Reset,
@@ -270,7 +312,11 @@ fn caption<'a>(t: &str) -> Element<'a, Message, Theme> {
 /// The console's sixteen colours, in ANSI order.
 fn strip<'a>() -> Element<'a, Message, Theme> {
     let mut r = Row::new().spacing(space::LINE_GAP);
-    for c in VT_PALETTE {
+    let shown = BootConfig {
+        accent: live_accent(),
+        ..BootConfig::default()
+    };
+    for c in shown.vt_palette() {
         r = r.push(swatch(Color::from_rgb8(c[0], c[1], c[2])));
     }
     r.wrap().into()
@@ -359,13 +405,13 @@ fn controls(app: &App) -> Element<'_, Message, Theme> {
             switch(c.palette, live, Field::Palette),
             colours_dim || !s.installed
         ),
-        caption("Gold, orange and red instead of the stock palette. Only visible when the menu or startup messages show text."),
+        caption("Your accent, orange and red instead of the stock palette. Only visible when the menu or startup messages show text."),
         hairline(),
     ];
     let reset = pick_pill(
         "Reset to default",
         false,
-        (live && s.conf != BootConfig::default()).then(|| msg(Msg::Reset)),
+        (live && s.conf != s.defaults()).then(|| msg(Msg::Reset)),
     );
     let foot: Element<'_, Message, Theme> = if !s.installed {
         small("Not installed on this system: the startup helper is missing, so nothing here can be changed.")
@@ -495,6 +541,7 @@ mod tests {
             menu: true,
             messages: true,
             palette: false,
+            ..BootConfig::default()
         };
         let job = p.begin(Request::Reset).unwrap();
         assert_eq!(job.argv, [ec_boot::HELPER, "reset"]);
@@ -502,6 +549,18 @@ mod tests {
         assert_eq!(p.shown(), BootConfig::default());
         p.finish(Request::Reset, &Outcome::Done);
         assert_eq!(p.conf, BootConfig::default());
+    }
+
+    #[test]
+    fn the_accent_travels_with_a_change_and_survives_a_reset() {
+        let mut p = page();
+        p.accent = 0x4f9fe0;
+        let job = p.begin(p.flipped(Field::Menu, true)).unwrap();
+        assert_eq!(job.stdin, b"menu=on\nmessages=off\npalette=on\naccent=4f9fe0\n");
+        p.pending = None;
+        let job = p.begin(Request::Reset).unwrap();
+        assert_eq!(job.argv, [ec_boot::HELPER, "apply"]);
+        assert_eq!(job.stdin, b"menu=off\nmessages=off\npalette=on\naccent=4f9fe0\n");
     }
 
     #[test]

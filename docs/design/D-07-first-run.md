@@ -274,7 +274,8 @@ they get. That file is written by a same-uid process and is therefore
   no swap between check and copy.
 - **Key allowlist, not just validation.** COMP-13 §1.2 validation checks schema,
   not intent. The helper keeps only presentation and preference keys
-  (`input.kb-*`, `general.layout`, `general.color-scheme`, `decoration.rounding`,
+  (`input.kb-*`, `general.layout`, `general.color-scheme`, `general.accent` as `#rrggbb` only,
+  `decoration.rounding`,
   `decoration.blur.enabled`, `animations.enabled|animation`, `bar.position`,
   `mode`, `components.{bar,launcher,notifications}`,
   `setup.{complete,profile}`: exactly the keys the wizard writes, leaf by leaf) and **drops every command-bearing key**:
@@ -283,6 +284,11 @@ they get. That file is written by a same-uid process and is therefore
   `misc.terminal-command` is **regenerated from the chosen terminal's catalog
   id**, never copied as a string. Default binds come from the shipped defaults;
   user-added binds are re-made on the installed system.
+- **The accent also reaches the boot menu.** The Bootloader stage, which runs
+  before the new user exists, reads the same file under the same rules and hands
+  the filtered `general.accent` to `ec-boot-apply apply` in the target; without
+  one it runs `reset`. The wizard has no accent picker, so this is whatever the
+  live session's Settings set.
 - Only that one file is carried. The output-layout state file is **not** copied;
   displays are re-detected and, if the user calibrated overscan, the values are
   re-offered on first login (its validation coverage under COMP-13 §1.2 is not

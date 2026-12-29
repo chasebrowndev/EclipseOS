@@ -5,7 +5,7 @@
 
 # Glass for Firefox
 
-Un complemento de EclipseOS (ADR 0066) que hace que Firefox combine con el escritorio: casi negro cálido, acento dorado, vidrio líquido. Firefox en Wayland siempre envía un toplevel opaco y aplana la transparencia del tema, así que la translucidez la hace abyss, basada en el color: la extensión pinta cada superficie de vidrio con un color clave reservado, y abyss vuelve translúcidos exactamente los píxeles de esos colores (con desenfoque detrás). El texto, los iconos y el contenido de la página son de otros colores y permanecen opacos.
+Un complemento de EclipseOS (ADR 0066) que hace que Firefox combine con el escritorio: casi negro cálido, el acento del escritorio, vidrio líquido. Firefox en Wayland siempre envía un toplevel opaco y aplana la transparencia del tema, así que la translucidez la hace abyss, basada en el color: la extensión pinta cada superficie de vidrio con un color clave reservado, y abyss vuelve translúcidos exactamente los píxeles de esos colores (con desenfoque detrás). El texto, los iconos y el contenido de la página son de otros colores y permanecen opacos.
 
 No hay reemplazo de la nueva pestaña: la propia página de Inicio de Firefox (páginas recientes, accesos directos, ajustes) está de vuelta. Inicio se tematiza mediante `ntp_background` y `ntp_card_background`, que también son colores clave.
 

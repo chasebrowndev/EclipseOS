@@ -45,7 +45,11 @@ impl Default for Appearance {
 ///
 /// Unknown keys and malformed values are ignored (the default stays).
 pub fn parse_appearance(text: &str) -> Appearance {
-    let mut a = Appearance::default();
+    parse_appearance_over(Appearance::default(), text)
+}
+
+/// As [`parse_appearance`], with `a` supplying whatever the file leaves unset.
+pub fn parse_appearance_over(mut a: Appearance, text: &str) -> Appearance {
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {

@@ -18,6 +18,7 @@ name = "ec-welcome"
 path = "src/main.rs"
 
 [dependencies]
+ec-ipc = { path = "../../../abyss/crates/ec-ipc" }
 ec-style-tokens = { path = "../../../abyss/crates/ec-style-tokens" }
 # `canvas` + `image` are the additions over the sibling panes: the whole screen
 # is one canvas, and the logo is a PNG drawn into it. `wayland` and

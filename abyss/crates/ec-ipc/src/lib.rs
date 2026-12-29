@@ -255,6 +255,7 @@ impl From<std::io::Error> for Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+pub mod accent;
 pub mod addons;
 pub use addons::{Addon, Addons};
 pub mod desktop;

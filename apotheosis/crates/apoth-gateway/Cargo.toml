@@ -14,6 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 apoth-proto = { workspace = true }
+# The desktop accent for the page.
+ec-ipc = { path = "../../../abyss/crates/ec-ipc" }
 # Master-password verifier (ADR 0133). Same shape as ec-brokerd's passphrase sealer: raw
 # Argon2id with our own salt from the kernel, no rand_core and no password-hash.
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
