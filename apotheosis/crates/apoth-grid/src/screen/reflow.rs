@@ -7,12 +7,17 @@
 //! wraps, the wrap flag preserved); every rewritten row gets a fresh change sequence and the
 //! next snapshot is `Full`. The alternate screen never reflows.
 //!
-//! This implementation is eager: history is converted in the same call under the caller's
-//! lock. The lazy, page-by-page conversion of T-02 §3 (wrap_width tag, slices of <= 1 page or
+//! The conversion is eager: history is converted in the same call under the caller's lock.
+//! A single row that fits the new width and holds only plain cells (narrow scalars, no style,
+//! link or cluster) is moved as raw words without building units; every other line takes the
+//! general unit path. The two produce identical results (`tests_reflow` compares them).
+//! The lazy, page-by-page conversion of T-02 §3 (wrap_width tag, slices of <= 1 page or
 //! 200 us) and LZ4 cold-page compression (T-02 §4, needs `lz4_flex`, which the orchestrator
-//! must add) are SPEC DEVIATIONS owed to a later milestone; M12 is not complete against
-//! its `history compression` row until they land. The cost of the eager pass is measured by
-//! `tests_reflow::resize_reflow_100k_lines_measured` (T-23 RESIZE / MEM-LINE).
+//! must add) are SPEC DEVIATIONS owed to a later milestone: every `&self` reader of history
+//! (`copy_abs_row`, `cell_abs`, search, selection, `apoth-term` snapshots) would have to
+//! convert a page before reading, which the current signatures do not allow. The budget
+//! `RESIZE` (T-23, 50 ms) is the acceptance criterion; it is measured by
+//! `tests_reflow::resize_reflow_100k_lines_measured` and `apoth-bench` (T-23 RESIZE).
 //! The per-row loop allocates nothing once the scratch vectors are warm.
 
 use super::*;
@@ -134,6 +139,49 @@ impl Builder<'_> {
 fn old_at(starts: &[usize], abs: usize) -> (usize, usize) {
     let pi = starts.partition_point(|&s| s <= abs) - 1;
     (pi, abs - starts[pi])
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests turn the single-row fast path off to get the general path's result to compare.
+    static FAST_PATH_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Rows the fast path moved on this thread (tests check that it ran).
+    static FAST_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the single-row raw-copy fast path may run (always, outside tests).
+#[cfg(test)]
+#[inline]
+fn fast_path_enabled() -> bool {
+    !FAST_PATH_OFF.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+#[inline]
+fn fast_path_enabled() -> bool {
+    true
+}
+
+/// Count one row moved by the fast path (tests only).
+#[cfg(test)]
+fn note_fast_row() {
+    FAST_ROWS.with(|c| c.set(c.get() + 1));
+}
+
+#[cfg(not(test))]
+#[inline]
+fn note_fast_row() {}
+
+/// Test seam: turn the fast path off on this thread.
+#[cfg(test)]
+pub(crate) fn set_fast_path_off(off: bool) {
+    FAST_PATH_OFF.with(|c| c.set(off));
+}
+
+/// Test seam: rows moved by the fast path on this thread, since the last reset.
+#[cfg(test)]
+pub(crate) fn fast_rows_taken() -> usize {
+    FAST_ROWS.with(std::cell::Cell::get)
 }
 
 impl Screen {
@@ -258,6 +306,54 @@ impl Screen {
                     end += 1;
                 }
             }
+            // ---- fast path: one row that fits the new width and holds only plain cells ----
+            // Its units would map column to column, so the row moves as raw words. The
+            // result, pins and cursor are those of the general path below (tests compare).
+            if end == abs + 1 && fast_path_enabled() {
+                let (pi, pos) = old_at(&starts, abs);
+                let pg = &old[pi];
+                let mut len = oc.min(pg.row_high_water(pos));
+                while len > 0 && pg.cell(pos, len - 1) == Cell::EMPTY {
+                    len -= 1;
+                }
+                if abs == cursor_abs {
+                    len = len.max(cx + 1);
+                }
+                if len <= nc && pg.row_is_plain(pos, len) {
+                    let first_flags = pg.row_flags(pos);
+                    let block = pg.row_block(pos);
+                    let line_start = b.rows;
+                    let row_flags0 = if protected {
+                        first_flags & keep_flags
+                    } else {
+                        0
+                    };
+                    let (di, dpos) = b.new_row(row_flags0, block);
+                    if first_flags & flags::PROMPT_START != 0 {
+                        b.fresh[di].or_row_flags(dpos, flags::PROMPT_START);
+                    }
+                    let has_content = b.fresh[di].copy_plain_row(dpos, pg, pos, len);
+                    note_fast_row();
+                    if has_content || block != 0 || first_flags & flags::PROMPT_START != 0 {
+                        last_content = last_content.max(line_start);
+                    }
+                    let at = |col: usize| (line_start, col.min(nc - 1) as u16);
+                    if abs == cursor_abs {
+                        cursor_new = at(cx);
+                    }
+                    if abs == old_top {
+                        top_new = line_start;
+                    }
+                    while pptr < pins_in.len() && pins_in[pptr].abs < end {
+                        let p = pins_in[pptr];
+                        pin_out[p.idx] = Some(at(usize::from(p.col)));
+                        pptr += 1;
+                    }
+                    abs = end;
+                    continue;
+                }
+            }
+
             // ---- gather units ----
             units.clear();
             meta.clear();

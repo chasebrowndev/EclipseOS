@@ -93,6 +93,14 @@ pub mod row_flags {
 }
 use row_flags as rf;
 
+/// One 8-byte cell word from a row's byte slice (`chunk.len() == 8`).
+#[inline]
+fn word_of(chunk: &[u8]) -> u64 {
+    let mut b = [0u8; 8];
+    b.copy_from_slice(chunk);
+    u64::from_le_bytes(b)
+}
+
 /// Largest size each growable table of a page may reach. The screen splits a page when a
 /// table is at its ceiling (T-02 §1.4); tests lower the ceilings to reach that path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1266,6 +1274,55 @@ impl Page {
         let (word, link) = self.adopt(Some(src), (src_pos, sc), lossy)?;
         self.put(dst_pos, dc, word, link);
         Ok(())
+    }
+
+    /// The raw cell words of row `r`, `cols * 8` bytes, read in order by the snapshot path.
+    #[inline]
+    pub fn row_cell_bytes(&self, r: usize) -> &[u8] {
+        let o = self.cell_off(r);
+        &self.buf[o..o + self.spec.cols * 8]
+    }
+
+    /// True when cells `0..len` of row `r` are plain: narrow scalars or blanks with no style,
+    /// link, cluster, wide part or multicell bit. Such cells move between pages as raw words
+    /// ([`Page::copy_plain_row`]). `len` must not exceed the page's columns.
+    pub fn row_is_plain(&self, r: usize, len: usize) -> bool {
+        debug_assert!(len <= self.spec.cols);
+        let o = self.cell_off(r);
+        self.buf[o..o + len * 8]
+            .chunks_exact(8)
+            .all(|ch| word_of(ch) & crate::cell::Cell::PLAIN_MASK == 0)
+    }
+
+    /// Copy cells `0..len` of row `src_pos` of `src` into blank row `dst_pos` of this page as
+    /// raw words. The caller has checked [`Page::row_is_plain`] on `src` and that the
+    /// destination row is blank, so no reference is acquired or released and the result is
+    /// exactly what [`Page::import_cell`] per cell would produce (flags, block and sequence
+    /// are the caller's). Returns whether any copied cell is non-zero.
+    pub fn copy_plain_row(
+        &mut self,
+        dst_pos: usize,
+        src: &Page,
+        src_pos: usize,
+        len: usize,
+    ) -> bool {
+        debug_assert!(len <= self.spec.cols && len <= src.spec.cols);
+        let n = len * 8;
+        let (s, d) = (src.cell_off(src_pos), self.cell_off(dst_pos));
+        self.buf[d..d + n].copy_from_slice(&src.buf[s..s + n]);
+        let mut any = false;
+        let mut hw = 0;
+        for (x, ch) in self.buf[d..d + n].chunks_exact(8).enumerate() {
+            let w = word_of(ch);
+            any |= w != 0;
+            if w & crate::cell::Cell::TAG_MASK != 0 {
+                hw = x + 1;
+            }
+        }
+        if hw > self.row_high_water(dst_pos) {
+            self.set_high_water(dst_pos, hw);
+        }
+        any
     }
 
     /// Remove the last row, releasing everything its cells held. Only valid on a page whose

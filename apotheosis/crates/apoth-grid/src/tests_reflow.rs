@@ -5,6 +5,7 @@
 #![allow(clippy::needless_range_loop)]
 
 use super::*;
+use crate::screen::{fast_rows_taken, set_fast_path_off};
 
 struct Rng(u64);
 
@@ -33,6 +34,8 @@ fn width_of(ch: char) -> u8 {
 struct Mini {
     s: Screen,
     cur: (usize, usize),
+    /// Style of every printed cell.
+    style: Style,
 }
 
 impl Mini {
@@ -40,6 +43,7 @@ impl Mini {
         Mini {
             s: Screen::with_page_cap(rows, cols, ScreenConfig::default(), cap),
             cur: (0, 0),
+            style: Style::DEFAULT,
         }
     }
 
@@ -69,9 +73,15 @@ impl Mini {
             cp: ch as u32,
             width: w,
         }];
-        let n = self
-            .s
-            .print_run(self.cur.0, self.cur.1, &g, &CellAttrs::default());
+        let n = self.s.print_run(
+            self.cur.0,
+            self.cur.1,
+            &g,
+            &CellAttrs {
+                style: self.style,
+                ..CellAttrs::default()
+            },
+        );
         assert_eq!(n, 1);
         self.cur.1 += usize::from(w);
     }
@@ -753,4 +763,184 @@ fn resize_reflow_100k_lines_measured() {
         m.s.history_rows(),
         t.elapsed()
     );
+}
+
+// ---- lazy-versus-eager equivalence (T-02 §3 deviation, see reflow.rs) -------------------
+
+/// Everything a reader sees of a screen: every row with its metadata, links, the sizes and
+/// every pin's position. Two screens with equal dumps are indistinguishable to readers.
+fn screen_dump(s: &Screen, pins: &[PinId]) -> Vec<String> {
+    let mut out = vec![format!(
+        "rows {} cols {} hist {}",
+        s.rows(),
+        s.cols(),
+        s.history_rows()
+    )];
+    let mut row = SnapRow::default();
+    for a in 0..s.history_rows() + s.rows() {
+        assert!(s.copy_abs_row(a, &mut row));
+        let links: Vec<Option<String>> = (0..s.cols())
+            .map(|x| s.link_at_abs(a, x).map(|l| l.1))
+            .collect();
+        out.push(format!(
+            "{a} {row:?} flags {:?} links {links:?}",
+            s.row_flags_abs(a)
+        ));
+    }
+    for &p in pins {
+        out.push(format!("pin {:?}", s.pin_pos(p)));
+    }
+    out
+}
+
+/// A seeded script of prints (plain, wide, wrapped, styled, blank, long), tracked pins and a
+/// sequence of resizes. Returns a dump after every step.
+fn reflow_script(seed: u64, fast: bool) -> (Vec<String>, usize) {
+    set_fast_path_off(!fast);
+    let before = fast_rows_taken();
+    let mut r = Rng::new(seed);
+    let mut m = Mini::new(5, 12 + r.below(20), Some(9));
+    let mut pins = Vec::new();
+    let mut dumps = Vec::new();
+    for i in 0..(20 + r.below(40)) {
+        m.style = if r.below(4) == 0 {
+            Style {
+                fg: Color::Rgb(9, 8, 7),
+                ..Style::DEFAULT
+            }
+        } else {
+            Style::DEFAULT
+        };
+        let line = match r.below(6) {
+            0 => String::new(),
+            1 => random_line(&mut r),
+            2 => (0..(30 + r.below(40)))
+                .map(|k| (b'a' + (k % 26) as u8) as char)
+                .collect(),
+            _ => (0..r.below(20))
+                .map(|k| (b'A' + (k % 26) as u8) as char)
+                .collect(),
+        };
+        m.line(&line);
+        if i % 5 == 2 {
+            let (y, x) = (r.below(m.s.rows()), r.below(m.s.cols()));
+            if let Some(id) = m.s.track_active(y, x, PinKind::SelectionStart) {
+                pins.push(id);
+            }
+        }
+    }
+    m.style = Style::DEFAULT;
+    dumps.extend(screen_dump(&m.s, &pins));
+    for _ in 0..8 {
+        let cols = 2 + r.below(60);
+        let rows = 3 + r.below(10);
+        m.resize(rows, cols);
+        dumps.extend(screen_dump(&m.s, &pins));
+    }
+    set_fast_path_off(false);
+    (dumps, fast_rows_taken() - before)
+}
+
+#[test]
+fn reflow_fast_path_equals_general_path() {
+    let mut fast_total = 0;
+    for seed in 1..80u64 {
+        let (fast, taken) = reflow_script(seed, true);
+        let (general, none) = reflow_script(seed, false);
+        assert_eq!(
+            none, 0,
+            "seed {seed}: general run must not use the fast path"
+        );
+        assert_eq!(fast, general, "seed {seed}");
+        fast_total += taken;
+    }
+    assert!(fast_total > 1000, "fast path barely ran: {fast_total}");
+}
+
+#[test]
+fn fast_path_is_exact_for_wrapped_and_protected_rows() {
+    // A plain row that fits, a wrapped run, a protected row and a prompt row, widened and
+    // narrowed: the fast path must give the same rows, flags and cursor as the general path.
+    let build = |fast: bool| {
+        set_fast_path_off(!fast);
+        let mut m = Mini::new(4, 10, Some(8));
+        m.line("short");
+        m.line("0123456789abcdef");
+        m.s.set_row_flag(0, flags::PROMPT_START, true);
+        m.s.set_row_block(0, 5);
+        let mut out = Vec::new();
+        for &(rows, cols) in &[(4, 20), (4, 6), (6, 9), (3, 40)] {
+            m.resize(rows, cols);
+            out.extend(screen_dump(&m.s, &[]));
+        }
+        set_fast_path_off(false);
+        out
+    };
+    assert_eq!(build(true), build(false));
+}
+
+#[test]
+fn snapshot_rows_agree_with_cell_reads() {
+    let mut s = Screen::new(4, 12, ScreenConfig::default());
+    let styled = CellAttrs {
+        style: Style {
+            fg: Color::Rgb(1, 2, 3),
+            ..Style::DEFAULT
+        },
+        ..CellAttrs::default()
+    };
+    let g: Vec<Glyph> = "abcdefgh"
+        .chars()
+        .map(|c| Glyph {
+            cp: c as u32,
+            width: 1,
+        })
+        .collect();
+    s.print_run(0, 0, &g, &styled);
+    s.print_run(1, 0, &g[..3], &CellAttrs::default());
+    s.erase_cells(1, 5, 9, Color::Palette(3), false);
+    assert!(s.print_cluster(2, 1, &[0x65, 0x301, 0x302], 1, &styled));
+    s.print_run(
+        3,
+        0,
+        &[Glyph {
+            cp: 0x4e2d,
+            width: 2,
+        }],
+        &styled,
+    );
+    let mut row = SnapRow::default();
+    let mut text = Vec::new();
+    for y in 0..s.rows() {
+        s.copy_row(y, &mut row);
+        assert_eq!(row.cells.len(), s.cols());
+        for x in 0..s.cols() {
+            let style = s.cell_abs(s.history_rows() + y, x, &mut text).unwrap();
+            let c = row.cells[x];
+            let cell = s.cell(y, x);
+            if cell.tag() == Tag::BgOnly {
+                assert_eq!(c.style.bg, Color::Palette(3), "bg at {y},{x}");
+                continue;
+            }
+            // `cell_abs` reports the default style for empty-tag cells (a wide char's spacer
+            // keeps its stored style in the snapshot), so those are compared elsewhere.
+            if cell.tag() != Tag::Empty {
+                assert_eq!(c.style, style, "style at {y},{x}");
+            }
+            assert_eq!(c.cp, text.first().copied().unwrap_or(0), "cp at {y},{x}");
+            let from = c.cluster_start as usize;
+            let got: Vec<u32> = row.clusters[from..][..usize::from(c.cluster_len)].to_vec();
+            if cell.tag() == Tag::Cluster {
+                assert_eq!(got, text, "cluster at {y},{x}");
+            } else {
+                assert!(got.is_empty());
+            }
+            assert_eq!(c.wide, cell.wide(), "wide at {y},{x}");
+        }
+    }
+    // Reuse of the scratch row keeps the same answers.
+    s.copy_row(2, &mut row);
+    let again = row.cells.clone();
+    s.copy_row(2, &mut row);
+    assert_eq!(row.cells, again);
 }

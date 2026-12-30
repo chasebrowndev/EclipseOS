@@ -15,6 +15,8 @@ mod image;
 mod reflow;
 pub use image::{ImageError, ScreenMeta};
 pub use reflow::{ReflowOpts, Reflowed};
+#[cfg(test)]
+pub(crate) use reflow::{fast_rows_taken, set_fast_path_off};
 
 use crate::cell::{Cell, Semantic, Tag, Wide};
 use crate::page::{
