@@ -72,6 +72,8 @@ pub struct MenuSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
     Open,
+    /// Quick Look: the cursor's file in a sheet.
+    QuickLook,
     /// Open the selection with this application (a `.desktop` id).
     OpenWith(String),
     /// The "Choose another app" sheet.
@@ -178,6 +180,12 @@ fn selection(
             items: open_with(spec.apps.as_deref()),
         });
     }
+    v.push(row(
+        "Quick look",
+        chord(Action::QuickLook),
+        true,
+        Act::QuickLook,
+    ));
     v.push(Node::Rule);
     v.push(row("Cut", chord(Action::Cut), true, Act::Cut));
     v.push(row("Copy", chord(Action::Copy), true, Act::Copy));
@@ -629,6 +637,7 @@ mod tests {
             vec![
                 "Open",
                 "Open with",
+                "Quick look",
                 "—",
                 "Cut",
                 "Copy",
@@ -916,16 +925,18 @@ mod tests {
         let mut s = spec(file());
         s.apps = Some(vec![app("a.desktop", "Editor")]);
         let items = build(&s, &chord);
-        // Open (0), Open with (1), rule (2), Cut (3), Copy (4), Paste (5, off).
+        // Open (0), Open with (1), Quick look (2), rule (3), Cut (4), Copy (5),
+        // Paste (6, off), rule (7), Rename (8).
         assert_eq!(first_pick(&items), Some(0));
         assert_eq!(step_pick(&items, 0, 1), 1);
-        assert_eq!(step_pick(&items, 1, 1), 3, "the rule is skipped");
+        assert_eq!(step_pick(&items, 1, 1), 2);
+        assert_eq!(step_pick(&items, 2, 1), 4, "the rule is skipped");
         assert_eq!(
-            step_pick(&items, 4, 1),
-            7,
+            step_pick(&items, 5, 1),
+            8,
             "Paste is disabled and the rule after it is skipped"
         );
-        assert_eq!(step_pick(&items, 3, -1), 1);
+        assert_eq!(step_pick(&items, 4, -1), 2);
         assert_eq!(step_pick(&items, 0, -1), 0, "stays at the top");
     }
 

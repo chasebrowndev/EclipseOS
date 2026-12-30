@@ -20,6 +20,7 @@ mod palette;
 mod parts;
 mod pick;
 mod picker;
+mod quicklook;
 mod state;
 mod theme;
 mod view;

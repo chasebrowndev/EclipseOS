@@ -20,6 +20,7 @@
 //! cursor, every mark and every progress bar goes neutral.
 
 mod bar;
+mod quick;
 
 use std::time::{Duration, Instant};
 
@@ -114,6 +115,9 @@ fn window(app: &App) -> Element<'_, Message> {
     // A context menu floats at the pointer; it is its own layer.
     if let Overlay::Context(c) = &app.overlay {
         return context_overlay(base.into(), c);
+    }
+    if let Overlay::Preview(q) = &app.overlay {
+        return quick::overlay(app, base.into(), q);
     }
     // A list under a toolbar button: anchored below the toolbar, under the
     // button it came from, past the sidebar when it is open.

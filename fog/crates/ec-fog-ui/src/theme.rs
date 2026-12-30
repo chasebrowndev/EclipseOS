@@ -242,6 +242,22 @@ pub mod size {
     pub const PALETTE_W: f32 = 560.0;
     pub const PALETTE_TOP: f32 = 72.0;
     pub const PALETTE_ROWS: usize = 12;
+    /// Quick Look's sheet: the most it grows to (it gives way below that, so
+    /// it fits a tile), its title, its big count, the mark beside its name,
+    /// the gaps between its blocks and its rows, the hero's corner and inner
+    /// padding, the facts card's label column, and how far a page key
+    /// scrolls a text preview.
+    pub const QUICK_W: f32 = 880.0;
+    pub const QUICK_H: f32 = 640.0;
+    pub const QUICK_TITLE: f32 = 16.0;
+    pub const QUICK_BIG: f32 = 34.0;
+    pub const QUICK_MARK: f32 = 22.0;
+    pub const QUICK_GAP: f32 = 10.0;
+    pub const QUICK_RADIUS: f32 = 10.0;
+    pub const QUICK_PAD: f32 = 12.0;
+    pub const QUICK_LABEL_W: f32 = 84.0;
+    pub const QUICK_ROW_Y: f32 = 9.0;
+    pub const QUICK_PAGE: f32 = 240.0;
     /// A sheet's input line.
     pub const INPUT_H: f32 = 34.0;
     /// Text caret in the path bar and palette.

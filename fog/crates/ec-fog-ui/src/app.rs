@@ -16,17 +16,19 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use ec_fog_config::{Action, Chord, Config, CustomAction, Key as K, Mods, Target};
 use ec_fog_proto::{
-    ConflictPolicy, JobId, JobSpec, JobStatus, Kind, Place, PlaceKind, Reply, Request, Resolution,
-    SortKey, TrashItem, MAX_OPEN_PATHS,
+    ConflictPolicy, JobId, JobSpec, JobStatus, Kind, Place, PlaceKind, PreviewContent, Reply,
+    Request, Resolution, SortKey, TrashItem, MAX_OPEN_PATHS, PREVIEW_EDGE_MAX,
 };
 use ec_fog_widgets::scroll_into_view;
+use iced::futures::channel::oneshot;
 use iced::keyboard::{self, key::Named, Key, Modifiers};
-use iced::widget::operation::{scroll_to, AbsoluteOffset};
+use iced::widget::operation::{scroll_by, scroll_to, AbsoluteOffset};
 use iced::widget::Id;
 use iced::{window, Point, Subscription, Task};
 use jiff::tz::TimeZone;
@@ -42,6 +44,7 @@ use crate::ops::{Confirm, Conflict, JobKind, NameEntry, Tray, TrayEvent};
 use crate::palette::{Item, Palette};
 use crate::pick::{self, PickMode, PickRequest};
 use crate::picker::{self, Of, Ui};
+use crate::quicklook::{self, Facts, Quick, Step};
 use crate::state::{join, Browser, Click, Effect, Notice, Tabs, Via};
 use crate::theme::{self, size};
 use crate::view::chords_of;
@@ -118,6 +121,9 @@ pub struct App {
     ctx_last: Option<(i32, i32)>,
     /// Empty trash was asked: the trash's listing will confirm it.
     empty_trash: bool,
+    /// The last Quick Look request id handed out. Ids are unique for the
+    /// window's life, so a late reply is never taken for the current one.
+    quick_seq: u64,
 }
 
 /// A drag of rows: what they are, and what the ghost says.
@@ -174,6 +180,9 @@ pub enum Overlay {
     Context(ContextMenu),
     /// "Choose another app": the installed applications, filtered by typing.
     Apps(AppsSheet),
+    /// Quick Look: the cursor's file, floating over the window. Space or Esc
+    /// closes it; the cursor moves under it (FOG §Performance model).
+    Preview(Quick),
 }
 
 /// What a right press landed on: the row or the sidebar place, for the menu
@@ -300,6 +309,12 @@ pub enum Message {
     AppsPick(usize),
     /// The search field's "search below" hint was pressed.
     SearchBelow,
+    /// The cached PNG of a Quick Look request, read in the background; `None`
+    /// when the read failed.
+    QuickBytes {
+        id: u64,
+        bytes: Option<Vec<u8>>,
+    },
     /// The pointer entered or left the search field.
     SearchHover(bool),
 }
@@ -394,6 +409,7 @@ impl App {
             ctx_target: None,
             ctx_last: None,
             empty_trash: false,
+            quick_seq: 0,
         }
     }
 
@@ -657,6 +673,12 @@ impl App {
             self.clip = None;
             self.pasted_cut = Some(clip.paths);
         }
+    }
+
+    /// A new Quick Look request id.
+    fn next_quick_id(&mut self) -> u64 {
+        self.quick_seq += 1;
+        self.quick_seq
     }
 
     fn request(&mut self, req: Request) {
@@ -939,7 +961,22 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             theme::set_desktop(theme::Desktop::read());
             Task::none()
         }
-        m => handle(app, m),
+        m => {
+            let asked = match &app.overlay {
+                Overlay::Preview(q) if q.loading() => Some(q.id),
+                _ => None,
+            };
+            let task = handle(app, m);
+            // The sheet closed while its file was still loading: stop the
+            // daemon's render. A new cursor file is a new request instead,
+            // and the daemon cancels the old one itself.
+            if let Some(id) = asked {
+                if !matches!(app.overlay, Overlay::Preview(_)) {
+                    app.request(Request::CancelPreview { id });
+                }
+            }
+            task
+        }
     };
     motion::sync(app);
     task
@@ -977,6 +1014,18 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
         Message::Conn(conn::Event::Up(link)) => {
             app.link = Some(link);
             app.fogd = Fogd::Up;
+            // A preview that was waiting when the daemon went away is asked again.
+            let again = match &app.overlay {
+                Overlay::Preview(q) => q.resend().map(|p| (q.id, p.to_vec())),
+                _ => None,
+            };
+            if let Some((id, path)) = again {
+                app.request(Request::Preview {
+                    id,
+                    path,
+                    max_edge: PREVIEW_EDGE_MAX,
+                });
+            }
             let targets: Vec<Vec<u8>> = app
                 .tabs
                 .iter_mut()
@@ -1108,6 +1157,25 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
                 _ => None,
             };
             open_with_choice(app, choice)
+        }
+        Message::Conn(conn::Event::Reply(Reply::Preview {
+            id,
+            path,
+            size,
+            mtime_ns,
+            content,
+        })) => quick_reply(app, id, &path, size, mtime_ns, content),
+        Message::Conn(conn::Event::Reply(Reply::PreviewFailed { id, path, reason })) => {
+            if let Overlay::Preview(q) = &mut app.overlay {
+                q.on_failed(id, &path, reason);
+            }
+            Task::none()
+        }
+        Message::QuickBytes { id, bytes } => {
+            if let Overlay::Preview(q) = &mut app.overlay {
+                q.on_bytes(id, bytes);
+            }
+            Task::none()
         }
         Message::Conn(conn::Event::Reply(r)) => {
             let ev = app.tray.on_reply(&r, Instant::now());
@@ -1273,6 +1341,7 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
                 }
                 Overlay::Apps(s) => s.edit(Edit::Insert(line)),
                 Overlay::Confirm(_) | Overlay::Menu { .. } | Overlay::Context(_) => {}
+                Overlay::Preview(_) => {}
             }
             Task::none()
         }
@@ -1478,6 +1547,9 @@ pub fn on_key(
     if matches!(app.overlay, Overlay::Context(_)) {
         return context_key(app, key, m);
     }
+    if matches!(app.overlay, Overlay::Preview(_)) {
+        return preview_key(app, key, modified, m);
+    }
     if matches!(app.overlay, Overlay::Apps(_)) {
         return apps_key(app, key, text, m);
     }
@@ -1567,7 +1639,7 @@ pub fn on_key(
                 return Task::none();
             }
         }
-        Overlay::Context(_) | Overlay::Apps(_) => {}
+        Overlay::Context(_) | Overlay::Apps(_) | Overlay::Preview(_) => {}
         Overlay::None => {}
     }
 
@@ -1882,6 +1954,9 @@ pub fn run_action(app: &mut App, a: Action) -> Task<Message> {
     if let Some(t) = file_action(app, a) {
         return t;
     }
+    if a == Action::QuickLook {
+        return quick_open(app);
+    }
     let b = app.tabs.active_mut();
     let fx = match a {
         Action::Down => b.step(1),
@@ -1907,10 +1982,12 @@ pub fn run_action(app: &mut App, a: Action) -> Task<Message> {
         Action::SortType => b.sort_by(SortKey::Type),
         Action::SortReverse => b.sort_reverse(),
         Action::SortDirsFirst => b.sort_dirs_first(),
-        Action::QuickLook | Action::SplitToggle => {
+        Action::SplitToggle => {
             b.notice = Some(Notice::Unavailable(a.name()));
             Effect::None
         }
+        // Opened above, before the listing is borrowed.
+        Action::QuickLook => Effect::None,
         // Handled by `file_action`.
         Action::Copy
         | Action::Cut
@@ -2272,6 +2349,157 @@ fn open_with_choice(app: &mut App, choice: Option<(Vec<Vec<u8>>, String)>) -> Ta
     Task::none()
 }
 
+/// Quick Look (FOG §Performance model, Quick Look): the cursor's file in a
+/// sheet. Each file is one request; the daemon answers it once.
+fn quick_open(app: &mut App) -> Task<Message> {
+    let Some(facts) = quick_facts(app) else {
+        app.tabs.active_mut().notice = Some(Notice::Hint("nothing to preview"));
+        return Task::none();
+    };
+    let id = app.next_quick_id();
+    let path = facts.path.clone();
+    app.overlay = Overlay::Preview(Quick::open(id, facts));
+    app.request(Request::Preview {
+        id,
+        path,
+        max_edge: PREVIEW_EDGE_MAX,
+    });
+    Task::none()
+}
+
+/// The cursor's file as the sheet holds it: its listing facts, no I/O.
+fn quick_facts(app: &App) -> Option<Facts> {
+    let b = app.tabs.active();
+    let e = b.selected_entry()?;
+    Some(Facts {
+        path: join(&b.path, &e.name),
+        name: e.name.clone(),
+        kind: e.kind,
+        mode: e.mode,
+        size: e.size,
+        mtime_ns: e.mtime_ns,
+        at: (b.selected + 1, b.len()),
+    })
+}
+
+/// The cursor moved: the sheet follows. Another file is a new request.
+fn quick_follow(app: &mut App) -> Task<Message> {
+    let Some(facts) = quick_facts(app) else {
+        return Task::none();
+    };
+    let id = app.next_quick_id();
+    let Overlay::Preview(q) = &mut app.overlay else {
+        return Task::none();
+    };
+    if !q.follow(id, facts) {
+        return Task::none();
+    }
+    let req = Request::Preview {
+        id,
+        path: q.facts.path.clone(),
+        max_edge: PREVIEW_EDGE_MAX,
+    };
+    app.request(req);
+    Task::none()
+}
+
+/// A daemon reply for the sheet. A cached PNG is read in the background.
+fn quick_reply(
+    app: &mut App,
+    id: u64,
+    path: &[u8],
+    size: u64,
+    mtime_ns: i128,
+    content: PreviewContent,
+) -> Task<Message> {
+    let Overlay::Preview(q) = &mut app.overlay else {
+        return Task::none();
+    };
+    match q.on_reply(id, path, size, mtime_ns, content) {
+        Step::Ignore => Task::none(),
+        // A new text starts at its top, not where the last one was scrolled.
+        Step::Shown => scroll_to(quicklook::text_id(), AbsoluteOffset { x: 0.0, y: 0.0 }),
+        Step::Read(cached) => read_cached(id, cached),
+    }
+}
+
+/// Read the daemon's cached PNG on a thread of its own: the UI thread does no
+/// file I/O. The bytes come back as [`Message::QuickBytes`].
+fn read_cached(id: u64, cached: Vec<u8>) -> Task<Message> {
+    Task::future(async move {
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let path = PathBuf::from(OsString::from_vec(cached));
+            let _ = tx.send(std::fs::read(path).ok());
+        });
+        let bytes = rx.await.ok().flatten();
+        Message::QuickBytes { id, bytes }
+    })
+}
+
+/// Keys while the sheet is up. Space (or whatever quick-look is bound to) and
+/// Esc close it. The arrows, j and k move the cursor and the sheet follows;
+/// g and G go to the ends. Enter opens the file as usual. The page keys scroll
+/// a text. Everything else is held by the sheet.
+fn preview_key(app: &mut App, key: &Key, modified: &Key, m: Modifiers) -> Task<Message> {
+    let bound = chord(key, modified, m).and_then(|c| app.keys.get(&c).cloned());
+    if matches!(key, Key::Named(Named::Escape))
+        || matches!(bound, Some(Target::Action(Action::QuickLook)))
+    {
+        app.overlay = Overlay::None;
+        return Task::none();
+    }
+    if matches!(key, Key::Named(Named::Enter)) {
+        app.overlay = Overlay::None;
+        return run_action(app, Action::Open);
+    }
+    match key {
+        Key::Named(Named::ArrowDown | Named::ArrowRight) => return preview_move(app, 1),
+        Key::Named(Named::ArrowUp | Named::ArrowLeft) => return preview_move(app, -1),
+        Key::Named(Named::PageDown) => {
+            return scroll_by(
+                quicklook::text_id(),
+                AbsoluteOffset {
+                    x: 0.0,
+                    y: size::QUICK_PAGE,
+                },
+            );
+        }
+        Key::Named(Named::PageUp) => {
+            return scroll_by(
+                quicklook::text_id(),
+                AbsoluteOffset {
+                    x: 0.0,
+                    y: -size::QUICK_PAGE,
+                },
+            );
+        }
+        _ => {}
+    }
+    match bound {
+        Some(Target::Action(Action::Down)) => preview_move(app, 1),
+        Some(Target::Action(Action::Up)) => preview_move(app, -1),
+        Some(Target::Action(Action::Top)) => preview_jump(app, false),
+        Some(Target::Action(Action::Bottom)) => preview_jump(app, true),
+        _ => Task::none(),
+    }
+}
+
+/// Move the cursor by `d` rows, and the sheet with it.
+fn preview_move(app: &mut App, d: isize) -> Task<Message> {
+    let fx = app.tabs.active_mut().step(d);
+    let t = app.apply_active(fx);
+    Task::batch([t, quick_follow(app)])
+}
+
+/// Move the cursor to the first or the last row, and the sheet with it.
+fn preview_jump(app: &mut App, end: bool) -> Task<Message> {
+    let b = app.tabs.active_mut();
+    let fx = if end { b.last() } else { b.first() };
+    let t = app.apply_active(fx);
+    Task::batch([t, quick_follow(app)])
+}
+
 /// The menu key or Shift+F10: the selection's menu in the list (the empty
 /// space's when nothing is picked), the place's in the sidebar.
 fn open_key_menu(app: &mut App) -> Task<Message> {
@@ -2302,6 +2530,7 @@ fn open_key_menu(app: &mut App) -> Task<Message> {
 fn run_act(app: &mut App, act: Act, paths: Vec<Vec<u8>>) -> Task<Message> {
     match act {
         Act::Open => run_action(app, Action::Open),
+        Act::QuickLook => run_action(app, Action::QuickLook),
         Act::OpenWith(id) => {
             app.request(Request::OpenWith { paths, app: id });
             Task::none()
