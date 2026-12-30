@@ -39,13 +39,14 @@ fog/
     fog-portal/     # xdg-desktop-portal FileChooser backend
     fog-pub/        # eclipse_semantic_v1 publisher
     fog-elevate/    # polkit-spawned root helper (minimal, audited)
+    ec-fog-remote/  # one worker process per remote connection: sftp, smb, mtp
     fog-activity/   # agent views; always built, inert until the activity-lens hook is on
     fog-activityd/  # the fog-activity add-on: agentd subscription, replay log, fog.* MCP bridge
     ec-fog-bench/      # latency and frame-time benchmarks
   config/fog.default.kdl
 ```
 
-**Features**: `gio` (remote backends). Base builds must compile and pass tests without it. Agent integration is not a feature: it is the fog-activity add-on (ADR 0066), a separate package.
+**Features**: `mtp` (phones, after release). Base builds must compile and pass tests without it. SFTP and SMB are pure Rust and always built. Agent integration is not a feature: it is the fog-activity add-on (ADR 0066), a separate package.
 
 **Invariants (never violate)**
 
@@ -77,7 +78,7 @@ flowchart LR
   P[fog-portal<br/>FileChooser backend] --> D
   AG[agentd] --> FA[fog-activityd<br/>MCP bridge + activity] --> D
   D[ec-fogd] --> FS[Local FS<br/>getdents64 / statx / io_uring]
-  D --> G[GIO/GVfs<br/>smb, sftp, mtp]
+  D --> G[ec-fog-remote workers<br/>sftp, smb, mtp]
   D --> W[inotify]
   D --> T[Thumbnailer pool]
   UI --> PUB[fog-pub<br/>eclipse_semantic_v1]
@@ -105,11 +106,11 @@ Agents never talk to `ec-fogd` directly. `agentd` passes their MCP calls, and st
 
 ## Filesystem backend
 
-Local paths go through pure Rust and raw syscalls. Only non-local URIs go through GIO/GVfs.
+Local paths go through pure Rust and raw syscalls. Remote URIs go through pure-Rust protocol crates in worker processes. No GLib, GVfs or KIO: those were studied as prior art, not used (owner decision, Dec 30, 2026: avoid system package dependencies; crate dependencies are fine).
 
 **Backend trait**
 
-All access goes through a `Backend` trait (`list`, `stat`, `read_range`, `copy`, `move`, `trash`, `watch`) with two implementations. Requests are routed by URI scheme: `file://` goes to `LocalBackend`, everything else to `GioBackend`.
+All access goes through a `Backend` trait (`list`, `stat`, `read_range`, `copy`, `move`, `trash`, `watch`) with two implementations. Requests are routed by URI scheme: `file://` goes to `LocalBackend`; `sftp://`, `smb://` and (after release) `mtp://` go to `RemoteBackend`.
 
 **LocalBackend**
 
@@ -118,19 +119,23 @@ All access goes through a `Backend` trait (`list`, `stat`, `read_range`, `copy`,
 - Copies with `copy_file_range`, which reflinks on btrfs/XFS where supported, and falls back to a buffered copy. Sparse files are preserved with `SEEK_DATA`/`SEEK_HOLE`.
 - Renames with `renameat2` and `RENAME_NOREPLACE`, so a race never silently overwrites a file.
 
-**GioBackend**
+**RemoteBackend**
 
-- Runs GLib's main loop on a dedicated thread inside `ec-fogd`. Requests cross via channels, so tokio never blocks on GLib.
-- Covers SMB, sftp, WebDAV, MTP, and anything else GVfs mounts.
-- Optional at build time (`--features gio`). Without it, remote URIs are unavailable and local access works unchanged.
+- One worker process per connection, `ec-fog-remote`, started and supervised by `ec-fogd` (from KIO's protocol workers): a hung or crashing share never stalls or takes down the daemon, and its jobs fail with a clear message instead.
+- SFTP (before release): `russh` and `russh-sftp`. Logins by password, key or the SSH agent. A new host key is shown once for the user to accept and then kept in `~/.ssh/known_hosts`; a changed key is refused with a plain warning.
+- SMB (before release): the pure-Rust `smb` crate (smb-rs): SMB 2 and 3, NTLM and Kerberos logins, encryption. It may be adopted only once its licence passes `cargo deny`. Users connect by address (`smb://nas/share`) from the sidebar's Connect to server; finding shares on the network automatically comes later.
+- Phones (after release, `mtp` feature): the pure-Rust `mtp-rs` crate over `nusb`. Fog ships its own udev rule so the person at the machine can reach a plugged-in phone. libmtp's per-device quirk list is the reference for phones that bend the protocol.
+- Passwords: asked in a Fog sheet with a Remember switch, and saved only to the system keyring through the Secret Service, never to a file (from GVfs's mount operation: the backend asks the app, the app asks the user).
+- Opening a remote file in another app: `ec-fogd` copies it to a private cache, opens the copy, and if the app saves it, uploads the change back after asking once (KIO's approach). Fog's own preview and Quick Look read remote files directly.
+- Connected servers appear in the sidebar's Drives section with a disconnect button, and are reconnected on demand.
 
 **Trash**
 
-Implemented in-house per the freedesktop Trash spec: `~/.local/share/Trash` for the home filesystem and `$topdir/.Trash-$uid` on other mounts. The `.trashinfo` file is written before the file moves. Remote locations use GIO's trash where the backend supports it. Where it doesn't, delete requires confirmation.
+Implemented in-house per the freedesktop Trash spec: `~/.local/share/Trash` for the home filesystem and `$topdir/.Trash-$uid` on other mounts. The `.trashinfo` file is written before the file moves. Remote locations have no trash: deleting there says so and requires confirmation.
 
 **Mounts**
 
-Removable drives are handled via udisks2 over D-Bus (`zbus`): list, mount, unmount and eject, with events pushed to clients.
+Removable drives are handled via udisks2 over D-Bus (`zbus`): list, mount, unmount and eject, with events pushed to clients. udisks2 is the one system package Fog depends on (owner decision, Dec 30, 2026): mounting needs root, and a well-tested privileged service is safer than a mount helper of Fog's own. Fog never mounts anything itself. Drives mount under `/run/media/$USER`, and a plugged-in drive appears in the sidebar at once.
 
 ## File operations
 
@@ -524,7 +529,8 @@ Build the daemon and the fast path first. The glass and the picker come after th
 | M2 — Glass | Floating glass layers, theming from the EclipseOS theme, thumbnails, Quick Look | Contrast floor passes; scrolling holds 60 fps with blur on |
 | M3 — Picker | `fog-portal`, reduced picker mode, xdg-foreign parenting | Firefox, a GTK4 app, a Qt6 app and a Flatpak all open and save through Fog |
 | M4 — Semantic + CLI | `fog` CLI, `fog-pub` over `eclipse_semantic_v1`, custom actions | Fog's tree visible via the semantic protocol; CLI covers all job types |
-| M5 — Remote | GioBackend, udisks2 mounts, MTP | An SMB share and a phone browse and copy correctly |
+| M5 — Remote | udisks2 USB mounts, SFTP and SMB in `ec-fog-remote` workers, keyring passwords, open-in-other-app via cache | A USB drive mounts and ejects; an SFTP server and an SMB share browse, copy and open files correctly |
+| M9 — Phones (after release) | MTP via `mtp-rs`, udev rule | An Android phone in file-transfer mode browses and copies correctly |
 | M7 — Everyday tools | Toolbar with Back, Forward and Up, right-click menus, toolbar search field, sectioned sidebar, undo bar, mouse selection; properties panel, batch rename, archives, tags and stars; elevated tabs (password unlock, `fog-elevate`) | A new user copies, moves, finds and restores files with the mouse alone; each tool works from the right-click menu and the palette, is a job and undoes cleanly |
 | M8 — Reach | Accessibility (screen reader, text scale, contrast), translations, opt-in search index with first-open offer | Orca reads every control and row; one non-English locale ships complete; turning the index on and off leaves no data behind |
 | M6 — Agents (blocked on `agentd` + ADR 0063) | `fog.*` MCP tools via `agentd`; `fog-activity` add-on: lens pills, Map/Files/Graph/Detail, replay | An agent can find, reveal, move and undo via MCP; a live task's activity shows in every view within one frame |
@@ -537,5 +543,6 @@ M7 and M8 come before M6 in build order; M6 waits on `agentd`.
 - [ ] Should `ec-fog-ui` stay resident (hidden) for instant opens, and what does that cost in memory?
 - [ ] ADR 0063: check whether the kernel reports create/delete/rename on fanotify mount marks, and confirm `agentd` holds `CAP_SYS_ADMIN`.
 - [ ] The agent colour (VOL1 L4573) must be decided before M6 visuals ship.
+- [ ] SMB: does the `smb` crate's licence pass `cargo deny`? If not, SMB waits until a crate that does exists.
 - [ ] Archives: is a `.rar` reader with a licence `cargo deny` accepts available, or is `.rar` left out?
 - [ ] Accessibility: does the pinned iced expose AccessKit, or does M8 wait on an iced bump (its own PR and ADR)?
