@@ -60,7 +60,12 @@ use rustix::io::Errno;
 
 mod a11y;
 mod automation;
+mod extra;
+mod hold;
+mod input_modes;
+pub(crate) mod layouts;
 mod media;
+mod more;
 mod open;
 mod password;
 mod remote;
@@ -434,6 +439,8 @@ pub(crate) struct App {
     media: media::Media,
     // ---- "Open with" (T-14 §11)
     open: open::OpenState,
+    // ---- kept panes, input modes, named layouts (T-11 §1, T-13 §4-§6)
+    extra: extra::Extra,
 }
 
 /// A paste held back by the guard (T-18 §4). The content is held until answered, never logged.
@@ -449,6 +456,10 @@ struct PendingPaste {
 pub(crate) struct FirstPane {
     pub(crate) cwd: Option<PathBuf>,
     pub(crate) title: Option<String>,
+    /// `--hold`: the launch's panes stay open after their process ends (T-13 §4).
+    pub(crate) hold: bool,
+    /// `--layout NAME`: the window starts with this layout instead of one shell.
+    pub(crate) layout: Option<String>,
     /// An ssh domain without `mux` (T-22 §4): every shell of the window is
     /// `apoth ssh DEST` through the shared master (kept for the window's lifetime).
     pub(crate) ssh_domain: Option<String>,
@@ -491,6 +502,18 @@ pub(crate) fn run(
         }
     })
     .map_err(|e| e.error.to_string())?;
+    // Dead keys need the Compose table; it is read off the main thread (INPUT-72) and
+    // installed when it arrives. Until then keys take their plain meaning.
+    let compose_tx = tx.clone();
+    if let Err(e) = std::thread::Builder::new()
+        .name("apoth-compose".into())
+        .spawn(move || {
+            let table = apoth_input::compose::table_from_environment();
+            let _ = compose_tx.send(MainMsg::Compose(table));
+        })
+    {
+        tracing::warn!(error = %e.kind(), "compose table not loaded");
+    }
     // A view of the session daemon: the first pane is the server's first, unless a command
     // was given (then it runs as a new server pane and the others open as tabs).
     let (remote, adopt) = match attach {
@@ -527,6 +550,7 @@ pub(crate) fn run(
         exit_code: 0,
         app_id,
         session: Session::new("default"),
+        extra: extra::Extra::default(),
         mux_win: 0,
         panes: BTreeMap::new(),
         first_pane: 0,
@@ -704,8 +728,11 @@ fn open_bar(id: apoth_ui::WidgetId, uri: &str) -> apoth_ui::bar::BarSpec {
 /// builds.
 const HANDLED: &[&str] = &[
     "app.ignore",
+    "app.new-instance",
     "app.quit",
     "block.jump",
+    "broadcast.set",
+    "broadcast.toggle",
     "clipboard.copy",
     "config.reload",
     "config.reset",
@@ -729,10 +756,17 @@ const HANDLED: &[&str] = &[
     "input.send-esc",
     "input.send-keys",
     "input.send-text",
+    "interface.toggle-scrollbar",
+    "interface.toggle-tab-bar",
     "key-table.clear",
     "key-table.pop",
     "key-table.push",
+    "keyboard.toggle-inhibit",
+    "layout.adjust",
+    "layout.apply",
     "layout.next",
+    "layout.prev",
+    "layout.save",
     "macro.run",
     "media.pause",
     "media.play",
@@ -758,10 +792,13 @@ const HANDLED: &[&str] = &[
     "pane.reconnect",
     "pane.reset",
     "pane.resize",
+    "pane.set-title",
+    "pane.signal-child",
     "pane.split",
     "pane.toggle-float",
     "pane.toggle-floats",
     "pane.toggle-pin",
+    "pane.toggle-readonly",
     "pane.toggle-zoom",
     "scroll.bottom",
     "scroll.half-page-down",
@@ -784,6 +821,8 @@ const HANDLED: &[&str] = &[
     "selection.select-all",
     "session.detach",
     "session.kill",
+    "session.restore",
+    "session.save",
     "tab.close",
     "tab.close-others",
     "tab.last",
@@ -792,6 +831,7 @@ const HANDLED: &[&str] = &[
     "tab.next",
     "tab.prev",
     "tab.rename",
+    "tab.reopen-closed",
     "tab.select",
     "var.set",
     "var.unset",
@@ -1007,7 +1047,18 @@ impl App {
         self.render_tx = Some(render_tx.clone());
         let command = self.command.take();
         let cwd = self.first.cwd.take();
-        let pane = self.spawn_pane(id, dims, command, cwd, Vec::new())?;
+        let hold = std::mem::take(&mut self.first.hold);
+        let layout = self.first.layout.take();
+        // With `--layout` the window's own first pane is never started (see `startup_layout`).
+        let pane = match layout {
+            Some(_) => None,
+            None => {
+                self.extra.launch_hold = hold;
+                let p = self.spawn_pane(id, dims, command, cwd, Vec::new());
+                self.extra.launch_hold = false;
+                Some(p?)
+            }
+        };
         if let Some(t) = self.first.title.take()
             && let Some(tid) = self.session.tab_of(id)
         {
@@ -1034,8 +1085,13 @@ impl App {
         })
         .map_err(|e| e.to_string())?;
         self.render = Some(render);
-        self.panes.insert(id, pane);
+        if let Some(pane) = pane {
+            self.panes.insert(id, pane);
+        }
         self.started = true;
+        if let Some(name) = layout {
+            self.startup_layout(&name, id, dims, hold);
+        }
         tracing::info!(
             rows = dims.0,
             cols = dims.1,
@@ -1050,7 +1106,7 @@ impl App {
         // A bar raised by the startup load (or before the window existed) reaches the renderer.
         self.send_overlay();
         self.relayout();
-        self.send_view_settings(id);
+        self.send_view_settings(self.first_pane);
         Ok(())
     }
 
@@ -1074,6 +1130,8 @@ impl App {
         cwd: Option<PathBuf>,
         env_extra: Vec<(String, String)>,
     ) -> Result<Pane, String> {
+        self.extra
+            .note_spawn(id, argv.as_deref(), cwd.as_ref(), &env_extra);
         let argv = match (&self.first.ssh_domain, argv) {
             (Some(dest), None) => Some(self.ssh_domain_argv(dest)),
             (_, a) => a,
@@ -1533,8 +1591,7 @@ impl App {
         }
         let pane = tab.focused();
         let title = pane
-            .and_then(|p| self.panes.get(&p))
-            .map(|p| p.title.as_str())
+            .map(|p| self.shown_title(p))
             .filter(|t| !t.is_empty())
             .unwrap_or("shell");
         self.tab_label(pane, title)
@@ -2086,6 +2143,7 @@ impl App {
         self.open_pane_gone(id, code);
         self.ctl_pane_gone(id, code);
         let _ = self.session.close_pane(id);
+        self.extra.forget(id);
         if let Some(t) = tab
             && self.session.tab(t).is_none()
         {
@@ -2165,6 +2223,7 @@ impl App {
     }
 
     fn close_tab(&mut self, tid: TabId) {
+        self.remember_tab(tid);
         let ids = self.session.tab(tid).map(|t| t.panes()).unwrap_or_default();
         for id in ids {
             self.close_pane(id);
@@ -2341,6 +2400,7 @@ impl App {
         if !focused {
             // Nothing held survives the keyboard leaving: no table, no half-typed sequence.
             self.keys.reset();
+            self.kb.reset_compose();
             self.consumed.clear();
         }
         if let Some(id) = self.focused() {
@@ -2353,7 +2413,13 @@ impl App {
     /// Never touches the term, and allocates nothing unless a bind fires.
     fn on_key(&mut self, key: u32, pressed: bool, repeat: bool) {
         let Some(focus) = self.focused() else { return };
-        let Some(look) = self.kb.lookup(key) else {
+        // A press that is not a repeat advances a Compose sequence; releases and repeats only look up.
+        let look = if pressed && !repeat {
+            self.kb.press(key)
+        } else {
+            self.kb.lookup(key)
+        };
+        let Some(look) = look else {
             return;
         };
         if !pressed {
@@ -2481,6 +2547,16 @@ impl App {
             let r = self.keys.press(&self.keymap, &ev, Instant::now(), &|m| {
                 mode_holds(m, modes, sel, copy, searching)
             });
+            // Shortcut inhibit (`keyboard.toggle-inhibit`): only the toggle stays a bind.
+            let r = if self.extra.inhibit {
+                let r = input_modes::inhibited(r);
+                if matches!(r, Resolved::None) {
+                    self.keys.clear();
+                }
+                r
+            } else {
+                r
+            };
             match r {
                 Resolved::None => {}
                 Resolved::Prefix => {
@@ -2532,11 +2608,15 @@ impl App {
             p.shared.last_key_ns.store(now_ns(), Ordering::Release);
             self.typed();
         }
+        // A kept pane's Enter re-runs it; a read-only pane takes no input (T-13 §4, T-05 §3).
+        if self.dead_pane_key(focus, pressed, &buf[..n]) || self.discards_input(focus) {
+            return;
+        }
         // A password prompt is mapping for this pane: the key is its (T-22 §3).
         if self.hold_key(focus, &buf[..n]) {
             return;
         }
-        self.send_bytes(focus, &buf[..n]);
+        self.send_input(focus, &buf[..n]);
     }
 
     /// Typing (or pasting) drops the selection (`selection.clear-on-typing`) and snaps a
@@ -3156,10 +3236,13 @@ impl App {
             A::MediaTogglePlay {} => self.media_key(crate::pane::MediaWant::Toggle),
             A::MediaPlay {} => self.media_key(crate::pane::MediaWant::Play),
             A::MediaPause {} => self.media_key(crate::pane::MediaWant::Pause),
-            other => {
-                tracing::warn!(action = other.id(), "action not available yet");
-                return false;
-            }
+            other => match self.run_more(other) {
+                None => {}
+                Some(other) => {
+                    tracing::warn!(action = other.id(), "action not available yet");
+                    return false;
+                }
+            },
         }
         true
     }
@@ -3237,9 +3320,10 @@ impl App {
     fn send_to_focus(&mut self, bytes: Vec<u8>) {
         if let Some(id) = self.focused()
             && !bytes.is_empty()
+            && !self.discards_input(id)
         {
             self.typed();
-            self.send_unit(id, bytes);
+            self.send_input(id, &bytes);
         }
     }
 
@@ -4819,6 +4903,7 @@ impl App {
                     self.send_unit(id, u);
                 }
             }
+            MainMsg::Compose(t) => self.kb.set_compose(t),
             MainMsg::Remote(e) => self.on_remote(e),
             MainMsg::Askpass(e) => self.on_askpass(e),
             MainMsg::Credential(id, on) => self.on_credential(id, on),
@@ -5009,15 +5094,19 @@ impl App {
         self.maybe_finish(id);
     }
 
-    /// A pane whose child exited and whose output is drained goes (`panes.remain-on-exit` is
-    /// not implemented yet: reported gap).
+    /// A pane whose child exited and whose output is drained goes, unless `panes.remain-on-exit`
+    /// or `--hold` keeps it (T-13 §4, see `hold`).
     fn maybe_finish(&mut self, id: PaneKey) {
         if self
             .panes
             .get(&id)
             .is_some_and(|p| p.exit.is_some() && p.eof)
         {
-            self.retire(id);
+            if self.stays_open(id) {
+                self.keep_dead(id);
+            } else {
+                self.retire(id);
+            }
         }
     }
 

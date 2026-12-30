@@ -90,6 +90,9 @@ impl ClassContext for Ctx<'_> {
             .get(name)
             .map(|m| m.members.as_slice())
     }
+    fn layout_has_argv(&self, name: &str) -> Option<bool> {
+        self.app.layout_has_argv(name)
+    }
 }
 
 impl App {
@@ -712,6 +715,7 @@ impl App {
                 Ok(Some(serde_json::Value::Null))
             }
             Params::Launch(l) => self.ctl_launch(cid, req.id, *l),
+            Params::Notify(p) => self.ctl_notify(p),
             Params::AskpassArm(p) => self.askpass_arm(cid, &p.host),
             Params::MediaWindowOpen(p) => self.media_open(cid, p),
             Params::MediaWindowWrite(p) => self.media_write(cid, p),
@@ -741,8 +745,9 @@ impl App {
             | Params::RenderStatus(_)
             | Params::PaneWatch(_)
             | Params::ConfigPersist(_)
-            | Params::ConfigSaveOverride(_)
-            | Params::Notify(_) => Err(err(ErrorCode::Unsupported, "not available yet")),
+            | Params::ConfigSaveOverride(_) => {
+                Err(err(ErrorCode::Unsupported, "not available yet"))
+            }
         }
     }
 
@@ -825,12 +830,83 @@ impl App {
         rid: u64,
         l: Launch,
     ) -> Result<Option<serde_json::Value>, WireError> {
-        if l.hold || !l.overrides.is_empty() || l.layout.is_some() || l.app_id.is_some() {
+        if !l.overrides.is_empty() || l.app_id.is_some() {
             return Err(err(
                 ErrorCode::Unsupported,
-                "hold, overrides, layouts and app ids are not available yet",
+                "overrides and app ids are not available yet",
             ));
         }
+        if let Some(name) = l.layout.clone() {
+            return self.ctl_launch_layout(&name, l);
+        }
+        self.extra_hold_scope(l.hold, |app| app.ctl_launch_pane(cid, rid, l))
+    }
+
+    /// `launch --layout NAME` (T-12 §5): the layout's tabs, with `--hold` as its launch's.
+    /// A layout takes no argv, cwd, profile, title or wait: those belong to one pane.
+    fn ctl_launch_layout(
+        &mut self,
+        name: &str,
+        l: Launch,
+    ) -> Result<Option<serde_json::Value>, WireError> {
+        if !l.argv.is_empty()
+            || l.cwd.is_some()
+            || l.profile.is_some()
+            || l.title.is_some()
+            || l.wait
+        {
+            return Err(err(
+                ErrorCode::BadRequest,
+                "a layout takes no argv, cwd, profile, title or wait",
+            ));
+        }
+        let first = self.extra_hold_scope(l.hold, |app| app.apply_named(name));
+        let Some(id) = first else {
+            return Err(err(
+                ErrorCode::BadRequest,
+                "the layout could not be applied",
+            ));
+        };
+        self.relayout();
+        json(&LaunchReply {
+            pane: id,
+            window: self.mux_win,
+            exit: None,
+        })
+    }
+
+    /// Run `f` with the launch's `--hold` as the spawn scope of the panes it starts.
+    fn extra_hold_scope<T>(&mut self, hold: bool, f: impl FnOnce(&mut App) -> T) -> T {
+        self.extra.launch_hold = hold;
+        let out = f(self);
+        self.extra.launch_hold = false;
+        out
+    }
+
+    /// `notify {title, body, urgency}` (T-13 §7): a desktop notification from this window's
+    /// own socket peer. Nothing of the text is logged.
+    fn ctl_notify(
+        &mut self,
+        p: apoth_proto::params::Notify,
+    ) -> Result<Option<serde_json::Value>, WireError> {
+        let urgency = match p.urgency.as_deref() {
+            None => None,
+            Some(u) => Some(
+                apoth_action::enums::Urgency::parse(u)
+                    .ok_or_else(|| err(ErrorCode::BadRequest, "unknown urgency"))?,
+            ),
+        };
+        self.notify_action(&p.title, p.body.as_deref(), urgency);
+        Ok(None)
+    }
+
+    /// `launch` of one pane (argv, cwd, profile, environment, title, wait).
+    fn ctl_launch_pane(
+        &mut self,
+        cid: u64,
+        rid: u64,
+        l: Launch,
+    ) -> Result<Option<serde_json::Value>, WireError> {
         let argv = (!l.argv.is_empty()).then_some(l.argv);
         let cwd = l.cwd.map(PathBuf::from);
         let (argv, cwd, profile_env) = match l.profile.as_deref() {

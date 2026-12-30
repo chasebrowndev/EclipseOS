@@ -549,6 +549,20 @@ impl Tab {
         Ok(())
     }
 
+    /// `layout.prev`: the previous preset that fits, before the current one (the reverse
+    /// cycle of [`Tab::next_preset`]; with no preset, the last of the cycle).
+    pub fn prev_preset(&mut self) -> Result<Preset, TabError> {
+        let n = Preset::ALL.len();
+        let cur = self.preset.map_or(0, |p| p.index());
+        for k in 1..=n {
+            let p = Preset::ALL[(cur + n - k) % n];
+            if self.apply_preset(p).is_ok() {
+                return Ok(p);
+            }
+        }
+        Err(TabError::TooSmall)
+    }
+
     /// `layout.next`: the next preset that fits, after the current one.
     pub fn next_preset(&mut self) -> Result<Preset, TabError> {
         let n = Preset::ALL.len();
@@ -1008,6 +1022,19 @@ mod tests {
         assert_eq!(t.next_preset(), Ok(Preset::EvenH));
         t.split(3, 4, Dir::Down, SplitSize::HALF).unwrap();
         assert_eq!(t.preset(), None);
+    }
+
+    #[test]
+    fn prev_preset_reverses_next_preset() {
+        let mut t = tab();
+        t.split(1, 2, Dir::Right, SplitSize::HALF).unwrap();
+        t.split(2, 3, Dir::Down, SplitSize::HALF).unwrap();
+        t.split(3, 4, Dir::Right, SplitSize::HALF).unwrap();
+        assert_eq!(t.prev_preset(), Ok(Preset::Stack));
+        assert_eq!(t.prev_preset(), Ok(Preset::Grid));
+        assert_eq!(t.next_preset(), Ok(Preset::Stack));
+        assert_eq!(t.next_preset(), Ok(Preset::EvenH));
+        t.check_invariants().unwrap();
     }
 
     #[test]

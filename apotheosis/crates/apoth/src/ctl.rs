@@ -30,7 +30,7 @@ pub(crate) const DENIED: i32 = 3;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Commands T-12 §5 names that this build does not have yet.
-pub(crate) const NOT_YET: &[&str] = &["notify", "fonts", "completions"];
+pub(crate) const NOT_YET: &[&str] = &["fonts", "completions"];
 
 /// Socket commands.
 pub(crate) const COMMANDS: &[&str] = &[
@@ -48,6 +48,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "set",
     "reset",
     "doctor",
+    "notify",
 ];
 
 pub(crate) const HELP: &str = "\
@@ -87,6 +88,9 @@ Commands:
                              daemon (run by ssh, not by hand)
   askpass PROMPT             ssh's askpass for `apoth ssh` sessions (exits 3 elsewhere)
   shell-init bash|zsh|fish   print the shell-integration snippet (defines `ap`)
+  notify [--body T] [--urgency U] TITLE
+                             show a desktop notification from the running instance
+                             (U: low, normal or critical; the text is never logged)
   doctor                     check the environment, sockets, config and recent warnings
   config ...                 edit or read the config file (no socket)
 
@@ -375,6 +379,41 @@ pub(crate) fn plan(cmd: &str, args: &[String], o: &mut Opts) -> Result<Plan, Str
             Plan {
                 requests: vec![Params::PaneText(p)],
                 show: Show::Text,
+            }
+        }
+        "notify" => {
+            let mut title = None;
+            let mut body = None;
+            let mut urgency = None;
+            while let Some(a) = r.next() {
+                match a {
+                    "--body" => body = Some(r.value(a)?),
+                    "--urgency" => {
+                        let u = r.value(a)?;
+                        if !matches!(u.as_str(), "low" | "normal" | "critical") {
+                            return Err("--urgency is low, normal or critical".into());
+                        }
+                        urgency = Some(u);
+                    }
+                    "--" if title.is_none() => {
+                        title = Some(r.tail().join(" "));
+                    }
+                    _ if flags_target(&mut r, a, o)? => {}
+                    _ if title.is_none() => title = Some(a.to_owned()),
+                    _ => return Err("notify takes one TITLE (quote it)".into()),
+                }
+            }
+            let title = title.ok_or("notify needs a TITLE")?;
+            if title.is_empty() {
+                return Err("notify needs a non-empty TITLE".into());
+            }
+            Plan {
+                requests: vec![Params::Notify(apoth_proto::params::Notify {
+                    title,
+                    body,
+                    urgency,
+                })],
+                show: Show::Nothing,
             }
         }
         "do" => {
@@ -1085,6 +1124,35 @@ mod tests {
                 String::from_utf8(l).unwrap().trim_end().to_owned()
             })
             .collect())
+    }
+
+    #[test]
+    fn notify_requests() {
+        assert_eq!(
+            wire(&["notify", "build done"]).unwrap(),
+            [r#"{"id":1,"method":"notify","params":{"title":"build done"}}"#]
+        );
+        assert_eq!(
+            wire(&[
+                "notify",
+                "--body",
+                "exit 2",
+                "--urgency",
+                "critical",
+                "--",
+                "make"
+            ])
+            .unwrap(),
+            [
+                r#"{"id":1,"method":"notify","params":{"body":"exit 2","title":"make","urgency":"critical"}}"#
+            ]
+        );
+        assert!(wire(&["notify"]).is_err());
+        assert!(wire(&["notify", ""]).is_err());
+        assert!(wire(&["notify", "--urgency", "loud", "x"]).is_err());
+        assert!(wire(&["notify", "a", "b"]).is_err());
+        assert!(!NOT_YET.contains(&"notify"));
+        assert!(COMMANDS.contains(&"notify"));
     }
 
     #[test]

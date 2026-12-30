@@ -45,6 +45,18 @@ pub(crate) enum TermOp {
     Reset,
     ClearScreen,
     ClearScrollback,
+    /// `panes.remain-on-exit`: the banner a kept pane shows, with how its process ended.
+    Exited(ExitStatus),
+}
+
+/// The banner a kept pane shows once its process has ended (`panes.remain-on-exit`). It is
+/// generated from the exit status alone: no pane content, no command line.
+pub(crate) fn exit_banner(st: ExitStatus) -> String {
+    let how = match st {
+        ExitStatus::Code(c) => format!("exited with status {c}"),
+        ExitStatus::Signal(n) => format!("killed by signal {n}"),
+    };
+    format!("\r\n[process {how}; press Enter to run it again]\r\n")
 }
 
 impl TermOp {
@@ -54,6 +66,7 @@ impl TermOp {
             TermOp::Reset => t.reset_wake(),
             TermOp::ClearScreen => t.clear_screen(),
             TermOp::ClearScrollback => t.clear_scrollback(),
+            TermOp::Exited(st) => t.feed(exit_banner(st).as_bytes(), Instant::now()),
         }
     }
 }
@@ -323,6 +336,8 @@ pub(crate) type PaneKey = u64;
 
 /// Messages to the main loop. Pane messages carry the pane's id: one io thread per pane.
 pub(crate) enum MainMsg {
+    /// The user's Compose table, loaded off the main thread at startup (`None`: no file).
+    Compose(Option<apoth_input::compose::Table>),
     /// One reply unit for the pane's PTY, in arrival order.
     Reply(PaneKey, Vec<u8>),
     /// A control-socket reply computed on a worker, for client `u64`.
@@ -1224,6 +1239,21 @@ mod tests {
         assert!(on(&t));
         TermOp::Reset.apply(&mut t);
         assert!(!on(&t));
+    }
+
+    #[test]
+    fn exit_banner_names_the_status_and_shows_on_the_grid() {
+        assert!(exit_banner(ExitStatus::Code(2)).contains("exited with status 2"));
+        assert!(exit_banner(ExitStatus::Signal(9)).contains("killed by signal 9"));
+        let mut t = Term::new(TermConfig {
+            rows: 4,
+            cols: 60,
+            ..TermConfig::default()
+        });
+        assert!(TermOp::Exited(ExitStatus::Code(3)).apply(&mut t).dirty);
+        let text: String = (0..4).map(|y| t.row_text(y)).collect();
+        assert!(text.contains("exited with status 3"), "{text}");
+        assert!(text.contains("press Enter"), "{text}");
     }
 
     #[test]

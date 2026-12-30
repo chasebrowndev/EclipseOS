@@ -6,22 +6,25 @@
 //! allocates. Keymap text and diagnostics are never logged or kept (T-05 §7): the
 //! diagnostic handler discards everything and errors carry a static reason.
 //!
-//! Not in this module: Compose (INPUT-72..-76; needs the system X11 locale data, built
-//! lazily off the main thread per T-05 §1) and the `xkbcommon` differential oracle
-//! (T-05 §8, class CI-N, needs system xkb data). Dead keys and Multi_key therefore
-//! produce no event (INPUT-08) until the Compose layer is wired.
+//! Compose (INPUT-72..-76) is in [`crate::compose`]: the caller builds the table off the main
+//! thread and installs it with [`KbvmBackend::set_compose`]; key presses go through
+//! [`KbvmBackend::press`], which feeds the sequence. Without a table, or for a key that
+//! completes nothing, dead keys and Multi_key produce no event (INPUT-08). Not in this module:
+//! the `xkbcommon` differential oracle (T-05 §8, class CI-N, needs system xkb data).
 
 use crate::backend::{Components, InlineText, KeyLookup, KeyboardBackend, KeymapError};
 use crate::base_layout::base_layout_key;
+use crate::compose::{Compose, Fed};
 use crate::key::{Key, Kp, Mods, Named};
 use crate::kitty::pua;
 use kbvm::lookup::LookupTable;
 use kbvm::xkb::Context;
+use kbvm::xkb::compose::ComposeTable;
 use kbvm::xkb::diagnostic::{Diagnostic, DiagnosticHandler};
 use kbvm::{GroupIndex, Keycode, Keysym, ModifierMask};
 
-/// Discards every diagnostic (they may quote keymap text).
-struct Discard;
+/// Discards every diagnostic (they may quote keymap text or Compose rules).
+pub(crate) struct Discard;
 
 impl DiagnosticHandler for Discard {
     fn handle(&mut self, _diag: Diagnostic) {}
@@ -97,6 +100,7 @@ pub struct KbvmBackend {
     mods_effective: u32,
     group: u32,
     ctrl_fallback: bool,
+    compose: Option<Compose>,
 }
 
 impl KbvmBackend {
@@ -111,6 +115,25 @@ impl KbvmBackend {
     /// Enable or disable the Ctrl fallback for non-Latin layouts (INPUT-70).
     pub fn set_ctrl_fallback(&mut self, on: bool) {
         self.ctrl_fallback = on;
+    }
+
+    /// Install a Compose table built by [`crate::compose::table_from_environment`] (or
+    /// [`crate::compose::table_from_bytes`]), or remove it with `None`. Any half-typed
+    /// sequence is dropped. Cheap: the build is the caller's, off the main thread.
+    pub fn set_compose(&mut self, table: Option<ComposeTable>) {
+        self.compose = table.map(Compose::new);
+    }
+
+    /// Drop a half-typed Compose sequence (focus lost, keyboard left the window).
+    pub fn reset_compose(&mut self) {
+        if let Some(c) = self.compose.as_mut() {
+            c.reset();
+        }
+    }
+
+    /// Whether a Compose sequence is in progress.
+    pub fn compose_pending(&self) -> bool {
+        self.compose.as_ref().is_some_and(Compose::is_pending)
     }
 
     /// Compile keymap bytes (the contents of the `wl_keyboard.keymap` fd, trailing NULs
@@ -133,8 +156,75 @@ impl KbvmBackend {
         self.table = Some(map.to_builder().build_lookup_table());
         self.mods_effective = 0;
         self.group = 0;
+        self.reset_compose();
         Ok(())
     }
+
+    /// The first keysym of the physical key under the current components (before any
+    /// Compose step); `None` when the key has no symbol. Does not allocate.
+    fn first_sym(&self, evdev: u32) -> Option<Keysym> {
+        let table = self.table.as_ref()?;
+        table
+            .lookup(
+                GroupIndex(self.group),
+                ModifierMask(self.mods_effective),
+                Keycode::from_evdev(evdev),
+            )
+            .with_ctrl_transform(false)
+            .into_iter()
+            .next()
+            .map(|p| p.keysym())
+    }
+
+    /// A key press, with Compose (INPUT-72..-74). Feeds the keysym to the Compose sequence
+    /// when a table is installed:
+    /// - inside or starting a sequence: `None` while it is pending (nothing is sent), or
+    ///   the composed text as a [`KeyLookup`] when it completes (no Shift, Lock or Ctrl
+    ///   bits: the text already carries them; never repeats);
+    /// - aborted: the cancelling key is handled as a plain press with [`Self::lookup`], so
+    ///   the letter is not lost; the sequence is discarded;
+    /// - ignored (modifiers, keys outside a sequence): [`Self::lookup`], so a dead key with
+    ///   no rule still produces nothing (INPUT-08).
+    ///
+    /// Call this once per key press that is not a repeat. Releases, repeats and any lookup
+    /// that must not move the sequence use [`KeyboardBackend::lookup`]; a repeat of a key
+    /// that started or completed a sequence therefore sends nothing new.
+    pub fn press(&mut self, evdev: u32) -> Option<KeyLookup> {
+        if self.compose.is_none() {
+            return self.lookup(evdev);
+        }
+        let sym = self.first_sym(evdev)?;
+        let fed = self.compose.as_mut()?.feed(sym);
+        match fed {
+            Fed::Ignored | Fed::Aborted => self.lookup(evdev),
+            Fed::Pending => None,
+            Fed::Composed { text, keysym } => composed_lookup(evdev, text, keysym),
+        }
+    }
+}
+
+/// The [`KeyLookup`] for a completed Compose sequence (see [`KbvmBackend::press`]). `None`
+/// when the output is empty, a control character, or unrepresentable.
+fn composed_lookup(evdev: u32, text: InlineText, keysym: Option<Keysym>) -> Option<KeyLookup> {
+    let (text, c) = if text.as_str().is_empty() {
+        let c = keysym?.char()?;
+        let mut buf = [0u8; 4];
+        (InlineText::new(c.encode_utf8(&mut buf)), c)
+    } else {
+        (text, text.as_str().chars().next()?)
+    };
+    if c.is_control() {
+        return None;
+    }
+    Some(KeyLookup {
+        key: Key::Char(c),
+        shifted: None,
+        base: base_layout_key(evdev),
+        text,
+        mods: Mods::NONE,
+        ctrl_fallback: None,
+        repeats: false,
+    })
 }
 
 impl KeyboardBackend for KbvmBackend {
@@ -679,6 +769,87 @@ xkb_keymap {
         let l = b.lookup(Y_US).unwrap();
         let n = encode_key(&l.event(KeyKind::Press), InputModes::default(), &mut out);
         assert_eq!(&out[..n], b"z");
+    }
+
+    /// A Compose table from bytes (hermetic: no host files), installed on the backend.
+    fn with_compose(b: &mut KbvmBackend, rules: &str) {
+        let t = crate::compose::table_from_bytes(rules.as_bytes()).expect("test table builds");
+        b.set_compose(Some(t));
+    }
+
+    #[test]
+    fn dead_key_composes_with_the_next_key() {
+        let mut b = backend();
+        with_compose(&mut b, r#"<dead_acute> <z> : "ź""#);
+        with(&mut b, 0, 0, 1);
+        // dead_acute (group 2 on E12) starts the sequence: nothing is sent yet.
+        assert_eq!(b.press(E12), None);
+        assert!(b.compose_pending());
+        // z (group 2 on Y): the composed text, no modifier bits, no repeat.
+        let l = b.press(Y_US).expect("composed text");
+        assert_eq!(
+            (l.key, l.text.as_str(), l.mods, l.repeats),
+            (Key::Char('ź'), "ź", Mods::NONE, false)
+        );
+        assert!(!b.compose_pending());
+        assert_eq!(b.press(Y_US).unwrap().text.as_str(), "z");
+    }
+
+    #[test]
+    fn dead_key_without_a_table_sends_nothing() {
+        let mut b = backend();
+        with(&mut b, 0, 0, 1);
+        assert_eq!(b.press(E12), None);
+        assert!(!b.compose_pending());
+        assert_eq!(b.press(Y_US).unwrap().text.as_str(), "z");
+    }
+
+    #[test]
+    fn aborted_sequence_hands_the_cancelling_key_to_the_plain_path() {
+        let mut b = backend();
+        with_compose(&mut b, r#"<dead_acute> <z> : "ź""#);
+        with(&mut b, 0, 0, 1);
+        assert_eq!(b.press(E12), None);
+        // q is no continuation of dead_acute: the sequence ends and q is typed as usual.
+        let l = b.press(Q).expect("plain q");
+        assert_eq!((l.key, l.text.as_str()), (Key::Char('q'), "q"));
+        assert!(!b.compose_pending());
+    }
+
+    #[test]
+    fn modifier_keys_pass_through_and_keep_the_sequence() {
+        let mut b = backend();
+        with_compose(&mut b, r#"<dead_acute> <z> : "ź""#);
+        with(&mut b, 0, 0, 1);
+        assert_eq!(b.press(E12), None);
+        let shift = b.press(SHIFT_L).expect("Shift_L is a plain key");
+        assert_eq!(shift.key, Key::Named(Named::Pua(pua::LEFT_SHIFT)));
+        assert!(b.compose_pending());
+        assert_eq!(b.press(Y_US).unwrap().text.as_str(), "ź");
+    }
+
+    #[test]
+    fn reset_and_keymap_load_drop_the_sequence() {
+        let mut b = backend();
+        with_compose(&mut b, r#"<dead_acute> <z> : "ź""#);
+        with(&mut b, 0, 0, 1);
+        assert_eq!(b.press(E12), None);
+        b.reset_compose();
+        assert_eq!(b.press(Y_US).unwrap().text.as_str(), "z");
+        assert_eq!(b.press(E12), None);
+        b.load_keymap(KEYMAP).unwrap();
+        assert!(!b.compose_pending());
+        with(&mut b, 0, 0, 1);
+        assert_eq!(b.press(Y_US).unwrap().text.as_str(), "z");
+    }
+
+    #[test]
+    fn keys_outside_a_sequence_are_plain_with_a_table() {
+        let mut b = backend();
+        with_compose(&mut b, r#"<dead_acute> <z> : "ź""#);
+        assert_eq!(b.press(E12).unwrap().key, Key::Char('='));
+        assert_eq!(b.press(A).unwrap().text.as_str(), "a");
+        assert!(!b.compose_pending());
     }
 
     #[test]

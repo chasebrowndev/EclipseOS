@@ -67,7 +67,9 @@ Options:
   --attach               open a window on the session daemon's panes
   --session NAME         the daemon session for --server / --attach (default: default)
   --domain NAME          open a window in the config's ssh domain NAME (T-22 §4, §5)
-  --hold, --layout NAME  accepted; not available yet
+  --hold                 keep a pane open after its command ends, with its exit status;
+                         Enter runs the command again (panes.remain-on-exit always)
+  --layout NAME          start with the named layout (~/.config/eclipse/layouts/NAME.kdl)
   -h, --help             show this help
   -V, --version          show the version
 ";
@@ -140,6 +142,20 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
     }
     if r.domain.is_some() && (r.server || r.attach) {
         return Err("--domain excludes --server and --attach".into());
+    }
+    if r.layout.is_some()
+        && (r.command.is_some() || r.cwd.is_some() || r.title.is_some() || r.profile.is_some())
+    {
+        return Err("--layout takes no -e, --cwd, --title or --profile".into());
+    }
+    if r.layout.is_some() && (r.server || r.attach || r.domain.is_some()) {
+        return Err("--layout excludes --server, --attach and --domain".into());
+    }
+    if r.hold && r.attach {
+        return Err("--hold does not apply to --attach".into());
+    }
+    if r.hold && r.server {
+        return Err("--hold is not available with --server yet".into());
     }
     Ok(Cli::Run(r))
 }
@@ -244,8 +260,10 @@ fn main() {
                 attach = r.attach,
                 "starting"
             );
-            if r.hold || r.layout.is_some() {
-                fail(1, "--hold and --layout are not available yet");
+            if let Some(name) = r.layout.as_deref()
+                && let Err(why) = app::layouts::load(name)
+            {
+                fail(EX_USAGE, &format!("layout {name:?} not usable: {why}"));
             }
             if let Some(p) = &r.profile {
                 settings::set_launch_profile(p);
@@ -363,6 +381,8 @@ fn main() {
                 cwd: r.cwd.as_deref().map(absolute),
                 title: r.title,
                 ssh_domain,
+                hold: r.hold,
+                layout: r.layout,
             };
             match app::run(startup, r.command, r.app_id, first, attach) {
                 Ok(code) => {
@@ -470,5 +490,36 @@ mod tests {
         assert_eq!(l.title.as_deref(), Some("build"));
         assert_eq!(l.overrides.get("font.size").map(String::as_str), Some("12"));
         assert!(l.wait && !l.hold);
+    }
+
+    #[test]
+    fn hold_and_layout_parse_with_their_scope_rules() {
+        // `--hold` takes the command after it: the dead-pane case of T-13 §4.
+        assert_eq!(
+            p(&["--hold", "-e", "systemctl", "--user", "--failed"]),
+            Ok(Cli::Run(Run {
+                hold: true,
+                command: Some(vec!["systemctl".into(), "--user".into(), "--failed".into()]),
+                ..Run::default()
+            }))
+        );
+        assert_eq!(
+            p(&["--layout", "dev"]),
+            Ok(Cli::Run(Run {
+                layout: Some("dev".into()),
+                ..Run::default()
+            }))
+        );
+        // A layout owns its panes' commands and place; one-pane flags are refused.
+        assert!(p(&["--layout", "dev", "-e", "sh"]).is_err());
+        assert!(p(&["--layout", "dev", "--cwd", "/"]).is_err());
+        assert!(p(&["--layout", "dev", "--title", "t"]).is_err());
+        assert!(p(&["--layout", "dev", "--profile", "p"]).is_err());
+        assert!(p(&["--layout", "dev", "--server"]).is_err());
+        assert!(p(&["--layout", "dev", "--attach"]).is_err());
+        assert!(p(&["--layout", "dev", "--domain", "h"]).is_err());
+        // `--hold` on an attached window starts nothing; under --server it is not built yet.
+        assert!(p(&["--hold", "--attach"]).is_err());
+        assert!(p(&["--hold", "--server"]).is_err());
     }
 }
