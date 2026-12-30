@@ -37,8 +37,8 @@ Every bug found taking the 2026.09.19 ISO to a working session on the owner's
 Framework 13 (HW-01..HW-07) is fixed. What they leave behind:
 
 - **A shipped bind must name a binary in `eclipseos-meta`'s dependency
-  closure** (was HW-04). `default_binds()` spawns `foot` (Super+Q,
-  Super+Return), and `ec-launcher` (Super+E, Super+R). `default_bind_spawns_name_shipped_binaries` enforces it against
+  closure** (was HW-04). `default_binds()` spawns `apotheosis` (Super+Q,
+  Super+Return) and `ec-launcher` (Super+E, Super+R). `default_bind_spawns_name_shipped_binaries` enforces it against
   `packaging/pkg/eclipseos/PKGBUILD`.
 - **User units are enabled by `abyss-session.target.wants/` symlinks the
   packages ship** (was HW-02), not by a user-preset, which only takes effect

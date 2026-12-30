@@ -87,11 +87,10 @@ packaged path does not.
 
 B-01/B-02 commit to a user reaching a working configuration without editing a
 file. That makes `ec-settings` part of the base set, not an option, and it
-makes a terminal part of the base set too. `cataclysm` (P-04) does not exist
-(defect 12), so the first image ships `foot` as the default terminal and
-`eclipseos-desktop` declares it an optional-but-installed dependency that
-`cataclysm` will later replace. Say the substitution out loud in D-05 rather
-than letting `foot` become the default by silence.
+makes a terminal part of the base set too. The base terminal is Apotheosis
+(`eclipseos-apotheosis`, T-24 §5); it replaced the `foot` substitution for the
+never-built `cataclysm` (P-04), and `foot` is an optional dependency for one
+release (ADR 0143).
 
 ---
 
@@ -444,7 +443,7 @@ A convenience default. It should be **nearly empty**: every key it sets is a key
 a user discovers by surprise rather than by choosing. The shipped file carries
 only what a machine cannot infer and a user would otherwise hit as a defect:
 
-- the default terminal binding (§1.3, `foot` until `cataclysm`),
+- the default terminal binding (§1.3, `apotheosis`),
 - nothing else.
 
 Layout, animation and decoration defaults belong in the schema's own defaults in
@@ -497,6 +496,6 @@ D-01 guessing:
 
 1. Whether `/etc/eclipse/policy.kdl` becomes last-wins for a multi-user image
    (§4.2). D-07 or the general-audience revision of this document.
-2. The `cataclysm`-for-`foot` substitution (§1.3). D-05.
+2. Closed: Apotheosis is the terminal (§1.3, ADR 0143).
 3. Reproducibility of the image itself. D-02, and it is the reason §4.1's
    ownership table exists now rather than later.

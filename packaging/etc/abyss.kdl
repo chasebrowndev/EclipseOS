@@ -9,8 +9,8 @@
 // schema is one you never see. Everything abyss ships is in the schema.
 
 // The terminal bind used to live here on the theory that the schema cannot
-// know what is installed, but eclipseos-meta installs foot, so the schema can
-// and does know. A default stated in two places is a default that drifts.
+// know what is installed, but eclipseos-meta installs Apotheosis, so the schema
+// can and does know. A default stated in two places is a default that drifts.
 //
 // The one exception is a window rule: rules are a list, not a schema key, and
 // every file's rules are appended, so yours still apply after these and a
@@ -34,6 +34,11 @@ windowrule "float" { app-id "^zoom$"; }
 // `off`, `subtle`, `smooth` or `lively`; override it in ~/.config.
 animations {
     preset "smooth"
+}
+
+// What `Terminal=true` apps and "Open Terminal Here" run (T-24 §5).
+misc {
+    terminal-command "apotheosis"
 }
 
 // The locker the idle timeout runs: ec-lock (ADR 0095). Here, not in the

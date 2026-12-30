@@ -3623,6 +3623,7 @@ separate non-shipping workspace member and are excluded from the packaged build.
 Preconditions: W6 parity audit clean for every R1 `must`; all M31-gated budgets green;
 every T-18 §11 fuzz target present with its seed corpus and CI smoke run;
 T-20 Orca checklist done; one-week owner dogfood with no data-loss or input bug open.
+ADR 0143 records which of these the owner waived for M31 and which remain owed.
 The PR changes, together:
 - Compositor defaults (`abyss/crates/ec-abyss-config/`), with their tests and the
   generated `docs/CONFIG.md` rows regenerated: `binds.rs` — both default
@@ -3630,7 +3631,8 @@ The PR changes, together:
   `Spawn("apotheosis")`; `general.rs` and `schema.rs` —
   `general.maximize-first-window-exempt` default becomes
   `["foot", "org.eclipseos.Apotheosis"]` (foot kept while it is installable).
-  `misc.terminal-command` stays unset by default (it is set from the installer catalog).
+  The `misc.terminal-command` schema default stays unset; the image sets `apotheosis` in
+  `/etc/eclipse/abyss.kdl`, and the installer catalog overrides it.
 - Installer catalog (D-07 §4.1, `catalog.kdl` in `eclipseos-base`): an `apotheosis` terminal
   entry whose regenerated `misc.terminal-command` is `apotheosis`, invoked as
   `$term -e <argv>`; the default profile selects it.
@@ -3640,8 +3642,11 @@ The PR changes, together:
 - Policy: `apotheosis` in the terminal app class used by `untrusted-origin-into-shell`
   in `abyss/crates/ec-policyd/src/default-policy.kdl`, plus tests (TCB; owner review).
 - Packaging: session depends on `apotheosis`; `foot` becomes an `optdepend` for one
-  release; shipped `foot.ini` and foot-specific widgets/units are removed or redirected;
-  the installer profile defaults name Apotheosis.
+  release, and the shipped `foot.ini` stays for that release so it keeps its theme;
+  foot-specific widgets/units are redirected; the installer profile defaults name
+  Apotheosis. So that the only shipped terminal starts without a GPU driver,
+  `eclipseos-meta` depends on `vulkan-swrast` and ships `/etc/eclipse/apotheosis.kdl`
+  with `render { allow-software true }` (a hardware adapter is still preferred).
 - Migration: on first run, if `~/.config/foot/foot.ini` exists and no
   `apotheosis.kdl` does, offer (once, in a glass bar) to import it (T-10 §6). Nothing is
   imported silently; foot's file is never modified.
