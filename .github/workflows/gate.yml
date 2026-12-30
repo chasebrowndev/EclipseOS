@@ -308,6 +308,9 @@ jobs:
     runs-on: ubuntu-24.04
     # Every target in apotheosis/fuzz for 60 s (T-18 §11, T-25 §8), plus an ASan build.
     timeout-minutes: 90
+    # A new nightly lint is not a fuzz finding; the stable clippy jobs own warnings.
+    env:
+      RUSTFLAGS: ""
     defaults:
       run:
         working-directory: apotheosis/fuzz
