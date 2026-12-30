@@ -2457,6 +2457,7 @@ fn render_output(state: &mut AbyssState, index: usize) {
     let animating = state.borders.anim.running()
         || state.annotations.animating()
         || state.region_select.animating()
+        || state.trusted_ui.animating()
         || matches!(state.retile_hold, crate::shell::RetileHold::Held { .. });
 
     // A surface covering the whole output is both the direct-scanout candidate
