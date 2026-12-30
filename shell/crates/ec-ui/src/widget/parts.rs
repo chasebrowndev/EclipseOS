@@ -6032,7 +6032,8 @@ pub fn glide_track<'a, Message: 'a>(position: f32, label: &str) -> Element<'a, M
 ///
 /// `x`/`y` place the mark's centre across the stage, `0.0` holding a
 /// full-size mark against the left (top) edge and `1.0` against the right
-/// (bottom). The scales shrink the mark about that centre; `alpha` fades it;
+/// (bottom). A `y` outside that range carries the mark over the top or bottom
+/// edge, where the stage clips it. The scales shrink the mark about that centre; `alpha` fades it;
 /// `lit` (`0..=1`) raises it from a resting window to the focused one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StageFrame {
@@ -6076,8 +6077,23 @@ pub fn motion_stage<'a, Message: 'a>(
     let w = (ww * frame.scale_x.max(0.0)).min(sw);
     let h = (wh * frame.scale_y.max(0.0)).min(sh);
     let left = ((sw - ww) * frame.x + (ww - w) / 2.0).clamp(0.0, (sw - w).max(0.0));
-    let top = ((sh - wh) * frame.y + (wh - h) / 2.0).clamp(0.0, (sh - h).max(0.0));
-    let alpha = frame.alpha.clamp(0.0, 1.0);
+    let at = (sh - wh) * frame.y + (wh - h) / 2.0;
+    // Inside 0..=1 the mark is held on the stage; past it, it is leaving.
+    let at = if (0.0..=1.0).contains(&frame.y) {
+        at.clamp(0.0, (sh - h).max(0.0))
+    } else {
+        at
+    };
+    let top = at.max(0.0);
+    let seen = ((at + h).min(sh) - top).max(0.0);
+    // What of the title bar is still on the stage.
+    let bar = (h * canvas::STAGE_TITLE - (top - at)).clamp(0.0, seen);
+    // A mark wholly off the stage must not leave its rim on the edge.
+    let alpha = if seen > 0.0 {
+        frame.alpha.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let lit = frame.lit.clamp(0.0, 1.0);
     let mix = |a: Color, b: Color| Color {
         r: a.r + (b.r - a.r) * lit,
@@ -6089,11 +6105,11 @@ pub fn motion_stage<'a, Message: 'a>(
     let rim = mix(color::border(), color::highlight_rim());
     let title = mix(color::highlight_soft(), color::highlight());
     let mark = container(column![
-        quad(Length::Fill, Length::Fixed(h * canvas::STAGE_TITLE), title, 0.0),
+        quad(Length::Fill, Length::Fixed(bar), title, 0.0),
         Space::new().height(Length::Fill),
     ])
     .width(Length::Fixed(w))
-    .height(Length::Fixed(h))
+    .height(Length::Fixed(seen))
     .clip(true)
     .style(move |_t: &Theme| container::Style {
         background: Some(iced::Background::Color(fill)),
