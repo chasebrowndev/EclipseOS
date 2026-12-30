@@ -1,10 +1,10 @@
 # Fog — Specification
 
-Sep 25, 2026 · Kiel · amended Dec 30, 2026 (everyday tools, accessibility, opt-in search index, picker look)
+Sep 25, 2026 · Kiel · amended Dec 30, 2026 (everyday tools, accessibility, opt-in search index, picker look, Finder and Explorer style navigation)
 
 ## Overview
 
-Fog is EclipseOS's native file manager and system file picker. It is a Rust daemon plus an iced UI, dark glass by default, keyboard-first, and configured entirely in KDL. With the fog-activity add-on installed it also shows, at a glance, which files agents are working on.
+Fog is EclipseOS's native file manager and system file picker. It is a Rust daemon plus an iced UI, dark glass by default, equally at home with a mouse or the keyboard, and configured entirely in KDL. With the fog-activity add-on installed it also shows, at a glance, which files agents are working on.
 
 **Goals**
 
@@ -244,39 +244,61 @@ Fog never blocks a frame and always has something to draw: cached state first, t
 6. **Virtualized views.** Only visible rows or tiles (plus one screen of overscan) exist as widgets. If the pinned iced version has no suitable virtual list, Fog ships its own in `ec-fog-widgets`.
 7. **Sorting.** Natural sort (`file2` before `file10`), computed in `ec-fogd` off the UI thread. Results arrive as index permutations.
 8. **Motion hides latency.** Transitions (spring-based, 120–200 ms) start on input, not when the data arrives.
-9. **Quick Look.** Space previews the selection. `ec-fogd` renders previews (images, text with syntax highlighting, first page of a PDF, poster frame for audio and video) and caches them.
+9. **Quick Look.** Space previews the selection in a floating glass overlay; arrow keys move through the selection while it is open, and Space or `Esc` closes it. A toolbar button turns on the preview pane, which shows the same preview beside the list. `ec-fogd` renders previews (images, text with syntax highlighting, first page of a PDF, poster frame for audio and video) and caches them.
 
 **Benchmarks in CI**: a `ec-fog-bench` suite measures cold and warm listing of 1k, 10k and 100k-entry directories, and frame times while scrolling. A regression over 10% fails the build.
 
 ## UI and navigation
 
-Keyboard-first, one window per task, with tabs and an optional split pane. Every action has a key binding and a command-palette entry.
+Usable by mouse and keyboard alike, modelled on Finder and File Explorer: every common action is on screen (toolbar, right-click menu, sidebar) and also has a key binding and a command-palette entry. One window per task, with tabs and an optional split pane. Menus show each action's shortcut beside it, so the keyboard is learned by using the mouse.
 
 **Layout**
 
-- Sidebar: places (XDG dirs, bookmarks), mounts, trash. Collapsible.
+- Toolbar, at the top of each pane: Back, Forward and Up buttons, then the path bar, then the search field, then a view switch (list, grid) and a New folder button. Buttons have hover states and tooltips with their shortcut.
+- Sidebar, in sections: **Favourites** (Home, Desktop, Documents, Downloads, Pictures, Music, Videos, and folders the user pins by dragging them in), **Starred**, **Recent**, **Drives** (each removable drive with an eject button beside it; network locations when connected), **Tags** (pinned tags), and **Trash**. Collapsible, and each section can be folded.
 - Main area: one or two panes (split toggled with a key), each with tabs.
 - Path bar: breadcrumbs by default. Typing `/` or `~`, or pressing `Ctrl+L`, turns it into an editable path with completion.
 - Preview pane: optional, on the right, fed by the Quick Look renderer.
 - Status line: item count, selection size, free space, active jobs.
+- Undo bar: after any file operation (copy, move, rename, trash, compress, tag change), a small glass bar at the bottom says what happened ("Moved 3 items to Documents") with an Undo button. It fades after a few seconds or on the next action; `Ctrl+Z` still works after it is gone.
+
+**Back, Forward and Up**
+
+- Each tab keeps its own history of visited folders. Back returns to the previous folder; Forward is enabled after Back and steps forward again, through as many Backs as were taken, back to where the user started. Navigating somewhere new after going Back clears the Forward list, as in a browser.
+- Holding or right-clicking Back or Forward shows the history as a list to jump to.
+- Up goes to the parent folder (from `/boot` to `/`). It is disabled at `/`.
+- Keys: Back is `Alt+Left` and `Backspace`; Forward is `Alt+Right`; Up is `Alt+Up` (and `h`/`Left` in the list). Mouse side buttons go Back and Forward.
+
+**Right-click menus**
+
+- On a file or selection: Open, Open with (the default app first, then other apps, then Choose another app), Cut, Copy, Paste, Rename, Duplicate, Compress, Extract here (archives), Move to Trash, Star, Tags, Copy path, custom actions, and Properties last.
+- On empty space: New folder, New file, Paste, Sort by, View, Show hidden files, and Open in terminal (when a terminal custom action exists).
+- On a sidebar place: Open in new tab, Remove from Favourites (pinned folders), Eject (drives), Empty Trash (Trash).
+- Menus are floating glass, open at the pointer, and close on `Esc` or a click outside. The menu key and `Shift+F10` open the menu for the selection.
+
+**Mouse selection**
+
+- Click selects one item; `Ctrl`-click adds or removes one; `Shift`-click selects a range.
+- Dragging from empty space draws a selection box, and the list scrolls when the box reaches an edge.
+- Double-click or `Enter` opens.
 
 **Views** (remembered per folder, default from config)
 
 | View | Use |
 | --- | --- |
 | List | The default. Sortable columns (name, size, modified, type) |
-| Grid | Media folders. Adjustable thumbnail size |
+| Grid | Media folders. Thumbnails, adjustable size. Folders that are mostly images or videos open in grid the first time |
 | Columns (Miller) | Deep hierarchies. Each column is a virtualized list |
 
 **Keyboard model**
 
-- Movement: arrows and `h j k l`. `Enter`/`l` opens, `Backspace`/`h` goes up.
-- Type-to-filter: typing filters the current folder live (fuzzy). `Esc` clears.
+- Movement: arrows and `h j k l`. `Enter`/`l` opens, `h`/`Left` goes up, `Backspace` goes back (see Back, Forward and Up).
+- Type-to-filter: typing puts the text in the toolbar's search field and filters the current folder live (fuzzy). `Esc` clears.
 - Command palette (`Ctrl+P` / `:`): every action by name, including custom actions.
 - Selection: `Space` toggles Quick Look, `v` enters visual/range select, `Ctrl+A` selects all.
 - All bindings are defined in config. The only hard-coded key is `Esc`.
 
-**Search**: live filter in the current folder, plus a recursive search (`/` in the palette) that walks with `ignore`-style rules and streams results. With the search index on, the same search also returns matches from the index at once, across every indexed folder.
+**Search**: the search field is always visible in the toolbar (`Ctrl+F` focuses it). It is a live filter in the current folder, with a one-click "Search everything below" that runs a recursive search; results show each item's folder. The same recursive search is also on `/` in the palette, and walks with `ignore`-style rules and streams results. With the search index on, the same search also returns matches from the index at once, across every indexed folder.
 
 **Search index (opt-in)**
 
@@ -501,7 +523,7 @@ Build the daemon and the fast path first. The glass and the picker come after th
 | M3 — Picker | `fog-portal`, reduced picker mode, xdg-foreign parenting | Firefox, a GTK4 app, a Qt6 app and a Flatpak all open and save through Fog |
 | M4 — Semantic + CLI | `fog` CLI, `fog-pub` over `eclipse_semantic_v1`, custom actions, elevated tabs | Fog's tree visible via the semantic protocol; CLI covers all job types |
 | M5 — Remote | GioBackend, udisks2 mounts, MTP | An SMB share and a phone browse and copy correctly |
-| M7 — Everyday tools | Properties panel, batch rename, archives, tags and stars | Each works from the context menu and the palette, is a job and undoes cleanly |
+| M7 — Everyday tools | Toolbar with Back, Forward and Up, right-click menus, toolbar search field, sectioned sidebar, undo bar, mouse selection; properties panel, batch rename, archives, tags and stars | A new user copies, moves, finds and restores files with the mouse alone; each tool works from the right-click menu and the palette, is a job and undoes cleanly |
 | M8 — Reach | Accessibility (screen reader, text scale, contrast), translations, opt-in search index with first-open offer | Orca reads every control and row; one non-English locale ships complete; turning the index on and off leaves no data behind |
 | M6 — Agents (blocked on `agentd` + ADR 0063) | `fog.*` MCP tools via `agentd`; `fog-activity` add-on: lens pills, Map/Files/Graph/Detail, replay | An agent can find, reveal, move and undo via MCP; a live task's activity shows in every view within one frame |
 
