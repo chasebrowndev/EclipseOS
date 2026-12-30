@@ -630,6 +630,7 @@ impl Settings {
             sync_timeout: Duration::from_millis(c.millis("render.sync-timeout")),
             osc52_write: c.bool("clipboard.osc52"),
             osc52_max: usize::try_from(c.bytes("clipboard.osc52-max")).unwrap_or(1 << 20),
+            reflow: c.bool("scrollback.reflow"),
             ..TermConfig::default()
         };
         let lines = c.int("scrollback.lines");

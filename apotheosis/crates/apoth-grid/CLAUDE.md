@@ -51,8 +51,11 @@ Coordinates `(y, x)` are active-area, 0-based; margins/regions are the caller's.
   Eager reflow of primary screen + history as logical lines (wide cells never split,
   `SpacerHead` via `set_spacer_head`, cursor/pins/blocks/links carried, fresh seqs, `Full`
   damage). Falls back to `resize_keeping` on alt screen, rows-only change, `reflow:false`.
-  `protect_from` pin: rows from there down are truncated, not re-wrapped. Lazy history
-  conversion and lz4 cold pages are NOT implemented yet.
+  `protect_from` pin: rows from there down are truncated, not re-wrapped. A history page of
+  single unwrapped lines with no wide cell, no wider than the new width, moves whole with its
+  own column count (`page_keepable`). Invariant: a page's columns past its own width read
+  blank (`Page::cell`, snapshot fill), and `open_row` never appends to a page of another width.
+  Lazy history conversion and lz4 cold pages are NOT implemented yet.
 - `select.rs`: `Selection` = two pins + sides; `selection_range` resolves
   simple/word/line/block/semantic; `extract` joins wraps, trims trailing blanks.
 - `search.rs`: `logical_line` (text + byte->cell map), `search(dir, from, fold, scratch, matcher)`

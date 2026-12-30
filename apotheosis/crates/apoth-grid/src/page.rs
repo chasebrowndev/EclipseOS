@@ -673,14 +673,32 @@ impl Page {
 
     // ---- cells ---------------------------------------------------------------------
 
-    /// The cell at `(r, c)`.
+    /// The cell at `(r, c)`. A page keeps its own column count (reflow may leave a page at
+    /// the width it was built for, see `reflow`): a column past it is blank, never the next
+    /// row's bytes.
     #[inline]
     pub fn cell(&self, r: usize, c: usize) -> Cell {
+        if c >= self.spec.cols {
+            return Cell::EMPTY;
+        }
         Cell(self.rd64(self.cell_off(r) + c * 8))
+    }
+
+    /// True when row `r` holds a wide character or one of its halves (lead, tail or
+    /// spacer head) anywhere in its columns.
+    pub fn row_has_wide(&self, r: usize) -> bool {
+        // OR of the whole row, then one mask: the wide field is set in some word iff it is
+        // set in the OR. Cheaper than decoding each cell.
+        let any = self
+            .row_cell_bytes(r)
+            .chunks_exact(8)
+            .fold(0u64, |acc, ch| acc | word_of(ch));
+        any & crate::cell::WIDE_MASK != 0
     }
 
     #[inline]
     fn set_raw(&mut self, r: usize, c: usize, cell: Cell) {
+        debug_assert!(c < self.spec.cols, "write past the page's columns");
         let o = self.cell_off(r) + c * 8;
         self.wr64(o, cell.0);
     }
@@ -1287,7 +1305,9 @@ impl Page {
     /// link, cluster, wide part or multicell bit. Such cells move between pages as raw words
     /// ([`Page::copy_plain_row`]). `len` must not exceed the page's columns.
     pub fn row_is_plain(&self, r: usize, len: usize) -> bool {
-        debug_assert!(len <= self.spec.cols);
+        if len > self.spec.cols {
+            return false;
+        }
         let o = self.cell_off(r);
         self.buf[o..o + len * 8]
             .chunks_exact(8)

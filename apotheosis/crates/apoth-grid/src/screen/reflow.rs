@@ -7,17 +7,27 @@
 //! wraps, the wrap flag preserved); every rewritten row gets a fresh change sequence and the
 //! next snapshot is `Full`. The alternate screen never reflows.
 //!
-//! The conversion is eager: history is converted in the same call under the caller's lock.
-//! A single row that fits the new width and holds only plain cells (narrow scalars, no style,
-//! link or cluster) is moved as raw words without building units; every other line takes the
-//! general unit path. The two produce identical results (`tests_reflow` compares them).
-//! The lazy, page-by-page conversion of T-02 §3 (wrap_width tag, slices of <= 1 page or
-//! 200 us) and LZ4 cold-page compression (T-02 §4, needs `lz4_flex`, which the orchestrator
-//! must add) are SPEC DEVIATIONS owed to a later milestone: every `&self` reader of history
-//! (`copy_abs_row`, `cell_abs`, search, selection, `apoth-term` snapshots) would have to
-//! convert a page before reading, which the current signatures do not allow. The budget
-//! `RESIZE` (T-23, 50 ms) is the acceptance criterion; it is measured by
-//! `tests_reflow::resize_reflow_100k_lines_measured` and `apoth-bench` (T-23 RESIZE).
+//! The conversion is eager and runs in the same call under the caller's lock. Three paths:
+//!
+//! - A history page that holds only single, unwrapped lines with no wide character, and that
+//!   is no wider than the new width, moves into the new screen whole (`page_keepable`). Its
+//!   lines convert to themselves, so no cell is copied. Its own column count stays with it:
+//!   every reader treats a column past a page's width as blank ([`Page::cell`] and the
+//!   snapshot fill do), and the page never takes a new row (`open_row` opens a fresh page at
+//!   the screen width). Pins and rows map one to one.
+//! - A single row that fits the new width and holds only plain cells (narrow scalars, no style,
+//!   link or cluster) is moved as raw words without building units.
+//! - Every other line takes the general unit path.
+//!
+//! The paths produce the same readable state; `tests_reflow` compares them with
+//! `set_keep_off` and `set_fast_path_off`. The lazy, page-by-page conversion of T-02 §3
+//! (wrap_width tag, slices of <= 1 page or 200 us) and LZ4 cold-page compression (T-02 §4,
+//! needs `lz4_flex`, which the orchestrator must add) are SPEC DEVIATIONS owed to a later
+//! milestone: a converted-on-idle page would need every `&self` reader of history
+//! (`copy_abs_row`, `cell_abs`, search, selection, `apoth-term` snapshots) to convert first,
+//! which the current signatures do not allow. The budget `RESIZE` (T-23, 50 ms) is the
+//! acceptance criterion; it is measured by `tests_reflow::resize_reflow_100k_lines_measured`
+//! and `apoth-bench` (T-23 RESIZE).
 //! The per-row loop allocates nothing once the scratch vectors are warm.
 
 use super::*;
@@ -172,6 +182,49 @@ fn note_fast_row() {
 #[inline]
 fn note_fast_row() {}
 
+#[cfg(test)]
+thread_local! {
+    /// Tests turn the whole-page keep off to get the line-by-line result to compare.
+    static KEEP_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Pages the keep path moved whole on this thread (tests check that it ran).
+    static KEPT_PAGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether history pages may move whole (always, outside tests).
+#[cfg(test)]
+#[inline]
+fn keep_enabled() -> bool {
+    !KEEP_OFF.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+#[inline]
+fn keep_enabled() -> bool {
+    true
+}
+
+/// Count one page moved whole (tests only).
+#[cfg(test)]
+fn note_kept_page() {
+    KEPT_PAGES.with(|c| c.set(c.get() + 1));
+}
+
+#[cfg(not(test))]
+#[inline]
+fn note_kept_page() {}
+
+/// Test seam: turn the whole-page keep off on this thread.
+#[cfg(test)]
+pub(crate) fn set_keep_off(off: bool) {
+    KEEP_OFF.with(|c| c.set(off));
+}
+
+/// Test seam: pages moved whole on this thread, since the start of the thread.
+#[cfg(test)]
+pub(crate) fn kept_pages_taken() -> usize {
+    KEPT_PAGES.with(std::cell::Cell::get)
+}
+
 /// Test seam: turn the fast path off on this thread.
 #[cfg(test)]
 pub(crate) fn set_fast_path_off(off: bool) {
@@ -182,6 +235,30 @@ pub(crate) fn set_fast_path_off(off: bool) {
 #[cfg(test)]
 pub(crate) fn fast_rows_taken() -> usize {
     FAST_ROWS.with(std::cell::Cell::get)
+}
+
+/// Whether history page `pg` may move into a screen `nc` columns wide as it is. Every row
+/// must be one unwrapped line (no `WRAPPED`, no `WRAP_CONT`, and the previous row not
+/// `WRAPPED`) with no wide character, and the page must be no wider than `nc`. Such a line
+/// converts to itself: its cells, prompt mark and block carry over, and its flags come out as
+/// the general path leaves them (the change sequence and the dirty hint are not reader state
+/// for history rows, and the renderer's `Full` snapshot covers the active area).
+fn page_keepable(pg: &Page, nc: usize, prev_wrapped: bool) -> bool {
+    let n = pg.used_rows();
+    if prev_wrapped || n == 0 || pg.cols() > nc {
+        return false;
+    }
+    (0..n)
+        .all(|r| pg.row_flags(r) & (flags::WRAPPED | flags::WRAP_CONT) == 0 && !pg.row_has_wide(r))
+}
+
+/// The page at index `pi` of the old page list. A kept page is taken out of the list when it
+/// moves; no later row reads it, because every read is of a row at or after the row being
+/// converted.
+fn page_at(old: &[Option<Page>], pi: usize) -> &Page {
+    old[pi]
+        .as_ref()
+        .expect("reflow reads a page it already moved")
 }
 
 impl Screen {
@@ -266,6 +343,20 @@ impl Screen {
         pins_in.sort_by_key(|p| p.abs);
         let mut pin_out: Vec<Option<(usize, u16)>> = vec![None; raw.len()];
 
+        // History pages that move whole: strictly before the cursor's row and the active top,
+        // and before the protected rows (see `page_keepable`).
+        let limit = old_top.min(prot_abs);
+        let mut keep = vec![false; old.len()];
+        let mut prev_wrapped = false;
+        for (pi, pg) in old.iter().enumerate() {
+            keep[pi] =
+                keep_enabled() && starts[pi + 1] <= limit && page_keepable(pg, nc, prev_wrapped);
+            if pg.used_rows() > 0 {
+                prev_wrapped = pg.row_flags(pg.used_rows() - 1) & flags::WRAPPED != 0;
+            }
+        }
+        let mut old: Vec<Option<Page>> = old.into_iter().map(Some).collect();
+
         let spec = match self.cap {
             Some(c) => PageSpec::with_rows(nc, usize::from(c)),
             None => PageSpec::standard(nc, PAGE_BYTES),
@@ -295,12 +386,30 @@ impl Screen {
 
         let mut abs = 0;
         while abs < total_old {
+            // ---- whole page: a kept history page is its own converted form ----
+            let (kpi, kpos) = old_at(&starts, abs);
+            if kpos == 0 && keep[kpi] {
+                let pg = old[kpi].take().expect("reflow: page moved twice");
+                let n = pg.used_rows();
+                let end = abs + n;
+                let base = b.rows;
+                while pptr < pins_in.len() && pins_in[pptr].abs < end {
+                    let p = pins_in[pptr];
+                    pin_out[p.idx] = Some((base + (p.abs - abs), p.col.min((nc - 1) as u16)));
+                    pptr += 1;
+                }
+                b.rows += n;
+                b.fresh.push(pg);
+                note_kept_page();
+                abs = end;
+                continue;
+            }
             let protected = abs >= prot_abs;
             let mut end = abs + 1;
             if !protected {
                 while end < total_old {
                     let (pi, pos) = old_at(&starts, end - 1);
-                    if old[pi].row_flags(pos) & flags::WRAPPED == 0 {
+                    if page_at(&old, pi).row_flags(pos) & flags::WRAPPED == 0 {
                         break;
                     }
                     end += 1;
@@ -311,7 +420,7 @@ impl Screen {
             // result, pins and cursor are those of the general path below (tests compare).
             if end == abs + 1 && fast_path_enabled() {
                 let (pi, pos) = old_at(&starts, abs);
-                let pg = &old[pi];
+                let pg = page_at(&old, pi);
                 let mut len = oc.min(pg.row_high_water(pos));
                 while len > 0 && pg.cell(pos, len - 1) == Cell::EMPTY {
                     len -= 1;
@@ -360,7 +469,7 @@ impl Screen {
             let mut prefix = 0u32;
             for r in abs..end {
                 let (pi, pos) = old_at(&starts, r);
-                let pg = &old[pi];
+                let pg = page_at(&old, pi);
                 let last = r + 1 == end;
                 let mut len = oc;
                 if last {
@@ -374,7 +483,7 @@ impl Screen {
                 } else {
                     let tail = pg.cell(pos, oc - 1);
                     let (ni, np) = old_at(&starts, r + 1);
-                    let next_wide = old[ni].cell(np, 0).wide() == Wide::Wide;
+                    let next_wide = page_at(&old, ni).cell(np, 0).wide() == Wide::Wide;
                     if tail.wide() == Wide::SpacerHead || (tail == Cell::EMPTY && next_wide) {
                         len = oc - 1;
                     }
@@ -453,7 +562,7 @@ impl Screen {
                 }
                 place.push((row_idx, col as u16));
                 if !blank {
-                    let src = &old[m.pi as usize];
+                    let src = page_at(&old, m.pi as usize);
                     b.copy(di, dpos, col, src, m.pos as usize, usize::from(u.x));
                     if w == 2 {
                         b.copy(di, dpos, col + 1, src, m.pos as usize, usize::from(u.x) + 1);
@@ -522,6 +631,7 @@ impl Screen {
         while t > s + nr {
             let drop_page = {
                 let Some(p) = b.fresh.last_mut() else { break };
+                debug_assert_eq!(p.cols(), nc, "trimming reached a kept page");
                 p.pop_row();
                 p.used_rows() == 0
             };

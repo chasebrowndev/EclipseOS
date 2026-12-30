@@ -1324,7 +1324,7 @@ conformance {
     fixture "never-unknown-dcs-prints" src="apoth-term"
     fixture "never-unknown-osc-prints" src="apoth-term"
   }
-  row "T03-RESIZE" spec="T-02 §3" matrix="VTCORE-08" tier="R1" milestone="M9" desc="interactive resize truncates or pads (reflow is M12)" {
+  row "T03-RESIZE" spec="T-02 §3" matrix="VTCORE-08" tier="R1" milestone="M9" desc="primary screen re-wraps on resize; the alternate screen truncates or pads (T-02 section 3)" {
     fixture "resize-alt-screen"
     fixture "resize-grow-cols-pads"
     fixture "resize-grow-rows"

@@ -713,7 +713,7 @@ impl PaneR {
     fn snapshot(&mut self, rs: &RenderSettings) {
         let mut t = self.v.shared.lock();
         let d = t.grid_mut().snapshot_dirty(&mut self.snap);
-        self.source = self.view.sync(&t, &self.snap, d != Damage::None);
+        self.source = self.view.sync(&mut t, &self.snap, d != Damage::None);
         let def = &self.v.defaults;
         for i in 0..=255u8 {
             let mut c = t.palette(i);

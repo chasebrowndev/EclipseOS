@@ -74,6 +74,8 @@ impl core::fmt::Debug for Cell {
 const CP_MASK: u64 = (1 << 21) - 1;
 const TAG_SHIFT: u32 = 21;
 const WIDE_SHIFT: u32 = 23;
+/// The wide-class field of a cell word.
+pub(crate) const WIDE_MASK: u64 = 3 << WIDE_SHIFT;
 const PROTECTED: u64 = 1 << 25;
 const LINK: u64 = 1 << 26;
 const SEM_SHIFT: u32 = 27;

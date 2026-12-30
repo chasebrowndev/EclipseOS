@@ -5382,6 +5382,7 @@ impl App {
     fn apply_applied(&mut self, settings: Settings, a: &Applied) {
         let f = flags_of(a);
         let old_padding = self.settings.padding;
+        let old_reflow = self.settings.term.reflow;
         self.settings = settings;
         self.settings.apply_theme(&self.theme_colors());
         self.settings.glass.compositor_dark = self.abyss_theme.map(|t| t.dark);
@@ -5401,6 +5402,13 @@ impl App {
                 && p.remote.is_none()
             {
                 p.shared.deny.store(deny, Ordering::Release);
+                if self.settings.term.reflow != old_reflow {
+                    p.shared
+                        .post_term_op(crate::pane::TermOp::SetReflow(self.settings.term.reflow));
+                    if let Some(io) = &p.io {
+                        let _ = rustix::io::write(&io.wake, &[crate::pane::WAKE_TERM_OP]);
+                    }
+                }
             }
         }
         if f.title {
@@ -5420,9 +5428,10 @@ impl App {
             }
         }
         if f.term {
-            // HOOK(apoth-term): the running Term has no config setter yet (scrollback,
-            // OSC 52, default cursor, sync timeout in the io thread); these keys take effect
-            // for the next pane. The render-side sync timeout and echo window are live.
+            // HOOK(apoth-term): the running Term has no config setter yet for scrollback
+            // limits, OSC 52, default cursor and sync timeout; these take effect for the next
+            // pane. `scrollback.reflow` is live (TermOp::SetReflow) and so are the render-side
+            // sync timeout and echo window.
             tracing::debug!("term-owned keys changed; they apply to new panes");
         }
         let mut new_restart = false;
