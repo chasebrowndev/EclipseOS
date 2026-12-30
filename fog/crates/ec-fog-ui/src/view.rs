@@ -25,12 +25,13 @@ mod quick;
 use std::time::{Duration, Instant};
 
 use ec_fog_config::{Action, Target};
-use ec_fog_proto::{Entry, JobStatus, Kind, SortKey, StatReply, TrashItem};
+use ec_fog_proto::{DriveOp, Entry, JobStatus, Kind, SortKey, StatReply, TrashItem};
 use ec_fog_widgets::{draggable, elide, right_press, virtual_list};
 use iced::widget::text::Wrapping;
 use iced::widget::tooltip::Position as TipAt;
 use iced::widget::{
-    column, container, mouse_area, opaque, responsive, row, stack, text, Column, Row, Space,
+    column, container, mouse_area, opaque, responsive, row, scrollable, stack, text, Column, Row,
+    Space,
 };
 use iced::{alignment, Background, Border, Color, Element, Length, Padding, Shadow, Size};
 use jiff::tz::TimeZone;
@@ -38,7 +39,8 @@ use jiff::Timestamp;
 
 use crate::anchored;
 use crate::app::{
-    list_id, tool_enabled, App, CtxTarget, DropAt, Focus, Fogd, JobCtl, Message, Overlay, SECTIONS,
+    list_id, sidebar_id, tool_enabled, App, CtxTarget, DropAt, Focus, Fogd, JobCtl, Message,
+    Overlay,
 };
 use crate::clip::ClipOp;
 use crate::context::{self, AppsSheet, ContextMenu};
@@ -47,6 +49,7 @@ use crate::marks::{self, Pick};
 use crate::ops::{resolution_label, Confirm, Conflict, Job, JobKind, NameEntry, NameFor};
 use crate::palette::{Item, Palette};
 use crate::parts::{self, Pointer, Wash};
+use crate::sidebar::{self, Row as Slot, Section, Status};
 use crate::state::{join, split_parent, Browser, Notice, Phase, Search};
 use crate::theme::{alpha, color, font, glass_on, look, motion, size};
 use ec_ui::icons::Icon;
@@ -131,7 +134,7 @@ fn window(app: &App) -> Element<'_, Message> {
             + size::CAPSULE_H
             + size::TOOL_GAP;
         let left = size::INSET
-            + app.motion.sidebar.value.max(0.0) * size::SIDEBAR_W
+            + app.motion.sidebar.value.max(0.0) * sidebar::width(app.room_w)
             + slot * (size::CAPSULE_H + size::TOOL_GAP);
         let at = Padding {
             top,
@@ -464,29 +467,27 @@ pub fn basename(path: &[u8]) -> String {
 // ---------------------------------------------------------------- sidebar
 
 /// The places column: flush with the window's left edge on a darker shade
-/// (STYLE.md "Left sidebar: rgba(0,0,0,.4) + blur, width 214"), a hairline
-/// on its right, sections under small uppercase labels. The current
-/// folder's place is a neutral wash; the sidebar's own cursor takes the
-/// gold wash and bar only while it has the keyboard. `k` is its spring:
-/// it opens by width alone and never fades, so its edge is always where
-/// the list begins.
+/// (STYLE.md "Left sidebar: rgba(0,0,0,.4) + blur"), a hairline on its right,
+/// three headed sections (Favourites, Drives, Trash; sidebar.rs). A drive is
+/// the column's only two-line row, so its block breaks the silhouette of the
+/// single-line places around it. The column scrolls when a tile is short.
+/// The keyboard cursor is the one accented thing in it, and only while the
+/// column has the keyboard. `k` is its spring: it opens by width alone and
+/// never fades, so its edge is always where the list begins.
 fn sidebar(app: &App, k: f32) -> Element<'_, Message> {
     let here = app.tabs.active().target();
     let focused = app.focus == Focus::Places && unobstructed(app);
     let drop = app.drop_at();
+    let rows = sidebar::rows(&app.places, app.drives.list());
     let mut col = Column::new();
-    for (title, kinds) in SECTIONS {
-        let members: Vec<usize> = (0..app.places.len())
-            .filter(|&i| kinds.contains(&app.places[i].kind))
-            .collect();
-        if members.is_empty() {
-            continue;
-        }
-        col = col.push(block(Length::Fill, size::SECTION_GAP, None));
-        if !title.is_empty() {
+    let mut last: Option<Section> = None;
+    for (idx, (section, row)) in rows.iter().copied().enumerate() {
+        if last != Some(section) {
+            last = Some(section);
+            col = col.push(block(Length::Fill, size::SECTION_GAP, None));
             col = col.push(
                 container(label(
-                    title.to_uppercase(),
+                    section.title().to_uppercase(),
                     size::MICRO,
                     color::text_tertiary(),
                 ))
@@ -495,24 +496,32 @@ fn sidebar(app: &App, k: f32) -> Element<'_, Message> {
                 .padding([0.0, size::PAD_X]),
             );
         }
-        for i in members {
-            let p = &app.places[i];
-            let state = PlaceState {
-                cursor: focused && i == app.place_sel,
-                current: p.path == here,
-                hover: app.place_hover == Some(i) && app.drag.is_none(),
-                hot: drop == Some(DropAt::Place(i)),
-            };
-            let mark = Pick::plain(marks::place(p.kind, &p.path));
-            let place = mouse_area(place_row(&p.label, mark, state))
-                .on_press(Message::Go(p.path.clone()))
-                .on_enter(Message::PlaceHover(i))
-                .on_exit(Message::PlaceUnhover(i));
-            col =
-                col.push(right_press(place).on_right(Message::ContextTarget(CtxTarget::Place(i))));
+        let cursor = focused && idx == app.place_sel;
+        match row {
+            Slot::Place(i) => {
+                let p = &app.places[i];
+                let state = PlaceState {
+                    cursor,
+                    current: p.path == here,
+                    hover: app.place_hover == Some(i) && app.drag.is_none(),
+                    hot: drop == Some(DropAt::Place(i)),
+                };
+                let mark = Pick::plain(marks::place(p.kind, &p.path));
+                let place = mouse_area(place_row(&p.label, mark, state))
+                    .on_press(Message::Go(p.path.clone()))
+                    .on_enter(Message::PlaceHover(i))
+                    .on_exit(Message::PlaceUnhover(i));
+                col = col
+                    .push(right_press(place).on_right(Message::ContextTarget(CtxTarget::Place(i))));
+            }
+            Slot::Drive(j) => {
+                if let Some(d) = app.drives.list().get(j) {
+                    col = col.push(drive_row(app, d, j, cursor, here));
+                }
+            }
         }
     }
-    if app.places.is_empty() {
+    if rows.is_empty() {
         col = col.push(block(Length::Fill, size::SECTION_GAP, None)).push(
             container(caption(
                 "no places",
@@ -522,18 +531,22 @@ fn sidebar(app: &App, k: f32) -> Element<'_, Message> {
             .padding([0.0, size::PAD_X]),
         );
     }
-    let width = (size::SIDEBAR_W * k).max(0.0);
+    let width = (sidebar::width(app.room_w) * k).max(0.0);
+    let scroll = scrollable(col)
+        .id(sidebar_id())
+        .width(Length::Fill)
+        .height(Length::Fill);
     let column = container(
-        container(col)
-            .width(size::SIDEBAR_W - size::HAIRLINE)
+        container(scroll)
+            .width(sidebar::width(app.room_w) - size::HAIRLINE)
             .height(Length::Fill),
     )
     .width(Length::Fill)
     .height(Length::Fill)
     .clip(true)
     .style(ec_ui::theme::sidebar(glass_on()));
-    // The places column is not scrolled: a right press here opens the place's
-    // menu, or the sidebar's own menu when it lands on no place.
+    // A right press here opens the row's menu, or the sidebar's own menu when
+    // it lands on no row.
     let column = right_press(column).on_right_at(|at| Message::ContextAt { at, sidebar: true });
     row![
         column,
@@ -549,11 +562,100 @@ fn sidebar(app: &App, k: f32) -> Element<'_, Message> {
 struct PlaceState {
     /// The sidebar's cursor, with the keyboard here: the gold one.
     cursor: bool,
-    /// The folder shown is this place.
+    /// The folder shown is this place (or, for a drive, lies under it).
     current: bool,
     hover: bool,
     /// A drag over it would land here.
     hot: bool,
+}
+
+/// One drive: its mark, its name, and a second line with its size or what is
+/// happening to it, in words. Under the pointer it offers the eject cell,
+/// or the unmount one when it cannot be ejected. Nothing is offered while an
+/// operation runs, and the status line says which.
+fn drive_row(
+    app: &App,
+    d: &ec_fog_proto::Drive,
+    j: usize,
+    cursor: bool,
+    here: &[u8],
+) -> Element<'static, Message> {
+    let status = app.drives.status(&d.id);
+    let busy = app.drives.busy(&d.id).is_some();
+    let current = d
+        .mount_point
+        .as_deref()
+        .is_some_and(|mp| sidebar::inside(here, mp));
+    let hover = app.drive_hover.as_deref() == Some(d.id.as_str()) && app.drag.is_none();
+    let (detail, detail_ink) = match &status {
+        Some(s) => {
+            let ink = if matches!(s, Status::Failed(_)) {
+                color::danger()
+            } else {
+                color::text_secondary()
+            };
+            (s.text(), ink)
+        }
+        None => (sidebar::detail(d), color::text_tertiary()),
+    };
+    let fg = if cursor || current {
+        color::text()
+    } else {
+        color::text_secondary()
+    };
+    let slot: Element<'static, Message> =
+        match (hover && !busy, d.ejectable, d.mount_point.is_some()) {
+            (true, true, _) => eject_cell(&d.id, DriveOp::Eject),
+            (true, false, true) => eject_cell(&d.id, DriveOp::Unmount),
+            _ => block(size::DRIVE_BTN, size::DRIVE_BTN, None),
+        };
+    let names = column![
+        elide(d.label.clone())
+            .size(size::TEXT)
+            .font(font::UI)
+            .color(fg),
+        elide(detail)
+            .size(size::CAPTION)
+            .font(font::DATA)
+            .color(detail_ink),
+    ];
+    let body = row![
+        parts::glyph(Pick::plain(marks::Mark::Drive)),
+        container(names)
+            .width(Length::Fill)
+            .align_y(alignment::Vertical::Center),
+        slot,
+    ]
+    .spacing(size::GLYPH_GAP)
+    .align_y(alignment::Vertical::Center);
+    let state = PlaceState {
+        cursor,
+        current,
+        hover,
+        hot: false,
+    };
+    let item = mouse_area(side_row(body.into(), size::DRIVE_H, state))
+        .on_press(Message::DriveOpen(d.id.clone()))
+        .on_enter(Message::DriveHover(d.id.clone()))
+        .on_exit(Message::DriveUnhover(d.id.clone()));
+    right_press(item)
+        .on_right(Message::ContextTarget(CtxTarget::Drive(j)))
+        .into()
+}
+
+/// The eject (or unmount) cell at a drive row's right: a small button with
+/// the eject mark, under the pointer's wash.
+fn eject_cell(id: &str, op: DriveOp) -> Element<'static, Message> {
+    let glyph = marks::draw(
+        Pick::plain(marks::Mark::Eject),
+        size::DRIVE_ICON,
+        color::text_secondary(),
+    );
+    let cell = container(glyph)
+        .width(size::DRIVE_BTN)
+        .height(size::DRIVE_BTN)
+        .center(size::DRIVE_BTN);
+    parts::hover(cell, Message::DriveRun(id.to_owned(), op), 0.0).into()
 }
 
 /// One place: its stand-in icon and name. The focused cursor is a gold
@@ -567,6 +669,25 @@ fn place_row(name: &str, mark: Pick, st: PlaceState) -> Element<'static, Message
     } else {
         color::text_secondary()
     };
+    let body = row![
+        parts::glyph(mark),
+        elide(name.to_owned())
+            .size(size::TEXT)
+            .font(font::UI)
+            .color(fg),
+    ]
+    .spacing(size::GLYPH_GAP)
+    .align_y(alignment::Vertical::Center);
+    side_row(body.into(), size::PLACE_H, st)
+}
+
+/// The shell every sidebar row shares: the cursor's bar, the wash for its
+/// state, and its body inside, `height` tall.
+fn side_row(
+    body: Element<'static, Message>,
+    height: f32,
+    st: PlaceState,
+) -> Element<'static, Message> {
     let r = look().chip_radius;
     let style = move |_: &iced::Theme| {
         if st.hot {
@@ -584,20 +705,12 @@ fn place_row(name: &str, mark: Pick, st: PlaceState) -> Element<'static, Message
         Length::Fill,
         st.cursor.then_some(color::accent()),
     );
-    let body = row![
-        parts::glyph(mark),
-        elide(name.to_owned())
-            .size(size::TEXT)
-            .font(font::UI)
-            .color(fg),
-    ]
-    .spacing(size::GLYPH_GAP)
-    .align_y(alignment::Vertical::Center);
     container(
         container(row![
             bar,
             container(body)
                 .padding([0.0, size::PAD_X - size::PILL_X - size::NAV_BAR_W])
+                .width(Length::Fill)
                 .height(Length::Fill)
                 .align_y(alignment::Vertical::Center),
         ])
@@ -608,7 +721,7 @@ fn place_row(name: &str, mark: Pick, st: PlaceState) -> Element<'static, Message
     )
     .padding([size::HAIRLINE, size::PILL_X])
     .width(Length::Fill)
-    .height(size::PLACE_H)
+    .height(height)
     .into()
 }
 

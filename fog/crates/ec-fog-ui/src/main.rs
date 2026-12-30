@@ -21,6 +21,7 @@ mod parts;
 mod pick;
 mod picker;
 mod quicklook;
+mod sidebar;
 mod state;
 mod theme;
 mod view;

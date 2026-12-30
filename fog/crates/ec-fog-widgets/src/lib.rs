@@ -14,4 +14,7 @@ pub use dnd::{draggable, Draggable};
 pub use elide::{elide, Elide};
 pub use pointed::{right_press, RightPress};
 pub use spring::{Params, Spring};
-pub use virtual_list::{reveal_offset, scroll_into_view, virtual_list, visible_range, VirtualList};
+pub use virtual_list::{
+    reveal_offset, reveal_span, scroll_into_view, scroll_span_into_view, virtual_list,
+    visible_range, VirtualList,
+};

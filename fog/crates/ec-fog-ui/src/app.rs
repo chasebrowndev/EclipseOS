@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 
 use ec_fog_config::{Action, Chord, Config, CustomAction, Key as K, Mods, Target};
 use ec_fog_proto::{
-    ConflictPolicy, JobId, JobSpec, JobStatus, Kind, Place, PlaceKind, PreviewContent, Reply,
-    Request, Resolution, SortKey, TrashItem, MAX_OPEN_PATHS, PREVIEW_EDGE_MAX,
+    ConflictPolicy, DriveOp, JobId, JobSpec, JobStatus, Kind, Place, PlaceKind, PreviewContent,
+    Reply, Request, Resolution, SortKey, TrashItem, MAX_OPEN_PATHS, PREVIEW_EDGE_MAX,
 };
 use ec_fog_widgets::scroll_into_view;
 use iced::futures::channel::oneshot;
@@ -45,12 +45,18 @@ use crate::palette::{Item, Palette};
 use crate::pick::{self, PickMode, PickRequest};
 use crate::picker::{self, Of, Ui};
 use crate::quicklook::{self, Facts, Quick, Step};
+use crate::sidebar::{self, DriveBook, Row, Section};
 use crate::state::{join, Browser, Click, Effect, Notice, Tabs, Via};
 use crate::theme::{self, size};
 use crate::view::chords_of;
 
 pub fn list_id() -> Id {
     Id::new("fog-list")
+}
+
+/// The places column's scroll content.
+pub fn sidebar_id() -> Id {
+    Id::new("fog-sidebar")
 }
 
 pub struct App {
@@ -60,6 +66,12 @@ pub struct App {
     /// `action "…" { run … }` from fog.kdl.
     pub actions: Vec<CustomAction>,
     pub places: Vec<Place>,
+    /// The removable drives and what is happening to each (sidebar.rs).
+    pub drives: DriveBook,
+    /// The drive row under the pointer: its eject cell shows.
+    pub drive_hover: Option<String>,
+    /// The window's width, for the sidebar's width on a tile.
+    pub room_w: f32,
     /// Which region has the keyboard, and so the accent.
     pub focus: Focus,
     /// Cursor in `places`, while the sidebar has focus.
@@ -191,6 +203,8 @@ pub enum Overlay {
 pub enum CtxTarget {
     Row(usize),
     Place(usize),
+    /// A drive row, by its index in [`DriveBook::list`].
+    Drive(usize),
 }
 
 /// The toolbar's pointer: the button under it, and a press still held down.
@@ -215,7 +229,8 @@ pub enum JobCtl {
 pub enum Message {
     Key(keyboard::Event),
     Conn(conn::Event),
-    Resized,
+    /// The window was resized, to this size.
+    Resized(iced::Size),
     Script,
     /// A row was pressed.
     Row(usize),
@@ -317,6 +332,13 @@ pub enum Message {
     },
     /// The pointer entered or left the search field.
     SearchHover(bool),
+    /// A drive row was pressed: open it, mounting it first if it is not mounted.
+    DriveOpen(String),
+    /// A drive's mount, unmount or eject was asked for (its eject cell or menu).
+    DriveRun(String, DriveOp),
+    /// The pointer entered or left a drive row.
+    DriveHover(String),
+    DriveUnhover(String),
 }
 
 const SCRIPT_TICK: Duration = Duration::from_millis(900);
@@ -381,6 +403,9 @@ impl App {
             keys: config.keys,
             actions: config.actions,
             places: Vec::new(),
+            drives: DriveBook::default(),
+            drive_hover: None,
+            room_w: size::WINDOW_W,
             focus: Focus::List,
             place_sel: 0,
             sidebar: true,
@@ -891,24 +916,110 @@ impl App {
     }
 }
 
-/// The sidebar's sections, top to bottom: a title and the kinds of place
-/// in it. [`App::places`] is kept sorted by section (stable within one),
-/// so drawing and the places cursor walk the same sequence.
-pub const SECTIONS: [(&str, &[PlaceKind]); 4] = [
-    (
-        "places",
-        &[PlaceKind::Home, PlaceKind::UserDir, PlaceKind::Recent],
-    ),
-    ("bookmarks", &[PlaceKind::Bookmark]),
-    ("devices", &[PlaceKind::Mount]),
-    ("", &[PlaceKind::Trash]),
-];
+/// Every row of the sidebar in drawn order (sidebar.rs). The places cursor
+/// walks this list, so the keys and the drawing agree.
+fn sidebar_rows(app: &App) -> Vec<(Section, Row)> {
+    sidebar::rows(&app.places, app.drives.list())
+}
 
-fn section_of(kind: PlaceKind) -> usize {
-    SECTIONS
-        .iter()
-        .position(|(_, kinds)| kinds.contains(&kind))
-        .unwrap_or(SECTIONS.len())
+/// Scroll the sidebar so the places cursor's row is in view.
+fn reveal_sidebar(app: &App) -> Task<Message> {
+    let spans = sidebar::spans(&sidebar_rows(app));
+    match spans.get(app.place_sel) {
+        Some(s) => ec_fog_widgets::scroll_span_into_view(sidebar_id(), s.top, s.height),
+        None => Task::none(),
+    }
+}
+
+/// Open drive `id`: visit its mount point, else mount it and visit it once
+/// it is mounted (FOG §Filesystem backend, Mounts).
+fn drive_open(app: &mut App, id: &str) -> Task<Message> {
+    let Some(d) = app.drives.find(id) else {
+        app.notify(Notice::Hint("that drive is no longer there"));
+        return Task::none();
+    };
+    if let Some(mp) = d.mount_point.clone() {
+        let fx = app.tabs.active_mut().go(mp);
+        return app.apply_active(fx);
+    }
+    if app.drives.start(id, DriveOp::Mount, true) {
+        app.request(Request::DriveOp {
+            id: id.to_owned(),
+            op: DriveOp::Mount,
+        });
+    } else {
+        app.notify(Notice::Hint("the drive is busy"));
+    }
+    Task::none()
+}
+
+/// Mount, unmount or eject drive `id`, one operation at a time.
+fn drive_run(app: &mut App, id: &str, op: DriveOp) -> Task<Message> {
+    if app.drives.start(id, op, false) {
+        app.request(Request::DriveOp {
+            id: id.to_owned(),
+            op,
+        });
+    } else {
+        app.notify(Notice::Hint("the drive is busy"));
+    }
+    Task::none()
+}
+
+/// Tabs inside a mount point that went away move to Home, with a hint.
+fn leave_mounts(app: &mut App, gone: &[Vec<u8>]) -> Task<Message> {
+    if gone.is_empty() {
+        return Task::none();
+    }
+    let home = app.home.clone();
+    let inside: Vec<usize> = (0..app.tabs.len())
+        .filter(|&i| {
+            app.tabs
+                .get(i)
+                .is_some_and(|b| gone.iter().any(|mp| sidebar::inside(b.target(), mp)))
+        })
+        .collect();
+    let mut tasks = Vec::new();
+    for i in inside {
+        if let Some(b) = app.tabs.get_mut(i) {
+            b.notice = Some(Notice::Hint("the drive went away: moved to Home"));
+            let fx = b.go(home.clone());
+            tasks.push(app.apply(i, fx));
+        }
+    }
+    Task::batch(tasks)
+}
+
+/// The menu's subject for drive `id` as it is now, or `None` once it is gone.
+fn drive_subject(app: &App, id: &str) -> Option<Subject> {
+    let d = app.drives.find(id)?;
+    Some(Subject::Drive {
+        id: d.id.clone(),
+        mounted: d.mount_point.is_some(),
+        ejectable: d.ejectable,
+        busy: app.drives.busy(id).map(|b| b.op),
+    })
+}
+
+/// A drive menu that is open follows the drive: its items as they are now,
+/// or closed when the drive is gone.
+fn refresh_drive_menu(app: &mut App) {
+    let id = match &app.overlay {
+        Overlay::Context(m) => match &m.spec.subject {
+            Subject::Drive { id, .. } => id.clone(),
+            _ => return,
+        },
+        _ => return,
+    };
+    match drive_subject(app, &id) {
+        Some(s) => {
+            if let Overlay::Context(m) = &mut app.overlay {
+                m.spec.subject = s;
+            }
+            rebuild_context(app);
+        }
+        None => app.overlay = Overlay::None,
+    }
 }
 
 fn rescroll(i: usize) -> Task<Message> {
@@ -1038,6 +1149,7 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
                 app.request(Request::Subscribe { path });
             }
             app.request(Request::Places);
+            app.request(Request::SubscribeDrives);
             if let Overlay::Path(p) = &mut app.overlay {
                 p.forget();
             }
@@ -1050,6 +1162,7 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
             // A new ec-fogd numbers jobs afresh; these can no longer be asked.
             app.tray.reset();
             app.conflicts.clear();
+            app.drives.forget_in_flight();
             if app.focus == Focus::Jobs {
                 app.focus = Focus::List;
             }
@@ -1057,11 +1170,58 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::Conn(conn::Event::Reply(Reply::PlacesList(mut places))) => {
             // Kept in drawn order, so the cursor walks what is on screen.
-            places.sort_by_key(|p| section_of(p.kind));
-            app.place_sel = app.place_sel.min(places.len().saturating_sub(1));
+            places.sort_by_key(|p| sidebar::rank(p.kind));
             app.places = places;
+            let n = sidebar_rows(app).len();
+            app.place_sel = app.place_sel.min(n.saturating_sub(1));
             if app.in_trash() {
                 app.request(Request::ListTrash);
+            }
+            Task::none()
+        }
+        Message::Conn(conn::Event::Reply(Reply::Drives { drives })) => {
+            let gone = app.drives.replace(drives);
+            let t = leave_mounts(app, &gone);
+            refresh_drive_menu(app);
+            let n = sidebar_rows(app).len();
+            app.place_sel = app.place_sel.min(n.saturating_sub(1));
+            t
+        }
+        Message::Conn(conn::Event::Reply(Reply::DriveDone {
+            id,
+            op,
+            mount_point,
+        })) => {
+            // Where the drive was mounted, before this operation takes it away.
+            let before = app.drives.find(&id).and_then(|d| d.mount_point.clone());
+            let open = app.drives.done(&id, op, mount_point.as_deref());
+            refresh_drive_menu(app);
+            let mut t = Task::none();
+            if matches!(op, DriveOp::Unmount | DriveOp::Eject) {
+                if let Some(mp) = before {
+                    t = leave_mounts(app, &[mp]);
+                }
+            }
+            if let Some(path) = open {
+                let fx = app.tabs.active_mut().go(path);
+                t = Task::batch([t, app.apply_active(fx)]);
+            }
+            t
+        }
+        Message::Conn(conn::Event::Reply(Reply::DriveFailed { id, op, reason })) => {
+            app.drives.fail(&id, op, reason);
+            refresh_drive_menu(app);
+            Task::none()
+        }
+        Message::DriveOpen(id) => drive_open(app, &id),
+        Message::DriveRun(id, op) => drive_run(app, &id, op),
+        Message::DriveHover(id) => {
+            app.drive_hover = Some(id);
+            Task::none()
+        }
+        Message::DriveUnhover(id) => {
+            if app.drive_hover.as_deref() == Some(id.as_str()) {
+                app.drive_hover = None;
             }
             Task::none()
         }
@@ -1122,6 +1282,20 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
                     }
                     None => Task::none(),
                 },
+                (Some(CtxTarget::Drive(j)), true) => {
+                    let rows = sidebar_rows(app);
+                    let id = app.drives.list().get(j).map(|d| d.id.clone());
+                    let (Some(id), Some(pos)) =
+                        (id, rows.iter().position(|(_, r)| *r == Row::Drive(j)))
+                    else {
+                        return Task::none();
+                    };
+                    app.place_sel = pos;
+                    match drive_subject(app, &id) {
+                        Some(s) => open_menu(app, at, s, Vec::new()),
+                        None => Task::none(),
+                    }
+                }
                 (Some(CtxTarget::Row(i)), false) => {
                     if app.pick.is_some() {
                         // A picker's file offers no menu; its row is the pick.
@@ -1210,11 +1384,15 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
         }) => on_key(app, &key, &modified_key, text.as_deref(), modifiers),
         Message::Key(_) => Task::none(),
         // A shrinking window can leave the selection below the fold.
-        Message::Resized if app.tabs.active().len() > 0 => {
-            let sel = app.tabs.active().selected;
-            app.apply_active(Effect::Reveal(sel))
+        Message::Resized(size) => {
+            app.room_w = size.width;
+            if app.tabs.active().len() > 0 {
+                let sel = app.tabs.active().selected;
+                app.apply_active(Effect::Reveal(sel))
+            } else {
+                Task::none()
+            }
         }
-        Message::Resized => Task::none(),
         Message::Script => match app.script.pop_front() {
             Some(s) => on_key(app, &s.key, &s.key, s.text.as_deref(), s.mods),
             None => Task::none(),
@@ -1661,26 +1839,54 @@ pub fn on_key(
             app.focus = Focus::List;
             return Task::none();
         }
-        let n = app.places.len();
-        match bound {
+        let rows = sidebar_rows(app);
+        let n = rows.len();
+        let moved = match bound {
             Some(Target::Action(Action::Down)) => {
-                app.place_sel = (app.place_sel + 1).min(n.saturating_sub(1))
+                app.place_sel = (app.place_sel + 1).min(n.saturating_sub(1));
+                true
             }
-            Some(Target::Action(Action::Up)) => app.place_sel = app.place_sel.saturating_sub(1),
-            Some(Target::Action(Action::Top)) => app.place_sel = 0,
-            Some(Target::Action(Action::Bottom)) => app.place_sel = n.saturating_sub(1),
+            Some(Target::Action(Action::Up)) => {
+                app.place_sel = app.place_sel.saturating_sub(1);
+                true
+            }
+            Some(Target::Action(Action::Top)) => {
+                app.place_sel = 0;
+                true
+            }
+            Some(Target::Action(Action::Bottom)) => {
+                app.place_sel = n.saturating_sub(1);
+                true
+            }
             Some(Target::Action(Action::Open)) => {
-                if let Some(p) = app.places.get(app.place_sel) {
-                    let path = p.path.clone();
-                    app.focus = Focus::List;
-                    let fx = app.tabs.active_mut().go(path);
-                    return app.apply_active(fx);
+                let row = rows.get(app.place_sel).map(|(_, r)| *r);
+                match row {
+                    Some(Row::Place(i)) => {
+                        if let Some(p) = app.places.get(i) {
+                            let path = p.path.clone();
+                            app.focus = Focus::List;
+                            let fx = app.tabs.active_mut().go(path);
+                            return app.apply_active(fx);
+                        }
+                    }
+                    Some(Row::Drive(j)) => {
+                        if let Some(id) = app.drives.list().get(j).map(|d| d.id.clone()) {
+                            app.focus = Focus::List;
+                            return drive_open(app, &id);
+                        }
+                    }
+                    None => {}
                 }
+                false
             }
             Some(t) => return run(app, t),
-            None => {}
-        }
-        return Task::none();
+            None => false,
+        };
+        return if moved {
+            reveal_sidebar(app)
+        } else {
+            Task::none()
+        };
     }
 
     if app.focus == Focus::Jobs {
@@ -2506,13 +2712,20 @@ fn open_key_menu(app: &mut App) -> Task<Message> {
     let at = key_menu_at(app);
     match app.focus {
         Focus::Jobs | Focus::Search => Task::none(),
-        Focus::Places => {
-            let index = app.place_sel;
-            match app.places.get(index).map(|p| p.kind) {
+        Focus::Places => match sidebar_rows(app).get(app.place_sel).map(|(_, r)| *r) {
+            Some(Row::Place(index)) => match app.places.get(index).map(|p| p.kind) {
                 Some(kind) => open_menu(app, at, Subject::Place { index, kind }, Vec::new()),
                 None => Task::none(),
+            },
+            Some(Row::Drive(j)) => {
+                let id = app.drives.list().get(j).map(|d| d.id.clone());
+                match id.and_then(|id| drive_subject(app, &id)) {
+                    Some(s) => open_menu(app, at, s, Vec::new()),
+                    None => Task::none(),
+                }
             }
-        }
+            None => Task::none(),
+        },
         Focus::List => {
             let b = app.tabs.active();
             let paths = b.targets();
@@ -2581,6 +2794,8 @@ fn run_act(app: &mut App, act: Act, paths: Vec<Vec<u8>>) -> Task<Message> {
             iced::clipboard::write(text)
         }
         Act::Custom(i) => run_custom(app, i),
+        Act::DriveOpen(id) => drive_open(app, &id),
+        Act::DriveRun(id, op) => drive_run(app, &id, op),
         Act::NewTab(i) => {
             let Some(path) = app.places.get(i).map(|p| p.path.clone()) else {
                 return Task::none();
@@ -2709,7 +2924,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     let mut subs = vec![
         keyboard::listen().map(Message::Key),
         conn::subscription().map(Message::Conn),
-        window::resize_events().map(|_| Message::Resized),
+        window::resize_events().map(|(_, size)| Message::Resized(size)),
         ec_ui::ipc::theme_subscription(|| Message::ThemeChanged),
         ec_ui::glass::capability_changes(|| Message::GlassCapability),
         ec_ui::glass::xdg_window().map(Message::GlassWindow),
@@ -3341,6 +3556,120 @@ mod tests {
         }
         press(&mut a, "Enter");
         assert_eq!(a.tabs.active().target(), b"/usb");
+    }
+
+    fn drive(id: &str, mount: Option<&str>) -> ec_fog_proto::Drive {
+        ec_fog_proto::Drive {
+            id: id.into(),
+            label: "Stick".into(),
+            size: 8 << 30,
+            mount_point: mount.map(|m| m.as_bytes().to_vec()),
+            ejectable: true,
+        }
+    }
+
+    #[test]
+    fn a_click_on_an_unmounted_drive_mounts_it_then_visits_it() {
+        let mut a = app();
+        listed(&mut a, &["a"]);
+        reply(
+            &mut a,
+            Reply::Drives {
+                drives: vec![drive("/dev/a", None)],
+            },
+        );
+        let _ = update(&mut a, Message::DriveOpen("/dev/a".into()));
+        assert_eq!(a.drives.busy("/dev/a").map(|b| b.op), Some(DriveOp::Mount));
+        // A second click while it mounts sends nothing new.
+        let _ = update(&mut a, Message::DriveOpen("/dev/a".into()));
+        reply(
+            &mut a,
+            Reply::DriveDone {
+                id: "/dev/a".into(),
+                op: DriveOp::Mount,
+                mount_point: Some(b"/run/media/u/A".to_vec()),
+            },
+        );
+        assert_eq!(a.tabs.active().target(), b"/run/media/u/A");
+        assert!(a.drives.busy("/dev/a").is_none());
+    }
+
+    #[test]
+    fn a_tab_inside_a_drive_that_goes_away_moves_home() {
+        let mut a = app();
+        listed(&mut a, &["a"]);
+        reply(
+            &mut a,
+            Reply::Drives {
+                drives: vec![drive("/dev/a", Some("/run/media/u/A"))],
+            },
+        );
+        let fx = a.tabs.active_mut().go(b"/run/media/u/A/docs".to_vec());
+        let _ = a.apply_active(fx);
+        assert_eq!(a.tabs.active().target(), b"/run/media/u/A/docs");
+        reply(
+            &mut a,
+            Reply::Drives {
+                drives: vec![drive("/dev/a", None)],
+            },
+        );
+        assert_eq!(a.tabs.active().target(), b"/home/u");
+    }
+
+    #[test]
+    fn the_keyboard_opens_a_drive_row_and_a_failure_is_said_in_words() {
+        let mut a = app();
+        listed(&mut a, &["a"]);
+        let _ = update(
+            &mut a,
+            Message::Conn(conn::Event::Reply(Reply::PlacesList(vec![Place {
+                kind: ec_fog_proto::PlaceKind::Home,
+                label: "Home".into(),
+                path: b"/home/u".to_vec(),
+            }]))),
+        );
+        reply(
+            &mut a,
+            Reply::Drives {
+                drives: vec![drive("/dev/a", None)],
+            },
+        );
+        press(&mut a, "Tab");
+        press(&mut a, "j");
+        assert_eq!(a.place_sel, 1);
+        press(&mut a, "Enter");
+        assert_eq!(a.focus, Focus::List);
+        assert!(a.drives.busy("/dev/a").is_some());
+        reply(
+            &mut a,
+            Reply::DriveFailed {
+                id: "/dev/a".into(),
+                op: DriveOp::Mount,
+                reason: ec_fog_proto::DriveFailure::NotAuthorized,
+            },
+        );
+        assert_eq!(
+            a.drives.status("/dev/a").map(|s| s.text()),
+            Some("Mount failed: an administrator has to allow it".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_drive_that_vanishes_closes_its_open_menu() {
+        let mut a = app();
+        listed(&mut a, &["a"]);
+        reply(
+            &mut a,
+            Reply::Drives {
+                drives: vec![drive("/dev/a", None)],
+            },
+        );
+        let at = (10, 10);
+        let subject = drive_subject(&a, "/dev/a").expect("listed");
+        let _ = open_menu(&mut a, at, subject, Vec::new());
+        assert!(matches!(a.overlay, Overlay::Context(_)));
+        reply(&mut a, Reply::Drives { drives: Vec::new() });
+        assert_eq!(a.overlay, Overlay::None);
     }
 
     #[test]

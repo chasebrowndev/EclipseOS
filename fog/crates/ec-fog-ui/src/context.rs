@@ -12,10 +12,11 @@
 //! another app" sheet is [`AppsSheet`], filtered by typing.
 
 use ec_fog_config::Action;
-use ec_fog_proto::{fuzzy_match, AppInfo, Kind, PlaceKind, SortKey};
+use ec_fog_proto::{fuzzy_match, AppInfo, DriveOp, Kind, PlaceKind, SortKey};
 
 use crate::anchored::Entry;
 use crate::edit::{Edit, LineEdit};
+use crate::sidebar::busy_text;
 use crate::theme::size;
 
 /// What a menu is about.
@@ -29,6 +30,14 @@ pub enum Subject {
     Space,
     /// A sidebar place, by its index in `App::places`.
     Place { index: usize, kind: PlaceKind },
+    /// A removable drive in the sidebar: what it is now, so only the items
+    /// that work are offered. `busy` is the operation in flight, if any.
+    Drive {
+        id: String,
+        mounted: bool,
+        ejectable: bool,
+        busy: Option<DriveOp>,
+    },
 }
 
 /// Whether opening `kind` navigates instead of launching a handler.
@@ -100,6 +109,10 @@ pub enum Act {
     NewTab(usize),
     /// Delete everything in the trash, through the confirmation.
     EmptyTrash,
+    /// Open drive `id`: its mount point, else mount it first, then visit it.
+    DriveOpen(String),
+    /// Mount, unmount or eject drive `id`.
+    DriveRun(String, DriveOp),
 }
 
 /// One line of a menu.
@@ -149,6 +162,12 @@ pub fn build(spec: &MenuSpec, chord: &dyn Fn(Action) -> String) -> Vec<Node> {
         Subject::Selection { n, folders } => selection(spec, *n, *folders, chord),
         Subject::Space => space(spec, chord),
         Subject::Place { index, kind } => place(spec, *index, *kind, chord),
+        Subject::Drive {
+            id,
+            mounted,
+            ejectable,
+            busy,
+        } => drive(spec, id, *mounted, *ejectable, *busy),
     }
 }
 
@@ -310,6 +329,58 @@ fn place(
     if kind == PlaceKind::Trash {
         v.push(Node::Rule);
         v.push(row("Empty trash", String::new(), true, Act::EmptyTrash));
+    }
+    v
+}
+
+/// A removable drive: Open (which mounts it first when it is not mounted),
+/// then Mount or Unmount, and Eject where the drive can be ejected or powered
+/// off. While an operation runs, the menu says what it is doing and offers
+/// nothing else.
+fn drive(
+    spec: &MenuSpec,
+    id: &str,
+    mounted: bool,
+    ejectable: bool,
+    busy: Option<DriveOp>,
+) -> Vec<Node> {
+    if spec.picker {
+        return Vec::new();
+    }
+    if let Some(op) = busy {
+        return vec![row(
+            busy_text(op),
+            String::new(),
+            false,
+            Act::DriveOpen(id.to_owned()),
+        )];
+    }
+    let mut v = vec![
+        row("Open", String::new(), true, Act::DriveOpen(id.to_owned())),
+        Node::Rule,
+    ];
+    if mounted {
+        v.push(row(
+            "Unmount",
+            String::new(),
+            true,
+            Act::DriveRun(id.to_owned(), DriveOp::Unmount),
+        ));
+    } else {
+        v.push(row(
+            "Mount",
+            String::new(),
+            true,
+            Act::DriveRun(id.to_owned(), DriveOp::Mount),
+        ));
+    }
+    if ejectable {
+        v.push(row(
+            "Eject",
+            String::new(),
+            true,
+            Act::DriveRun(id.to_owned(), DriveOp::Eject),
+        ));
     }
     v
 }
@@ -874,6 +945,56 @@ mod tests {
             &sub[0],
             Node::Row { act: Act::Sort(SortKey::Name), shortcut, .. } if shortcut == "alt+1"
         ));
+    }
+
+    fn drive_subject(mounted: bool, ejectable: bool, busy: Option<DriveOp>) -> Subject {
+        Subject::Drive {
+            id: "/dev/a".into(),
+            mounted,
+            ejectable,
+            busy,
+        }
+    }
+
+    #[test]
+    fn a_drive_offers_only_what_works_now() {
+        let off = build(&spec(drive_subject(false, false, None)), &chord);
+        assert_eq!(labels(&off), vec!["Open", "—", "Mount"]);
+        let on = build(&spec(drive_subject(true, true, None)), &chord);
+        assert_eq!(labels(&on), vec!["Open", "—", "Unmount", "Eject"]);
+        assert!(matches!(
+            &on[3],
+            Node::Row {
+                act: Act::DriveRun(id, DriveOp::Eject),
+                enabled: true,
+                ..
+            } if id == "/dev/a"
+        ));
+        assert!(matches!(
+            &off[0],
+            Node::Row {
+                act: Act::DriveOpen(_),
+                enabled: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_drive_busy_with_an_operation_says_so_and_offers_nothing_else() {
+        let items = build(
+            &spec(drive_subject(true, true, Some(DriveOp::Eject))),
+            &chord,
+        );
+        assert_eq!(labels(&items), vec!["Ejecting…"]);
+        assert!(!pickable(&items[0]));
+    }
+
+    #[test]
+    fn a_drive_on_the_picker_offers_nothing() {
+        let mut s = spec(drive_subject(false, true, None));
+        s.picker = true;
+        assert!(build(&s, &chord).is_empty());
     }
 
     #[test]

@@ -34,6 +34,7 @@ pub enum Mark {
     Music,
     Videos,
     Drive,
+    Eject,
     File,
     Text,
     Document,
@@ -50,7 +51,7 @@ pub enum Mark {
 
 impl Mark {
     /// Every mark, in declaration order.
-    pub const ALL: [Mark; 22] = [
+    pub const ALL: [Mark; 23] = [
         Mark::Folder,
         Mark::Home,
         Mark::Trash,
@@ -61,6 +62,7 @@ impl Mark {
         Mark::Music,
         Mark::Videos,
         Mark::Drive,
+        Mark::Eject,
         Mark::File,
         Mark::Text,
         Mark::Document,
@@ -88,6 +90,7 @@ impl Mark {
             Mark::Music => include_bytes!("../assets/marks/music.svg"),
             Mark::Videos => include_bytes!("../assets/marks/videos.svg"),
             Mark::Drive => include_bytes!("../assets/marks/drive.svg"),
+            Mark::Eject => include_bytes!("../assets/marks/eject.svg"),
             Mark::File => include_bytes!("../assets/marks/file.svg"),
             Mark::Text => include_bytes!("../assets/marks/text.svg"),
             Mark::Document => include_bytes!("../assets/marks/document.svg"),

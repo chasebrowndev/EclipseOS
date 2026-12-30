@@ -110,10 +110,16 @@ pub fn visible_range(
 /// top, a row below it to the bottom. A viewport shorter than a row aligns
 /// the row's top.
 pub fn reveal_offset(index: usize, row_height: f32, offset_y: f32, viewport_h: f32) -> Option<f32> {
-    let top = index as f32 * row_height;
-    let bottom = top + row_height;
+    reveal_span(index as f32 * row_height, row_height, offset_y, viewport_h)
+}
 
-    if top < offset_y || viewport_h < row_height {
+/// [`reveal_offset`] for a span of content at `top`, `height` tall. For rows
+/// of uneven height (a sidebar with headed sections): the same minimum
+/// distance, the same rule for a span taller than the viewport.
+pub fn reveal_span(top: f32, height: f32, offset_y: f32, viewport_h: f32) -> Option<f32> {
+    let bottom = top + height;
+
+    if top < offset_y || viewport_h < height {
         (top != offset_y).then_some(top)
     } else if bottom > offset_y + viewport_h {
         Some(bottom - viewport_h)
@@ -170,6 +176,51 @@ where
         target: id.into(),
         index,
         row_height,
+    })
+}
+
+/// [`scroll_into_view`] for a span at `top`, `height` tall, in a scrollable
+/// with the given `id` (see [`reveal_span`]). Used where rows have uneven
+/// heights and so no index times a row height.
+pub fn scroll_span_into_view<T>(id: impl Into<widget::Id>, top: f32, height: f32) -> Task<T>
+where
+    T: Send + 'static,
+{
+    struct ScrollSpan {
+        target: widget::Id,
+        top: f32,
+        height: f32,
+    }
+
+    impl<T> Operation<T> for ScrollSpan {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+            operate(self);
+        }
+
+        fn scrollable(
+            &mut self,
+            id: Option<&widget::Id>,
+            bounds: Rectangle,
+            _content_bounds: Rectangle,
+            translation: Vector,
+            state: &mut dyn ScrollState,
+        ) {
+            if Some(&self.target) != id {
+                return;
+            }
+            if let Some(y) = reveal_span(self.top, self.height, translation.y, bounds.height) {
+                state.scroll_to(AbsoluteOffset {
+                    x: None,
+                    y: Some(y),
+                });
+            }
+        }
+    }
+
+    widget::operate(ScrollSpan {
+        target: id.into(),
+        top,
+        height,
     })
 }
 
@@ -635,6 +686,16 @@ mod tests {
         let huge = visible_range(1_000_000, ROW, 0.0, 600.0, 1.0).len();
         assert_eq!(small, 60);
         assert_eq!(huge, 60);
+    }
+
+    #[test]
+    fn reveal_span_moves_minimum_distance_for_uneven_rows() {
+        // A 38px row at 200 in a viewport [180, 480): fully shown, no move.
+        assert_eq!(reveal_span(200.0, 38.0, 180.0, 300.0), None);
+        // Below the viewport: bottom aligns with the viewport's bottom.
+        assert_eq!(reveal_span(470.0, 38.0, 180.0, 300.0), Some(208.0));
+        // Above the viewport: top aligns with the viewport's top.
+        assert_eq!(reveal_span(100.0, 24.0, 180.0, 300.0), Some(100.0));
     }
 
     #[test]

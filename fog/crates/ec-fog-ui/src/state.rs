@@ -1149,6 +1149,10 @@ impl Tabs {
         self.active
     }
 
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut Browser> {
+        self.tabs.get_mut(i)
+    }
+
     pub fn get(&self, i: usize) -> Option<&Browser> {
         self.tabs.get(i)
     }

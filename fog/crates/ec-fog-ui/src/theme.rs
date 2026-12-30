@@ -220,6 +220,16 @@ pub mod size {
     pub const SECTION_GAP: f32 = 14.0;
     /// A sidebar row.
     pub const PLACE_H: f32 = 24.0;
+    /// A drive's row: two lines, its name and its size or status.
+    pub const DRIVE_H: f32 = 38.0;
+    /// The eject (or unmount) cell at a drive row's right, shown under the
+    /// pointer: its side, and the glyph's side inside it.
+    pub const DRIVE_BTN: f32 = 20.0;
+    pub const DRIVE_ICON: f32 = 12.0;
+    /// The sidebar's narrowest width on a tile, and the share of the window
+    /// it may take before it narrows below [`SIDEBAR_W`].
+    pub const SIDEBAR_MIN_W: f32 = 150.0;
+    pub const SIDEBAR_SHARE: f32 = 0.3;
     /// tokens `space::BAR_W`: the accent bar at the left of the focused place.
     pub const NAV_BAR_W: f32 = 3.0;
     /// A file's, a place's or a drag ghost's mark (`marks`): its side, in a
