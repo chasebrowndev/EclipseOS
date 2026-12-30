@@ -23,7 +23,7 @@ pub struct Version {
 }
 
 /// The version this build speaks.
-pub const VERSION: Version = Version { major: 0, minor: 4 };
+pub const VERSION: Version = Version { major: 0, minor: 5 };
 
 /// Largest payload accepted or produced, in bytes.
 pub const MAX_FRAME: u32 = 64 << 20;
@@ -377,6 +377,25 @@ pub enum Request {
     CancelThumbnails {
         id: u64,
     },
+    /// Desktop applications that can open every path in `paths` (absolute,
+    /// raw bytes, regular files; at most [`MAX_OPEN_PATHS`]). Answered with
+    /// [`Reply::OpenApps`], or `Error` for the first path that cannot be
+    /// opened (`ENOENT`, `EISDIR`, ...) or for a bad count (`EINVAL`).
+    OpenApps {
+        paths: Vec<Vec<u8>>,
+    },
+    /// Open `paths` (as for [`Request::OpenApps`]) with the desktop
+    /// application `app`, a `.desktop` file name. The daemon resolves `app`
+    /// and builds the command line itself; the client never supplies one.
+    /// Answered with one `Opened` or `Error` per path, in order. An unknown or
+    /// unusable `app` is `Error` (`ENOEXEC`) for every path.
+    OpenWith {
+        paths: Vec<Vec<u8>>,
+        app: String,
+    },
+    /// Every visible installed application, answered with
+    /// [`Reply::InstalledApps`].
+    InstalledApps,
 }
 
 /// `ec-fogd` to client.
@@ -469,6 +488,17 @@ pub enum Reply {
     ConfigReloaded {
         text: String,
     },
+    /// Applications for [`Request::OpenApps`]: those that can open every path,
+    /// the default for the selection first, then the others. Empty when no
+    /// application opens all of them.
+    OpenApps {
+        apps: Vec<AppInfo>,
+    },
+    /// Every visible installed application, for "Choose another app", sorted
+    /// by display name.
+    InstalledApps {
+        apps: Vec<AppInfo>,
+    },
     /// Hits of search `id`, in walk order (not sorted), in batches of up to
     /// 256. `path` is relative to the search root, components joined with
     /// `/`, raw bytes.
@@ -537,6 +567,25 @@ pub enum ThumbFailure {
 
 /// Most paths one [`Request::Thumbnails`] may carry.
 pub const MAX_THUMBNAILS: usize = 512;
+
+/// Most paths one [`Request::OpenApps`] or [`Request::OpenWith`] may carry.
+pub const MAX_OPEN_PATHS: usize = 512;
+
+/// Most applications one [`Reply::OpenApps`] or [`Reply::InstalledApps`]
+/// carries.
+pub const MAX_APPS: usize = 256;
+
+/// A desktop application offered by "Open with" (FOG §Desktop interop).
+/// `id` is the `.desktop` file name, the handle [`Request::OpenWith`] takes.
+/// `name` is the display name, localized when a `Name[locale]` matches the
+/// session's locale. `icon` is the `Icon` value, a theme name or a path;
+/// empty when the entry has none. Each field is at most 256 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AppInfo {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+}
 
 /// One match of a recursive search (see [`Reply::SearchBatch`]).
 /// `kind` comes from the directory entry, without a stat. `size` and
@@ -1218,6 +1267,38 @@ mod tests {
     }
 
     #[test]
+    fn v05_open_with_round_trip() {
+        let reqs = vec![
+            Request::OpenApps {
+                paths: vec![b"/a/\xffb.txt".to_vec(), b"/c".to_vec()],
+            },
+            Request::OpenWith {
+                paths: vec![b"/x".to_vec()],
+                app: "micro.desktop".into(),
+            },
+            Request::InstalledApps,
+        ];
+        for r in reqs {
+            assert_eq!(decode::<Request>(&encode(&r).unwrap()).unwrap(), r);
+        }
+        let app = AppInfo {
+            id: "micro.desktop".into(),
+            name: "Micro".into(),
+            icon: String::new(),
+        };
+        let replies = vec![
+            Reply::OpenApps {
+                apps: vec![app.clone()],
+            },
+            Reply::OpenApps { apps: Vec::new() },
+            Reply::InstalledApps { apps: vec![app] },
+        ];
+        for r in replies {
+            assert_eq!(decode::<Reply>(&encode(&r).unwrap()).unwrap(), r);
+        }
+    }
+
+    #[test]
     fn v03_peers_are_refused() {
         let frame = encode(&Request::Places).unwrap();
         let mut old = frame.clone();
@@ -1227,6 +1308,19 @@ mod tests {
             decode::<Request>(&old),
             Err(FrameError::Version { theirs, ours })
                 if theirs == Version { major: 0, minor: 3 } && ours == VERSION
+        ));
+    }
+
+    #[test]
+    fn v04_peers_are_refused() {
+        let frame = encode(&Request::Places).unwrap();
+        let mut old = frame.clone();
+        // Envelope prefix: major (u16 varint) then minor (u16 varint).
+        old[4 + 1] = 4;
+        assert!(matches!(
+            decode::<Request>(&old),
+            Err(FrameError::Version { theirs, ours })
+                if theirs == Version { major: 0, minor: 4 } && ours == VERSION
         ));
     }
 }

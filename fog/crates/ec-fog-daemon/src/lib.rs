@@ -226,6 +226,11 @@ impl Daemon {
             Request::JobControl { id, action } => self.jobs.control(id, action, out),
             Request::Undo => self.jobs.undo(out),
             Request::ListTrash => self.jobs.list_trash(out),
+            Request::OpenApps { paths } => out(open_apps(&paths)),
+            Request::OpenWith { paths, app } => open_apps_with(&paths, &app, out),
+            Request::InstalledApps => out(Reply::InstalledApps {
+                apps: open::installed(&open::Xdg::from_env()),
+            }),
         }
     }
 }
@@ -254,6 +259,68 @@ fn fs_info(raw: Vec<u8>) -> Reply {
             total: st.f_blocks.saturating_mul(st.f_frsize),
         },
         Err(e) => error(&raw, &e),
+    }
+}
+
+/// The paths of an Open-with request: a non-empty, bounded list of absolute
+/// non-directories. The first refusal is the reply: its path and errno.
+fn open_paths(raw: &[Vec<u8>]) -> Result<Vec<&Path>, (Vec<u8>, i32)> {
+    if raw.is_empty() || raw.len() > ec_fog_proto::MAX_OPEN_PATHS {
+        return Err((Vec::new(), Errno::INVAL.raw_os_error()));
+    }
+    raw.iter()
+        .map(|r| {
+            abs(r)
+                .and_then(|p| open::check_file(p).map(|()| p))
+                .map_err(|e| {
+                    (
+                        r.clone(),
+                        e.raw_os_error().unwrap_or(Errno::IO.raw_os_error()),
+                    )
+                })
+        })
+        .collect()
+}
+
+fn refusal((path, errno): (Vec<u8>, i32)) -> Reply {
+    Reply::Error { path, errno }
+}
+
+fn open_apps(raw: &[Vec<u8>]) -> Reply {
+    match open_paths(raw) {
+        Ok(paths) => Reply::OpenApps {
+            apps: open::apps_for(&open::Xdg::from_env(), &paths),
+        },
+        Err(e) => refusal(e),
+    }
+}
+
+/// Launch `app` on `raw`, one `Opened` or `Error` per path, in order.
+fn open_apps_with(raw: &[Vec<u8>], app: &str, out: &mut dyn FnMut(Reply)) {
+    let paths = match open_paths(raw) {
+        Ok(p) => p,
+        Err(e) => return out(refusal(e)),
+    };
+    match open::open_with(&open::Xdg::from_env(), &paths, app) {
+        Ok(results) => {
+            for (path, res) in raw.iter().zip(results) {
+                out(match res {
+                    Ok(()) => Reply::Opened { path: path.clone() },
+                    Err(errno) => Reply::Error {
+                        path: path.clone(),
+                        errno,
+                    },
+                });
+            }
+        }
+        Err(errno) => {
+            for path in raw {
+                out(Reply::Error {
+                    path: path.clone(),
+                    errno: errno.raw_os_error(),
+                });
+            }
+        }
     }
 }
 

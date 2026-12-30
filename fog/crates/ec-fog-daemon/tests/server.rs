@@ -833,3 +833,97 @@ async fn oversized_thumbnail_batch_is_an_error() {
     }
     h.quiet().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_with_refusals_name_the_path() {
+    let mut h = start().await;
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("f.txt");
+    fs::write(&f, b"x").unwrap();
+    let file = f.as_os_str().as_bytes().to_vec();
+    let dir = d.path().as_os_str().as_bytes().to_vec();
+    let missing = d.path().join("nope").as_os_str().as_bytes().to_vec();
+
+    // An empty or oversized list is refused with no path.
+    for paths in [
+        Vec::new(),
+        vec![file.clone(); ec_fog_proto::MAX_OPEN_PATHS + 1],
+    ] {
+        h.send(Request::OpenApps {
+            paths: paths.clone(),
+        })
+        .await;
+        assert_eq!(
+            h.recv().await,
+            Reply::Error {
+                path: Vec::new(),
+                errno: libc::EINVAL
+            }
+        );
+        h.send(Request::OpenWith {
+            paths,
+            app: "micro.desktop".into(),
+        })
+        .await;
+        assert_eq!(
+            h.recv().await,
+            Reply::Error {
+                path: Vec::new(),
+                errno: libc::EINVAL
+            }
+        );
+    }
+
+    // A missing path or a directory is refused, naming that path.
+    h.send(Request::OpenApps {
+        paths: vec![file.clone(), missing.clone()],
+    })
+    .await;
+    assert_eq!(
+        h.recv().await,
+        Reply::Error {
+            path: missing,
+            errno: libc::ENOENT
+        }
+    );
+    h.send(Request::OpenApps {
+        paths: vec![dir.clone()],
+    })
+    .await;
+    assert_eq!(
+        h.recv().await,
+        Reply::Error {
+            path: dir.clone(),
+            errno: libc::EISDIR
+        }
+    );
+    // A directory is refused before the application is looked at.
+    h.send(Request::OpenWith {
+        paths: vec![file.clone(), dir.clone()],
+        app: "nope.desktop".into(),
+    })
+    .await;
+    assert_eq!(
+        h.recv().await,
+        Reply::Error {
+            path: dir,
+            errno: libc::EISDIR
+        }
+    );
+    // An application that does not resolve fails every path, launching none.
+    h.send(Request::OpenWith {
+        paths: vec![file.clone(), file.clone()],
+        app: "nope.desktop".into(),
+    })
+    .await;
+    for _ in 0..2 {
+        assert_eq!(
+            h.recv().await,
+            Reply::Error {
+                path: file.clone(),
+                errno: libc::ENOEXEC
+            }
+        );
+    }
+    h.quiet().await;
+}
