@@ -374,7 +374,11 @@ impl Browser {
             | Reply::ConfigError { .. }
             | Reply::ConfigReloaded { .. }
             | Reply::SearchBatch { .. }
-            | Reply::SearchDone { .. } => Effect::None,
+            | Reply::SearchDone { .. }
+            // Thumbnails: the view side is not wired yet.
+            | Reply::Thumbnail { .. }
+            | Reply::ThumbnailFailed { .. }
+            | Reply::ThumbnailsDone { .. } => Effect::None,
         }
     }
 

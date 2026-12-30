@@ -19,6 +19,7 @@ pub mod ops;
 pub mod places;
 mod search;
 pub mod sort;
+pub mod thumb;
 pub mod trash;
 pub mod watch;
 
@@ -58,6 +59,9 @@ pub struct Daemon {
     sorts: Mutex<Sorts>,
     /// Each client's one running search, keyed by peer id.
     searches: Mutex<HashMap<u64, search::Active>>,
+    /// Thumbnail decodes, and each client's one batch (see [`thumb`]).
+    thumbs: thumb::Pool,
+    thumb_batches: Mutex<HashMap<u64, thumb::Active>>,
 }
 
 /// Per-folder sort (FOG §Configuration: per-folder view state), kept for
@@ -79,7 +83,16 @@ impl Daemon {
             hub: watch::Hub::default(),
             sorts: Mutex::default(),
             searches: Mutex::default(),
+            thumbs: thumb::Pool::new(thumb::Store::disabled(), thumb::auto_workers()),
+            thumb_batches: Mutex::default(),
         }
+    }
+
+    /// Thumbnails go to the cache at `store` (see [`thumb::Store`]). The
+    /// default is no cache: every thumbnail request is refused.
+    pub fn with_thumbnails(mut self, store: thumb::Store) -> Self {
+        self.thumbs = thumb::Pool::new(store, self.thumbs.limit());
+        self
     }
 
     /// Replace the job queue, e.g. with one on test directories.
@@ -116,7 +129,9 @@ impl Daemon {
     /// [`LocalBackend`] with the default cache bounds, and the job queue on
     /// the XDG trash and journal. [`Daemon::new`] alone refuses jobs.
     pub fn local() -> Self {
-        Self::new(Box::new(LocalBackend), Cache::default()).with_jobs(Jobs::from_env())
+        Self::new(Box::new(LocalBackend), Cache::default())
+            .with_jobs(Jobs::from_env())
+            .with_thumbnails(thumb::Store::from_env())
     }
 
     /// The listing cache. Never hold the guard across an `.await`.
@@ -154,6 +169,10 @@ impl Daemon {
                 deliver(&peer.tx, &r)
             }),
             Request::CancelSearch { id } => self.cancel_search(peer.id, id),
+            Request::Thumbnails { id, size, paths } => {
+                self.request_thumbnails(peer, id, size, paths)
+            }
+            Request::CancelThumbnails { id } => self.cancel_thumbnails(peer.id, id),
             req => self.handle(req, &mut |r| send(&peer.tx, &r)),
         }
     }
@@ -181,7 +200,19 @@ impl Daemon {
             Request::Places => out(Reply::PlacesList(places::current())),
             Request::SetSort { dir, sort } => self.set_sort(dir, sort, None, out),
             Request::FsInfo { path } => out(fs_info(path)),
-            Request::Unsubscribe { .. } | Request::CancelSearch { .. } => {}
+            Request::Unsubscribe { .. }
+            | Request::CancelSearch { .. }
+            | Request::CancelThumbnails { .. } => {}
+            Request::Thumbnails { id, size, paths } => {
+                if paths.len() > ec_fog_proto::MAX_THUMBNAILS {
+                    out(Reply::Error {
+                        path: Vec::new(),
+                        errno: Errno::INVAL.raw_os_error(),
+                    });
+                } else {
+                    thumb::inline(self.thumbs.store(), id, size, paths, out);
+                }
+            }
             Request::Search {
                 id,
                 root,
@@ -379,7 +410,7 @@ fn send(tx: &mpsc::Sender<Vec<u8>>, r: &Reply) {
 
 /// [`send`], reporting whether the client is still connected. A reply that
 /// cannot be encoded is dropped and counts as delivered.
-fn deliver(tx: &mpsc::Sender<Vec<u8>>, r: &Reply) -> bool {
+pub(crate) fn deliver(tx: &mpsc::Sender<Vec<u8>>, r: &Reply) -> bool {
     let frame = match ec_fog_proto::encode(r) {
         Ok(f) => f,
         Err(e) => {
