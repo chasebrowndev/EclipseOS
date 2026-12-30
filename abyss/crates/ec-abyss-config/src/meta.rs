@@ -1271,18 +1271,18 @@ pub const META: &[Meta] = &[
         "system/rendering",
         "graphics",
     ),
-    m(
-        "misc.terminal-command",
-        "Terminal command",
-        "launcher/search",
-        "search",
-    ),
     // updates
     Meta {
         pane_label: None,
         caption: Some("New EclipseOS releases and security fixes are announced at once"),
         ..m("updates.notify", "Update reminders", "system/general", "general")
     },
+    m(
+        "misc.terminal-command",
+        "Terminal command",
+        "launcher/search",
+        "search",
+    ),
     // setup
     m("setup.profile", "Profile", "system/setup", "setup"),
     m("setup.complete", "Setup complete", "system/setup", "setup"),
