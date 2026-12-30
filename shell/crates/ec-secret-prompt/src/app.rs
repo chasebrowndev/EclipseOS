@@ -359,15 +359,15 @@ pub fn window_size(target: &Target) -> iced::Size {
     iced::Size::new(secret::SHEET_W, h)
 }
 
-/// Resize the window to `size` and pin it there (min == max), so it is never
-/// user-resizable and abyss keeps floating it. A snap: a stepped resize would
-/// be one configure round-trip per frame, each re-laying the whole sheet.
+/// Pin the window to `size` (min == max), so it is never user-resizable and
+/// abyss keeps floating it, and let abyss's configure do the resize. Never
+/// `window::resize`: on Wayland it applies without a `Resized` event, so iced
+/// keeps drawing at the old size and the buffer is stretched to the new one.
 fn fit(size: iced::Size) -> Task<Message> {
     use iced::window;
     window::latest().and_then(move |id| {
         window::set_min_size(id, None)
             .chain(window::set_max_size(id, None))
-            .chain(window::resize(id, size))
             .chain(window::set_min_size(id, Some(size)))
             .chain(window::set_max_size(id, Some(size)))
     })

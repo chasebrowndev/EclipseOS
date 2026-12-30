@@ -227,6 +227,15 @@ fn clamp_size(window: &Window, size: Size<i32, Logical>, tiled: bool) -> Size<i3
     })
 }
 
+/// The size a toplevel pins itself to (min == max, both non-zero).
+fn pinned_size(toplevel: &smithay::wayland::shell::xdg::ToplevelSurface) -> Option<Size<i32, Logical>> {
+    with_states(toplevel.wl_surface(), |states| {
+        let mut guard = states.cached_state.get::<SurfaceCachedState>();
+        let d = *guard.current();
+        (d.min_size == d.max_size && d.min_size.w > 0 && d.min_size.h > 0).then_some(d.min_size)
+    })
+}
+
 /// Pure min/max clamp behind [`clamp_size`]. A zero max component means
 /// "unbounded"; `min` is ignored when `tiled`.
 fn clamp_to(
@@ -1068,6 +1077,11 @@ fn install(state: &mut AbyssState, window: &Window, placement: &rules::Placement
         .unwrap_or_default();
     // Under `de` nothing tiles: a `tile` rule or the default still floats.
     if placement.float || stacking {
+        // A prompt has no buffer yet; its own pinned size is all there is.
+        let pinned = window
+            .toplevel()
+            .filter(|_| geometry.is_none_or(|g| g.size.is_empty()))
+            .and_then(pinned_size);
         let size = placement
             .size
             .map(Size::from)
@@ -1075,12 +1089,14 @@ fn install(state: &mut AbyssState, window: &Window, placement: &rules::Placement
             // Held to the client's min/max before it is centred, so a window
             // that pinned its size (min == max) is placed at that size, not
             // at the stale one it drew and is then clamped from.
+            .or(pinned)
             .or_else(|| geometry.map(|g| clamp_size(&window, g.size, false)))
             .unwrap_or_else(|| Size::from((area.size.w / 2, area.size.h / 2)));
         // The rect is the frame. A size a rule, an X11 request or the client's
         // own geometry names is the content's, so the bar goes on top of it,
         // held to the area (the default half-area is a frame already).
-        let named = placement.size.is_some() || x11_request.is_some() || geometry.is_some();
+        let named =
+            placement.size.is_some() || x11_request.is_some() || pinned.is_some() || geometry.is_some();
         let size = framed_size(size, named, bar, area.size.h);
         // A `position` rule is relative to the output's tiling area, so the
         // same rule lands in the same place on any output. Absent a rule,
