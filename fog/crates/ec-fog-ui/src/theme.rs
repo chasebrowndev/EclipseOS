@@ -156,6 +156,15 @@ pub mod size {
     pub const CAPSULE_H: f32 = 28.0;
     /// Horizontal inset of a pill inside its row.
     pub const PILL_X: f32 = 6.0;
+    /// The toolbar's gap between its buttons and its path field. Its buttons
+    /// are `CAPSULE_H` square.
+    pub const TOOL_GAP: f32 = 4.0;
+    /// A toolbar button's icon, inside its cell.
+    pub const TOOL_ICON: f32 = 14.0;
+    /// Floating menus (history, and the context menu next): their width, and
+    /// the tallest they grow before they scroll.
+    pub const MENU_W: f32 = 260.0;
+    pub const MENU_MAX_H: f32 = 320.0;
     /// One device-independent pixel: rules and hairlines.
     pub const HAIRLINE: f32 = 1.0;
     /// The right-aligned data columns of the list.
@@ -246,6 +255,11 @@ pub mod size {
 /// into place while it fades in.
 pub mod motion {
     use std::time::Duration;
+
+    /// How long Back or Forward is held before its history list opens.
+    pub const HOLD: Duration = Duration::from_millis(450);
+    /// How often a held toolbar button is checked against [`HOLD`].
+    pub const HOLD_TICK: Duration = Duration::from_millis(50);
 
     /// Sheets fade in with a slight overshoot.
     pub const SHEET: Duration = Duration::from_millis(260);

@@ -6,6 +6,7 @@
 //! and sorting happens in `ec-fogd`; this process only draws what it sends.
 //! `ec-fog-ui --pick MODE …` is the portal's file picker ([`pick`], ADR 0100).
 
+mod anchored;
 mod app;
 mod bench;
 mod clip;

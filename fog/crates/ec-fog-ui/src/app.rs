@@ -31,6 +31,7 @@ use iced::widget::Id;
 use iced::{window, Subscription, Task};
 use jiff::tz::TimeZone;
 
+use crate::anchored::Entry;
 use crate::bench::Bench;
 use crate::clip::{Clip, ClipOp};
 use crate::conn::{self, Link};
@@ -40,7 +41,7 @@ use crate::ops::{Confirm, Conflict, JobKind, NameEntry, Tray, TrayEvent};
 use crate::palette::{Item, Palette};
 use crate::pick::{self, PickMode, PickRequest};
 use crate::picker::{self, Of, Ui};
-use crate::state::{join, Browser, Click, Effect, Notice, Tabs};
+use crate::state::{join, Browser, Click, Effect, Notice, Tabs, Via};
 use crate::theme::{self, size};
 
 pub fn list_id() -> Id {
@@ -101,6 +102,8 @@ pub struct App {
     pub pick: Option<PickRequest>,
     /// Picker mode's bar: name, filter, choices. `Some` with `pick`.
     pub pickui: Option<Ui>,
+    /// The toolbar's pointer.
+    pub tool: Tool,
 }
 
 /// A drag of rows: what they are, and what the ghost says.
@@ -144,6 +147,21 @@ pub enum Overlay {
     Name(NameEntry),
     /// The permanent-delete confirmation.
     Confirm(Confirm),
+    /// A floating list anchored under a toolbar button: the history, from
+    /// Back or Forward. Esc or a click outside closes it.
+    Menu {
+        from: Action,
+        entries: Vec<Entry<Via>>,
+    },
+}
+
+/// The toolbar's pointer: the button under it, and a press still held down.
+/// A press that is held past [`theme::motion::HOLD`] opens the history list
+/// and is not a click; one released before that runs the button.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tool {
+    pub hover: Option<Action>,
+    pub held: Option<(Action, Instant)>,
 }
 
 /// A tray button.
@@ -224,6 +242,18 @@ pub enum Message {
     PickName,
     /// The overwrite question's buttons: `true` replaces.
     PickReplace(bool),
+    /// The pointer entered or left a toolbar button.
+    ToolEnter(Action),
+    ToolExit(Action),
+    /// A toolbar button was pressed, or released over.
+    ToolDown(Action),
+    ToolUp(Action),
+    /// The history list opens from a toolbar button: right-click, or a hold.
+    ToolMenu(Action),
+    /// A tick while a toolbar button is held, to see whether it is a hold.
+    Hold(Instant),
+    /// A row of the history list was chosen.
+    HistoryJump(Via),
 }
 
 const SCRIPT_TICK: Duration = Duration::from_millis(900);
@@ -310,6 +340,7 @@ impl App {
             place_hover: None,
             pick: None,
             pickui: None,
+            tool: Tool::default(),
         }
     }
 
@@ -1004,6 +1035,71 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
             app.overlay = Overlay::None;
             Task::none()
         }
+        Message::ToolEnter(a) => {
+            app.tool.hover = Some(a);
+            Task::none()
+        }
+        Message::ToolExit(a) => {
+            if app.tool.hover == Some(a) {
+                app.tool.hover = None;
+            }
+            if app.tool.held.is_some_and(|(h, _)| h == a) {
+                app.tool.held = None;
+            }
+            Task::none()
+        }
+        Message::ToolDown(a) => {
+            // Only Back and Forward hold: their list is worth a press.
+            if matches!(a, Action::Back | Action::Forward) && tool_enabled(app, a) {
+                app.tool.held = Some((a, Instant::now()));
+            }
+            Task::none()
+        }
+        Message::ToolUp(a) => match app.tool.held {
+            Some((h, _)) if h == a => {
+                app.tool.held = None;
+                if tool_enabled(app, a) {
+                    run_action(app, a)
+                } else {
+                    Task::none()
+                }
+            }
+            // A held press that already opened its list was not a click.
+            _ if matches!(a, Action::Parent | Action::NewFolder) => {
+                if tool_enabled(app, a) {
+                    run_action(app, a)
+                } else {
+                    Task::none()
+                }
+            }
+            _ => Task::none(),
+        },
+        Message::ToolMenu(a) => {
+            app.tool.held = None;
+            if matches!(a, Action::Back | Action::Forward) && tool_enabled(app, a) {
+                open_history(app, a);
+            }
+            Task::none()
+        }
+        Message::Hold(now) => {
+            if let Some((a, since)) = app.tool.held {
+                if now.duration_since(since) >= theme::motion::HOLD {
+                    app.tool.held = None;
+                    open_history(app, a);
+                }
+            }
+            Task::none()
+        }
+        Message::HistoryJump(via) => {
+            app.overlay = Overlay::None;
+            let b = app.tabs.active_mut();
+            let fx = match via {
+                Via::Back(n) => b.back_by(n),
+                Via::Forward(n) => b.forward_by(n),
+                Via::New => Effect::None,
+            };
+            app.apply_active(fx)
+        }
         Message::Paste(Some(s)) => {
             let line: String = s.lines().next().unwrap_or_default().to_owned();
             match &mut app.overlay {
@@ -1018,7 +1114,7 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
                         u.name.apply(Edit::Insert(line));
                     }
                 }
-                Overlay::Confirm(_) => {}
+                Overlay::Confirm(_) | Overlay::Menu { .. } => {}
             }
             Task::none()
         }
@@ -1296,6 +1392,12 @@ pub fn on_key(
             }
             return Task::none();
         }
+        Overlay::Menu { .. } => {
+            if esc {
+                app.overlay = Overlay::None;
+                return Task::none();
+            }
+        }
         Overlay::None => {}
     }
 
@@ -1498,6 +1600,48 @@ fn run_item(app: &mut App, item: Item) -> Task<Message> {
     }
 }
 
+/// Whether a toolbar button does anything now: Back and Forward need history
+/// to move through, Up needs a parent (none at `/`), New folder is not for
+/// the trash.
+pub fn tool_enabled(app: &App, a: Action) -> bool {
+    let b = app.tabs.active();
+    match a {
+        Action::Back => b.history.can_back(),
+        Action::Forward => b.history.can_forward(),
+        Action::Parent => join_parent(&b.path),
+        Action::NewFolder => !app.in_trash(),
+        _ => false,
+    }
+}
+
+/// Whether `path` has a parent to go Up to.
+fn join_parent(path: &[u8]) -> bool {
+    crate::state::split_parent(path).is_some()
+}
+
+/// Open the history list of a toolbar button, if there is any history.
+fn open_history(app: &mut App, from: Action) {
+    let b = app.tabs.active();
+    // A row names its folder; the full path is the tooltip's job, not the list's.
+    let label = |p: &[u8]| crate::view::basename(p);
+    let entries: Vec<Entry<Via>> = match from {
+        Action::Back => b
+            .history
+            .back_steps()
+            .map(|(n, p)| Entry::row(label(p), "", Via::Back(n)))
+            .collect(),
+        Action::Forward => b
+            .history
+            .forward_steps()
+            .map(|(n, p)| Entry::row(label(p), "", Via::Forward(n)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if !entries.is_empty() {
+        app.overlay = Overlay::Menu { from, entries };
+    }
+}
+
 fn run(app: &mut App, t: Target) -> Task<Message> {
     match t {
         Target::Action(a) => run_action(app, a),
@@ -1522,6 +1666,8 @@ pub fn run_action(app: &mut App, a: Action) -> Task<Message> {
         Action::Up => b.step(-1),
         Action::Open => b.open(),
         Action::Parent => b.parent(),
+        Action::Back => b.back(),
+        Action::Forward => b.forward(),
         Action::Top => b.first(),
         Action::Bottom => b.last(),
         Action::Visual => {
@@ -1807,6 +1953,19 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     if !app.tray.jobs.is_empty() {
         subs.push(ec_fog_widgets::tick::every(TRAY_TICK).map(Message::Tick));
     }
+    if app.tool.held.is_some() {
+        subs.push(ec_fog_widgets::tick::every(theme::motion::HOLD_TICK).map(Message::Hold));
+    }
+    // The mouse's Back and Forward side buttons, wherever the pointer is.
+    subs.push(iced::event::listen_with(|e, _, _| match e {
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Back)) => {
+            Some(Message::Act(Action::Back))
+        }
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Forward)) => {
+            Some(Message::Act(Action::Forward))
+        }
+        _ => None,
+    }));
     if !app.script.is_empty() {
         subs.push(ec_fog_widgets::tick::every(SCRIPT_TICK).map(|_| Message::Script));
     }

@@ -27,6 +27,7 @@ use ec_fog_config::{Action, Target};
 use ec_fog_proto::{Entry, JobStatus, Kind, SortKey, StatReply, TrashItem};
 use ec_fog_widgets::{draggable, elide, virtual_list};
 use iced::widget::text::Wrapping;
+use iced::widget::tooltip::Position as TipAt;
 use iced::widget::{
     column, container, mouse_area, opaque, responsive, row, stack, text, Column, Row, Space,
 };
@@ -34,14 +35,18 @@ use iced::{alignment, Background, Border, Color, Element, Length, Padding, Shado
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 
-use crate::app::{list_id, App, DropAt, Focus, Fogd, JobCtl, Message, Overlay, SECTIONS};
+use crate::anchored;
+use crate::app::{
+    list_id, tool_enabled, App, DropAt, Focus, Fogd, JobCtl, Message, Overlay, SECTIONS,
+};
 use crate::clip::ClipOp;
 use crate::edit::LineEdit;
 use crate::ops::{resolution_label, Confirm, Conflict, Job, JobKind, NameEntry, NameFor};
 use crate::palette::{Item, Palette};
-use crate::parts::{self, Glyph};
+use crate::parts::{self, Glyph, Pointer, Wash};
 use crate::state::{join, split_parent, Browser, Notice};
 use crate::theme::{alpha, color, font, glass_on, look, motion, size};
+use ec_ui::icons::Icon;
 use ec_ui::tokens::{pane::WINDOW_LENS_BEZEL, space};
 use ec_ui::widget::{glass_panel, Fade};
 
@@ -104,6 +109,33 @@ fn window(app: &App) -> Element<'_, Message> {
         .style(ec_ui::theme::window_pane(glass_on()));
 
     let k = m.sheet.value;
+    // A list under a toolbar button: anchored below the toolbar, under the
+    // button it came from, past the sidebar when it is open.
+    if let Overlay::Menu { from, entries } = &app.overlay {
+        let slot = if *from == Action::Forward { 1.0 } else { 0.0 };
+        let top = if app.tabs.len() > 1 && app.pick.is_none() {
+            size::TAB_H
+        } else {
+            0.0
+        } + size::INSET
+            + size::CAPSULE_H
+            + size::TOOL_GAP;
+        let left = size::INSET
+            + app.motion.sidebar.value.max(0.0) * size::SIDEBAR_W
+            + slot * (size::CAPSULE_H + size::TOOL_GAP);
+        let at = Padding {
+            top,
+            right: 0.0,
+            bottom: 0.0,
+            left,
+        };
+        return anchored::place(
+            base.into(),
+            anchored::panel(entries, Message::HistoryJump),
+            Message::Dismiss,
+            at,
+        );
+    }
     if let Some(menu) = app.pickui.as_ref().and_then(|u| u.menu) {
         if let Some(menu) = bar::menu(app, menu) {
             return stack![base, menu].into();
@@ -225,7 +257,7 @@ fn sheet_pane<'a>(radius: f32, content: Element<'a, Message>) -> Element<'a, Mes
 /// The dimmed window under a sheet; a click on it sends `dismiss`. Opaque:
 /// the wheel does not scroll the list under a sheet (its snapshot would
 /// no longer match).
-fn scrim<'a>(dismiss: Option<Message>, k: f32) -> Element<'a, Message> {
+pub(crate) fn scrim<'a>(dismiss: Option<Message>, k: f32) -> Element<'a, Message> {
     let s = mouse_area(
         container(Space::new())
             .width(Length::Fill)
@@ -559,21 +591,73 @@ fn place_row(name: &str, st: PlaceState) -> Element<'static, Message> {
 
 // ---------------------------------------------------------------- path bar
 
-/// The path as an inset field over the table: one step off the window's
-/// tint with a hairline edge (STYLE.md: inset radius 9-11, borders
-/// rgba(255,255,255,.10)), not a panel of its own.
+/// The toolbar over the table: Back, Forward and Up, then the path as an
+/// inset field (one step off the window's tint with a hairline edge: STYLE.md
+/// inset radius 9-11, borders rgba(255,255,255,.10)), then New folder. Every
+/// button is a square the height of the field, so the row never clips; the
+/// field takes what is left and its crumbs elide.
 fn capsule(app: &App) -> Element<'_, Message> {
     let r = look().inset_radius;
+    let field = container(path_bar(app))
+        .padding([0.0, size::PILL_X])
+        .height(size::CAPSULE_H)
+        .width(Length::Fill)
+        .align_y(alignment::Vertical::Center)
+        .style(move |_| pill(color::field(), color::border(), None, r));
     container(
-        container(path_bar(app))
-            .padding([0.0, size::PILL_X])
-            .height(size::CAPSULE_H)
-            .width(Length::Fill)
-            .align_y(alignment::Vertical::Center)
-            .style(move |_| pill(color::field(), color::border(), None, r)),
+        row![
+            tool(app, Action::Back, Icon::GoPrevious, "Back"),
+            tool(app, Action::Forward, Icon::GoNext, "Forward"),
+            tool(app, Action::Parent, Icon::GoUp, "Up"),
+            field,
+            tool(app, Action::NewFolder, Icon::FolderNew, "New folder"),
+        ]
+        .spacing(size::TOOL_GAP)
+        .align_y(alignment::Vertical::Center),
     )
     .padding(size::INSET)
     .width(Length::Fill)
+    .into()
+}
+
+/// One toolbar button with its tooltip: the name and every chord bound to
+/// the action. Disabled, it draws off and says so in the tooltip too.
+fn tool<'a>(app: &'a App, a: Action, icon: Icon, name: &'static str) -> Element<'a, Message> {
+    let on = tool_enabled(app, a);
+    let held = app.tool.held.is_some_and(|(h, _)| h == a);
+    let wash = if !on {
+        Wash::Rest
+    } else if held {
+        Wash::Press
+    } else if app.tool.hover == Some(a) {
+        Wash::Hover
+    } else {
+        Wash::Rest
+    };
+    let pointer = on.then(|| Pointer {
+        enter: Message::ToolEnter(a),
+        exit: Message::ToolExit(a),
+        down: Message::ToolDown(a),
+        up: Message::ToolUp(a),
+        right: Message::ToolMenu(a),
+    });
+    let keys = chords_of(app, Target::Action(a)).join("  ·  ");
+    let tip = container(
+        row![
+            caption(name, size::TEXT_SMALL, color::text()),
+            label(keys, size::MONO, color::text_tertiary()),
+        ]
+        .spacing(size::GLYPH_GAP)
+        .align_y(alignment::Vertical::Center),
+    )
+    .padding([size::MENU_PAD, size::PILL_X * 2.0])
+    .style(ec_ui::theme::menu_surface(look().inset_radius));
+    iced::widget::tooltip(
+        parts::tool(icon, size::CAPSULE_H, on, wash, pointer),
+        tip,
+        TipAt::Bottom,
+    )
+    .gap(size::TOOL_GAP)
     .into()
 }
 
@@ -1920,6 +2004,15 @@ fn palette<'a>(app: &'a App, p: &'a Palette, k: f32) -> Element<'a, Message> {
 }
 
 /// The first chord bound to `t`, as fog.kdl spells it.
+/// Every chord bound to `t`, in the config's order.
+fn chords_of(app: &App, t: Target) -> Vec<String> {
+    app.keys
+        .iter()
+        .filter(|(_, v)| **v == t)
+        .map(|(k, _)| k.to_string())
+        .collect()
+}
+
 fn chord_of(app: &App, t: Target) -> String {
     app.keys
         .iter()

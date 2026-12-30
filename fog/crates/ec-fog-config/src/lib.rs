@@ -603,6 +603,11 @@ mod tests {
             ("shift+delete", Action::Delete),
             ("delete", Action::Trash),
             ("ctrl+shift+n", Action::NewFolder),
+            ("alt+left", Action::Back),
+            ("backspace", Action::Back),
+            ("alt+right", Action::Forward),
+            ("alt+up", Action::Parent),
+            ("h", Action::Parent),
             ("G", Action::Bottom),
             ("f2", Action::Rename),
         ] {

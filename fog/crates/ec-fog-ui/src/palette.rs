@@ -113,7 +113,8 @@ mod tests {
         assert_eq!(p.pick, 0);
         p.step(10, 5);
         assert_eq!(p.pick, 4);
-        assert_eq!(p.chosen(&c), Some(Item::Action(Action::Top)));
+        // Row 4 of Action::ALL (after down, up, open, parent).
+        assert_eq!(p.chosen(&c), Some(Item::Action(Action::Back)));
         p.edit(Edit::Insert("t".into()));
         assert_eq!(p.pick, 0);
     }

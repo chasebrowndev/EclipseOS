@@ -8,7 +8,8 @@
 //! took a drop differently from a folder row, would not read as the same
 //! kind of thing.
 
-use iced::widget::{button, container, row, Space};
+use ec_ui::icons::{self, Icon};
+use iced::widget::{button, container, mouse_area, row, Space};
 use iced::{alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::Message;
@@ -136,4 +137,76 @@ pub fn ghost<'a>(g: Glyph, what: String) -> Element<'a, Message> {
     .style(ec_ui::theme::menu_surface(r))
     .width(Length::Shrink)
     .into()
+}
+
+/// Where a toolbar button's pointer is: at rest, under it, or held down on
+/// it. Pressed is a step past hover; never gold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wash {
+    Rest,
+    Hover,
+    Press,
+}
+
+/// The messages a toolbar button sends. Each is optional in the sense that
+/// a disabled button takes none of them: see [`tool`].
+#[derive(Debug, Clone)]
+pub struct Pointer {
+    pub enter: Message,
+    pub exit: Message,
+    pub down: Message,
+    pub up: Message,
+    pub right: Message,
+}
+
+/// A toolbar button: an icon in a `side` px square cell. It is a part, not a
+/// styled `button`, because it reports press, release, right-press and the
+/// pointer's travel: a click runs on release, a hold opens the list while
+/// still down, and the hover wash has to follow the pointer.
+///
+/// Disabled (`pointer` is `None`): the icon is drawn tertiary and the cell
+/// takes no wash, so it reads as off, not as a control that does nothing.
+pub fn tool<'a>(
+    icon: Icon,
+    side: f32,
+    enabled: bool,
+    wash: Wash,
+    pointer: Option<Pointer>,
+) -> Element<'a, Message> {
+    let r = look().inset_radius;
+    let ink = if enabled {
+        color::text()
+    } else {
+        color::text_tertiary()
+    };
+    let cell = container(icons::icon(icon, size::TOOL_ICON, ink))
+        .width(side)
+        .height(side)
+        .center(side)
+        .style(move |_| {
+            let fill = match (enabled, wash) {
+                (false, _) | (_, Wash::Rest) => Color::TRANSPARENT,
+                (_, Wash::Hover) => color::hover(),
+                (_, Wash::Press) => color::mark(),
+            };
+            container::Style {
+                background: Some(Background::Color(fill)),
+                border: Border {
+                    radius: r.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        });
+    match pointer {
+        Some(p) => mouse_area(cell)
+            .interaction(iced::mouse::Interaction::Pointer)
+            .on_enter(p.enter)
+            .on_exit(p.exit)
+            .on_press(p.down)
+            .on_release(p.up)
+            .on_right_press(p.right)
+            .into(),
+        None => cell.into(),
+    }
 }

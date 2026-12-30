@@ -48,6 +48,107 @@ pub enum Pin {
     Free,
 }
 
+/// How a navigation moves through the tab's history, applied only once its
+/// listing arrives (a failed navigation changes nothing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    /// A new folder: the one left is pushed onto Back and Forward is cleared.
+    New,
+    /// Back, this many steps (`1` is the previous folder).
+    Back(usize),
+    /// Forward, this many steps.
+    Forward(usize),
+}
+
+/// Most folders either side of the cursor a tab keeps.
+pub const HISTORY_CAP: usize = 100;
+
+/// One tab's visited folders, as two stacks with the nearest on top. Pure:
+/// [`History::settle`] applies a navigation once it has shown.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct History {
+    back: Vec<Vec<u8>>,
+    forward: Vec<Vec<u8>>,
+}
+
+impl History {
+    pub fn can_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    pub fn can_forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+
+    /// The folder `n` steps Back reaches (`1..=len`).
+    pub fn back_target(&self, n: usize) -> Option<&[u8]> {
+        let i = self.back.len().checked_sub(n).filter(|_| n >= 1)?;
+        self.back.get(i).map(Vec::as_slice)
+    }
+
+    /// The folder `n` steps Forward reaches.
+    pub fn forward_target(&self, n: usize) -> Option<&[u8]> {
+        let i = self.forward.len().checked_sub(n).filter(|_| n >= 1)?;
+        self.forward.get(i).map(Vec::as_slice)
+    }
+
+    /// Back's steps, nearest first, for the history list.
+    pub fn back_steps(&self) -> impl Iterator<Item = (usize, &[u8])> {
+        self.back
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, p)| (i + 1, p.as_slice()))
+    }
+
+    /// Forward's steps, nearest first, for the history list.
+    pub fn forward_steps(&self) -> impl Iterator<Item = (usize, &[u8])> {
+        self.forward
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, p)| (i + 1, p.as_slice()))
+    }
+
+    /// A navigation from `from` to `to` has shown its listing. Going to the
+    /// folder it is already on adds nothing. A Back or Forward that lands
+    /// where its target says moves the stacks; anything else is a new folder.
+    pub fn settle(&mut self, from: &[u8], to: &[u8], via: Via) {
+        if from == to {
+            return;
+        }
+        match via {
+            Via::Back(n) if self.back_target(n) == Some(to) => {
+                let i = self.back.len() - n;
+                self.forward.push(from.to_vec());
+                self.forward
+                    .extend(self.back[i + 1..].iter().rev().cloned());
+                self.back.truncate(i);
+            }
+            Via::Forward(n) if self.forward_target(n) == Some(to) => {
+                let i = self.forward.len() - n;
+                self.back.push(from.to_vec());
+                self.back
+                    .extend(self.forward[i + 1..].iter().rev().cloned());
+                self.forward.truncate(i);
+            }
+            _ => {
+                self.back.push(from.to_vec());
+                self.forward.clear();
+            }
+        }
+        cap(&mut self.back);
+        cap(&mut self.forward);
+    }
+}
+
+/// Keep the nearest [`HISTORY_CAP`] entries of a stack.
+fn cap(v: &mut Vec<Vec<u8>>) {
+    if v.len() > HISTORY_CAP {
+        v.drain(..v.len() - HISTORY_CAP);
+    }
+}
+
 /// A navigation waiting for its first snapshot. Until it arrives the old
 /// listing stays on screen, so a failed open leaves you where you were.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +157,8 @@ pub struct Nav {
     /// Entry name to select once the listing arrives: the folder we came up
     /// from.
     pub select: Option<Vec<u8>>,
+    /// How the history moves when it arrives.
+    pub via: Via,
 }
 
 /// A one-line report for the status line, replaced by the next.
@@ -142,6 +245,8 @@ pub struct Browser {
     globs: Vec<String>,
     /// Picker mode, folder choosers: files are not listed at all.
     dirs_only: bool,
+    /// The folders this tab visited: Back and Forward.
+    pub history: History,
 }
 
 impl Browser {
@@ -151,6 +256,7 @@ impl Browser {
             pending: Some(Nav {
                 path: path.clone(),
                 select: None,
+                via: Via::New,
             }),
             path,
             dir: None,
@@ -173,6 +279,7 @@ impl Browser {
             want: None,
             globs: Vec::new(),
             dirs_only: false,
+            history: History::default(),
         }
     }
 
@@ -258,6 +365,7 @@ impl Browser {
                 complete,
             } => {
                 if let Some(nav) = self.pending.take_if(|n| n.path == path) {
+                    self.history.settle(&self.path, &path, nav.via);
                     self.path = path;
                     self.filter.clear();
                     self.marked.clear();
@@ -429,15 +537,47 @@ impl Browser {
         self.navigate(parent, Some(name))
     }
 
+    /// Back one folder in this tab's history.
+    pub fn back(&mut self) -> Effect {
+        self.back_by(1)
+    }
+
+    /// Forward one folder.
+    pub fn forward(&mut self) -> Effect {
+        self.forward_by(1)
+    }
+
+    /// Back `n` steps at once: the history list's jump. Nothing moves until
+    /// the listing arrives.
+    pub fn back_by(&mut self, n: usize) -> Effect {
+        match self.history.back_target(n).map(<[u8]>::to_vec) {
+            Some(path) => self.navigate_via(path, None, Via::Back(n)),
+            None => Effect::None,
+        }
+    }
+
+    /// Forward `n` steps at once.
+    pub fn forward_by(&mut self, n: usize) -> Effect {
+        match self.history.forward_target(n).map(<[u8]>::to_vec) {
+            Some(path) => self.navigate_via(path, None, Via::Forward(n)),
+            None => Effect::None,
+        }
+    }
+
     /// Go to `path` (a place, a breadcrumb, the edited path bar).
     pub fn go(&mut self, path: Vec<u8>) -> Effect {
         self.navigate(path, None)
     }
 
     fn navigate(&mut self, path: Vec<u8>, select: Option<Vec<u8>>) -> Effect {
+        self.navigate_via(path, select, Via::New)
+    }
+
+    fn navigate_via(&mut self, path: Vec<u8>, select: Option<Vec<u8>>, via: Via) -> Effect {
         self.pending = Some(Nav {
             path: path.clone(),
             select,
+            via,
         });
         Effect::List(path)
     }
@@ -1702,5 +1842,169 @@ mod tests {
         assert!(fuzzy("crt", b"Cargo.toml") && fuzzy("CT", b"crates"));
         assert!(!fuzzy("tc", b"crates"));
         assert!(!fuzzy("aa", b"a"));
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    fn p(s: &str) -> Vec<u8> {
+        s.as_bytes().to_vec()
+    }
+
+    /// Visit `to` from wherever `at` is, as a new folder.
+    fn visit(h: &mut History, at: &mut Vec<u8>, to: &str) {
+        let to = p(to);
+        h.settle(at, &to, Via::New);
+        *at = to;
+    }
+
+    #[test]
+    fn back_then_forward_round_trips() {
+        let mut h = History::default();
+        let mut at = p("/a");
+        visit(&mut h, &mut at, "/b");
+        visit(&mut h, &mut at, "/c");
+        assert_eq!(h.back_target(1), Some(&b"/b"[..]));
+        // Back to /b.
+        let t = p("/b");
+        h.settle(&at, &t, Via::Back(1));
+        at = t;
+        assert_eq!(at, p("/b"));
+        assert!(h.can_forward());
+        assert_eq!(h.forward_target(1), Some(&b"/c"[..]));
+        // Forward to /c.
+        let t = p("/c");
+        h.settle(&at, &t, Via::Forward(1));
+        at = t;
+        assert_eq!(at, p("/c"));
+        assert!(!h.can_forward());
+        assert_eq!(h.back_target(1), Some(&b"/b"[..]));
+    }
+
+    #[test]
+    fn new_folder_after_back_clears_forward() {
+        let mut h = History::default();
+        let mut at = p("/a");
+        visit(&mut h, &mut at, "/b");
+        visit(&mut h, &mut at, "/c");
+        let t = p("/b");
+        h.settle(&at, &t, Via::Back(1));
+        at = t;
+        assert!(h.can_forward());
+        visit(&mut h, &mut at, "/d");
+        assert!(!h.can_forward());
+        assert_eq!(h.back_target(1), Some(&b"/b"[..]));
+    }
+
+    #[test]
+    fn forward_follows_as_many_backs_as_were_taken() {
+        let mut h = History::default();
+        let mut at = p("/a");
+        for dir in ["/b", "/c", "/d"] {
+            visit(&mut h, &mut at, dir);
+        }
+        // Back three times to /a, as one jump of three.
+        let t = p("/a");
+        h.settle(&at, &t, Via::Back(3));
+        at = t;
+        assert!(!h.can_back());
+        let steps: Vec<_> = h.forward_steps().map(|(n, p)| (n, p.to_vec())).collect();
+        assert_eq!(steps, vec![(1, p("/b")), (2, p("/c")), (3, p("/d"))]);
+        // Forward two at once lands on /c and keeps /d ahead.
+        let t = p("/c");
+        h.settle(&at, &t, Via::Forward(2));
+        at = t;
+        assert_eq!(at, p("/c"));
+        assert_eq!(h.forward_target(1), Some(&b"/d"[..]));
+        assert_eq!(h.back_target(1), Some(&b"/b"[..]));
+        assert_eq!(h.back_target(2), Some(&b"/a"[..]));
+    }
+
+    #[test]
+    fn same_folder_adds_nothing() {
+        let mut h = History::default();
+        let mut at = p("/a");
+        visit(&mut h, &mut at, "/a");
+        assert!(!h.can_back());
+        visit(&mut h, &mut at, "/b");
+        let t = p("/a");
+        h.settle(&at, &t, Via::Back(1));
+        at = t;
+        // Re-entering the folder we are in does not clear Forward.
+        h.settle(&at, &at.clone(), Via::New);
+        assert!(h.can_forward());
+    }
+
+    #[test]
+    fn mismatched_back_is_a_new_visit() {
+        let mut h = History::default();
+        let mut at = p("/a");
+        visit(&mut h, &mut at, "/b");
+        // A Back whose target is not where it landed is treated as a new folder.
+        h.settle(&at, &p("/zzz"), Via::Back(1));
+        assert_eq!(h.back_target(1), Some(&b"/b"[..]));
+        assert!(!h.can_forward());
+    }
+
+    #[test]
+    fn bounded_to_the_cap() {
+        let mut h = History::default();
+        let mut at = p("/0");
+        for i in 1..=(HISTORY_CAP + 25) {
+            visit(&mut h, &mut at, &format!("/{i}"));
+        }
+        assert_eq!(h.back_steps().count(), HISTORY_CAP);
+        assert_eq!(
+            h.back_target(1),
+            Some(format!("/{}", HISTORY_CAP + 24).as_bytes())
+        );
+        assert_eq!(h.back_target(HISTORY_CAP + 1), None);
+        assert_eq!(h.back_target(0), None);
+    }
+
+    #[test]
+    fn steps_are_nearest_first() {
+        let mut h = History::default();
+        let mut at = p("/a");
+        visit(&mut h, &mut at, "/b");
+        visit(&mut h, &mut at, "/c");
+        let v: Vec<_> = h.back_steps().map(|(n, p)| (n, p.to_vec())).collect();
+        assert_eq!(v, vec![(1, p("/b")), (2, p("/a"))]);
+    }
+
+    #[test]
+    fn browser_back_is_pending_until_the_listing_arrives() {
+        let mut b = Browser::new(p("/a"));
+        // The first listing shows /a and adds nothing.
+        b.on_reply(Reply::DirSnapshot {
+            path: p("/a"),
+            dir: 1,
+            generation: 1,
+            entries: Vec::new(),
+            order: Vec::new(),
+            complete: true,
+        });
+        assert!(!b.history.can_back());
+        b.go(p("/b"));
+        b.on_reply(Reply::DirSnapshot {
+            path: p("/b"),
+            dir: 2,
+            generation: 1,
+            entries: Vec::new(),
+            order: Vec::new(),
+            complete: true,
+        });
+        assert!(b.history.can_back());
+        // A Back that fails changes nothing.
+        b.back();
+        b.on_reply(Reply::Error {
+            path: p("/a"),
+            errno: 13,
+        });
+        assert_eq!(b.path, p("/b"));
+        assert!(b.history.can_back());
+        assert!(!b.history.can_forward());
     }
 }

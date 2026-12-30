@@ -11,7 +11,11 @@ pub enum Action {
     Down,
     Up,
     Open,
+    /// Up to the parent folder.
     Parent,
+    /// Back and forward through this tab's history.
+    Back,
+    Forward,
     Top,
     Bottom,
     Palette,
@@ -51,11 +55,13 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 36] = [
+    pub const ALL: [Action; 38] = [
         Action::Down,
         Action::Up,
         Action::Open,
         Action::Parent,
+        Action::Back,
+        Action::Forward,
         Action::Top,
         Action::Bottom,
         Action::Palette,
@@ -97,6 +103,8 @@ impl Action {
             Action::Up => "up",
             Action::Open => "open",
             Action::Parent => "parent",
+            Action::Back => "back",
+            Action::Forward => "forward",
             Action::Top => "top",
             Action::Bottom => "bottom",
             Action::Palette => "palette",
