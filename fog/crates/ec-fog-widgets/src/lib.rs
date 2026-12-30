@@ -5,11 +5,13 @@
 
 pub mod dnd;
 pub mod elide;
+pub mod pointed;
 pub mod spring;
 pub mod tick;
 pub mod virtual_list;
 
 pub use dnd::{draggable, Draggable};
 pub use elide::{elide, Elide};
+pub use pointed::{right_press, RightPress};
 pub use spring::{Params, Spring};
 pub use virtual_list::{reveal_offset, scroll_into_view, virtual_list, visible_range, VirtualList};

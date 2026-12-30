@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! A floating menu anchored at a point of the window (FOG §UI and navigation):
-//! rows with a label and an optional shortcut column, disabled rows and rules,
-//! on the opaque menu ground (`ec_ui::theme::menu_surface`). The history list
-//! is the first user; the right-click context menu is the next.
+//! rows with a label and an optional shortcut column, disabled rows, submenu
+//! rows and rules, on the opaque menu ground (`ec_ui::theme::menu_surface`).
+//! The history list is the first user; the right-click context menu
+//! ([`crate::context`]) is the next.
 //!
 //! The menu knows nothing of what a row does. The caller owns the entries and
 //! maps the value a row carries to a message. It closes on a click outside
-//! (the scrim sends `dismiss`); Esc is the caller's key handler, since it is
-//! the window's keyboard that owns it.
+//! (the scrim sends `dismiss`); Esc and the keyboard are the caller's key
+//! handler, since it is the window's keyboard that owns them.
 
 use iced::widget::{button, container, row, scrollable, text, Column, Space};
 use iced::{alignment, Background, Border, Color, Element, Length, Padding};
@@ -27,11 +28,11 @@ pub enum Entry<T> {
         shortcut: String,
         /// A disabled row is drawn tertiary and takes no press.
         enabled: bool,
+        /// A submenu row: its value names it, and a chevron says so.
+        submenu: bool,
         value: T,
     },
-    /// A hairline between groups. The right-click menu is its first user;
-    /// the history list has no groups.
-    #[allow(dead_code)]
+    /// A hairline between groups.
     Rule,
 }
 
@@ -41,19 +42,35 @@ impl<T> Entry<T> {
             label: label.into(),
             shortcut: shortcut.into(),
             enabled: true,
+            submenu: false,
             value,
         }
     }
 }
 
+/// The menu's height at its rows as [`panel`] draws them: a row, a rule, and
+/// the padding, capped where the panel scrolls.
+pub fn height<T>(entries: &[Entry<T>]) -> f32 {
+    let rows: f32 = entries
+        .iter()
+        .map(|e| match e {
+            Entry::Row { .. } => size::ROW_H,
+            Entry::Rule => size::HAIRLINE,
+        })
+        .sum();
+    (rows + 2.0 * size::MENU_PAD).min(size::MENU_MAX_H)
+}
+
 /// The menu's panel: its rows (a press sends `on(value)`) on the menu ground,
-/// scrolling past [`size::MENU_MAX_H`].
+/// scrolling past [`size::MENU_MAX_H`]. `cursor` is the keyboard's row: it
+/// wears the accent, the palette's pick.
 pub fn panel<'a, T: Clone + 'a>(
     entries: &[Entry<T>],
+    cursor: Option<usize>,
     on: impl Fn(T) -> Message,
 ) -> Element<'a, Message> {
     let mut col = Column::new();
-    for e in entries {
+    for (i, e) in entries.iter().enumerate() {
         col = col.push(match e {
             Entry::Rule => container(Space::new())
                 .width(Length::Fill)
@@ -67,11 +84,14 @@ pub fn panel<'a, T: Clone + 'a>(
                 label,
                 shortcut,
                 enabled,
+                submenu,
                 value,
             } => row_el(
                 label,
                 shortcut,
                 *enabled,
+                *submenu,
+                cursor == Some(i),
                 enabled.then(|| on(value.clone())),
             ),
         });
@@ -85,28 +105,37 @@ pub fn panel<'a, T: Clone + 'a>(
         .into()
 }
 
-/// One row: the label, the shortcut at the right, and the hover wash (a
-/// press a step more). Disabled, it is tertiary and has no wash.
+/// One row: the label, the shortcut at the right (a submenu's chevron when it
+/// has none), and the hover wash (a press a step more). The keyboard's row is
+/// the accent pill; disabled, it is tertiary and has no wash.
 fn row_el<'a>(
     label: &str,
     shortcut: &str,
     enabled: bool,
+    submenu: bool,
+    cursor: bool,
     on: Option<Message>,
 ) -> Element<'a, Message> {
     let r = look().chip_radius;
-    let fg = if enabled {
-        color::text()
-    } else {
-        color::text_tertiary()
+    let fg = match (enabled, cursor) {
+        (false, _) => color::text_tertiary(),
+        (true, true) => color::accent_text(),
+        (true, false) => color::text(),
     };
     let mut line = row![elide(label.to_owned())
         .size(size::TEXT)
         .font(font::UI)
         .color(fg)]
     .align_y(alignment::Vertical::Center);
-    if !shortcut.is_empty() {
-        line = line.push(Space::new().width(Length::Fill)).push(
-            text(shortcut.to_owned())
+    let hint = match (shortcut.is_empty(), submenu) {
+        (false, _) => shortcut.to_owned(),
+        (true, true) => "›".to_owned(),
+        (true, false) => String::new(),
+    };
+    if !hint.is_empty() {
+        // The label takes the room the shortcut leaves; a fixed gap keeps them apart.
+        line = line.push(Space::new().width(size::PILL_X)).push(
+            text(hint)
                 .size(size::MONO)
                 .font(font::DATA)
                 .color(if enabled {
@@ -125,10 +154,11 @@ fn row_el<'a>(
         .padding(Padding::ZERO)
         .width(Length::Fill)
         .style(move |_, status| {
-            let fill = match (enabled, status) {
-                (false, _) => Color::TRANSPARENT,
-                (_, button::Status::Hovered) => color::hover(),
-                (_, button::Status::Pressed) => color::mark(),
+            let fill = match (enabled, cursor, status) {
+                (false, _, _) => Color::TRANSPARENT,
+                (_, true, _) => color::accent_fill(),
+                (_, _, button::Status::Hovered) => color::hover(),
+                (_, _, button::Status::Pressed) => color::mark(),
                 _ => Color::TRANSPARENT,
             };
             button::Style {

@@ -22,19 +22,20 @@ use std::time::{Duration, Instant};
 use ec_fog_config::{Action, Chord, Config, CustomAction, Key as K, Mods, Target};
 use ec_fog_proto::{
     ConflictPolicy, JobId, JobSpec, JobStatus, Kind, Place, PlaceKind, Reply, Request, Resolution,
-    SortKey, TrashItem,
+    SortKey, TrashItem, MAX_OPEN_PATHS,
 };
 use ec_fog_widgets::scroll_into_view;
 use iced::keyboard::{self, key::Named, Key, Modifiers};
 use iced::widget::operation::{scroll_to, AbsoluteOffset};
 use iced::widget::Id;
-use iced::{window, Subscription, Task};
+use iced::{window, Point, Subscription, Task};
 use jiff::tz::TimeZone;
 
 use crate::anchored::Entry;
 use crate::bench::Bench;
 use crate::clip::{Clip, ClipOp};
 use crate::conn::{self, Link};
+use crate::context::{self, Act, AppsSheet, ContextMenu, MenuSpec, Node, Subject};
 use crate::edit::{Edit, PathEdit};
 use crate::motion::{self, Motion};
 use crate::ops::{Confirm, Conflict, JobKind, NameEntry, Tray, TrayEvent};
@@ -43,6 +44,7 @@ use crate::pick::{self, PickMode, PickRequest};
 use crate::picker::{self, Of, Ui};
 use crate::state::{join, Browser, Click, Effect, Notice, Tabs, Via};
 use crate::theme::{self, size};
+use crate::view::chords_of;
 
 pub fn list_id() -> Id {
     Id::new("fog-list")
@@ -104,6 +106,13 @@ pub struct App {
     pub pickui: Option<Ui>,
     /// The toolbar's pointer.
     pub tool: Tool,
+    /// The row or place the last right press landed on, until its position
+    /// arrives as [`Message::ContextAt`].
+    ctx_target: Option<CtxTarget>,
+    /// Where a menu last opened, for the menu key (the keyboard has no pointer).
+    ctx_last: Option<(i32, i32)>,
+    /// Empty trash was asked: the trash's listing will confirm it.
+    empty_trash: bool,
 }
 
 /// A drag of rows: what they are, and what the ghost says.
@@ -153,6 +162,19 @@ pub enum Overlay {
         from: Action,
         entries: Vec<Entry<Via>>,
     },
+    /// The right-click menu, or the menu key's: anchored at a point, with a
+    /// keyboard cursor and an optional submenu (FOG §UI and navigation).
+    Context(ContextMenu),
+    /// "Choose another app": the installed applications, filtered by typing.
+    Apps(AppsSheet),
+}
+
+/// What a right press landed on: the row or the sidebar place, for the menu
+/// that [`Message::ContextAt`] opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CtxTarget {
+    Row(usize),
+    Place(usize),
 }
 
 /// The toolbar's pointer: the button under it, and a press still held down.
@@ -254,6 +276,21 @@ pub enum Message {
     Hold(Instant),
     /// A row of the history list was chosen.
     HistoryJump(Via),
+    /// A row or a sidebar place was right-pressed. Its position comes next, as
+    /// [`Message::ContextAt`]; the two are published in that order.
+    ContextTarget(CtxTarget),
+    /// A right press over the listing (`sidebar` false) or the places column,
+    /// at window coordinates: opens the menu for the target before it, if any.
+    ContextAt {
+        at: Point,
+        sidebar: bool,
+    },
+    /// A context menu row was chosen, by its path (see [`context::node_at`]).
+    ContextPick(Vec<usize>),
+    /// The Wayland clipboard, read to say whether Paste is enabled.
+    ContextClip(Option<String>),
+    /// A row of the "Choose another app" sheet was chosen.
+    AppsPick(usize),
 }
 
 const SCRIPT_TICK: Duration = Duration::from_millis(900);
@@ -341,6 +378,9 @@ impl App {
             pick: None,
             pickui: None,
             tool: Tool::default(),
+            ctx_target: None,
+            ctx_last: None,
+            empty_trash: false,
         }
     }
 
@@ -949,8 +989,93 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Conn(conn::Event::Reply(Reply::TrashList(items))) => {
+            if std::mem::take(&mut app.empty_trash) {
+                if items.is_empty() {
+                    app.notify(Notice::Hint("the trash is empty"));
+                } else {
+                    let names = items
+                        .iter()
+                        .map(|t| crate::view::basename(&t.original_path))
+                        .collect();
+                    let paths = items.iter().map(|t| t.id.clone()).collect();
+                    app.overlay = Overlay::Confirm(Confirm::emptying(paths, names));
+                }
+            }
             app.trash = items.into_iter().map(|t| (t.id.clone(), t)).collect();
             Task::none()
+        }
+        Message::Conn(conn::Event::Reply(Reply::OpenApps { apps })) => {
+            if let Overlay::Context(m) = &mut app.overlay {
+                if m.spec.apps.is_none() {
+                    m.spec.apps = Some(apps);
+                }
+            }
+            rebuild_context(app);
+            Task::none()
+        }
+        Message::Conn(conn::Event::Reply(Reply::InstalledApps { apps })) => {
+            if let Overlay::Apps(s) = &mut app.overlay {
+                if s.apps.is_none() {
+                    s.apps = Some(apps);
+                }
+            }
+            Task::none()
+        }
+        Message::ContextTarget(t) => {
+            app.ctx_target = Some(t);
+            Task::none()
+        }
+        Message::ContextAt { at, sidebar } => {
+            let target = app.ctx_target.take();
+            // A menu, a sheet or a dialog is up: the press belongs to it.
+            if !matches!(app.overlay, Overlay::None) {
+                return Task::none();
+            }
+            let at = (at.x.round() as i32, at.y.round() as i32);
+            app.ctx_last = Some(at);
+            match (target, sidebar) {
+                (Some(CtxTarget::Place(i)), true) => match app.places.get(i).map(|p| p.kind) {
+                    Some(kind) => {
+                        app.place_sel = i;
+                        open_menu(app, at, Subject::Place { index: i, kind }, Vec::new())
+                    }
+                    None => Task::none(),
+                },
+                (Some(CtxTarget::Row(i)), false) => {
+                    if app.pick.is_some() {
+                        // A picker's file offers no menu; its row is the pick.
+                        return Task::none();
+                    }
+                    app.focus = Focus::List;
+                    let b = app.tabs.active_mut();
+                    // A row inside the selection keeps it; any other row is
+                    // selected first (the menu is about what was pressed).
+                    if !b.is_marked(i) {
+                        b.click(i, Click::Only);
+                    }
+                    let paths = b.targets();
+                    let subject = selection_subject(app.tabs.active());
+                    open_menu(app, at, subject, paths)
+                }
+                (None, false) => open_menu(app, at, Subject::Space, Vec::new()),
+                _ => Task::none(),
+            }
+        }
+        Message::ContextPick(path) => context_pick(app, path),
+        Message::ContextClip(text) => {
+            let ok = app.clip.is_some() || text.as_deref().and_then(Clip::parse).is_some();
+            if let Overlay::Context(m) = &mut app.overlay {
+                m.spec.can_paste = ok;
+            }
+            rebuild_context(app);
+            Task::none()
+        }
+        Message::AppsPick(i) => {
+            let choice = match &app.overlay {
+                Overlay::Apps(s) => s.choose(i),
+                _ => None,
+            };
+            open_with_choice(app, choice)
         }
         Message::Conn(conn::Event::Reply(r)) => {
             let ev = app.tray.on_reply(&r, Instant::now());
@@ -1114,7 +1239,8 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
                         u.name.apply(Edit::Insert(line));
                     }
                 }
-                Overlay::Confirm(_) | Overlay::Menu { .. } => {}
+                Overlay::Apps(s) => s.edit(Edit::Insert(line)),
+                Overlay::Confirm(_) | Overlay::Menu { .. } | Overlay::Context(_) => {}
             }
             Task::none()
         }
@@ -1312,6 +1438,12 @@ pub fn on_key(
         return Task::none();
     }
 
+    if matches!(app.overlay, Overlay::Context(_)) {
+        return context_key(app, key, m);
+    }
+    if matches!(app.overlay, Overlay::Apps(_)) {
+        return apps_key(app, key, text, m);
+    }
     match &mut app.overlay {
         Overlay::Palette(p) => {
             let n = p.matches(&app.actions).len();
@@ -1398,6 +1530,7 @@ pub fn on_key(
                 return Task::none();
             }
         }
+        Overlay::Context(_) | Overlay::Apps(_) => {}
         Overlay::None => {}
     }
 
@@ -1406,6 +1539,13 @@ pub fn on_key(
     }
 
     let bound = chord(key, modified, m).and_then(|c| app.keys.get(&c).cloned());
+
+    // The menu key and Shift+F10 open the selection's menu.
+    if matches!(key, Key::Named(Named::ContextMenu))
+        || (matches!(key, Key::Named(Named::F10)) && m.shift())
+    {
+        return open_key_menu(app);
+    }
 
     if app.focus == Focus::Places {
         if esc {
@@ -1833,6 +1973,308 @@ fn file_action(app: &mut App, a: Action) -> Option<Task<Message>> {
         _ => return None,
     }
     Some(Task::none())
+}
+
+/// The menu's place for a keyboard open: where a pointer last opened one, else
+/// under the list's first row, past the places column.
+fn key_menu_at(app: &App) -> (i32, i32) {
+    app.ctx_last
+        .unwrap_or((size::CONTEXT_AT_X as i32, size::CONTEXT_AT_Y as i32))
+}
+
+/// What a menu is about for the listing's picked rows: how many, and whether
+/// one of them is a folder (which cannot be opened with an application).
+fn selection_subject(b: &Browser) -> Subject {
+    let picked = b.picked();
+    Subject::Selection {
+        n: picked.len(),
+        folders: picked.iter().any(|e| context::navigable(e.kind)),
+    }
+}
+
+/// The menu's inputs for `subject` in the active tab, from the app's state
+/// and config.
+fn menu_spec(app: &App, subject: Subject) -> MenuSpec {
+    let customs = app
+        .actions
+        .iter()
+        .enumerate()
+        .map(|(index, a)| context::Custom {
+            index,
+            name: a.name.clone(),
+            key: a
+                .key
+                .map(|k| k.to_string())
+                .unwrap_or_else(|| chords_of(app, Target::Custom(a.name.clone())).join(" · ")),
+            terminal: a.name.to_ascii_lowercase().contains("terminal"),
+        })
+        .collect();
+    MenuSpec {
+        subject,
+        trash: app.in_trash(),
+        picker: app.pick.is_some(),
+        can_paste: app.clip.is_some(),
+        apps: None,
+        customs,
+    }
+}
+
+/// Open the menu for `subject` at `at`, on `paths`. Nothing opens when the
+/// context offers nothing. "Open with" asks `ec-fogd` for the applications
+/// that open the paths; the clipboard is read to say whether Paste is live.
+fn open_menu(
+    app: &mut App,
+    at: (i32, i32),
+    subject: Subject,
+    paths: Vec<Vec<u8>>,
+) -> Task<Message> {
+    let mut spec = menu_spec(app, subject);
+    let items = context::build(&spec, &|a| chords_of(app, Target::Action(a)).join(" · "));
+    if items.is_empty() {
+        return Task::none();
+    }
+    let cursor = context::first_pick(&items).unwrap_or(0);
+    let files = matches!(spec.subject, Subject::Selection { folders: false, .. })
+        && !spec.trash
+        && !spec.picker;
+    if files && paths.len() <= MAX_OPEN_PATHS {
+        app.request(Request::OpenApps {
+            paths: paths.clone(),
+        });
+    } else {
+        spec.apps = Some(Vec::new());
+    }
+    let read_clipboard = !spec.picker;
+    app.overlay = Overlay::Context(ContextMenu {
+        at,
+        paths,
+        spec,
+        items,
+        cursor,
+        sub: None,
+    });
+    if read_clipboard {
+        iced::clipboard::read().map(Message::ContextClip)
+    } else {
+        Task::none()
+    }
+}
+
+/// Rebuild the open menu's items from its spec: the clipboard or the
+/// applications answered. The keyboard keeps its row when it can.
+fn rebuild_context(app: &mut App) {
+    let Overlay::Context(m) = &app.overlay else {
+        return;
+    };
+    let items = context::build(&m.spec, &|a| chords_of(app, Target::Action(a)).join(" · "));
+    if let Overlay::Context(m) = &mut app.overlay {
+        m.items = items;
+        if !m.items.get(m.cursor).is_some_and(context::pickable) {
+            m.cursor = context::first_pick(&m.items).unwrap_or(0);
+        }
+    }
+}
+
+/// Row `path` of the open menu was chosen: a submenu opens, a row runs.
+fn context_pick(app: &mut App, path: Vec<usize>) -> Task<Message> {
+    let (node, paths) = match &app.overlay {
+        Overlay::Context(m) => (context::node_at(&m.items, &path).cloned(), m.paths.clone()),
+        _ => return Task::none(),
+    };
+    match node {
+        Some(Node::Sub { enabled: true, .. }) => {
+            if let Overlay::Context(m) = &mut app.overlay {
+                m.cursor = path[0];
+                m.sub = None;
+                m.open_sub();
+            }
+            Task::none()
+        }
+        Some(Node::Row {
+            enabled: true, act, ..
+        }) => {
+            app.overlay = Overlay::None;
+            run_act(app, act, paths)
+        }
+        _ => Task::none(),
+    }
+}
+
+/// Keys while a context menu is open: Esc backs out of a submenu, then closes
+/// the menu; the arrows move (Right opens a submenu, Left leaves it); Enter
+/// chooses. Everything else is held by the menu.
+fn context_key(app: &mut App, key: &Key, m: Modifiers) -> Task<Message> {
+    if matches!(key, Key::Named(Named::Escape)) {
+        let closed_sub = match &mut app.overlay {
+            Overlay::Context(c) => c.close_sub(),
+            _ => false,
+        };
+        if !closed_sub {
+            app.overlay = Overlay::None;
+        }
+        return Task::none();
+    }
+    if matches!(key, Key::Named(Named::Enter)) {
+        let path = match &app.overlay {
+            Overlay::Context(c) => c.current(),
+            _ => return Task::none(),
+        };
+        return context_pick(app, path);
+    }
+    if let Overlay::Context(c) = &mut app.overlay {
+        match key.as_ref() {
+            Key::Named(Named::ArrowRight) => {
+                c.open_sub();
+            }
+            Key::Named(Named::ArrowLeft) => {
+                c.close_sub();
+            }
+            _ => {
+                if let Some(d) = step_of(key, m) {
+                    c.step(d);
+                }
+            }
+        }
+    }
+    Task::none()
+}
+
+/// Keys in "Choose another app": Esc closes, the arrows move the pick, Enter
+/// opens with the pick, typing filters.
+fn apps_key(app: &mut App, key: &Key, text: Option<&str>, m: Modifiers) -> Task<Message> {
+    if matches!(key, Key::Named(Named::Escape)) {
+        app.overlay = Overlay::None;
+        return Task::none();
+    }
+    if matches!(key, Key::Named(Named::Enter)) {
+        let choice = match &app.overlay {
+            Overlay::Apps(s) => s.choose(s.pick),
+            _ => None,
+        };
+        return open_with_choice(app, choice);
+    }
+    if let Some(d) = step_of(key, m) {
+        if let Overlay::Apps(s) = &mut app.overlay {
+            s.step(d);
+        }
+        return Task::none();
+    }
+    if is_paste(key, m) {
+        return iced::clipboard::read().map(Message::Paste);
+    }
+    if let Some(e) = edit_of(key, text, m) {
+        if let Overlay::Apps(s) = &mut app.overlay {
+            s.edit(e);
+        }
+    }
+    Task::none()
+}
+
+/// Open the selection with the chosen application, and close the sheet.
+fn open_with_choice(app: &mut App, choice: Option<(Vec<Vec<u8>>, String)>) -> Task<Message> {
+    if let Some((paths, id)) = choice {
+        app.overlay = Overlay::None;
+        app.request(Request::OpenWith { paths, app: id });
+    }
+    Task::none()
+}
+
+/// The menu key or Shift+F10: the selection's menu in the list (the empty
+/// space's when nothing is picked), the place's in the sidebar.
+fn open_key_menu(app: &mut App) -> Task<Message> {
+    let at = key_menu_at(app);
+    match app.focus {
+        Focus::Jobs => Task::none(),
+        Focus::Places => {
+            let index = app.place_sel;
+            match app.places.get(index).map(|p| p.kind) {
+                Some(kind) => open_menu(app, at, Subject::Place { index, kind }, Vec::new()),
+                None => Task::none(),
+            }
+        }
+        Focus::List => {
+            let b = app.tabs.active();
+            let paths = b.targets();
+            if paths.is_empty() {
+                return open_menu(app, at, Subject::Space, Vec::new());
+            }
+            let subject = selection_subject(b);
+            open_menu(app, at, subject, paths)
+        }
+    }
+}
+
+/// Run what a menu row means, on the paths the menu was opened on. Every
+/// change goes through the same action or job the keys use.
+fn run_act(app: &mut App, act: Act, paths: Vec<Vec<u8>>) -> Task<Message> {
+    match act {
+        Act::Open => run_action(app, Action::Open),
+        Act::OpenWith(id) => {
+            app.request(Request::OpenWith { paths, app: id });
+            Task::none()
+        }
+        Act::ChooseApp => {
+            app.overlay = Overlay::Apps(AppsSheet::new(paths));
+            app.request(Request::InstalledApps);
+            Task::none()
+        }
+        Act::Cut => run_action(app, Action::Cut),
+        Act::Copy => run_action(app, Action::Copy),
+        Act::Paste => run_action(app, Action::Paste),
+        Act::Rename => run_action(app, Action::Rename),
+        Act::Trash => run_action(app, Action::Trash),
+        Act::Delete => run_action(app, Action::Delete),
+        Act::Restore => run_action(app, Action::Restore),
+        Act::NewFolder => run_action(app, Action::NewFolder),
+        Act::NewFile => run_action(app, Action::NewFile),
+        Act::ToggleHidden => run_action(app, Action::ToggleHidden),
+        Act::Sort(key) => run_action(
+            app,
+            match key {
+                SortKey::Name => Action::SortName,
+                SortKey::Size => Action::SortSize,
+                SortKey::Modified => Action::SortModified,
+                SortKey::Type => Action::SortType,
+            },
+        ),
+        Act::Duplicate => {
+            // A copy into the folder it is in: the copy job keeps both names.
+            let dest = app.tabs.active().path.clone();
+            let clip = Clip {
+                op: ClipOp::Copy,
+                paths,
+            };
+            if let Some(job) = clip.job(dest) {
+                app.submit(job);
+            }
+            Task::none()
+        }
+        Act::CopyPath => {
+            let text = paths
+                .iter()
+                .map(|p| String::from_utf8_lossy(p).into_owned())
+                .collect::<Vec<_>>()
+                .join("\n");
+            app.notify(Notice::Hint("path copied"));
+            iced::clipboard::write(text)
+        }
+        Act::Custom(i) => run_custom(app, i),
+        Act::NewTab(i) => {
+            let Some(path) = app.places.get(i).map(|p| p.path.clone()) else {
+                return Task::none();
+            };
+            let fx = app.tabs.open();
+            let opened = app.apply_active(fx);
+            let fx = app.tabs.active_mut().go(path);
+            opened.chain(app.apply_active(fx))
+        }
+        Act::EmptyTrash => {
+            // The trash's listing names what to delete; its reply confirms.
+            app.empty_trash = true;
+            app.request(Request::ListTrash);
+            Task::none()
+        }
+    }
 }
 
 /// Spawn custom action `i` on the executor, never the UI thread, with

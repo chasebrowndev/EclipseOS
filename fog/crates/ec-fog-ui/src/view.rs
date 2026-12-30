@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use ec_fog_config::{Action, Target};
 use ec_fog_proto::{Entry, JobStatus, Kind, SortKey, StatReply, TrashItem};
-use ec_fog_widgets::{draggable, elide, virtual_list};
+use ec_fog_widgets::{draggable, elide, right_press, virtual_list};
 use iced::widget::text::Wrapping;
 use iced::widget::tooltip::Position as TipAt;
 use iced::widget::{
@@ -37,9 +37,10 @@ use jiff::Timestamp;
 
 use crate::anchored;
 use crate::app::{
-    list_id, tool_enabled, App, DropAt, Focus, Fogd, JobCtl, Message, Overlay, SECTIONS,
+    list_id, tool_enabled, App, CtxTarget, DropAt, Focus, Fogd, JobCtl, Message, Overlay, SECTIONS,
 };
 use crate::clip::ClipOp;
+use crate::context::{self, AppsSheet, ContextMenu};
 use crate::edit::LineEdit;
 use crate::ops::{resolution_label, Confirm, Conflict, Job, JobKind, NameEntry, NameFor};
 use crate::palette::{Item, Palette};
@@ -71,11 +72,11 @@ fn window(app: &App) -> Element<'_, Message> {
             // iced's embedded scrollbar only takes width while the list
             // overflows; the header's labels follow it.
             let overflow = b.len() as f32 * size::ROW_H > room.height - size::HEADER_H;
-            column![
-                header(app, overflow),
-                container(list(app)).height(Length::Fill)
-            ]
-            .into()
+            // The list's frame is not scrolled, so the right press's
+            // position is where the menu opens.
+            let frame =
+                right_press(list(app)).on_right_at(|at| Message::ContextAt { at, sidebar: false });
+            column![header(app, overflow), container(frame).height(Length::Fill)].into()
         })
         .height(Length::Fill),
     );
@@ -109,6 +110,10 @@ fn window(app: &App) -> Element<'_, Message> {
         .style(ec_ui::theme::window_pane(glass_on()));
 
     let k = m.sheet.value;
+    // A context menu floats at the pointer; it is its own layer.
+    if let Overlay::Context(c) = &app.overlay {
+        return context_overlay(base.into(), c);
+    }
     // A list under a toolbar button: anchored below the toolbar, under the
     // button it came from, past the sidebar when it is open.
     if let Overlay::Menu { from, entries } = &app.overlay {
@@ -131,7 +136,7 @@ fn window(app: &App) -> Element<'_, Message> {
         };
         return anchored::place(
             base.into(),
-            anchored::panel(entries, Message::HistoryJump),
+            anchored::panel(entries, None, Message::HistoryJump),
             Message::Dismiss,
             at,
         );
@@ -157,6 +162,14 @@ fn window(app: &App) -> Element<'_, Message> {
             app,
             base,
             palette(app, p, ink(k)),
+            Some(Message::Dismiss),
+            Place::Top,
+            size::PALETTE_W,
+        ),
+        Overlay::Apps(s) => modal(
+            app,
+            base,
+            apps_sheet(s, ink(k)),
             Some(Message::Dismiss),
             Place::Top,
             size::PALETTE_W,
@@ -484,12 +497,12 @@ fn sidebar(app: &App, k: f32) -> Element<'_, Message> {
                 hover: app.place_hover == Some(i) && app.drag.is_none(),
                 hot: drop == Some(DropAt::Place(i)),
             };
-            col = col.push(
-                mouse_area(place_row(&p.label, state))
-                    .on_press(Message::Go(p.path.clone()))
-                    .on_enter(Message::PlaceHover(i))
-                    .on_exit(Message::PlaceUnhover(i)),
-            );
+            let place = mouse_area(place_row(&p.label, state))
+                .on_press(Message::Go(p.path.clone()))
+                .on_enter(Message::PlaceHover(i))
+                .on_exit(Message::PlaceUnhover(i));
+            col =
+                col.push(right_press(place).on_right(Message::ContextTarget(CtxTarget::Place(i))));
         }
     }
     if app.places.is_empty() {
@@ -512,6 +525,9 @@ fn sidebar(app: &App, k: f32) -> Element<'_, Message> {
     .height(Length::Fill)
     .clip(true)
     .style(ec_ui::theme::sidebar(glass_on()));
+    // The places column is not scrolled: a right press here opens the place's
+    // menu, or the sidebar's own menu when it lands on no place.
+    let column = right_press(column).on_right_at(|at| Message::ContextAt { at, sidebar: true });
     row![
         column,
         block(size::HAIRLINE, Length::Fill, Some(color::rule()))
@@ -970,9 +986,11 @@ fn list(app: &App) -> Element<'_, Message> {
         if let Some((g, name)) = &ghost {
             d = d.ghost(parts::ghost(*g, name.clone()), size::GHOST_GAP);
         }
-        mouse_area(d)
+        let row = mouse_area(d)
             .on_enter(Message::Hover(i))
-            .on_exit(Message::Unhover(i))
+            .on_exit(Message::Unhover(i));
+        right_press(row)
+            .on_right(Message::ContextTarget(CtxTarget::Row(i)))
             .into()
     })
     // The cursor's pill slides under the rows on its spring.
@@ -1914,6 +1932,157 @@ fn field<'a>(content: Element<'a, Message>, k: f32) -> Element<'a, Message> {
         .into()
 }
 
+/// The context menu over the window: a scrim (a click outside closes the
+/// menu), the main panel at the pointer, and an open submenu beside its row.
+/// Both are kept inside the window: the menu is clamped to the room, so it
+/// never runs off an edge, and a submenu flips left when the right has none.
+fn context_overlay<'a>(base: Element<'a, Message>, c: &'a ContextMenu) -> Element<'a, Message> {
+    let layer = responsive(move |room: Size| context_layer(c, room));
+    stack![base, layer].into()
+}
+
+/// The context menu's layer for a window of `room`.
+fn context_layer(c: &ContextMenu, room: Size) -> Element<'_, Message> {
+    let w = size::MENU_W;
+    let x = clamp_to(c.at.0 as f32, room.width - w);
+    let y = clamp_to(c.at.1 as f32, room.height - context::panel_height(&c.items));
+    let cursor = match c.sub {
+        Some(_) => None,
+        None => Some(c.cursor),
+    };
+    let main = anchored::panel(
+        &context::entries(&c.items, &[]),
+        cursor,
+        Message::ContextPick,
+    );
+    let mut layers = stack![scrim(Some(Message::Dismiss), 0.0), placed(main, x, y),];
+    if let (Some((p, j)), Some(items)) = (c.sub, c.sub_items()) {
+        let sub_h = context::panel_height(items);
+        let right = x + w;
+        let sx = if right + w <= room.width {
+            right
+        } else {
+            x - w
+        };
+        let sx = clamp_to(sx, room.width - w);
+        let sy = clamp_to(
+            y + size::MENU_PAD + context::rows_before(&c.items, p),
+            room.height - sub_h,
+        );
+        let sub = anchored::panel(
+            &context::entries(items, &[p]),
+            Some(j),
+            Message::ContextPick,
+        );
+        layers = layers.push(placed(sub, sx, sy));
+    }
+    layers.into()
+}
+
+/// `v` kept in `[0, max]`; a window too small for the menu pins it to the
+/// top or left.
+fn clamp_to(v: f32, max: f32) -> f32 {
+    v.min(max).max(0.0)
+}
+
+/// A panel placed at `(x, y)` from the window's top left, filling the layer.
+fn placed<'a>(panel: Element<'a, Message>, x: f32, y: f32) -> Element<'a, Message> {
+    container(panel)
+        .padding(Padding {
+            top: y,
+            right: 0.0,
+            bottom: 0.0,
+            left: x,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(alignment::Horizontal::Left)
+        .align_y(alignment::Vertical::Top)
+        .into()
+}
+
+/// "Choose another app": a sheet under the top edge like the palette, the
+/// type-to-filter query in an inset field, the installed applications below
+/// with the pick as the gold pill. Enter opens with the pick.
+fn apps_sheet(s: &AppsSheet, k: f32) -> Element<'_, Message> {
+    let f = |c: Color| fade(c, k);
+    let items = s.matches();
+    let pick = s.pick.min(items.len().saturating_sub(1));
+    let start = pick.saturating_sub(size::PALETTE_ROWS - 1);
+    let input = field(
+        row![
+            label(": ", size::TEXT, f(color::text_tertiary())),
+            line_edit(&s.line, color::text(), String::new(), k),
+        ]
+        .into(),
+        k,
+    );
+    let mut rows = Column::new();
+    if items.is_empty() {
+        let msg = if s.apps.is_none() {
+            "looking for applications"
+        } else {
+            "no application matches"
+        };
+        rows = rows.push(
+            container(caption(msg, size::TEXT_SMALL, f(color::text_tertiary())))
+                .padding([size::CHROME_Y, size::PAD_X - size::PILL_X]),
+        );
+    }
+    for (i, app) in items
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(size::PALETTE_ROWS)
+    {
+        let on = i == pick;
+        let fg = if on {
+            color::accent_text()
+        } else {
+            color::text_secondary()
+        };
+        let r = container(
+            container(caption(app.name.clone(), size::TEXT, f(fg)))
+                .width(Length::Fill)
+                .clip(true),
+        )
+        .padding([0.0, size::PAD_X - size::PILL_X])
+        .width(Length::Fill)
+        .height(size::ROW_H)
+        .align_y(alignment::Vertical::Center)
+        .style(move |_| {
+            if on && k > 0.0 {
+                cursor_style(true)
+            } else {
+                container::Style::default()
+            }
+        });
+        rows = rows.push(if on && k > 0.0 {
+            Element::from(mouse_area(r).on_press(Message::AppsPick(i)))
+        } else {
+            parts::hover(r, Message::AppsPick(i), Padding::ZERO)
+                .width(Length::Fill)
+                .into()
+        });
+    }
+    container(
+        column![
+            caption("open with", size::CAPTION, f(color::text_tertiary())),
+            input,
+            rows,
+            caption(
+                "enter open · esc cancel",
+                size::TEXT_SMALL,
+                f(color::text_tertiary())
+            ),
+        ]
+        .spacing(size::PILL_X),
+    )
+    .padding(size::PANEL_PAD)
+    .width(size::PALETTE_W)
+    .into()
+}
+
 /// The command palette: a glass sheet under the top edge, the query in an
 /// inset field, then the matches with their chords right-aligned. The pick
 /// is the gold pill; the caret stays white so the pick keeps the only gold.
@@ -2003,9 +2172,8 @@ fn palette<'a>(app: &'a App, p: &'a Palette, k: f32) -> Element<'a, Message> {
         .into()
 }
 
-/// The first chord bound to `t`, as fog.kdl spells it.
-/// Every chord bound to `t`, in the config's order.
-fn chords_of(app: &App, t: Target) -> Vec<String> {
+/// Every chord bound to `t`, as fog.kdl spells it, in the config's order.
+pub(crate) fn chords_of(app: &App, t: Target) -> Vec<String> {
     app.keys
         .iter()
         .filter(|(_, v)| **v == t)

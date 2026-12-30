@@ -112,6 +112,7 @@ pub fn sheet_open(app: &App) -> bool {
             app.overlay,
             Overlay::Palette(_)
                 | Overlay::Confirm(_)
+                | Overlay::Apps(_)
                 | Overlay::Name(NameEntry {
                     what: NameFor::Folder | NameFor::File,
                     ..

@@ -11,6 +11,7 @@ mod app;
 mod bench;
 mod clip;
 mod conn;
+mod context;
 mod edit;
 mod motion;
 mod ops;

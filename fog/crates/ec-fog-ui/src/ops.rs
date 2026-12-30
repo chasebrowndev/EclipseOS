@@ -534,6 +534,8 @@ pub struct Confirm {
     pub names: Vec<String>,
     /// Whether "delete" is highlighted rather than "cancel".
     pub delete: bool,
+    /// Empty trash: every item in the trash, named by where it came from.
+    pub emptying: bool,
 }
 
 impl Confirm {
@@ -545,13 +547,25 @@ impl Confirm {
             paths,
             names,
             delete: false,
+            emptying: false,
+        }
+    }
+
+    /// The trash's contents, to be deleted for good: the same job as a
+    /// permanent delete, asked for with the trash's words.
+    pub fn emptying(paths: Vec<Vec<u8>>, names: Vec<String>) -> Self {
+        Self {
+            emptying: true,
+            ..Self::new(paths, names)
         }
     }
 
     pub fn headline(&self) -> String {
-        match self.paths.len() {
-            1 => "Delete 1 item permanently?".to_owned(),
-            n => format!("Delete {n} items permanently?"),
+        match (self.emptying, self.paths.len()) {
+            (true, 1) => "Empty the trash? 1 item is deleted for good.".to_owned(),
+            (true, n) => format!("Empty the trash? {n} items are deleted for good."),
+            (false, 1) => "Delete 1 item permanently?".to_owned(),
+            (false, n) => format!("Delete {n} items permanently?"),
         }
     }
 

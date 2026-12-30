@@ -165,6 +165,10 @@ pub mod size {
     /// the tallest they grow before they scroll.
     pub const MENU_W: f32 = 260.0;
     pub const MENU_MAX_H: f32 = 320.0;
+    /// Where a menu opened from the keyboard lands before the pointer has
+    /// opened one: under the list's first row, past the places column.
+    pub const CONTEXT_AT_X: f32 = SIDEBAR_W + PAD_X;
+    pub const CONTEXT_AT_Y: f32 = TAB_H + CAPSULE_H + HEADER_H;
     /// One device-independent pixel: rules and hairlines.
     pub const HAIRLINE: f32 = 1.0;
     /// The right-aligned data columns of the list.
