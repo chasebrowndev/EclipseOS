@@ -31,6 +31,12 @@ anyhow.workspace = true
 serde.workspace = true
 postcard.workspace = true
 libc.workspace = true
+ignore = "0.4"
+# Thumbnails (FOG §Performance model): pure-Rust decoders only, no system
+# libraries or external thumbnailers. `png` matches the version `image` uses.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+png = "0.18"
+md-5 = "0.10"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -6,14 +6,15 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use ec_fog_daemon::thumb::Store;
 use ec_fog_daemon::{bind, serve, sort, Cache, Daemon, Dirs, Jobs, LocalBackend, BATCH};
 use ec_fog_proto::{
     apply_diff, read_frame, write_frame, ConflictPolicy, Entry, JobSpec, JobStatus, Kind, Reply,
-    Request, Sort, SortKey,
+    Request, Sort, SortKey, ThumbFailure, ThumbSize,
 };
 use tokio::net::UnixStream;
 
@@ -24,7 +25,14 @@ struct Harness {
 }
 
 async fn start() -> Harness {
+    start_with(|_| None).await
+}
+
+/// [`start`], with thumbnails cached under the path `thumbs` names (none
+/// means no cache: thumbnails are refused).
+async fn start_with(thumbs: impl FnOnce(&Path) -> Option<PathBuf>) -> Harness {
     let dir = tempfile::tempdir().unwrap();
+    let store = thumbs(dir.path()).map_or_else(Store::disabled, Store::at);
     let sock = dir.path().join("run/fog/fogd.sock");
     let listener = bind(&sock).unwrap();
     assert_eq!(
@@ -46,7 +54,11 @@ async fn start() -> Harness {
     });
     tokio::spawn(serve(
         listener,
-        Arc::new(Daemon::new(Box::new(LocalBackend), Cache::default()).with_jobs(jobs)),
+        Arc::new(
+            Daemon::new(Box::new(LocalBackend), Cache::default())
+                .with_jobs(jobs)
+                .with_thumbnails(store),
+        ),
     ));
     let stream = UnixStream::connect(&sock).await.unwrap();
     Harness {
@@ -595,4 +607,323 @@ async fn job_states_reach_every_client() {
         states,
         vec![JobStatus::Queued, JobStatus::Running, JobStatus::Done]
     );
+}
+
+/// Read until `SearchDone` for `id`; returns the hit paths and the done
+/// reply's flags.
+async fn search_until_done(h: &mut Harness, id: u64) -> (Vec<String>, bool, bool) {
+    let mut paths = Vec::new();
+    loop {
+        match h.recv().await {
+            Reply::SearchBatch { id: got, hits } if got == id => {
+                paths.extend(
+                    hits.into_iter()
+                        .map(|x| String::from_utf8_lossy(&x.path).into_owned()),
+                );
+            }
+            Reply::SearchDone {
+                id: got,
+                truncated,
+                cancelled,
+            } if got == id => return (paths, truncated, cancelled),
+            Reply::SearchBatch { .. } | Reply::SearchDone { .. } => {}
+            r => panic!("unexpected {r:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_streams_hits_then_done() {
+    let mut h = start().await;
+    let d = tempfile::tempdir().unwrap();
+    fs::create_dir_all(d.path().join("sub/Needle")).unwrap();
+    fs::write(d.path().join("sub/Needle/needle.txt"), b"x").unwrap();
+    fs::write(d.path().join("haystack"), b"x").unwrap();
+    h.send(Request::Search {
+        id: 7,
+        root: raw(d.path()),
+        query: "NEED".into(),
+        show_hidden: false,
+    })
+    .await;
+    let (mut paths, truncated, cancelled) = search_until_done(&mut h, 7).await;
+    paths.sort();
+    assert_eq!(paths, vec!["sub/Needle", "sub/Needle/needle.txt"]);
+    assert!(!truncated && !cancelled);
+    h.quiet().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_refusals_are_errors_without_done() {
+    let mut h = start().await;
+    let d = tempfile::tempdir().unwrap();
+    h.send(Request::Search {
+        id: 1,
+        root: raw(d.path()),
+        query: String::new(),
+        show_hidden: false,
+    })
+    .await;
+    match h.recv().await {
+        Reply::Error { path, errno } => {
+            assert_eq!(path, raw(d.path()));
+            assert_eq!(errno, libc::EINVAL);
+        }
+        r => panic!("unexpected {r:?}"),
+    }
+    h.quiet().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_search_replaces_old_and_stray_cancel_is_ignored() {
+    let mut h = start().await;
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("alpha"), b"x").unwrap();
+    fs::write(d.path().join("beta"), b"x").unwrap();
+    h.send(Request::Search {
+        id: 1,
+        root: raw(d.path()),
+        query: "zzz".into(),
+        show_hidden: false,
+    })
+    .await;
+    // Cancelling an id that is not the current search changes nothing.
+    h.send(Request::CancelSearch { id: 99 }).await;
+    h.send(Request::Search {
+        id: 2,
+        root: raw(d.path()),
+        query: "a".into(),
+        show_hidden: false,
+    })
+    .await;
+    // Replies of both searches may interleave; wait for both to end.
+    let mut paths = Vec::new();
+    let (mut two_done, mut one_done) = (false, false);
+    let t = tokio::time::timeout(Duration::from_secs(5), async {
+        while !(two_done && one_done) {
+            match h.recv().await {
+                Reply::SearchBatch { id: 2, hits } => {
+                    paths.extend(hits.into_iter().map(|x| x.path));
+                }
+                Reply::SearchDone {
+                    id: 2, cancelled, ..
+                } => {
+                    assert!(!cancelled);
+                    two_done = true;
+                }
+                Reply::SearchDone { id: 1, .. } => one_done = true,
+                Reply::SearchBatch { id: 1, hits } => assert!(hits.is_empty()),
+                r => panic!("unexpected {r:?}"),
+            }
+        }
+    })
+    .await;
+    assert!(t.is_ok(), "searches did not both end");
+    paths.sort();
+    assert_eq!(paths, vec![b"alpha".to_vec(), b"beta".to_vec()]);
+    h.quiet().await;
+}
+
+/// Read until `ThumbnailsDone` for `id`; returns every reply before it.
+async fn thumbs_until_done(h: &mut Harness, id: u64) -> Vec<Reply> {
+    let mut out = Vec::new();
+    loop {
+        let r = h.recv().await;
+        let done = matches!(r, Reply::ThumbnailsDone { id: got, .. } if got == id);
+        out.push(r);
+        if done {
+            return out;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn thumbnails_reply_with_cached_paths_then_done() {
+    let mut h = start_with(|d| Some(d.join("thumbs"))).await;
+    let d = tempfile::tempdir().unwrap();
+    let good = d.path().join("photo.png");
+    image::RgbaImage::from_pixel(500, 250, image::Rgba([1, 2, 3, 255]))
+        .save_with_format(&good, image::ImageFormat::Png)
+        .unwrap();
+    let text = d.path().join("notes.txt");
+    fs::write(&text, b"plain").unwrap();
+    h.send(Request::Thumbnails {
+        id: 21,
+        size: ThumbSize::Normal,
+        paths: vec![raw(&good), raw(&text)],
+    })
+    .await;
+    let replies = thumbs_until_done(&mut h, 21).await;
+    let cached: Vec<&Vec<u8>> = replies
+        .iter()
+        .filter_map(|r| match r {
+            Reply::Thumbnail {
+                id: 21,
+                path,
+                cached,
+            } if *path == raw(&good) => Some(cached),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cached.len(), 1, "{replies:?}");
+    assert!(replies.iter().any(|r| matches!(
+        r,
+        Reply::ThumbnailFailed {
+            id: 21,
+            reason: ThumbFailure::Unsupported,
+            ..
+        }
+    )));
+    assert!(matches!(
+        replies.last(),
+        Some(Reply::ThumbnailsDone {
+            id: 21,
+            cancelled: false
+        })
+    ));
+    // The PNG is in the freedesktop cache, private, and decodes to 128 wide.
+    let path = Path::new(std::ffi::OsStr::from_bytes(cached[0]));
+    assert!(
+        path.starts_with(h._dir.path().join("thumbs/normal")),
+        "{path:?}"
+    );
+    assert_eq!(
+        fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(image::open(path).unwrap().width(), 128);
+    h.quiet().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn thumbnails_without_a_cache_are_refused() {
+    let mut h = start().await;
+    let d = tempfile::tempdir().unwrap();
+    let good = d.path().join("photo.png");
+    fs::write(&good, b"x").unwrap();
+    h.send(Request::Thumbnails {
+        id: 2,
+        size: ThumbSize::Large,
+        paths: vec![raw(&good)],
+    })
+    .await;
+    let replies = thumbs_until_done(&mut h, 2).await;
+    assert!(matches!(
+        replies[0],
+        Reply::ThumbnailFailed {
+            reason: ThumbFailure::Refused,
+            ..
+        }
+    ));
+    h.quiet().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn oversized_thumbnail_batch_is_an_error() {
+    let mut h = start().await;
+    h.send(Request::Thumbnails {
+        id: 3,
+        size: ThumbSize::Normal,
+        paths: vec![b"/x".to_vec(); ec_fog_proto::MAX_THUMBNAILS + 1],
+    })
+    .await;
+    match h.recv().await {
+        Reply::Error { errno, .. } => assert_eq!(errno, libc::EINVAL),
+        r => panic!("unexpected {r:?}"),
+    }
+    h.quiet().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_with_refusals_name_the_path() {
+    let mut h = start().await;
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("f.txt");
+    fs::write(&f, b"x").unwrap();
+    let file = f.as_os_str().as_bytes().to_vec();
+    let dir = d.path().as_os_str().as_bytes().to_vec();
+    let missing = d.path().join("nope").as_os_str().as_bytes().to_vec();
+
+    // An empty or oversized list is refused with no path.
+    for paths in [
+        Vec::new(),
+        vec![file.clone(); ec_fog_proto::MAX_OPEN_PATHS + 1],
+    ] {
+        h.send(Request::OpenApps {
+            paths: paths.clone(),
+        })
+        .await;
+        assert_eq!(
+            h.recv().await,
+            Reply::Error {
+                path: Vec::new(),
+                errno: libc::EINVAL
+            }
+        );
+        h.send(Request::OpenWith {
+            paths,
+            app: "micro.desktop".into(),
+        })
+        .await;
+        assert_eq!(
+            h.recv().await,
+            Reply::Error {
+                path: Vec::new(),
+                errno: libc::EINVAL
+            }
+        );
+    }
+
+    // A missing path or a directory is refused, naming that path.
+    h.send(Request::OpenApps {
+        paths: vec![file.clone(), missing.clone()],
+    })
+    .await;
+    assert_eq!(
+        h.recv().await,
+        Reply::Error {
+            path: missing,
+            errno: libc::ENOENT
+        }
+    );
+    h.send(Request::OpenApps {
+        paths: vec![dir.clone()],
+    })
+    .await;
+    assert_eq!(
+        h.recv().await,
+        Reply::Error {
+            path: dir.clone(),
+            errno: libc::EISDIR
+        }
+    );
+    // A directory is refused before the application is looked at.
+    h.send(Request::OpenWith {
+        paths: vec![file.clone(), dir.clone()],
+        app: "nope.desktop".into(),
+    })
+    .await;
+    assert_eq!(
+        h.recv().await,
+        Reply::Error {
+            path: dir,
+            errno: libc::EISDIR
+        }
+    );
+    // An application that does not resolve fails every path, launching none.
+    h.send(Request::OpenWith {
+        paths: vec![file.clone(), file.clone()],
+        app: "nope.desktop".into(),
+    })
+    .await;
+    for _ in 0..2 {
+        assert_eq!(
+            h.recv().await,
+            Reply::Error {
+                path: file.clone(),
+                errno: libc::ENOEXEC
+            }
+        );
+    }
+    h.quiet().await;
 }

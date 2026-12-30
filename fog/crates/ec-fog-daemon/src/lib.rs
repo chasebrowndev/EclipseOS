@@ -17,7 +17,9 @@ pub mod meta;
 pub mod open;
 pub mod ops;
 pub mod places;
+mod search;
 pub mod sort;
+pub mod thumb;
 pub mod trash;
 pub mod watch;
 
@@ -55,6 +57,11 @@ pub struct Daemon {
     jobs: Jobs,
     hub: watch::Hub,
     sorts: Mutex<Sorts>,
+    /// Each client's one running search, keyed by peer id.
+    searches: Mutex<HashMap<u64, search::Active>>,
+    /// Thumbnail decodes, and each client's one batch (see [`thumb`]).
+    thumbs: thumb::Pool,
+    thumb_batches: Mutex<HashMap<u64, thumb::Active>>,
 }
 
 /// Per-folder sort (FOG §Configuration: per-folder view state), kept for
@@ -75,7 +82,17 @@ impl Daemon {
             jobs: Jobs::unconfigured(),
             hub: watch::Hub::default(),
             sorts: Mutex::default(),
+            searches: Mutex::default(),
+            thumbs: thumb::Pool::new(thumb::Store::disabled(), thumb::auto_workers()),
+            thumb_batches: Mutex::default(),
         }
+    }
+
+    /// Thumbnails go to the cache at `store` (see [`thumb::Store`]). The
+    /// default is no cache: every thumbnail request is refused.
+    pub fn with_thumbnails(mut self, store: thumb::Store) -> Self {
+        self.thumbs = thumb::Pool::new(store, self.thumbs.limit());
+        self
     }
 
     /// Replace the job queue, e.g. with one on test directories.
@@ -112,7 +129,9 @@ impl Daemon {
     /// [`LocalBackend`] with the default cache bounds, and the job queue on
     /// the XDG trash and journal. [`Daemon::new`] alone refuses jobs.
     pub fn local() -> Self {
-        Self::new(Box::new(LocalBackend), Cache::default()).with_jobs(Jobs::from_env())
+        Self::new(Box::new(LocalBackend), Cache::default())
+            .with_jobs(Jobs::from_env())
+            .with_thumbnails(thumb::Store::from_env())
     }
 
     /// The listing cache. Never hold the guard across an `.await`.
@@ -141,6 +160,19 @@ impl Daemon {
             Request::SetSort { dir, sort } => {
                 self.set_sort(dir, sort, Some(peer.id), &mut |r| send(&peer.tx, &r))
             }
+            Request::Search {
+                id,
+                root,
+                query,
+                show_hidden,
+            } => self.search(Some(peer.id), id, root, query, show_hidden, &mut |r| {
+                deliver(&peer.tx, &r)
+            }),
+            Request::CancelSearch { id } => self.cancel_search(peer.id, id),
+            Request::Thumbnails { id, size, paths } => {
+                self.request_thumbnails(peer, id, size, paths)
+            }
+            Request::CancelThumbnails { id } => self.cancel_thumbnails(peer.id, id),
             req => self.handle(req, &mut |r| send(&peer.tx, &r)),
         }
     }
@@ -168,11 +200,37 @@ impl Daemon {
             Request::Places => out(Reply::PlacesList(places::current())),
             Request::SetSort { dir, sort } => self.set_sort(dir, sort, None, out),
             Request::FsInfo { path } => out(fs_info(path)),
-            Request::Unsubscribe { .. } => {}
+            Request::Unsubscribe { .. }
+            | Request::CancelSearch { .. }
+            | Request::CancelThumbnails { .. } => {}
+            Request::Thumbnails { id, size, paths } => {
+                if paths.len() > ec_fog_proto::MAX_THUMBNAILS {
+                    out(Reply::Error {
+                        path: Vec::new(),
+                        errno: Errno::INVAL.raw_os_error(),
+                    });
+                } else {
+                    thumb::inline(self.thumbs.store(), id, size, paths, out);
+                }
+            }
+            Request::Search {
+                id,
+                root,
+                query,
+                show_hidden,
+            } => self.search(None, id, root, query, show_hidden, &mut |r| {
+                out(r);
+                true
+            }),
             Request::Job(spec) => self.jobs.submit(spec, out),
             Request::JobControl { id, action } => self.jobs.control(id, action, out),
             Request::Undo => self.jobs.undo(out),
             Request::ListTrash => self.jobs.list_trash(out),
+            Request::OpenApps { paths } => out(open_apps(&paths)),
+            Request::OpenWith { paths, app } => open_apps_with(&paths, &app, out),
+            Request::InstalledApps => out(Reply::InstalledApps {
+                apps: open::installed(&open::Xdg::from_env()),
+            }),
         }
     }
 }
@@ -201,6 +259,68 @@ fn fs_info(raw: Vec<u8>) -> Reply {
             total: st.f_blocks.saturating_mul(st.f_frsize),
         },
         Err(e) => error(&raw, &e),
+    }
+}
+
+/// The paths of an Open-with request: a non-empty, bounded list of absolute
+/// non-directories. The first refusal is the reply: its path and errno.
+fn open_paths(raw: &[Vec<u8>]) -> Result<Vec<&Path>, (Vec<u8>, i32)> {
+    if raw.is_empty() || raw.len() > ec_fog_proto::MAX_OPEN_PATHS {
+        return Err((Vec::new(), Errno::INVAL.raw_os_error()));
+    }
+    raw.iter()
+        .map(|r| {
+            abs(r)
+                .and_then(|p| open::check_file(p).map(|()| p))
+                .map_err(|e| {
+                    (
+                        r.clone(),
+                        e.raw_os_error().unwrap_or(Errno::IO.raw_os_error()),
+                    )
+                })
+        })
+        .collect()
+}
+
+fn refusal((path, errno): (Vec<u8>, i32)) -> Reply {
+    Reply::Error { path, errno }
+}
+
+fn open_apps(raw: &[Vec<u8>]) -> Reply {
+    match open_paths(raw) {
+        Ok(paths) => Reply::OpenApps {
+            apps: open::apps_for(&open::Xdg::from_env(), &paths),
+        },
+        Err(e) => refusal(e),
+    }
+}
+
+/// Launch `app` on `raw`, one `Opened` or `Error` per path, in order.
+fn open_apps_with(raw: &[Vec<u8>], app: &str, out: &mut dyn FnMut(Reply)) {
+    let paths = match open_paths(raw) {
+        Ok(p) => p,
+        Err(e) => return out(refusal(e)),
+    };
+    match open::open_with(&open::Xdg::from_env(), &paths, app) {
+        Ok(results) => {
+            for (path, res) in raw.iter().zip(results) {
+                out(match res {
+                    Ok(()) => Reply::Opened { path: path.clone() },
+                    Err(errno) => Reply::Error {
+                        path: path.clone(),
+                        errno,
+                    },
+                });
+            }
+        }
+        Err(errno) => {
+            for path in raw {
+                out(Reply::Error {
+                    path: path.clone(),
+                    errno: errno.raw_os_error(),
+                });
+            }
+        }
     }
 }
 
@@ -352,6 +472,12 @@ async fn forward(mut events: broadcast::Receiver<Reply>, tx: mpsc::Sender<Vec<u8
 /// Encode and queue a reply from a blocking thread. A client that went away
 /// is ignored.
 fn send(tx: &mpsc::Sender<Vec<u8>>, r: &Reply) {
+    deliver(tx, r);
+}
+
+/// [`send`], reporting whether the client is still connected. A reply that
+/// cannot be encoded is dropped and counts as delivered.
+pub(crate) fn deliver(tx: &mpsc::Sender<Vec<u8>>, r: &Reply) -> bool {
     let frame = match ec_fog_proto::encode(r) {
         Ok(f) => f,
         Err(e) => {
@@ -365,9 +491,9 @@ fn send(tx: &mpsc::Sender<Vec<u8>>, r: &Reply) {
             };
             match ec_fog_proto::encode(&fallback) {
                 Ok(f) => f,
-                Err(_) => return,
+                Err(_) => return true,
             }
         }
     };
-    let _ = tx.blocking_send(frame);
+    tx.blocking_send(frame).is_ok()
 }

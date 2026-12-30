@@ -23,7 +23,7 @@ pub struct Version {
 }
 
 /// The version this build speaks.
-pub const VERSION: Version = Version { major: 0, minor: 2 };
+pub const VERSION: Version = Version { major: 0, minor: 5 };
 
 /// Largest payload accepted or produced, in bytes.
 pub const MAX_FRAME: u32 = 64 << 20;
@@ -335,6 +335,67 @@ pub enum Request {
     FsInfo {
         path: Vec<u8>,
     },
+    /// Recursive search of the names under the directory `root` (FOG
+    /// §UI and navigation/Search). `id` is chosen by the client and echoed in
+    /// every [`Reply::SearchBatch`] and the closing [`Reply::SearchDone`].
+    /// `query` is a non-empty, case-insensitive subsequence match on each
+    /// name (see [`fuzzy_match`]). `show_hidden` is the view's hidden-files
+    /// setting. Walks never follow symlinks or leave `root`'s filesystem,
+    /// and honour `.gitignore` and `.ignore` files and skip cache
+    /// directories (`CACHEDIR.TAG`). A client has at most one search: a new
+    /// `Search` cancels its previous one, which ends with `SearchDone` with
+    /// `cancelled` set. Refused with `Error` (`EINVAL` for an empty or
+    /// overlong query, else the errno of `root`) before any batch.
+    Search {
+        id: u64,
+        root: Vec<u8>,
+        query: String,
+        show_hidden: bool,
+    },
+    /// Stop search `id` (the client's current one). Unknown or finished ids
+    /// are ignored; the search still ends with `SearchDone`.
+    CancelSearch {
+        id: u64,
+    },
+    /// Thumbnails of `paths` (absolute, raw bytes), in priority order: the
+    /// visible rows first (FOG §Performance model, Thumbnails). `id` is
+    /// chosen by the client and echoed in every reply of this batch. A client
+    /// has at most one batch: a new `Thumbnails` cancels its previous one, so
+    /// a scroll re-sends what is now visible and drops the rest. Each path is
+    /// answered with [`Reply::Thumbnail`] or [`Reply::ThumbnailFailed`], then
+    /// the batch ends with [`Reply::ThumbnailsDone`]. More than
+    /// [`MAX_THUMBNAILS`] paths is refused with `Error` (`EINVAL`), with no
+    /// replies.
+    Thumbnails {
+        id: u64,
+        size: ThumbSize,
+        paths: Vec<Vec<u8>>,
+    },
+    /// Stop thumbnail batch `id` (the client's current one). Unknown or
+    /// finished ids are ignored; the batch still ends with
+    /// [`Reply::ThumbnailsDone`].
+    CancelThumbnails {
+        id: u64,
+    },
+    /// Desktop applications that can open every path in `paths` (absolute,
+    /// raw bytes, regular files; at most [`MAX_OPEN_PATHS`]). Answered with
+    /// [`Reply::OpenApps`], or `Error` for the first path that cannot be
+    /// opened (`ENOENT`, `EISDIR`, ...) or for a bad count (`EINVAL`).
+    OpenApps {
+        paths: Vec<Vec<u8>>,
+    },
+    /// Open `paths` (as for [`Request::OpenApps`]) with the desktop
+    /// application `app`, a `.desktop` file name. The daemon resolves `app`
+    /// and builds the command line itself; the client never supplies one.
+    /// Answered with one `Opened` or `Error` per path, in order. An unknown or
+    /// unusable `app` is `Error` (`ENOEXEC`) for every path.
+    OpenWith {
+        paths: Vec<Vec<u8>>,
+        app: String,
+    },
+    /// Every visible installed application, answered with
+    /// [`Reply::InstalledApps`].
+    InstalledApps,
 }
 
 /// `ec-fogd` to client.
@@ -427,6 +488,129 @@ pub enum Reply {
     ConfigReloaded {
         text: String,
     },
+    /// Applications for [`Request::OpenApps`]: those that can open every path,
+    /// the default for the selection first, then the others. Empty when no
+    /// application opens all of them.
+    OpenApps {
+        apps: Vec<AppInfo>,
+    },
+    /// Every visible installed application, for "Choose another app", sorted
+    /// by display name.
+    InstalledApps {
+        apps: Vec<AppInfo>,
+    },
+    /// Hits of search `id`, in walk order (not sorted), in batches of up to
+    /// 256. `path` is relative to the search root, components joined with
+    /// `/`, raw bytes.
+    SearchBatch {
+        id: u64,
+        hits: Vec<SearchHit>,
+    },
+    /// The last reply of search `id`. `truncated`: the walk stopped at the
+    /// hit or entry bound, so more matches may exist. `cancelled`: stopped
+    /// by `CancelSearch`, a newer `Search`, or the client's disconnect (the
+    /// last that cannot be received). Batches before it are complete.
+    SearchDone {
+        id: u64,
+        truncated: bool,
+        cancelled: bool,
+    },
+    /// The thumbnail of `path` for batch `id`. `cached` is the absolute path
+    /// of the PNG in the freedesktop thumbnail cache (raw bytes); the UI loads
+    /// it from there. Pixels never cross the wire.
+    Thumbnail {
+        id: u64,
+        path: Vec<u8>,
+        cached: Vec<u8>,
+    },
+    /// No thumbnail of `path` for batch `id`; the UI keeps its placeholder.
+    ThumbnailFailed {
+        id: u64,
+        path: Vec<u8>,
+        reason: ThumbFailure,
+    },
+    /// The last reply of batch `id`. `cancelled`: stopped by a newer
+    /// `Thumbnails`, by `CancelThumbnails`, or by the client's disconnect (the
+    /// last that cannot be received). Replies before it are complete.
+    ThumbnailsDone {
+        id: u64,
+        cancelled: bool,
+    },
+}
+
+/// Largest thumbnail edge a [`ThumbSize`] asks for (freedesktop thumbnail
+/// spec: `normal` 128, `large` 256).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ThumbSize {
+    Normal,
+    Large,
+}
+
+/// Why [`Reply::ThumbnailFailed`] has no thumbnail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ThumbFailure {
+    /// Not an absolute path, inside the thumbnail cache, or thumbnails are
+    /// not configured.
+    Refused,
+    /// A directory, FIFO, device, socket, or other non-regular file.
+    NotAFile,
+    /// Not a format the native decoders read.
+    Unsupported,
+    /// Larger than the source limit, or over the decoder's dimension or
+    /// memory limits.
+    TooLarge,
+    /// The decoder rejected the file.
+    Corrupt,
+    /// Reading or writing failed; `errno` as in [`Reply::Error`].
+    Io { errno: i32 },
+}
+
+/// Most paths one [`Request::Thumbnails`] may carry.
+pub const MAX_THUMBNAILS: usize = 512;
+
+/// Most paths one [`Request::OpenApps`] or [`Request::OpenWith`] may carry.
+pub const MAX_OPEN_PATHS: usize = 512;
+
+/// Most applications one [`Reply::OpenApps`] or [`Reply::InstalledApps`]
+/// carries.
+pub const MAX_APPS: usize = 256;
+
+/// A desktop application offered by "Open with" (FOG §Desktop interop).
+/// `id` is the `.desktop` file name, the handle [`Request::OpenWith`] takes.
+/// `name` is the display name, localized when a `Name[locale]` matches the
+/// session's locale. `icon` is the `Icon` value, a theme name or a path;
+/// empty when the entry has none. Each field is at most 256 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AppInfo {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+}
+
+/// One match of a recursive search (see [`Reply::SearchBatch`]).
+/// `kind` comes from the directory entry, without a stat. `size` and
+/// `mtime_ns` are read with one `lstat` per match, and are `None` if that
+/// failed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub path: Vec<u8>,
+    pub kind: Kind,
+    pub size: Option<u64>,
+    pub mtime_ns: Option<i128>,
+}
+
+/// Longest accepted [`Request::Search`] query, in bytes.
+pub const MAX_QUERY: usize = 256;
+
+/// Case-insensitive (ASCII) subsequence match: every byte of `needle`, in
+/// order, somewhere in `hay`. The type-to-filter and search matcher (FOG
+/// §UI and navigation/Keyboard model); nothing is ranked.
+pub fn fuzzy_match(needle: &str, hay: &[u8]) -> bool {
+    let mut hay = hay.iter();
+    needle
+        .as_bytes()
+        .iter()
+        .all(|n| hay.any(|h| h.eq_ignore_ascii_case(n)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -881,11 +1065,29 @@ mod tests {
                 },
             },
             Request::FsInfo { path: p(b"/\xffm") },
+            Request::Search {
+                id: 4,
+                root: p(b"/\xffroot"),
+                query: "rep".into(),
+                show_hidden: true,
+            },
+            Request::CancelSearch { id: 4 },
         ];
         assert_eq!(ConflictPolicy::default(), ConflictPolicy::Fail);
         for r in reqs {
             assert_eq!(decode::<Request>(&encode(&r).unwrap()).unwrap(), r);
         }
+    }
+
+    #[test]
+    fn fuzzy_is_an_ordered_case_folded_subsequence() {
+        assert!(fuzzy_match("", b"x"));
+        assert!(fuzzy_match("RPT", b"report.txt"));
+        assert!(fuzzy_match("rep", b"REPORT"));
+        assert!(!fuzzy_match("tr", b"report"));
+        assert!(!fuzzy_match("aa", b"a"));
+        // Raw non-UTF-8 bytes are matched as bytes; only ASCII folds.
+        assert!(fuzzy_match("ab", b"\xffa\xfeb"));
     }
 
     #[tokio::test]
@@ -985,6 +1187,28 @@ mod tests {
             Reply::ConfigReloaded {
                 text: String::new(),
             },
+            Reply::SearchBatch {
+                id: u64::MAX,
+                hits: vec![
+                    SearchHit {
+                        path: b"a/\xffb".to_vec(),
+                        kind: Kind::Symlink,
+                        size: None,
+                        mtime_ns: None,
+                    },
+                    SearchHit {
+                        path: b"c".to_vec(),
+                        kind: Kind::File,
+                        size: Some(u64::MAX),
+                        mtime_ns: Some(-1),
+                    },
+                ],
+            },
+            Reply::SearchDone {
+                id: 9,
+                truncated: true,
+                cancelled: false,
+            },
         ];
         for r in &replies {
             write_frame(&mut a, r).await.unwrap();
@@ -994,5 +1218,109 @@ mod tests {
             assert_eq!(read_frame::<_, Reply>(&mut b).await.unwrap(), Some(r));
         }
         assert!(read_frame::<_, Reply>(&mut b).await.unwrap().is_none());
+    }
+
+    #[test]
+    fn v04_thumbnails_round_trip() {
+        let reqs = vec![
+            Request::Thumbnails {
+                id: 3,
+                size: ThumbSize::Large,
+                paths: vec![b"/a/\xffb.png".to_vec(), b"/c".to_vec()],
+            },
+            Request::Thumbnails {
+                id: 0,
+                size: ThumbSize::Normal,
+                paths: Vec::new(),
+            },
+            Request::CancelThumbnails { id: u64::MAX },
+        ];
+        for r in reqs {
+            let frame = encode(&r).unwrap();
+            assert_eq!(decode::<Request>(&frame).unwrap(), r);
+        }
+        let replies = vec![
+            Reply::Thumbnail {
+                id: 3,
+                path: b"/a/x".to_vec(),
+                cached: b"/home/u/.cache/thumbnails/large/0.png".to_vec(),
+            },
+            Reply::ThumbnailFailed {
+                id: 3,
+                path: b"/a/\xfe".to_vec(),
+                reason: ThumbFailure::Io { errno: 13 },
+            },
+            Reply::ThumbnailFailed {
+                id: 3,
+                path: Vec::new(),
+                reason: ThumbFailure::TooLarge,
+            },
+            Reply::ThumbnailsDone {
+                id: 3,
+                cancelled: true,
+            },
+        ];
+        for r in replies {
+            let frame = encode(&r).unwrap();
+            assert_eq!(decode::<Reply>(&frame).unwrap(), r);
+        }
+    }
+
+    #[test]
+    fn v05_open_with_round_trip() {
+        let reqs = vec![
+            Request::OpenApps {
+                paths: vec![b"/a/\xffb.txt".to_vec(), b"/c".to_vec()],
+            },
+            Request::OpenWith {
+                paths: vec![b"/x".to_vec()],
+                app: "micro.desktop".into(),
+            },
+            Request::InstalledApps,
+        ];
+        for r in reqs {
+            assert_eq!(decode::<Request>(&encode(&r).unwrap()).unwrap(), r);
+        }
+        let app = AppInfo {
+            id: "micro.desktop".into(),
+            name: "Micro".into(),
+            icon: String::new(),
+        };
+        let replies = vec![
+            Reply::OpenApps {
+                apps: vec![app.clone()],
+            },
+            Reply::OpenApps { apps: Vec::new() },
+            Reply::InstalledApps { apps: vec![app] },
+        ];
+        for r in replies {
+            assert_eq!(decode::<Reply>(&encode(&r).unwrap()).unwrap(), r);
+        }
+    }
+
+    #[test]
+    fn v03_peers_are_refused() {
+        let frame = encode(&Request::Places).unwrap();
+        let mut old = frame.clone();
+        // Envelope prefix: major (u16 varint) then minor (u16 varint).
+        old[4 + 1] = 3;
+        assert!(matches!(
+            decode::<Request>(&old),
+            Err(FrameError::Version { theirs, ours })
+                if theirs == Version { major: 0, minor: 3 } && ours == VERSION
+        ));
+    }
+
+    #[test]
+    fn v04_peers_are_refused() {
+        let frame = encode(&Request::Places).unwrap();
+        let mut old = frame.clone();
+        // Envelope prefix: major (u16 varint) then minor (u16 varint).
+        old[4 + 1] = 4;
+        assert!(matches!(
+            decode::<Request>(&old),
+            Err(FrameError::Version { theirs, ours })
+                if theirs == Version { major: 0, minor: 4 } && ours == VERSION
+        ));
     }
 }
