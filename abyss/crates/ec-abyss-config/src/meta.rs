@@ -1281,12 +1281,7 @@ pub const META: &[Meta] = &[
     Meta {
         pane_label: None,
         caption: Some("New EclipseOS releases and security fixes are announced at once"),
-        ..m(
-            "updates.notify",
-            "Update reminders",
-            "system/general",
-            "general",
-        )
+        ..m("updates.notify", "Update reminders", "system/general", "general")
     },
     // setup
     m("setup.profile", "Profile", "system/setup", "setup"),
