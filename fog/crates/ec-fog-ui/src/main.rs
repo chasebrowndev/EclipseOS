@@ -9,6 +9,7 @@
 mod anchored;
 mod app;
 mod bench;
+mod boxsel;
 mod clip;
 mod conn;
 mod context;

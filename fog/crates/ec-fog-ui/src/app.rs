@@ -25,7 +25,7 @@ use ec_fog_proto::{
     ConflictPolicy, DriveOp, JobId, JobSpec, JobStatus, Kind, Place, PlaceKind, PreviewContent,
     Reply, Request, Resolution, SortKey, TrashItem, MAX_OPEN_PATHS, PREVIEW_EDGE_MAX,
 };
-use ec_fog_widgets::scroll_into_view;
+use ec_fog_widgets::{scroll_into_view, Gesture};
 use iced::futures::channel::oneshot;
 use iced::keyboard::{self, key::Named, Key, Modifiers};
 use iced::widget::operation::{scroll_by, scroll_to, AbsoluteOffset};
@@ -35,6 +35,7 @@ use jiff::tz::TimeZone;
 
 use crate::anchored::Entry;
 use crate::bench::Bench;
+use crate::boxsel::Mode;
 use crate::clip::{Clip, ClipOp};
 use crate::conn::{self, Link};
 use crate::context::{self, Act, AppsSheet, ContextMenu, MenuSpec, Node, Subject};
@@ -239,6 +240,9 @@ pub enum Message {
     Row(usize),
     /// A row was double-clicked.
     OpenRow(usize),
+    /// A gesture on the list's ground: a box selection, or a click on empty
+    /// space or on a row's metadata.
+    Band(Gesture),
     /// A breadcrumb or place: go there.
     Go(Vec<u8>),
     Header(SortKey),
@@ -1407,6 +1411,7 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
             Some(s) => on_key(app, &s.key, &s.key, s.text.as_deref(), s.mods),
             None => Task::none(),
         },
+        Message::Band(g) => band(app, g),
         Message::Row(i) => {
             app.overlay = Overlay::None;
             app.focus = Focus::List;
@@ -1658,6 +1663,46 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
     }
 }
 
+/// A gesture from the list's ground (see `ec_fog_widgets::rubber`). A box
+/// selection takes the modifiers held when it began: Ctrl toggles, Shift
+/// extends, none replaces. A click on a row is a row click; on empty space
+/// it clears the marks, as long as no modifier is held.
+fn band(app: &mut App, g: Gesture) -> Task<Message> {
+    match g {
+        Gesture::Begin => {
+            app.overlay = Overlay::None;
+            app.focus = Focus::List;
+            let mode = Mode::of(app.mods.control(), app.mods.shift());
+            app.tabs.active_mut().band_begin(mode);
+            Task::none()
+        }
+        Gesture::Cover(rows) => {
+            app.tabs.active_mut().band_cover(rows);
+            Task::none()
+        }
+        Gesture::End => {
+            app.tabs.active_mut().band_end();
+            Task::none()
+        }
+        Gesture::Tap {
+            item: Some(i),
+            double: false,
+        } => handle(app, Message::Row(i)),
+        Gesture::Tap {
+            item: Some(i),
+            double: true,
+        } => handle(app, Message::OpenRow(i)),
+        Gesture::Tap { item: None, .. } => {
+            app.overlay = Overlay::None;
+            app.focus = Focus::List;
+            if !(app.mods.control() || app.mods.shift()) {
+                app.tabs.active_mut().clear_marks();
+            }
+            Task::none()
+        }
+    }
+}
+
 /// Text a key typed, if it is printable and no Ctrl, Alt or Super is held.
 fn typed(text: Option<&str>, m: Modifiers) -> Option<&str> {
     text.filter(|t| {
@@ -1711,6 +1756,11 @@ pub fn on_key(
     // Escape drops a drag in hand, before anything else sees the key.
     if esc && app.drag.take().is_some() {
         app.drag_escaped = true;
+        return Task::none();
+    }
+    // Escape during a box selection puts the marks it started on back.
+    if esc && app.tabs.active().band_active() {
+        app.tabs.active_mut().band_cancel();
         return Task::none();
     }
     let enter = matches!(key, Key::Named(Named::Enter));

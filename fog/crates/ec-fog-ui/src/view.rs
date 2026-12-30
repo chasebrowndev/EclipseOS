@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use ec_fog_config::{Action, Target};
 use ec_fog_proto::{DriveOp, Entry, JobStatus, Kind, SortKey, StatReply, TrashItem};
-use ec_fog_widgets::{draggable, elide, right_press, virtual_list};
+use ec_fog_widgets::{draggable, elide, right_press, rubber_band, virtual_list, BandStyle, Rows};
 use iced::widget::text::Wrapping;
 use iced::widget::tooltip::Position as TipAt;
 use iced::widget::{
@@ -1234,7 +1234,15 @@ fn list(app: &App) -> Element<'_, Message> {
         let kind = if d.dir { Kind::Dir } else { Kind::File };
         (marks::entry(kind, d.name.as_bytes(), None), d.name.clone())
     });
-    virtual_list(b.len(), size::ROW_H, move |i| {
+    let len = b.len();
+    // The metadata columns, right of the name, are the band's ground: a
+    // press there starts a box, a press on the name drags the row.
+    let trailing = if app.in_trash() {
+        size::FROM_W + size::SIZE_W + size::DATE_W
+    } else {
+        size::SIZE_W + size::DATE_W + size::TYPE_W
+    };
+    let rows: Element<'_, Message> = virtual_list(len, size::ROW_H, move |i| {
         let cursor = match (i == b.selected, focused) {
             (false, _) => Cursor::No,
             (true, true) => Cursor::Focused,
@@ -1284,6 +1292,23 @@ fn list(app: &App) -> Element<'_, Message> {
         .into()
     })
     .id(list_id())
+    .into();
+    rubber_band(
+        rows,
+        Rows {
+            len,
+            row_h: size::ROW_H,
+            trailing,
+            gutter: size::SCROLLBAR_W,
+        },
+        Message::Band,
+    )
+    .style(BandStyle {
+        fill: color::mark(),
+        rim: color::rim(),
+        rim_width: size::HAIRLINE,
+        radius: look().chip_radius,
+    })
     .into()
 }
 

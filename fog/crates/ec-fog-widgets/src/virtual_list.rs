@@ -407,8 +407,8 @@ struct State {
 /// Reads the offset and viewport height of the first scrollable it meets
 /// without descending into its rows.
 #[derive(Default)]
-struct Probe {
-    found: Option<(f32, f32)>,
+pub(crate) struct Probe {
+    pub(crate) found: Option<(f32, f32)>,
 }
 
 impl Operation for Probe {

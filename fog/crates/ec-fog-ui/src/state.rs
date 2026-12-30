@@ -8,9 +8,11 @@
 //! [`Effect`] for the app to carry out.
 
 use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
 
 use ec_fog_proto::{apply_diff, fuzzy_match, Entry, Kind, Reply, SearchHit, Sort, SortKey};
 
+use crate::boxsel::{self, Band, Mode};
 use crate::clip::ClipOp;
 use crate::ops::JobKind;
 
@@ -322,6 +324,9 @@ pub struct Browser {
     /// A recursive search whose hits are the rows shown, if one was run and
     /// not yet dropped (any edit of the filter, or a navigation, drops it).
     pub search: Option<Search>,
+    /// A box (rubber-band) selection being drawn, if any. A listing change
+    /// ends it: the rows it covers would no longer be the same rows.
+    pub band: Option<Band>,
 }
 
 impl Browser {
@@ -356,6 +361,7 @@ impl Browser {
             dirs_only: false,
             history: History::default(),
             search: None,
+            band: None,
         }
     }
 
@@ -449,6 +455,14 @@ impl Browser {
     }
 
     pub fn on_reply(&mut self, reply: Reply) -> Effect {
+        let moves = match &reply {
+            Reply::DirSnapshot { .. } => true,
+            Reply::DirDiff { dir, .. } => self.dir == Some(*dir),
+            _ => false,
+        };
+        if moves {
+            self.band = None;
+        }
         match reply {
             Reply::DirSnapshot {
                 path,
@@ -944,6 +958,78 @@ impl Browser {
         }
         self.pin = Pin::Free;
         self.selected = i;
+    }
+
+    /// Whether a box selection is being drawn.
+    pub fn band_active(&self) -> bool {
+        self.band.is_some()
+    }
+
+    /// A box selection begins on the ground. A plain drag clears the marks
+    /// now (the band replaces them); Ctrl and Shift keep them, and Esc puts
+    /// them back either way.
+    pub fn band_begin(&mut self, mode: Mode) {
+        self.anchor = None;
+        self.pin = Pin::Free;
+        let base = self.marked.clone();
+        if mode == Mode::Replace {
+            self.marked.clear();
+        }
+        self.band = Some(Band {
+            base,
+            mode,
+            covered: 0..0,
+        });
+    }
+
+    /// The band now covers the visible rows `covered`. Only the rows that
+    /// entered or left it change their marks, so a motion costs the rows it
+    /// moved over. Ignored when no band is drawn.
+    pub fn band_cover(&mut self, covered: Range<usize>) {
+        let Some(band) = self.band.as_mut() else {
+            return;
+        };
+        let old = std::mem::replace(&mut band.covered, covered.clone());
+        let source: &[Entry] = match &self.search {
+            Some(s) => &s.hits,
+            None => &self.entries,
+        };
+        let (mode, base, visible, marked) =
+            (band.mode, &band.base, &self.visible, &mut self.marked);
+        let left = boxsel::minus(&old, &covered);
+        let entered = boxsel::minus(&covered, &old);
+        for (runs, inside) in [(left, false), (entered, true)] {
+            for i in runs.into_iter().flatten() {
+                let Some(e) = visible.get(i).and_then(|&idx| source.get(idx as usize)) else {
+                    continue;
+                };
+                if boxsel::marked(mode, base.contains(&e.name), inside) {
+                    if !marked.contains(&e.name) {
+                        marked.insert(e.name.clone());
+                    }
+                } else {
+                    marked.remove(&e.name);
+                }
+            }
+        }
+    }
+
+    /// Esc during a band: the marks it started on come back.
+    pub fn band_cancel(&mut self) {
+        if let Some(band) = self.band.take() {
+            self.marked = band.base;
+        }
+    }
+
+    /// The button came up: the band's marks stay.
+    pub fn band_end(&mut self) {
+        self.band = None;
+    }
+
+    /// A click on empty space with no modifier: the marks go.
+    pub fn clear_marks(&mut self) {
+        self.anchor = None;
+        self.marked.clear();
     }
 
     /// The visual range as visible-row bounds, while one is open.
@@ -2503,5 +2589,121 @@ mod search_tests {
                 Effect::Unsubscribe(2),
             ]))
         );
+    }
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+
+    fn listed(names: &[&str]) -> Browser {
+        let mut b = Browser::new(b"/w".to_vec());
+        let entries: Vec<Entry> = names
+            .iter()
+            .map(|n| Entry::new(n.as_bytes().to_vec(), Kind::File))
+            .collect();
+        let order: Vec<u32> = (0..entries.len() as u32).collect();
+        b.on_reply(Reply::DirSnapshot {
+            path: b"/w".to_vec(),
+            dir: 1,
+            generation: 0,
+            entries,
+            order,
+            complete: true,
+        });
+        b
+    }
+
+    fn marked(b: &Browser) -> Vec<String> {
+        b.selection()
+            .iter()
+            .map(|e| e.display().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_plain_band_replaces_the_marks_and_esc_puts_them_back() {
+        let mut b = listed(&["a", "b", "c", "d", "e"]);
+        b.click(1, Click::Toggle);
+        b.band_begin(Mode::Replace);
+        assert!(marked(&b).is_empty());
+        b.band_cover(1..4);
+        assert_eq!(marked(&b), ["b", "c", "d"]);
+        b.band_cover(0..2);
+        assert_eq!(marked(&b), ["a", "b"]);
+        b.band_cancel();
+        assert!(b.band.is_none());
+        assert_eq!(marked(&b), ["b"]);
+    }
+
+    #[test]
+    fn a_band_that_is_released_keeps_its_marks() {
+        let mut b = listed(&["a", "b", "c"]);
+        b.band_begin(Mode::Replace);
+        b.band_cover(0..3);
+        b.band_end();
+        assert!(b.band.is_none());
+        assert_eq!(marked(&b), ["a", "b", "c"]);
+        // A cover after the end is ignored.
+        b.band_cover(0..1);
+        assert_eq!(marked(&b), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn ctrl_band_toggles_what_it_covers() {
+        let mut b = listed(&["a", "b", "c", "d"]);
+        b.click(1, Click::Toggle);
+        b.band_begin(Mode::Toggle);
+        b.band_cover(0..3);
+        // a and c join; b, marked before, is covered and so unmarked.
+        assert_eq!(marked(&b), ["a", "c"]);
+        // Shrinking back over b restores it, as it was before the band.
+        b.band_cover(0..1);
+        assert_eq!(marked(&b), ["a", "b"]);
+        b.band_cancel();
+        assert_eq!(marked(&b), ["b"]);
+    }
+
+    #[test]
+    fn shift_band_extends_and_a_shrink_keeps_the_base() {
+        let mut b = listed(&["a", "b", "c", "d"]);
+        b.click(3, Click::Toggle);
+        b.band_begin(Mode::Extend);
+        b.band_cover(1..3);
+        assert_eq!(marked(&b), ["b", "c", "d"]);
+        // Shrinking off c leaves c unmarked, but d (the base) stays.
+        b.band_cover(1..2);
+        assert_eq!(marked(&b), ["b", "d"]);
+        b.band_cover(0..0);
+        assert_eq!(marked(&b), ["d"]);
+    }
+
+    #[test]
+    fn a_listing_change_ends_the_band() {
+        let mut b = listed(&["a", "b"]);
+        b.band_begin(Mode::Replace);
+        b.band_cover(0..2);
+        b.on_reply(Reply::DirSnapshot {
+            path: b"/w".to_vec(),
+            dir: 1,
+            generation: 1,
+            entries: vec![Entry::new(b"a".to_vec(), Kind::File)],
+            order: vec![0],
+            complete: true,
+        });
+        assert!(b.band.is_none());
+    }
+
+    #[test]
+    fn a_band_clears_the_visual_range_and_a_ground_click_clears_the_marks() {
+        let mut b = listed(&["a", "b", "c"]);
+        b.step(1);
+        b.visual();
+        b.band_begin(Mode::Extend);
+        assert!(b.anchor.is_none());
+        b.band_end();
+        b.click(0, Click::Toggle);
+        b.clear_marks();
+        assert!(marked(&b).is_empty());
     }
 }
