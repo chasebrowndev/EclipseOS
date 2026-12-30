@@ -486,7 +486,41 @@ async fn client(stream: UnixStream, daemon: Arc<Daemon>) {
             Ok(Some(req)) => {
                 let d = daemon.clone();
                 let peer = peer.clone();
-                tokio::task::spawn_blocking(move || d.dispatch(&peer, req));
+                // Requests that supersede or cancel one another take effect
+                // in the order sent; the rest run concurrently.
+                match req {
+                    Request::Search {
+                        id,
+                        root,
+                        query,
+                        show_hidden,
+                    } => {
+                        let cancel = d.register_search(Some(peer.id), id);
+                        tokio::task::spawn_blocking(move || {
+                            let mut sink = |r| deliver(&peer.tx, &r);
+                            d.search_registered(
+                                Some(peer.id),
+                                cancel,
+                                id,
+                                root,
+                                query,
+                                show_hidden,
+                                &mut sink,
+                            );
+                        });
+                    }
+                    req @ (Request::CancelSearch { .. }
+                    | Request::Thumbnails { .. }
+                    | Request::CancelThumbnails { .. }
+                    | Request::Preview { .. }
+                    | Request::CancelPreview { .. }) => {
+                        // Each only records and queues, so waiting is short.
+                        let _ = tokio::task::spawn_blocking(move || d.dispatch(&peer, req)).await;
+                    }
+                    req => {
+                        tokio::task::spawn_blocking(move || d.dispatch(&peer, req));
+                    }
+                }
             }
             Ok(None) => break,
             Err(e) => {

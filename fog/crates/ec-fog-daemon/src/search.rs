@@ -199,13 +199,14 @@ impl Daemon {
         show_hidden: bool,
         sink: &mut dyn FnMut(Reply) -> bool,
     ) {
-        let root = match check(&raw_root, &query) {
-            Ok(p) => p,
-            Err(e) => {
-                sink(error(&raw_root, &e));
-                return;
-            }
-        };
+        let cancel = self.register_search(peer, id);
+        self.search_registered(peer, cancel, id, raw_root, query, show_hidden, sink);
+    }
+
+    /// Make `id` the current search of `peer`, cancelling the previous one.
+    /// Never blocks on I/O, so the connection loop can call it in the order
+    /// requests arrived.
+    pub(crate) fn register_search(&self, peer: Option<u64>, id: u64) -> Arc<AtomicBool> {
         let cancel = Arc::new(AtomicBool::new(false));
         if let Some(peer) = peer {
             let prev = self.searches().insert(
@@ -219,17 +220,43 @@ impl Daemon {
                 prev.cancel.store(true, Ordering::Relaxed);
             }
         }
-        let outcome = run(root, &query, show_hidden, &LIMITS, &cancel, &mut |hits| {
-            sink(Reply::SearchBatch { id, hits })
-        });
+        cancel
+    }
+
+    /// Drop `peer`'s registry entry if it is still this search's.
+    fn forget_search(&self, peer: Option<u64>, cancel: &Arc<AtomicBool>) {
         if let Some(peer) = peer {
             let mut s = self.searches();
-            if s.get(&peer)
-                .is_some_and(|a| Arc::ptr_eq(&a.cancel, &cancel))
-            {
+            if s.get(&peer).is_some_and(|a| Arc::ptr_eq(&a.cancel, cancel)) {
                 s.remove(&peer);
             }
         }
+    }
+
+    /// The walk for a search [`Self::register_search`] already recorded.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn search_registered(
+        &self,
+        peer: Option<u64>,
+        cancel: Arc<AtomicBool>,
+        id: u64,
+        raw_root: Vec<u8>,
+        query: String,
+        show_hidden: bool,
+        sink: &mut dyn FnMut(Reply) -> bool,
+    ) {
+        let root = match check(&raw_root, &query) {
+            Ok(p) => p,
+            Err(e) => {
+                self.forget_search(peer, &cancel);
+                sink(error(&raw_root, &e));
+                return;
+            }
+        };
+        let outcome = run(root, &query, show_hidden, &LIMITS, &cancel, &mut |hits| {
+            sink(Reply::SearchBatch { id, hits })
+        });
+        self.forget_search(peer, &cancel);
         sink(Reply::SearchDone {
             id,
             truncated: outcome.truncated,
