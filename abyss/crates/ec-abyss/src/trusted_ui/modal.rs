@@ -128,7 +128,7 @@ const LIGHT_INSET: Rgba = [0.980, 0.975, 0.960, 1.0];
 
 pub const DARK: Colors = Colors {
     panel: [0.071, 0.063, 0.043, 1.0],
-    glass_alpha: 0.4,
+    glass_alpha: 0.64,
     edge: [0.200, 0.195, 0.177, 1.0],
     heading: [1.0, 1.0, 1.0, 1.0],
     body: [1.0, 1.0, 1.0, 0.74],
@@ -155,7 +155,7 @@ pub const DARK: Colors = Colors {
 /// dark twins and why the gold text is the deeper tint.
 pub const LIGHT: Colors = Colors {
     panel: [0.957, 0.945, 0.918, 1.0],
-    glass_alpha: 0.4,
+    glass_alpha: 0.8,
     edge: [0.837, 0.825, 0.798, 1.0],
     heading: [0.102, 0.086, 0.063, 1.0],
     body: [0.102, 0.086, 0.063, 0.88],
@@ -179,19 +179,24 @@ pub const LIGHT: Colors = Colors {
 
 /// Corner radii: the panel, then the frames inside it (concentric enough at
 /// this padding), then pills.
-pub(super) const PANEL_R: usize = 16;
-pub(super) const FRAME_R: usize = 10;
+pub(super) const PANEL_R: usize = 22;
+pub(super) const FRAME_R: usize = 14;
+/// How much of a frame, well or field on the glass body is its own ground
+/// (ADR 0128): a tinted pane over the blur, never a clear hole in it.
+pub(super) const CELL_ALPHA: f32 = 0.55;
+/// The hairline of such a cell: the palette's ink, faint.
+const CELL_LINE_ALPHA: f32 = 0.12;
 pub(super) const PILL: usize = usize::MAX;
 
 /// Text columns. Fixed: the caller has no say in the panel's width.
 pub const COLS: usize = 60;
-pub(super) const PAD: usize = 20;
+pub(super) const PAD: usize = 24;
 pub(super) const BORDER: usize = 2;
 const GAP: usize = 12;
 pub(super) const WELL_PAD: usize = 10;
 const BTN_PAD: usize = 16;
-const BTN_H: usize = GLYPH_H + 14;
-const BTN_GAP: usize = 12;
+const BTN_H: usize = GLYPH_H + 18;
+const BTN_GAP: usize = 8;
 /// Lines of untrusted text kept. The rest is dropped, and says so.
 pub const MAX_UNTRUSTED_LINES: usize = 8;
 
@@ -314,7 +319,11 @@ impl Modal {
             body,
             facts: Vec::new(),
             well_label,
-            untrusted: clamp_untrusted(untrusted),
+            untrusted: if untrusted.is_empty() {
+                Vec::new()
+            } else {
+                clamp_untrusted(untrusted)
+            },
             buttons,
             accent: false,
             entry: None,
@@ -638,17 +647,28 @@ pub fn layout(modal: &Modal) -> Layout {
     if !modal.facts.is_empty() {
         y += block_h(modal.facts.len()) + GAP;
     }
-    y += LINE_H;
+    let has_well = !modal.untrusted.is_empty();
+    if has_well || modal.entry.is_some() {
+        y += LINE_H;
+    }
     let well_y = y;
-    let well_h = WELL_PAD + block_h(modal.untrusted.len()) + WELL_PAD;
-    y += well_h + GAP;
+    let well_h = if has_well {
+        WELL_PAD + block_h(modal.untrusted.len()) + WELL_PAD
+    } else {
+        0
+    };
+    if has_well {
+        y += well_h + GAP;
+    }
     let entry_y = y;
     if modal.entry.is_some() {
         y += ENTRY_H + GAP;
     }
 
-    // Buttons right-aligned, in the order given, wrapped onto a new row when
-    // the next one would not fit.
+    // Buttons in the order given, wrapped onto a new row when the next one
+    // would not fit, each row filling the panel's width in equal shares (or,
+    // where a label is too long for that, its own width plus an equal share
+    // of what is left).
     let inner = w - 2 * (BORDER + PAD);
     let widths: Vec<usize> = modal
         .buttons
@@ -671,11 +691,20 @@ pub fn layout(modal: &Modal) -> Layout {
     }
     let mut buttons = vec![(0, 0, 0, 0); widths.len()];
     for row in &rows {
-        let total = row.iter().map(|&i| widths[i]).sum::<usize>() + BTN_GAP * row.len().saturating_sub(1);
-        let mut x = w - BORDER - PAD - total.min(inner);
+        let room = inner.saturating_sub(BTN_GAP * row.len().saturating_sub(1));
+        let share = room / row.len().max(1);
+        let equal = row.iter().all(|&i| widths[i] <= share);
+        let natural: usize = row.iter().map(|&i| widths[i]).sum();
+        let extra = room.saturating_sub(natural) / row.len().max(1);
+        let mut x = BORDER + PAD;
         for &i in row {
-            buttons[i] = (x, y, widths[i], BTN_H);
-            x += widths[i] + BTN_GAP;
+            let bw = if equal {
+                share
+            } else {
+                (widths[i] + extra).min(inner)
+            };
+            buttons[i] = (x, y, bw, BTN_H);
+            x += bw + BTN_GAP;
         }
         y += BTN_H + BTN_GAP;
     }
@@ -732,14 +761,43 @@ pub fn rasterize_with(
 
     let x0 = BORDER + PAD;
     let ww = COLS * ADVANCE;
-    phrase_frame(&mut c, x0, BORDER + PAD, ww, phrase, p);
+    // On glass, every frame is a tinted pane; the opaque panel keeps the
+    // palette's solid grounds and hairlines.
+    let cell = |solid: Rgba| {
+        if glass {
+            [solid[0], solid[1], solid[2], CELL_ALPHA]
+        } else {
+            solid
+        }
+    };
+    let cell_line = |solid: Rgba| {
+        if glass {
+            [p.heading[0], p.heading[1], p.heading[2], CELL_LINE_ALPHA]
+        } else {
+            solid
+        }
+    };
+    let centred = |line: &str, weight| x0 + ww.saturating_sub(sans::width(line, weight)) / 2;
+    phrase_frame(&mut c, x0, BORDER + PAD, ww, phrase, cell(p.phrase_ground), p);
 
     let mut y = l.heading_y;
-    c.sans(x0, y, modal.heading, p.heading, Weight::SemiBold);
+    c.sans(
+        centred(modal.heading, Weight::SemiBold),
+        y,
+        modal.heading,
+        p.heading,
+        Weight::SemiBold,
+    );
     y += LINE_H + GAP;
     if !l.warning.is_empty() {
         for (i, line) in l.warning.iter().enumerate() {
-            c.sans(x0, y + i * LINE_H, line, p.warn, Weight::Medium);
+            c.sans(
+                centred(line, Weight::Medium),
+                y + i * LINE_H,
+                line,
+                p.warn,
+                Weight::Medium,
+            );
         }
         y += block_h(l.warning.len()) + GAP;
     }
@@ -747,9 +805,21 @@ pub fn rasterize_with(
         // An irreversible prompt's first body line is its reversal wording
         // (consent.rs): it carries the warning colour, not just the edge.
         if modal.accent && i == 0 {
-            c.sans(x0, y + i * LINE_H, line, p.warn, Weight::Medium);
+            c.sans(
+                centred(line, Weight::Medium),
+                y + i * LINE_H,
+                line,
+                p.warn,
+                Weight::Medium,
+            );
         } else {
-            c.sans(x0, y + i * LINE_H, line, p.body, Weight::Regular);
+            c.sans(
+                centred(line, Weight::Regular),
+                y + i * LINE_H,
+                line,
+                p.body,
+                Weight::Regular,
+            );
         }
     }
     for (i, (label, value)) in modal.facts.iter().enumerate() {
@@ -757,19 +827,22 @@ pub fn rasterize_with(
         c.sans(x0, fy, label, p.label, Weight::Regular);
         c.text(x0 + (MAX_LABEL + 1) * ADVANCE, fy, value, p.value, false);
     }
-    c.sans(x0, l.well_y - LINE_H, modal.well_label, p.label, Weight::Regular);
-
-    c.round(
-        x0 - WELL_PAD,
-        l.well_y,
-        ww + WELL_PAD * 2,
-        l.well_h,
-        FRAME_R,
-        p.well,
-        Some((1, p.well_edge)),
-    );
-    for (i, line) in modal.untrusted.iter().enumerate() {
-        c.text(x0, l.well_y + WELL_PAD + i * LINE_H, line, p.well_text, false);
+    if !modal.untrusted.is_empty() || modal.entry.is_some() {
+        c.sans(x0, l.well_y - LINE_H, modal.well_label, p.label, Weight::Regular);
+    }
+    if !modal.untrusted.is_empty() {
+        c.round(
+            x0 - WELL_PAD,
+            l.well_y,
+            ww + WELL_PAD * 2,
+            l.well_h,
+            FRAME_R,
+            cell(p.well),
+            Some((1, cell_line(p.well_edge))),
+        );
+        for (i, line) in modal.untrusted.iter().enumerate() {
+            c.text(x0, l.well_y + WELL_PAD + i * LINE_H, line, p.well_text, false);
+        }
     }
     if let Some(e) = &modal.entry {
         c.round(
@@ -778,7 +851,7 @@ pub fn rasterize_with(
             ww + WELL_PAD * 2,
             ENTRY_H,
             FRAME_R,
-            p.well,
+            cell(p.well),
             Some((1, p.entry_edge)),
         );
         let ty = l.entry_y + (ENTRY_H - GLYPH_H) / 2;
@@ -826,21 +899,31 @@ pub fn rasterize_with(
 /// The personal secret's frame at `(x0, y)` around a `ww`-wide text column:
 /// the secret verbatim, or the unconfigured notice. Shared with the commit
 /// slot card, so the anchor looks the same on every trusted surface.
-pub(super) fn phrase_frame(c: &mut Canvas, x0: usize, y: usize, ww: usize, phrase: Option<&str>, p: &Colors) {
+pub(super) fn phrase_frame(
+    c: &mut Canvas,
+    x0: usize,
+    y: usize,
+    ww: usize,
+    phrase: Option<&str>,
+    ground: Rgba,
+    p: &Colors,
+) {
     c.round(
         x0 - WELL_PAD,
         y,
         ww + WELL_PAD * 2,
         PHRASE_H,
         FRAME_R,
-        p.phrase_ground,
+        ground,
         Some((1, p.phrase_rim)),
     );
     let py = y + (PHRASE_H - GLYPH_H) / 2 + 1;
-    match phrase {
-        Some(words) => c.text(x0, py, words, p.phrase_text, true),
-        None => c.text(x0, py, UNSPOOFED, p.warn, false),
-    }
+    let (line, ink, medium) = match phrase {
+        Some(words) => (words, p.phrase_text, true),
+        None => (UNSPOOFED, p.warn, false),
+    };
+    let x = x0 + ww.saturating_sub(line.chars().count() * ADVANCE) / 2;
+    c.text(x, py, line, ink, medium);
 }
 
 #[cfg(test)]
@@ -1005,47 +1088,36 @@ mod tests {
     }
 
     /// ADR 0128: on the glass panel the body ground and the buttons' bodies
-    /// are transparent (lenses). The phrase frame, the untrusted well and the
-    /// entry field are opaque, and so are the rim ring and the button rings, so nothing that carries meaning
-    /// depends on a pixel the compositor blurred.
+    /// are transparent (lenses), and the phrase frame and the untrusted well
+    /// are tinted panes at [`CELL_ALPHA`]. The rim ring and the button rings
+    /// stay opaque.
     #[test]
-    fn the_glass_panel_keeps_its_wells_opaque_and_buttons_lens() {
+    fn the_glass_panel_has_tinted_cells_and_lens_buttons() {
         let m = modal("echo hi");
         let l = layout(&m);
+        let cell = (CELL_ALPHA * 255.0).round() as u8;
         for p in [&DARK, &LIGHT] {
             let r = rasterize_with(&m, m.safe(), 1, Some("phrase"), p, true);
             let w = r.w as usize;
             let alpha = |x: usize, y: usize| r.px[(y * w + x) * 4 + 3];
-            // The body ground really is transparent (a point clear of text).
             assert_eq!(alpha(w / 2, 2 + PANEL_R / 2), 0, "the body ground is not glass");
-            // The rim ring is opaque along the top edge.
             assert_eq!(alpha(w / 2, 0), 255, "the rim is see-through");
-            // Each button is a lens: its ring is opaque, its body is not.
             for &(bx, by, bw, bh) in &l.buttons {
-                assert_eq!(
-                    alpha(bx + bw / 2, by),
-                    255,
-                    "button ring ({bx}, {by}) is see-through"
-                );
-                assert!(
-                    alpha(bx + bw / 2, by + bh / 2) < 255,
-                    "button ({bx}, {by}) is not glass"
-                );
+                assert_eq!(alpha(bx + bw / 2, by), 255, "button ring ({bx}, {by})");
+                assert!(alpha(bx + bw / 2, by + bh / 2) < 255, "button ({bx}, {by})");
             }
-            // The well and the phrase frame, sampled at their middle rows.
-            let x0 = BORDER + PAD;
-            let wx = x0 - WELL_PAD + 3;
-            assert_eq!(
-                alpha(wx, l.well_y + l.well_h / 2),
-                255,
-                "the untrusted well is see-through"
-            );
-            assert_eq!(
-                alpha(wx, BORDER + PAD + PHRASE_H / 2),
-                255,
-                "the phrase frame is see-through"
-            );
+            let wx = BORDER + PAD - WELL_PAD + 3;
+            assert_eq!(alpha(wx, l.well_y + l.well_h / 2), cell, "the untrusted well");
+            assert_eq!(alpha(wx, BORDER + PAD + PHRASE_H / 2), cell, "the phrase frame");
         }
+    }
+
+    /// A prompt with nothing from outside draws no empty well.
+    #[test]
+    fn no_untrusted_text_means_no_well() {
+        let m = modal("");
+        assert!(m.untrusted().is_empty());
+        assert_eq!(layout(&m).well_h, 0);
     }
 
     #[test]
@@ -1056,16 +1128,13 @@ mod tests {
         }
     }
 
-    /// ADR 0128: text drawn straight on the glass body reads (3:1, the large-text
-    /// floor) over a mid scene
-    /// (a mid-grey wallpaper under the scrim). The body is glass, so over a
-    /// pure black or pure white wallpaper it reads less well, by design: that
-    /// is the glass trade, judged by eye in the headless captures.
+    /// ADR 0128: every text colour reads on the glass body and on its tinted
+    /// cells over the whole range of blurred backdrops the scrim leaves, black
+    /// to the brightest, before the adaptive tint helps further.
     #[test]
-    fn text_reads_on_glass_over_a_mid_scene() {
+    fn text_reads_on_worst_case_glass() {
         let c = |fg: Rgba, bg: Rgba| ec_theme::contrast(ec_theme::Rgba(fg), ec_theme::Rgba(bg));
-        let over = |fg: Rgba, bg: Rgba| {
-            let a = fg[3];
+        let over = |fg: Rgba, bg: Rgba, a: f32| {
             [
                 fg[0] * a + bg[0] * (1.0 - a),
                 fg[1] * a + bg[1] * (1.0 - a),
@@ -1074,16 +1143,20 @@ mod tests {
             ]
         };
         for (name, p) in [("dark", &DARK), ("light", &LIGHT)] {
-            let g = p.glass_ground_over((1.0 - crate::trusted_ui::DIM_ALPHA) * 0.5);
-            for (what, fg) in [
-                ("heading", p.heading),
-                ("body", p.body),
-                ("value", p.value),
-                ("label", p.label),
-                ("warn", p.warn),
-            ] {
-                let got = c(over(fg, g), g);
-                assert!(got >= 3.0, "{name} {what}: {got:.2}:1");
+            for backdrop in [0.0, 1.0 - crate::trusted_ui::DIM_ALPHA] {
+                let body = p.glass_ground_over(backdrop);
+                for (what, fg, ground) in [
+                    ("heading", p.heading, body),
+                    ("body", p.body, body),
+                    ("value", p.value, body),
+                    ("label", p.label, body),
+                    ("warn", p.warn, body),
+                    ("well text", p.well_text, over(p.well, body, CELL_ALPHA)),
+                    ("phrase", p.phrase_text, over(p.phrase_ground, body, CELL_ALPHA)),
+                ] {
+                    let got = c(over(fg, ground, fg[3]), ground);
+                    assert!(got >= 4.0, "{name} {what} over {backdrop}: {got:.2}:1");
+                }
             }
         }
     }

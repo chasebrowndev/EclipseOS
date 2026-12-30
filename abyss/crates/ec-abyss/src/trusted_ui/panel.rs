@@ -71,14 +71,12 @@ pub struct Panel {
 }
 
 const HEADING: &str = "Emergency panel";
-const OVERVIEW_BODY: &str = "Agents are listed below. Resume is explicit: nothing restarts on its own.";
+const OVERVIEW_BODY: &str = "Nothing restarts on its own.";
 const AGENT_HEADING: &str = "Agent";
 const CONFIRM_HEADING: &str = "Are you sure?";
-const REVOKE_BODY: &str =
-    "Revoke every grant this agent holds. Its task is cancelled; it can do nothing more.";
-const TERMINATE_BODY: &str = "Terminate this agent: its grants are revoked and its connection is closed.";
-const TERMINATE_ALL_BODY: &str =
-    "Terminate every agent: all grants are revoked and every agent connection is closed.";
+const REVOKE_BODY: &str = "Cancels its task and revokes every grant.";
+const TERMINATE_BODY: &str = "Revokes its grants and disconnects it.";
+const TERMINATE_ALL_BODY: &str = "Revokes every grant and disconnects every agent.";
 
 fn btn(label: &'static str, role: Role) -> Button {
     Button { label, role }

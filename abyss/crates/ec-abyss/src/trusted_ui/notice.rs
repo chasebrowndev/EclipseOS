@@ -10,8 +10,7 @@ use crate::state::AbyssState;
 pub(super) const TOKEN: u64 = (1 << 61) | (1 << 60);
 
 const TABLE_HEADING: &str = "Policy update rejected";
-const TABLE_BODY: &str = "policyd sent a policy that did not verify or did not move forward. \
-The policy already in force stays in force. The journal has the reason.";
+const TABLE_BODY: &str = "The current policy stays in force. The journal says why.";
 
 fn notice(heading: &'static str, body: &'static str) -> Option<Modal> {
     Modal::new(
