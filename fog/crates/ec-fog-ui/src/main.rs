@@ -14,6 +14,7 @@ mod clip;
 mod conn;
 mod context;
 mod edit;
+mod grid;
 mod marks;
 mod motion;
 mod ops;
@@ -25,6 +26,7 @@ mod quicklook;
 mod sidebar;
 mod state;
 mod theme;
+mod thumbs;
 mod undo;
 mod view;
 

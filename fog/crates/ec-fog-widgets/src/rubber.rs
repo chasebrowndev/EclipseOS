@@ -47,11 +47,16 @@ const EDGE_GAIN: f32 = 0.5;
 /// The most a frame scrolls while a band is held past an edge.
 const EDGE_MAX: f32 = 32.0;
 
+/// The items a band covers, as ascending, non-overlapping runs of indices.
+/// A list covers one run; a grid covers one run per row it crosses (a run
+/// of cells in each row). Empty when the band covers nothing.
+pub type Covered = Vec<Range<usize>>;
+
 /// What the layout's items look like to a band, in content coordinates
 /// (y = 0 at the first item, x = 0 at the left edge).
 pub trait Items {
-    /// The items whose rects meet `band`. Exact, and one run for a list.
-    fn covered(&self, band: Rectangle) -> Range<usize>;
+    /// The items whose rects meet `band`, as runs. Exact.
+    fn covered(&self, band: Rectangle) -> Covered;
     /// The item under `p`, if any.
     fn item_at(&self, p: Point) -> Option<usize>;
     /// Whether a press at `p` is on an item's handle (or the scrollbar),
@@ -72,8 +77,13 @@ pub struct Rows {
 }
 
 impl Items for Rows {
-    fn covered(&self, band: Rectangle) -> Range<usize> {
-        rows_in(self.len, self.row_h, band.y, band.y + band.height)
+    fn covered(&self, band: Rectangle) -> Covered {
+        let rows = rows_in(self.len, self.row_h, band.y, band.y + band.height);
+        if rows.is_empty() {
+            Vec::new()
+        } else {
+            vec![rows]
+        }
     }
 
     fn item_at(&self, p: Point) -> Option<usize> {
@@ -142,7 +152,7 @@ pub enum Gesture {
     /// The press travelled past [`TAP_SLOP`]: the band begins.
     Begin,
     /// The band now covers these items. Sent on change only.
-    Cover(Range<usize>),
+    Cover(Covered),
     /// The button came up at the end of a band.
     End,
 }
@@ -216,7 +226,7 @@ struct State {
     press: Option<Press>,
     band: Option<Active>,
     /// The items the band last reported.
-    covered: Range<usize>,
+    covered: Covered,
     last_click: Option<click::Click>,
 }
 
@@ -350,7 +360,7 @@ where
                 // A press while a band or a press is held: its release was
                 // lost. The old band ends where it was; the new press starts.
                 if st.band.take().is_some() {
-                    st.covered = 0..0;
+                    st.covered = Covered::new();
                     shell.publish(on(Gesture::End));
                 }
                 st.press = None;
@@ -391,7 +401,7 @@ where
                                 anchor: press.anchor,
                                 pointer: p,
                             });
-                            st.covered = 0..0;
+                            st.covered = Covered::new();
                             shell.publish(on(Gesture::Begin));
                             cover(items, st, bounds, on, shell);
                         }
@@ -411,7 +421,7 @@ where
                     return;
                 }
                 if st.band.take().is_some() {
-                    st.covered = 0..0;
+                    st.covered = Covered::new();
                     shell.publish(on(Gesture::End));
                     shell.capture_event();
                     return;
@@ -573,6 +583,7 @@ where
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
     use crate::virtual_list::virtual_list;
@@ -644,7 +655,7 @@ mod tests {
             gutter: 0.0,
         };
         let band = band_between(Point::new(0.0, 100.0), Point::new(400.0, 45.0));
-        assert_eq!(rows.covered(band), 2..5);
+        assert_eq!(rows.covered(band), vec![2..5]);
         assert_eq!(rows.item_at(Point::new(0.0, 45.0)), Some(2));
     }
 
@@ -785,7 +796,7 @@ mod tests {
             &mut out,
         );
         assert_eq!(out.first(), Some(&Gesture::Begin));
-        assert_eq!(out.last(), Some(&Gesture::Cover(0..7)));
+        assert_eq!(out.last(), Some(&Gesture::Cover(vec![0..7])));
 
         // Past the bottom of the viewport: the band covers rows the window
         // does not show. Rows 0..=29 are on screen; this reaches row 40.
@@ -797,7 +808,7 @@ mod tests {
             Point::new(350.0, 800.0),
             &mut out,
         );
-        assert_eq!(out.last(), Some(&Gesture::Cover(0..40)));
+        assert_eq!(out.last(), Some(&Gesture::Cover(vec![0..40])));
 
         send(
             &mut element,
@@ -839,7 +850,7 @@ mod tests {
             Point::new(350.0, 0.0),
             &mut out,
         );
-        assert_eq!(out.last(), Some(&Gesture::Cover(0..11)));
+        assert_eq!(out.last(), Some(&Gesture::Cover(vec![0..11])));
 
         // Wheel the content down 100px. The anchor stays on row 10 in
         // content, while the pointer at the top edge now sits at content
@@ -863,6 +874,6 @@ mod tests {
             Point::new(350.0, 0.0),
             &mut out,
         );
-        assert_eq!(out.last(), Some(&Gesture::Cover(5..11)));
+        assert_eq!(out.last(), Some(&Gesture::Cover(vec![5..11])));
     }
 }

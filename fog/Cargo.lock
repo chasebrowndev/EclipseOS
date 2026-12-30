@@ -947,6 +947,7 @@ dependencies = [
  "ec-fog-widgets",
  "ec-ui",
  "iced",
+ "image",
  "jiff",
  "libc",
 ]

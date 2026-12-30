@@ -8,9 +8,10 @@
 //! [`Effect`] for the app to carry out.
 
 use std::collections::{BTreeSet, HashSet};
-use std::ops::Range;
 
+use ec_fog_config::ViewMode;
 use ec_fog_proto::{apply_diff, fuzzy_match, Entry, Kind, Reply, SearchHit, Sort, SortKey};
+use ec_fog_widgets::Covered;
 
 use crate::boxsel::{self, Band, Mode};
 use crate::clip::ClipOp;
@@ -327,6 +328,39 @@ pub struct Browser {
     /// A box (rubber-band) selection being drawn, if any. A listing change
     /// ends it: the rows it covers would no longer be the same rows.
     pub band: Option<Band>,
+    /// How this tab shows its folder: the list or the grid (FOG §UI, Views).
+    pub view: ViewMode,
+}
+
+/// Where the cursor goes for a move of `dx` columns and `dy` rows in a grid
+/// `cols` wide holding `len` items. Left and right stay in their row; up
+/// and down move a row, landing on the last item when the row below is
+/// short. Never out of the list.
+pub fn cell_target(selected: usize, len: usize, cols: usize, dx: isize, dy: isize) -> usize {
+    let last = len.saturating_sub(1);
+    let cols = cols.max(1);
+    if selected > last {
+        return last;
+    }
+    if dx != 0 {
+        let col = (selected % cols) as isize + dx;
+        if col < 0 || col >= cols as isize {
+            return selected;
+        }
+        let t = selected as isize + dx;
+        return if t < 0 || t as usize > last {
+            selected
+        } else {
+            t as usize
+        };
+    }
+    if dy < 0 {
+        selected.saturating_sub(cols)
+    } else if dy > 0 {
+        (selected + cols).min(last)
+    } else {
+        selected
+    }
 }
 
 impl Browser {
@@ -362,6 +396,7 @@ impl Browser {
             history: History::default(),
             search: None,
             band: None,
+            view: ViewMode::List,
         }
     }
 
@@ -644,6 +679,21 @@ impl Browser {
             | Reply::DriveDone { .. }
             | Reply::DriveFailed { .. } => Effect::None,
         }
+    }
+
+    /// Move the cursor one cell across (`dx`) or down the grid (`dy`), in a
+    /// grid `cols` wide. See [`cell_target`].
+    pub fn grid_step(&mut self, dx: isize, dy: isize, cols: usize) -> Effect {
+        if self.visible.is_empty() {
+            return Effect::None;
+        }
+        let t = cell_target(self.selected, self.visible.len(), cols, dx, dy);
+        if t == self.selected {
+            return Effect::None;
+        }
+        self.pin = Pin::Free;
+        self.selected = t;
+        Effect::Reveal(t)
     }
 
     /// Move the selection by `delta` rows, clamped.
@@ -978,14 +1028,14 @@ impl Browser {
         self.band = Some(Band {
             base,
             mode,
-            covered: 0..0,
+            covered: Vec::new(),
         });
     }
 
     /// The band now covers the visible rows `covered`. Only the rows that
     /// entered or left it change their marks, so a motion costs the rows it
     /// moved over. Ignored when no band is drawn.
-    pub fn band_cover(&mut self, covered: Range<usize>) {
+    pub fn band_cover(&mut self, covered: Covered) {
         let Some(band) = self.band.as_mut() else {
             return;
         };
@@ -996,8 +1046,8 @@ impl Browser {
         };
         let (mode, base, visible, marked) =
             (band.mode, &band.base, &self.visible, &mut self.marked);
-        let left = boxsel::minus(&old, &covered);
-        let entered = boxsel::minus(&covered, &old);
+        let left = boxsel::minus_runs(&old, &covered);
+        let entered = boxsel::minus_runs(&covered, &old);
         for (runs, inside) in [(left, false), (entered, true)] {
             for i in runs.into_iter().flatten() {
                 let Some(e) = visible.get(i).and_then(|&idx| source.get(idx as usize)) else {
@@ -1356,6 +1406,7 @@ pub fn split_parent(path: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 
@@ -2593,6 +2644,7 @@ mod search_tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod band_tests {
     use super::*;
 
@@ -2627,9 +2679,9 @@ mod band_tests {
         b.click(1, Click::Toggle);
         b.band_begin(Mode::Replace);
         assert!(marked(&b).is_empty());
-        b.band_cover(1..4);
+        b.band_cover(vec![1..4]);
         assert_eq!(marked(&b), ["b", "c", "d"]);
-        b.band_cover(0..2);
+        b.band_cover(vec![0..2]);
         assert_eq!(marked(&b), ["a", "b"]);
         b.band_cancel();
         assert!(b.band.is_none());
@@ -2640,12 +2692,12 @@ mod band_tests {
     fn a_band_that_is_released_keeps_its_marks() {
         let mut b = listed(&["a", "b", "c"]);
         b.band_begin(Mode::Replace);
-        b.band_cover(0..3);
+        b.band_cover(vec![0..3]);
         b.band_end();
         assert!(b.band.is_none());
         assert_eq!(marked(&b), ["a", "b", "c"]);
         // A cover after the end is ignored.
-        b.band_cover(0..1);
+        b.band_cover(vec![0..1]);
         assert_eq!(marked(&b), ["a", "b", "c"]);
     }
 
@@ -2654,11 +2706,11 @@ mod band_tests {
         let mut b = listed(&["a", "b", "c", "d"]);
         b.click(1, Click::Toggle);
         b.band_begin(Mode::Toggle);
-        b.band_cover(0..3);
+        b.band_cover(vec![0..3]);
         // a and c join; b, marked before, is covered and so unmarked.
         assert_eq!(marked(&b), ["a", "c"]);
         // Shrinking back over b restores it, as it was before the band.
-        b.band_cover(0..1);
+        b.band_cover(vec![0..1]);
         assert_eq!(marked(&b), ["a", "b"]);
         b.band_cancel();
         assert_eq!(marked(&b), ["b"]);
@@ -2669,12 +2721,12 @@ mod band_tests {
         let mut b = listed(&["a", "b", "c", "d"]);
         b.click(3, Click::Toggle);
         b.band_begin(Mode::Extend);
-        b.band_cover(1..3);
+        b.band_cover(vec![1..3]);
         assert_eq!(marked(&b), ["b", "c", "d"]);
         // Shrinking off c leaves c unmarked, but d (the base) stays.
-        b.band_cover(1..2);
+        b.band_cover(vec![1..2]);
         assert_eq!(marked(&b), ["b", "d"]);
-        b.band_cover(0..0);
+        b.band_cover(vec![0..0]);
         assert_eq!(marked(&b), ["d"]);
     }
 
@@ -2682,7 +2734,7 @@ mod band_tests {
     fn a_listing_change_ends_the_band() {
         let mut b = listed(&["a", "b"]);
         b.band_begin(Mode::Replace);
-        b.band_cover(0..2);
+        b.band_cover(vec![0..2]);
         b.on_reply(Reply::DirSnapshot {
             path: b"/w".to_vec(),
             dir: 1,
@@ -2705,5 +2757,95 @@ mod band_tests {
         b.click(0, Click::Toggle);
         b.clear_marks();
         assert!(marked(&b).is_empty());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
+mod grid_view_tests {
+    use super::*;
+
+    #[test]
+    fn across_stays_in_the_row_and_down_moves_a_row() {
+        // Ten items, three to a row: rows of 0..3, 3..6, 6..9, 9..10.
+        assert_eq!(cell_target(4, 10, 3, 1, 0), 5);
+        assert_eq!(cell_target(5, 10, 3, 1, 0), 5, "the end of a row stops");
+        assert_eq!(cell_target(3, 10, 3, -1, 0), 3, "the start of a row stops");
+        assert_eq!(cell_target(9, 10, 3, 1, 0), 9, "the last item stops");
+        assert_eq!(cell_target(4, 10, 3, 0, 1), 7);
+        assert_eq!(cell_target(4, 10, 3, 0, -1), 1);
+        // Down from the second-to-last row lands on the last item, which is
+        // in a short row.
+        assert_eq!(cell_target(7, 10, 3, 0, 1), 9);
+        // Down in the last row stays; up in the first row goes to the top.
+        assert_eq!(cell_target(9, 10, 3, 0, 1), 9);
+        assert_eq!(cell_target(1, 10, 3, 0, -1), 0);
+    }
+
+    #[test]
+    fn one_column_is_the_list() {
+        assert_eq!(cell_target(2, 10, 1, 0, 1), 3);
+        assert_eq!(cell_target(2, 10, 1, 0, -1), 1);
+        assert_eq!(cell_target(2, 10, 1, 1, 0), 2, "no second column");
+    }
+
+    #[test]
+    fn a_selection_past_the_end_or_an_empty_list_is_held_in_range() {
+        assert_eq!(cell_target(50, 10, 3, 0, 0), 9);
+        assert_eq!(cell_target(0, 0, 3, 1, 0), 0);
+        assert_eq!(cell_target(0, 0, 0, 0, 1), 0);
+    }
+
+    #[test]
+    fn grid_step_moves_the_cursor_and_asks_to_reveal_it() {
+        let mut b = Browser::new(b"/d".to_vec());
+        let names = ["a", "b", "c", "d", "e"];
+        let entries: Vec<(&str, Kind)> = names.iter().map(|n| (*n, Kind::File)).collect();
+        let _ = b.on_reply(Reply::DirSnapshot {
+            path: b"/d".to_vec(),
+            dir: 1,
+            generation: 0,
+            entries: entries
+                .iter()
+                .map(|&(n, k)| Entry::new(n.as_bytes().to_vec(), k))
+                .collect(),
+            order: (0..5).collect(),
+            complete: true,
+        });
+        assert_eq!(b.len(), 5);
+        assert_eq!(b.grid_step(0, 1, 2), Effect::Reveal(2));
+        assert_eq!(b.selected, 2);
+        assert_eq!(b.grid_step(1, 0, 2), Effect::Reveal(3));
+        assert_eq!(b.grid_step(1, 0, 2), Effect::None, "row end");
+        assert_eq!(b.grid_step(0, 1, 2), Effect::Reveal(4));
+        assert_eq!(b.grid_step(0, 1, 2), Effect::None, "last row");
+        assert_eq!(b.selected, 4);
+    }
+
+    #[test]
+    fn a_band_over_runs_marks_each_run_and_unmarks_what_it_leaves() {
+        let mut b = Browser::new(b"/d".to_vec());
+        let _ = b.on_reply(Reply::DirSnapshot {
+            path: b"/d".to_vec(),
+            dir: 1,
+            generation: 0,
+            entries: (0..6)
+                .map(|i| Entry::new(format!("f{i}").into_bytes(), Kind::File))
+                .collect(),
+            order: (0..6).collect(),
+            complete: true,
+        });
+        b.band_begin(Mode::Replace);
+        // Two rows of three: cells 0..2 and 4..5.
+        b.band_cover(vec![0..2, 4..5]);
+        assert_eq!(b.marked.len(), 3);
+        // The band moves: 1 leaves, 3 enters.
+        b.band_cover(vec![0..1, 3..4, 4..5]);
+        let marked: Vec<&str> = b
+            .marked
+            .iter()
+            .filter_map(|n| std::str::from_utf8(n).ok())
+            .collect();
+        assert_eq!(marked, ["f0", "f3", "f4"]);
     }
 }

@@ -89,6 +89,7 @@ keys {
     bind "alt+d" "sort-dirs-first"
     bind "ctrl+f" "search"
     bind "ctrl+enter" "reveal"
+    bind "ctrl+g" "toggle-view"
 }
 
 // Agent job policy. Operations named here need a confirmation click when an

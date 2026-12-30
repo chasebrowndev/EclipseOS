@@ -25,7 +25,7 @@ mod undo_bar;
 
 use std::time::{Duration, Instant};
 
-use ec_fog_config::{Action, Target};
+use ec_fog_config::{Action, Target, ViewMode};
 use ec_fog_proto::{DriveOp, Entry, JobStatus, Kind, SortKey, StatReply, TrashItem};
 use ec_fog_widgets::{draggable, elide, right_press, rubber_band, virtual_list, BandStyle, Rows};
 use iced::widget::text::Wrapping;
@@ -88,7 +88,12 @@ fn window(app: &App) -> Element<'_, Message> {
                 Some(bar) => stack![list_area, bar].into(),
                 None => list_area.into(),
             };
-            column![header(app, overflow), list_area].into()
+            if b.view == ViewMode::Grid {
+                // The tiles have no columns to label.
+                column![list_area].into()
+            } else {
+                column![header(app, overflow), list_area].into()
+            }
         })
         .height(Length::Fill),
     );
@@ -224,7 +229,7 @@ fn ink(k: f32) -> f32 {
 }
 
 /// `c` faded by `k`.
-fn fade(c: Color, k: f32) -> Color {
+pub(crate) fn fade(c: Color, k: f32) -> Color {
     alpha(c, c.a * k)
 }
 
@@ -307,7 +312,12 @@ fn ground(bg: Color, fg: Option<Color>) -> container::Style {
 }
 
 /// A rounded wash: pills, the tray's meters, an inset field.
-fn pill(fill: Color, border: Color, glow: Option<Shadow>, radius: f32) -> container::Style {
+pub(crate) fn pill(
+    fill: Color,
+    border: Color,
+    glow: Option<Shadow>,
+    radius: f32,
+) -> container::Style {
     container::Style {
         background: Some(Background::Color(fill)),
         border: Border {
@@ -362,7 +372,7 @@ fn field_style() -> impl Fn(&iced::Theme) -> container::Style {
 }
 
 /// Which cursor is the gold one.
-fn list_focused(app: &App) -> bool {
+pub(crate) fn list_focused(app: &App) -> bool {
     app.focus == Focus::List && unobstructed(app)
 }
 
@@ -762,6 +772,7 @@ fn capsule(app: &App) -> Element<'_, Message> {
                 tool(app, Action::Forward, Icon::GoNext, "Forward"),
                 tool(app, Action::Parent, Icon::GoUp, "Up"),
                 field,
+                view_switch(app),
                 search_field(app, search_w, wide),
                 tool(app, Action::NewFolder, Icon::FolderNew, "New folder"),
             ]
@@ -775,6 +786,65 @@ fn capsule(app: &App) -> Element<'_, Message> {
     // The toolbar is its own height: a Fill here would take half the column
     // from the listing.
     .height(Length::Shrink)
+    .into()
+}
+
+/// The list and grid switch (FOG §UI and navigation, Views). Two cells; the
+/// shown view's is filled. Its chord is in the tooltip, and it is bound by
+/// `toggle-view`.
+fn view_switch(app: &App) -> Element<'_, Message> {
+    let current = app.tabs.active().view;
+    let keys = chord_of(app, Target::Action(Action::ToggleView));
+    let cell = |mode: ViewMode, icon: Icon, name: &'static str| -> Element<'_, Message> {
+        let on = current == mode;
+        let r = look().inset_radius;
+        let ink = if on {
+            color::text()
+        } else {
+            color::text_secondary()
+        };
+        let cell = iced::widget::button(ec_ui::icons::icon(icon, size::TOOL_ICON, ink))
+            .width(size::CAPSULE_H)
+            .height(size::CAPSULE_H)
+            .padding(iced::Padding::ZERO)
+            .on_press_maybe((!on).then_some(Message::SetView(mode)))
+            .style(move |_, status| {
+                let fill = match (on, status) {
+                    (true, _) => color::lift_strong(),
+                    (false, iced::widget::button::Status::Hovered) => color::hover(),
+                    (false, iced::widget::button::Status::Pressed) => color::mark(),
+                    _ => Color::TRANSPARENT,
+                };
+                iced::widget::button::Style {
+                    background: Some(Background::Color(fill)),
+                    border: Border {
+                        radius: r.into(),
+                        ..Default::default()
+                    },
+                    text_color: ink,
+                    ..Default::default()
+                }
+            });
+        let tip = container(
+            row![
+                caption(name, size::TEXT_SMALL, color::text()),
+                label(keys.clone(), size::MONO, color::text_tertiary()),
+            ]
+            .spacing(size::GLYPH_GAP)
+            .align_y(alignment::Vertical::Center),
+        )
+        .padding([size::MENU_PAD, size::PILL_X * 2.0])
+        .style(ec_ui::theme::menu_surface(look().inset_radius));
+        iced::widget::tooltip(cell, tip, TipAt::Bottom)
+            .gap(size::TOOL_GAP)
+            .into()
+    };
+    row![
+        cell(ViewMode::List, Icon::ViewList, "List view"),
+        cell(ViewMode::Grid, Icon::AppGrid, "Grid view"),
+    ]
+    .spacing(0.0)
+    .align_y(alignment::Vertical::Center)
     .into()
 }
 
@@ -1022,7 +1092,12 @@ fn crumb_bar<'a>(path: Vec<u8>) -> Element<'a, Message> {
 
 /// One editable line: text, a caret in `caret`'s colour, then `ghost` (the
 /// completion Tab would take) in tertiary; all faded by `k`.
-fn line_edit<'a>(line: &LineEdit, caret: Color, ghost: String, k: f32) -> Element<'a, Message> {
+pub(crate) fn line_edit<'a>(
+    line: &LineEdit,
+    caret: Color,
+    ghost: String,
+    k: f32,
+) -> Element<'a, Message> {
     let (before, after) = line.halves();
     row![
         label(before.to_owned(), size::TEXT, fade(color::text(), k)),
@@ -1211,6 +1286,9 @@ fn list(app: &App) -> Element<'_, Message> {
         return container(caption(msg, size::TEXT_SMALL, color::text_tertiary()))
             .center(Length::Fill)
             .into();
+    }
+    if b.view == ViewMode::Grid {
+        return crate::grid::grid(app);
     }
     let focused = list_focused(app);
     let tz = &app.tz;

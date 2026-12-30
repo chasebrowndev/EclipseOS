@@ -20,7 +20,9 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use ec_fog_config::{Action, Chord, Config, CustomAction, Key as K, Mods, Target};
+use crate::grid;
+use crate::thumbs::{self, Read as ThumbRead, Thumbs};
+use ec_fog_config::{Action, Chord, Config, CustomAction, Key as K, Mods, Target, ViewMode};
 use ec_fog_proto::{
     ConflictPolicy, DriveOp, JobId, JobSpec, JobStatus, Kind, Place, PlaceKind, PreviewContent,
     Reply, Request, Resolution, SortKey, TrashItem, MAX_OPEN_PATHS, PREVIEW_EDGE_MAX,
@@ -74,6 +76,12 @@ pub struct App {
     pub drive_hover: Option<String>,
     /// The window's width, for the sidebar's width on a tile.
     pub room_w: f32,
+    /// The window's height: the grid's viewport before the widget reports it.
+    pub room_h: f32,
+    /// The grid view's thumbnails (thumbs.rs), shared by every grid tab.
+    pub thumbs: Thumbs,
+    /// Columns the grid holds at this width, as the widget last reported.
+    pub grid_cols: usize,
     /// Which region has the keyboard, and so the accent.
     pub focus: Focus,
     /// Cursor in `places`, while the sidebar has focus.
@@ -235,6 +243,22 @@ pub enum Message {
     Conn(conn::Event),
     /// The window was resized, to this size.
     Resized(iced::Size),
+    /// The active tab is shown in this layout (the toolbar's switch).
+    SetView(ViewMode),
+    /// The grid holds this many columns; the widget reports changes.
+    Columns(usize),
+    /// The grid scrolled: its visible band, in content pixels.
+    GridScrolled {
+        top: f32,
+        height: f32,
+    },
+    /// The thumbnail debounce of this generation ran out.
+    ThumbsDue(u64),
+    /// A cached thumbnail was decoded off the UI thread (`None`: it failed).
+    ThumbDecoded {
+        path: Vec<u8>,
+        pixels: Option<(iced::widget::image::Handle, usize)>,
+    },
     Script,
     /// A row was pressed.
     Row(usize),
@@ -409,6 +433,7 @@ impl App {
     pub fn new(path: Vec<u8>, config: Config, tz: TimeZone, home: Vec<u8>) -> Self {
         let mut first = Browser::new(path);
         first.show_hidden = config.view.show_hidden;
+        first.view = config.view.default;
         Self {
             tabs: Tabs::new(first),
             keys: config.keys,
@@ -417,6 +442,9 @@ impl App {
             drives: DriveBook::default(),
             drive_hover: None,
             room_w: size::WINDOW_W,
+            room_h: size::WINDOW_H,
+            thumbs: Thumbs::new(),
+            grid_cols: 1,
             focus: Focus::List,
             place_sel: 0,
             sidebar: true,
@@ -736,7 +764,10 @@ impl App {
         let active = tab == self.tabs.index();
         match fx {
             Effect::None => Task::none(),
-            Effect::Reveal(i) if active => scroll_into_view(list_id(), i, size::ROW_H),
+            Effect::Reveal(i) if active => {
+                let (row, h) = self.reveal_at(i);
+                scroll_into_view(list_id(), row, h)
+            }
             Effect::Entered(i) => {
                 if let Some(b) = self.tabs.get(tab) {
                     let path = b.path.clone();
@@ -746,7 +777,11 @@ impl App {
                     self.request(Request::FsInfo { path });
                 }
                 if active {
-                    rescroll(i)
+                    // A new folder starts its thumbnails from the top.
+                    if let Some(req) = self.thumbs.folder_changed() {
+                        self.request(req);
+                    }
+                    rescroll(self, i).chain(self.thumbs_later())
                 } else {
                     Task::none()
                 }
@@ -901,6 +936,60 @@ impl App {
         }
     }
 
+    /// The row and row height that reveal item `i` in the active tab: a list
+    /// row, or the tile row the grid puts it in.
+    fn reveal_at(&self, i: usize) -> (usize, f32) {
+        let b = self.tabs.active();
+        if b.view == ViewMode::Grid {
+            (
+                grid::geometry(b.len(), self.grid_cols).row_of(i),
+                grid::row_h(),
+            )
+        } else {
+            (i, size::ROW_H)
+        }
+    }
+
+    /// Show the active tab in `mode` and reveal its cursor there. Leaving the
+    /// grid stops its thumbnail batch.
+    fn set_view(&mut self, mode: ViewMode) -> Task<Message> {
+        if self.tabs.active().view == mode {
+            return Task::none();
+        }
+        self.tabs.active_mut().view = mode;
+        if mode != ViewMode::Grid {
+            if let Some(req) = self.thumbs.cancel() {
+                self.request(req);
+            }
+        }
+        let reveal = if self.tabs.active().len() > 0 {
+            let sel = self.tabs.active().selected;
+            rescroll(self, sel)
+        } else {
+            Task::none()
+        };
+        reveal.chain(self.thumbs_later())
+    }
+
+    /// Ask for the grid's thumbnails once scrolling settles: a timer whose
+    /// message carries this generation, so a newer schedule supersedes it.
+    /// Nothing is scheduled outside the grid.
+    fn thumbs_later(&mut self) -> Task<Message> {
+        if self.tabs.active().view != ViewMode::Grid {
+            return Task::none();
+        }
+        let gen = self.thumbs.schedule();
+        Task::future(async move {
+            let (tx, rx) = oneshot::channel();
+            std::thread::spawn(move || {
+                std::thread::sleep(thumbs::DEBOUNCE);
+                let _ = tx.send(());
+            });
+            let _ = rx.await;
+            Message::ThumbsDue(gen)
+        })
+    }
+
     fn apply_active(&mut self, fx: Effect) -> Task<Message> {
         self.apply(self.tabs.index(), fx)
     }
@@ -911,7 +1000,7 @@ impl App {
         let b = self.tabs.active();
         let (path, sel) = (b.path.clone(), b.selected);
         self.request(Request::FsInfo { path });
-        rescroll(sel)
+        rescroll(self, sel)
     }
 
     /// Ask for completion's listing if the typed folder changed.
@@ -1036,12 +1125,33 @@ fn refresh_drive_menu(app: &mut App) {
     }
 }
 
-fn rescroll(i: usize) -> Task<Message> {
+/// Scroll the list to the top, then to item `i`'s row.
+fn rescroll(app: &App, i: usize) -> Task<Message> {
+    let (row, h) = app.reveal_at(i);
     scroll_to(list_id(), AbsoluteOffset { x: 0.0, y: 0.0 }).chain(scroll_into_view(
         list_id(),
-        i,
-        size::ROW_H,
+        row,
+        h,
     ))
+}
+
+/// Decodes a cached thumbnail on a thread of its own: the UI thread gets the
+/// pixels back, never the file.
+fn decode_thumb(path: Vec<u8>, cached: Vec<u8>) -> Task<Message> {
+    Task::future(async move {
+        let (tx, rx) = oneshot::channel();
+        let fallback = path.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(thumbs::decode(cached));
+        });
+        match rx.await {
+            Ok(pixels) => Message::ThumbDecoded { path, pixels },
+            Err(_) => Message::ThumbDecoded {
+                path: fallback,
+                pixels: None,
+            },
+        }
+    })
 }
 
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
@@ -1167,8 +1277,9 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
             if let Overlay::Path(p) = &mut app.overlay {
                 p.forget();
             }
+            app.thumbs.reconnected();
             app.complete();
-            Task::none()
+            app.thumbs_later()
         }
         Message::Conn(conn::Event::Down) => {
             app.link = None;
@@ -1365,6 +1476,20 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::Conn(conn::Event::Reply(Reply::Thumbnail { id, path, cached })) => {
+            match app.thumbs.on_thumbnail(id, path, cached) {
+                Some(ThumbRead::Decode { path, cached }) => decode_thumb(path, cached),
+                None => Task::none(),
+            }
+        }
+        Message::Conn(conn::Event::Reply(Reply::ThumbnailFailed { id, path, .. })) => {
+            app.thumbs.on_failed(id, path);
+            Task::none()
+        }
+        Message::Conn(conn::Event::Reply(Reply::ThumbnailsDone { id, .. })) => {
+            app.thumbs.on_done(id);
+            Task::none()
+        }
         Message::Conn(conn::Event::Reply(r)) => {
             let ev = app.tray.on_reply(&r, Instant::now());
             app.on_tray(ev);
@@ -1379,11 +1504,17 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
             if let Overlay::Path(p) = &mut app.overlay {
                 p.on_reply(&r);
             }
+            let listing = matches!(&r, Reply::DirSnapshot { .. } | Reply::DirDiff { .. });
             let fxs = app.tabs.on_reply(r);
             if trash_diff {
                 app.request(Request::ListTrash);
             }
-            Task::batch(fxs.into_iter().map(|(t, fx)| app.apply(t, fx)))
+            let later = if listing {
+                app.thumbs_later()
+            } else {
+                Task::none()
+            };
+            Task::batch(fxs.into_iter().map(|(t, fx)| app.apply(t, fx))).chain(later)
         }
         Message::Key(keyboard::Event::ModifiersChanged(m)) => {
             app.mods = m;
@@ -1400,12 +1531,49 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
         // A shrinking window can leave the selection below the fold.
         Message::Resized(size) => {
             app.room_w = size.width;
-            if app.tabs.active().len() > 0 {
+            app.room_h = size.height;
+            let reveal = if app.tabs.active().len() > 0 {
                 let sel = app.tabs.active().selected;
                 app.apply_active(Effect::Reveal(sel))
             } else {
                 Task::none()
+            };
+            reveal.chain(app.thumbs_later())
+        }
+        Message::SetView(mode) => app.set_view(mode),
+        Message::Columns(n) => {
+            app.grid_cols = n.max(1);
+            let reveal = if app.tabs.active().view == ViewMode::Grid && app.tabs.active().len() > 0
+            {
+                let sel = app.tabs.active().selected;
+                app.apply_active(Effect::Reveal(sel))
+            } else {
+                Task::none()
+            };
+            reveal.chain(app.thumbs_later())
+        }
+        Message::GridScrolled { top, height } => {
+            app.thumbs.set_viewport(top, height);
+            app.thumbs_later()
+        }
+        Message::ThumbsDue(gen) => {
+            let req = {
+                let b = app.tabs.active();
+                if b.view != ViewMode::Grid {
+                    None
+                } else {
+                    let geo = grid::geometry(b.len(), app.grid_cols);
+                    app.thumbs.due(gen, &geo, |i| grid::thumb_path(b, i))
+                }
+            };
+            if let Some(req) = req {
+                app.request(req);
             }
+            Task::none()
+        }
+        Message::ThumbDecoded { path, pixels } => {
+            app.thumbs.decoded(path, pixels);
+            Task::none()
         }
         Message::Script => match app.script.pop_front() {
             Some(s) => on_key(app, &s.key, &s.key, s.text.as_deref(), s.mods),
@@ -2004,6 +2172,25 @@ pub fn on_key(
         // The cursor now rests where the user put it.
         ui.touched = Some(app.tabs.active().path.clone());
     }
+    // The grid's sideways keys step a cell, not a row. Filtering keeps letters.
+    if app.tabs.active().view == ViewMode::Grid
+        && app.tabs.active().filter.is_empty()
+        && !m.control()
+        && !m.alt()
+    {
+        let step = match (key, typed) {
+            (Key::Named(Named::ArrowLeft), _) | (_, Some("h")) => Some((-1, 0)),
+            (Key::Named(Named::ArrowRight), _) | (_, Some("l")) => Some((1, 0)),
+            (_, Some("k")) => Some((0, -1)),
+            (_, Some("j")) => Some((0, 1)),
+            _ => None,
+        };
+        if let Some((dx, dy)) = step {
+            let cols = app.grid_cols;
+            let fx = app.tabs.active_mut().grid_step(dx, dy, cols);
+            return app.apply_active(fx);
+        }
+    }
     if !app.tabs.active().filter.is_empty() {
         // While filtering, typing extends the filter and Backspace edits it;
         // arrows, Enter and chorded bindings still work.
@@ -2232,8 +2419,19 @@ pub fn run_action(app: &mut App, a: Action) -> Task<Message> {
     if a == Action::QuickLook {
         return quick_open(app);
     }
+    if a == Action::ToggleView {
+        let next = match app.tabs.active().view {
+            ViewMode::Grid => ViewMode::List,
+            _ => ViewMode::Grid,
+        };
+        return app.set_view(next);
+    }
+    let (grid, cols) = (app.tabs.active().view == ViewMode::Grid, app.grid_cols);
     let b = app.tabs.active_mut();
     let fx = match a {
+        Action::ToggleView => Effect::None,
+        Action::Down if grid => b.grid_step(0, 1, cols),
+        Action::Up if grid => b.grid_step(0, -1, cols),
         Action::Down => b.step(1),
         Action::Up => b.step(-1),
         Action::Open => b.open(),
@@ -2290,7 +2488,7 @@ pub fn run_action(app: &mut App, a: Action) -> Task<Message> {
         Action::NewTab => {
             let fx = app.tabs.open();
             let t = app.apply_active(fx);
-            return t.chain(rescroll(0));
+            return t.chain(rescroll(app, 0));
         }
         Action::CloseTab => {
             return match app.tabs.close() {

@@ -55,8 +55,10 @@ use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, Scrollable a
 use iced::advanced::widget::{self, tree, Operation, Tree};
 use iced::advanced::{Clipboard, Shell, Widget};
 use iced::widget::scrollable::{self, Viewport};
-use iced::widget::{container, space, Column, Scrollable, Stack};
-use iced::{Element, Event, Length, Rectangle, Size, Task, Vector};
+use iced::widget::{container, space, Column, Row, Scrollable, Stack};
+use iced::{Element, Event, Length, Padding, Rectangle, Size, Task, Vector};
+
+use crate::grid::Grid;
 
 /// Screens of rows materialized above and below the viewport by default.
 pub const DEFAULT_OVERSCAN_SCREENS: f32 = 1.0;
@@ -237,17 +239,44 @@ where
     VirtualList::new(len, row_height, view_row)
 }
 
+/// Tile mode (FOG §UI, Grid view): the list holds `len` items of `tile` size,
+/// as many to a row as the width holds (see [`Grid::columns`]), and each row
+/// is one line of cells. The columns are computed at layout, from the width
+/// the list is given, so the grid reflows with the window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tiles {
+    pub tile: Size,
+    /// Between tiles, across and down.
+    pub gap: f32,
+    /// Left margin of the first column.
+    pub pad: f32,
+    /// The scrollbar's width; taken from the width only while rows overflow.
+    pub gutter: f32,
+}
+
+/// A virtual list's geometry at one layout: how many rows, how tall, and how
+/// many items to a row (1 for a plain list).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Geom {
+    cols: usize,
+    rows: usize,
+    row_h: f32,
+}
+
 /// A vertically scrolling list that only creates widgets for the visible rows
 /// plus overscan. See the [module docs](self) for how and why.
 pub struct VirtualList<'a, Message, Theme = iced::Theme, Renderer = iced::Renderer> {
+    /// Rows in a list; items in tile mode.
     len: usize,
     row_height: f32,
     overscan_screens: f32,
     id: Option<widget::Id>,
     width: Length,
     height: Length,
+    tiles: Option<Tiles>,
     view_row: Box<dyn Fn(usize) -> Element<'a, Message, Theme, Renderer> + 'a>,
     on_scroll: Option<Rc<dyn Fn(Viewport) -> Message + 'a>>,
+    on_columns: Option<Rc<dyn Fn(usize) -> Message + 'a>>,
     underlay: Option<Underlay<'a, Message, Theme, Renderer>>,
     content: Element<'a, Message, Theme, Renderer>,
 }
@@ -275,11 +304,27 @@ where
             id: None,
             width: Length::Fill,
             height: Length::Fill,
+            tiles: None,
             view_row: Box::new(view_row),
             on_scroll: None,
+            on_columns: None,
             underlay: None,
             content: Element::new(space()),
         }
+    }
+
+    /// Tile mode: `len` is the number of items, and `view_row` builds one
+    /// item (the row height is the tiles'). See [`Tiles`].
+    pub fn tiles(mut self, tiles: Tiles) -> Self {
+        self.tiles = Some(tiles);
+        self
+    }
+
+    /// Emits a message with the column count whenever the width changes it
+    /// (tile mode), so the owner can navigate and select by columns.
+    pub fn on_columns(mut self, f: impl Fn(usize) -> Message + 'a) -> Self {
+        self.on_columns = Some(Rc::new(f));
+        self
     }
 
     /// Sets the id of the inner scrollable, for [`scroll_into_view`] and
@@ -338,28 +383,79 @@ where
     Theme: scrollable::Catalog + container::Catalog + 'a,
     Renderer: text::Renderer + 'a,
 {
-    fn build(&self, range: Range<usize>) -> Element<'a, Message, Theme, Renderer> {
-        let above = range.start as f32 * self.row_height;
-        let below = (self.len - range.end) as f32 * self.row_height;
+    /// The geometry for a list `width` wide and `viewport_h` tall. In tile
+    /// mode the columns are what the width holds, less the scrollbar when
+    /// the rows overflow the viewport.
+    fn geometry(&self, width: f32, viewport_h: f32) -> Geom {
+        let Some(t) = &self.tiles else {
+            return Geom {
+                cols: 1,
+                rows: self.len,
+                row_h: self.row_height,
+            };
+        };
+        let cols_for = |w: f32| Grid::columns(w, t.tile.width, t.gap, t.pad);
+        let row_h = t.tile.height + t.gap;
+        let mut cols = cols_for(width);
+        if Grid::rows_for(self.len, cols) as f32 * row_h > viewport_h {
+            cols = cols_for(width - t.gutter);
+        }
+        Geom {
+            cols,
+            rows: Grid::rows_for(self.len, cols),
+            row_h,
+        }
+    }
+
+    /// One row: a list row, or in tile mode the cells of row `index`.
+    fn row(&self, index: usize, geom: Geom) -> Element<'a, Message, Theme, Renderer> {
+        let Some(t) = &self.tiles else {
+            return container((self.view_row)(index))
+                .width(Length::Fill)
+                .height(geom.row_h)
+                .clip(true)
+                .into();
+        };
+        let mut cells = Row::new().spacing(t.gap);
+        let items = index * geom.cols..((index + 1) * geom.cols).min(self.len);
+        for i in items {
+            cells = cells.push(
+                container((self.view_row)(i))
+                    .width(t.tile.width)
+                    .height(t.tile.height)
+                    .clip(true),
+            );
+        }
+        container(cells)
+            .padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: t.pad,
+            })
+            .width(Length::Fill)
+            .height(geom.row_h)
+            .clip(true)
+            .into()
+    }
+
+    fn build(&self, range: Range<usize>, geom: Geom) -> Element<'a, Message, Theme, Renderer> {
+        let above = range.start as f32 * geom.row_h;
+        let below = (geom.rows - range.end) as f32 * geom.row_h;
 
         let mut rows = Column::with_capacity(range.len() + 2)
             .width(Length::Fill)
             .push(space().height(above));
         for index in range {
-            rows = rows.push(
-                container((self.view_row)(index))
-                    .width(Length::Fill)
-                    .height(self.row_height)
-                    .clip(true),
-            );
+            rows = rows.push(self.row(index, geom));
         }
         rows = rows.push(space().height(below));
         let content: Element<'a, Message, Theme, Renderer> = match &self.underlay {
-            Some(u) if self.len > 0 => {
+            Some(u) if geom.rows > 0 => {
                 // A stack takes its first layer's size: the underlay's column
                 // spans the whole list, like the rows'.
-                let at = u.at.clamp(0.0, (self.len - 1) as f32) * self.row_height;
-                let rest = self.len as f32 * self.row_height - at - self.row_height;
+                let at = u.at.clamp(0.0, (geom.rows - 1) as f32) * geom.row_h;
+                let rest = geom.rows as f32 * geom.row_h - at - geom.row_h;
                 Stack::new()
                     .width(Length::Fill)
                     .push(
@@ -402,6 +498,10 @@ where
 struct State {
     offset_y: f32,
     built: Range<usize>,
+    /// The geometry of the last layout.
+    geom: Geom,
+    /// The column count last reported through `on_columns`.
+    reported: usize,
 }
 
 /// Reads the offset and viewport height of the first scrollable it meets
@@ -466,18 +566,20 @@ where
     ) -> layout::Node {
         let limits = limits.width(self.width).height(self.height);
         let viewport_h = limits.max().height;
+        let geom = self.geometry(limits.max().width, viewport_h);
 
         let state = tree.state.downcast_mut::<State>();
         let range = visible_range(
-            self.len,
-            self.row_height,
+            geom.rows,
+            geom.row_h,
             state.offset_y,
             viewport_h,
             self.overscan_screens,
         );
         state.built = range.clone();
+        state.geom = geom;
 
-        self.content = self.build(range);
+        self.content = self.build(range, geom);
         tree.diff_children(std::slice::from_ref(&self.content));
 
         let node = self
@@ -519,14 +621,22 @@ where
         let mut probe = Probe::default();
         content.operate(&mut tree.children[0], content_layout, renderer, &mut probe);
 
+        let state = tree.state.downcast_mut::<State>();
         if let Some((offset_y, viewport_h)) = probe.found {
-            let state = tree.state.downcast_mut::<State>();
             state.offset_y = offset_y;
 
-            let needed = visible_range(self.len, self.row_height, offset_y, viewport_h, 0.0);
+            let needed =
+                visible_range(state.geom.rows, state.geom.row_h, offset_y, viewport_h, 0.0);
             if !covers(&state.built, &needed) {
                 shell.invalidate_layout();
                 shell.request_redraw();
+            }
+        }
+        // The width decides the columns at layout; the owner hears of a change.
+        if let Some(on_columns) = &self.on_columns {
+            if state.geom.cols != state.reported {
+                state.reported = state.geom.cols;
+                shell.publish(on_columns(state.geom.cols));
             }
         }
     }
@@ -805,5 +915,97 @@ mod tests {
             &Rectangle::new(Point::ORIGIN, Size::new(400.0, 600.0)),
         );
         assert!(!shell.is_layout_invalid());
+    }
+}
+
+#[cfg(test)]
+mod tile_tests {
+    use super::*;
+    use iced::widget::space;
+    use std::cell::RefCell;
+
+    type Counter = Rc<RefCell<Vec<usize>>>;
+
+    fn tiles() -> Tiles {
+        Tiles {
+            tile: Size::new(100.0, 80.0),
+            gap: 10.0,
+            pad: 0.0,
+            gutter: 10.0,
+        }
+    }
+
+    fn lay_out(
+        element: &mut Element<'_, (), iced::Theme, ()>,
+        tree: &mut Tree,
+        w: f32,
+    ) -> layout::Node {
+        element.as_widget_mut().layout(
+            tree,
+            &(),
+            &layout::Limits::new(Size::ZERO, Size::new(w, 600.0)),
+        )
+    }
+
+    #[test]
+    fn tile_mode_builds_the_cells_of_the_visible_rows_for_the_width() {
+        let built: Counter = Rc::default();
+        let seen = Rc::clone(&built);
+        // 100 items, 400px wide: 3 columns (3*100 + 2*10 = 320; 4 would be 430).
+        let mut element: Element<'_, (), iced::Theme, ()> = VirtualList::new(100, 0.0, move |i| {
+            seen.borrow_mut().push(i);
+            Element::new(space().height(80.0))
+        })
+        .tiles(tiles())
+        .into();
+        let mut tree = Tree::new(&element);
+        lay_out(&mut element, &mut tree, 400.0);
+
+        // 90px rows; 600px viewport, one screen of overscan: rows 0..14,
+        // which is 42 cells of 3.
+        let got = built.borrow().clone();
+        assert_eq!(got, (0..42).collect::<Vec<_>>());
+        let geom = tree.state.downcast_ref::<State>().geom;
+        assert_eq!(geom.cols, 3);
+        assert_eq!(geom.rows, 34);
+        assert_eq!(geom.row_h, 90.0);
+    }
+
+    #[test]
+    fn a_narrower_width_reflows_to_fewer_columns_and_reports_them() {
+        let mut element: Element<'_, (), iced::Theme, ()> =
+            VirtualList::new(50, 0.0, |_| Element::new(space().height(80.0)))
+                .tiles(tiles())
+                .on_columns(|_| ())
+                .into();
+        let mut tree = Tree::new(&element);
+        lay_out(&mut element, &mut tree, 400.0);
+        assert_eq!(tree.state.downcast_ref::<State>().geom.cols, 3);
+
+        // 230px holds two tiles (2*100 + 10 = 210), and the overflowing
+        // rows take the gutter: 220px still holds two.
+        lay_out(&mut element, &mut tree, 230.0);
+        assert_eq!(tree.state.downcast_ref::<State>().geom.cols, 2);
+    }
+
+    #[test]
+    fn the_scrollbar_only_takes_width_while_rows_overflow() {
+        let t = tiles();
+        // The column count the list computes, as `geometry` does it.
+        let cols = |len: usize, w: f32, vh: f32| {
+            let cols_for = |w: f32| Grid::columns(w, t.tile.width, t.gap, t.pad);
+            let mut cols = cols_for(w);
+            if Grid::rows_for(len, cols) as f32 * (t.tile.height + t.gap) > vh {
+                cols = cols_for(w - t.gutter);
+            }
+            cols
+        };
+        // Three items fit one row of three in 320px: no overflow, full width.
+        assert_eq!(cols(3, 320.0, 600.0), 3);
+        // The same width holds two when 320px is not quite there.
+        assert_eq!(cols(3, 319.0, 600.0), 2);
+        // Nine items at three to a row overflow a 200px viewport, so the
+        // gutter comes off the 320px and two columns remain.
+        assert_eq!(cols(9, 320.0, 200.0), 2);
     }
 }

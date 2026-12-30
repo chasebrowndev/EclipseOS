@@ -56,10 +56,12 @@ pub enum Action {
     Search,
     /// Reveal the selected search hit in its folder.
     Reveal,
+    /// Switch the folder between the list and the grid view (FOG §UI, Views).
+    ToggleView,
 }
 
 impl Action {
-    pub const ALL: [Action; 40] = [
+    pub const ALL: [Action; 41] = [
         Action::Down,
         Action::Up,
         Action::Open,
@@ -100,6 +102,7 @@ impl Action {
         Action::SortDirsFirst,
         Action::Search,
         Action::Reveal,
+        Action::ToggleView,
     ];
 
     /// The config and palette name.
@@ -145,6 +148,7 @@ impl Action {
             Action::SortDirsFirst => "sort-dirs-first",
             Action::Search => "search",
             Action::Reveal => "reveal",
+            Action::ToggleView => "toggle-view",
         }
     }
 

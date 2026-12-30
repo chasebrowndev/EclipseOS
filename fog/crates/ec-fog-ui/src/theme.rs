@@ -155,6 +155,17 @@ pub mod size {
     /// Fog's own: row height of the file list, in logical pixels. Compact:
     /// a list you scan, not a settings list.
     pub const ROW_H: f32 = 24.0;
+    /// Grid view (FOG §UI, Views): a tile's width, the square box its
+    /// thumbnail is fitted to, the label under it, the tile's inner padding,
+    /// the gap between tiles, and the file-type mark drawn until a thumbnail
+    /// arrives.
+    pub const GRID_TILE_W: f32 = 136.0;
+    pub const GRID_THUMB: f32 = 120.0;
+    pub const GRID_LABEL_H: f32 = 22.0;
+    pub const GRID_TILE_PAD: f32 = 6.0;
+    pub const GRID_TILE_H: f32 = GRID_THUMB + GRID_LABEL_H + 2.0 * GRID_TILE_PAD;
+    pub const GRID_GAP: f32 = 10.0;
+    pub const GRID_MARK: f32 = 44.0;
     /// Body and data text.
     pub const TEXT: f32 = 13.0;
     /// The status line and the kind tags: smaller, quieter.

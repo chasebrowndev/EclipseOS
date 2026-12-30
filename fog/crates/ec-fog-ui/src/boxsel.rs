@@ -12,6 +12,8 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use ec_fog_widgets::Covered;
+
 /// What the band does to the marks it starts on: a plain drag replaces them,
 /// Ctrl toggles the rows it covers, Shift adds them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,18 +46,31 @@ pub fn marked(mode: Mode, base: bool, inside: bool) -> bool {
     }
 }
 
-/// The rows of `a` that are not in `b`, as up to two runs (the part before
-/// `b` and the part after it).
-pub fn minus(a: &Range<usize>, b: &Range<usize>) -> [Range<usize>; 2] {
-    if a.is_empty() {
-        return [0..0, 0..0];
+/// The indices of `a` that are not in `b`, as ascending runs. Both are run
+/// lists in ascending order (a grid's band covers one run per row). A merge,
+/// so the cost is the runs of both, not the rows they span.
+pub fn minus_runs(a: &[Range<usize>], b: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut j = 0;
+    for r in a.iter().filter(|r| !r.is_empty()) {
+        let mut start = r.start;
+        // Runs of `b` that end before this one starts cannot cut it again.
+        while j < b.len() && b[j].end <= start {
+            j += 1;
+        }
+        let mut k = j;
+        while k < b.len() && b[k].start < r.end {
+            if b[k].start > start {
+                out.push(start..b[k].start);
+            }
+            start = start.max(b[k].end);
+            k += 1;
+        }
+        if start < r.end {
+            out.push(start..r.end);
+        }
     }
-    if b.is_empty() || b.end <= a.start || b.start >= a.end {
-        return [a.clone(), 0..0];
-    }
-    let before = a.start..b.start.max(a.start);
-    let after = b.end.min(a.end).max(a.start)..a.end;
-    [before, after]
+    out
 }
 
 /// A band in progress, held by the browser.
@@ -65,11 +80,12 @@ pub struct Band {
     /// what Toggle and Extend keep.
     pub base: BTreeSet<Vec<u8>>,
     pub mode: Mode,
-    /// The visible rows the band covers now.
-    pub covered: Range<usize>,
+    /// The visible rows the band covers now, as runs.
+    pub covered: Covered,
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 
@@ -100,12 +116,7 @@ mod tests {
 
     #[test]
     fn minus_is_the_rows_only_in_the_first_range() {
-        let runs = |a: Range<usize>, b: Range<usize>| -> Vec<Range<usize>> {
-            minus(&a, &b)
-                .into_iter()
-                .filter(|r| !r.is_empty())
-                .collect()
-        };
+        let runs = |a: Range<usize>, b: Range<usize>| minus_runs(&[a], &[b]);
         // Grows at the bottom.
         assert_eq!(runs(2..5, 2..8), vec![]);
         assert_eq!(runs(2..8, 2..5), vec![5..8]);
@@ -119,6 +130,19 @@ mod tests {
         assert_eq!(runs(0..0, 3..5), vec![]);
         // Identical.
         assert_eq!(runs(4..9, 4..9), vec![]);
+    }
+
+    #[test]
+    fn minus_runs_cuts_each_run_by_every_run_it_meets() {
+        // Two rows of cells, the second band covers the middle of both.
+        let a = [0..6, 9..15];
+        let b = [2..4, 11..12, 20..30];
+        assert_eq!(minus_runs(&a, &b), vec![0..2, 4..6, 9..11, 12..15]);
+        assert_eq!(minus_runs(&a, &[]), vec![0..6, 9..15]);
+        assert_eq!(minus_runs(&[], &b), vec![]);
+        // A run of `b` spanning two runs of `a` cuts both, and an empty run
+        // in `a` is nothing.
+        assert_eq!(minus_runs(&[0..3, 5..8, 9..9], &[1..6]), vec![0..1, 6..8]);
     }
 
     /// Applying the changed runs in both directions reproduces the marks a
@@ -140,7 +164,13 @@ mod tests {
                             .map(|i| marked(mode, base_has(i), inside(old, i)))
                             .collect();
                         // Apply only the changed runs.
-                        for run in minus(old, new).into_iter().chain(minus(new, old)) {
+                        for run in minus_runs(std::slice::from_ref(old), std::slice::from_ref(new))
+                            .into_iter()
+                            .chain(minus_runs(
+                                std::slice::from_ref(new),
+                                std::slice::from_ref(old),
+                            ))
+                        {
                             for i in run {
                                 state[i] = marked(mode, base_has(i), inside(new, i));
                             }
