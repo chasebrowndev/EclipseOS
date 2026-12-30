@@ -14,8 +14,11 @@ use apoth_mux::{LayoutSpec, NodeSpec, TabSpec};
 use super::App;
 use super::clip;
 use super::extra::MAX_PIN_TITLE;
+use super::launch::LaunchReq;
 use super::layouts::SESSION_NAME;
+use super::take::TextSink;
 use crate::pane::PaneKey;
+use crate::view::{CopyTarget, ViewCmd};
 
 /// The value a show/hide config key takes to hide the element (`never`), or back to `shown`.
 /// Pure: `never` toggles back to `shown`, anything else goes to `never`.
@@ -108,6 +111,61 @@ impl App {
                 }
             }),
             A::LayoutAdjust { verb, amount: _ } => self.layout_adjust(verb),
+            A::BlockCopyCommand {} => self.block_copy_command(),
+            A::BlockCopyOutput {} => {
+                self.block_output_to(TextSink::Clipboard(CopyTarget::Clipboard));
+            }
+            A::BlockOpenOutput { argv } => self.block_open_output(argv.as_ref()),
+            A::BlockPipeOutput { argv } => self.block_pipe_output(&argv),
+            A::BlockSelectOutput {} => self.view(ViewCmd::SelectBlockOutput),
+            A::Capture {
+                source,
+                dest,
+                path,
+                argv,
+            } => self.capture_action(source, dest, path, argv.as_ref()),
+            A::ClipboardClear { board } => self.clipboard_clear(board),
+            A::ClipboardPasteTo { board } => self.clipboard_paste_to(board),
+            A::ConfigOpen { argv } => self.config_open(argv.as_ref()),
+            A::ConfigPersist { key, value } => self.config_persist(&key, &value),
+            A::ConfigSaveOverride { scope } => self.config_save_override(scope),
+            A::FontBlendingSet { mode } => self.font_blending_set(&mode),
+            A::FontFamilySet { family } => self.font_family_set(&family),
+            A::FontFeatureToggle { feature } => self.font_feature_toggle(&feature),
+            A::FontLigaturesSet { enabled, scope } => self.font_ligatures_set(enabled, scope),
+            A::FontReload {} => self.font_reload(),
+            A::FontSizeSet { size } => self.font_size_set(size),
+            A::Launch {
+                kind,
+                cwd,
+                workdir,
+                env,
+                stdin,
+                hold,
+                location,
+                bias,
+                profile,
+                title,
+                argv,
+            } => self.launch_action(LaunchReq {
+                kind,
+                cwd,
+                workdir,
+                env,
+                stdin,
+                hold,
+                location,
+                bias,
+                profile,
+                title,
+                argv,
+            }),
+            A::Pipe { source, argv } => self.pipe_action(source, &argv),
+            A::ScrollbackSave { path } => self.scrollback_save(&path),
+            A::SelectionExtend { dir, unit } => self.selection_extend(dir, unit),
+            A::SelectionSelect { unit } => self.selection_select(unit),
+            A::ThemeReload {} => self.theme_reload(),
+            A::ThemeSet { name } => self.theme_set(&name),
             other => return Some(other),
         }
         None
@@ -142,7 +200,7 @@ impl App {
     }
 
     /// `pane.set-title {title}`: pin a title for pane `id`, or clear it (no argument or empty).
-    fn set_pinned_title(&mut self, id: Option<PaneKey>, title: Option<&str>) {
+    pub(super) fn set_pinned_title(&mut self, id: Option<PaneKey>, title: Option<&str>) {
         let Some(id) = id else { return };
         if !self.panes.contains_key(&id) {
             return;

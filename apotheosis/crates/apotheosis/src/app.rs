@@ -59,17 +59,21 @@ use calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, Reg
 use rustix::io::Errno;
 
 mod a11y;
+mod appearance;
 mod automation;
 mod extra;
 mod hold;
 mod input_modes;
+mod launch;
 pub(crate) mod layouts;
 mod media;
 mod more;
 mod open;
 mod password;
 mod remote;
+mod selection;
 mod serve;
+pub(crate) mod take;
 
 pub(crate) use a11y::A11yMsg;
 pub(crate) use open::OpenMsg;
@@ -730,12 +734,23 @@ const HANDLED: &[&str] = &[
     "app.ignore",
     "app.new-instance",
     "app.quit",
+    "block.copy-command",
+    "block.copy-output",
     "block.jump",
+    "block.open-output",
+    "block.pipe-output",
+    "block.select-output",
     "broadcast.set",
     "broadcast.toggle",
+    "capture",
+    "clipboard.clear",
     "clipboard.copy",
+    "clipboard.paste-to",
+    "config.open",
+    "config.persist",
     "config.reload",
     "config.reset",
+    "config.save-override",
     "config.set",
     "copy-mode.enter",
     "copy-mode.exit",
@@ -744,9 +759,15 @@ const HANDLED: &[&str] = &[
     "copy-mode.toggle-selection",
     "cursor.jump-char",
     "cursor.jump-repeat",
+    "font.blending-set",
+    "font.family-set",
+    "font.feature-toggle",
+    "font.ligatures-set",
+    "font.reload",
     "font.size-decrease",
     "font.size-increase",
     "font.size-reset",
+    "font.size-set",
     "hints.cancel",
     "hints.start",
     "input.paste",
@@ -762,6 +783,7 @@ const HANDLED: &[&str] = &[
     "key-table.pop",
     "key-table.push",
     "keyboard.toggle-inhibit",
+    "launch",
     "layout.adjust",
     "layout.apply",
     "layout.next",
@@ -800,6 +822,7 @@ const HANDLED: &[&str] = &[
     "pane.toggle-pin",
     "pane.toggle-readonly",
     "pane.toggle-zoom",
+    "pipe",
     "scroll.bottom",
     "scroll.half-page-down",
     "scroll.half-page-up",
@@ -809,6 +832,7 @@ const HANDLED: &[&str] = &[
     "scroll.page-up",
     "scroll.top",
     "scrollback.clear",
+    "scrollback.save",
     "search.cancel",
     "search.next",
     "search.previous",
@@ -818,6 +842,8 @@ const HANDLED: &[&str] = &[
     "search.toggle-regex",
     "selection.clear",
     "selection.copy",
+    "selection.extend",
+    "selection.select",
     "selection.select-all",
     "session.detach",
     "session.kill",
@@ -833,6 +859,8 @@ const HANDLED: &[&str] = &[
     "tab.rename",
     "tab.reopen-closed",
     "tab.select",
+    "theme.reload",
+    "theme.set",
     "var.set",
     "var.unset",
     "window.close",
@@ -3773,6 +3801,7 @@ impl App {
                     self.exit_copy();
                 }
             }
+            NavMsg::Taken { sink, text, cut } => self.on_taken(sink, text, cut),
         }
     }
 

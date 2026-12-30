@@ -876,7 +876,7 @@ impl App {
     }
 
     /// Run `f` with the launch's `--hold` as the spawn scope of the panes it starts.
-    fn extra_hold_scope<T>(&mut self, hold: bool, f: impl FnOnce(&mut App) -> T) -> T {
+    pub(super) fn extra_hold_scope<T>(&mut self, hold: bool, f: impl FnOnce(&mut App) -> T) -> T {
         self.extra.launch_hold = hold;
         let out = f(self);
         self.extra.launch_hold = false;

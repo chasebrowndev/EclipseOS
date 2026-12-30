@@ -22,6 +22,7 @@ use apoth_render::scene::Highlight;
 use apoth_term::Term;
 use apoth_unicode::Widths;
 
+use crate::app::take::{TextSink, TextSource, last_output_rows, source_text};
 use crate::copymode::{self, Ctx};
 use crate::hints::{self, Kind as HintKind, Matchers};
 use crate::search::{Query, Run, Status};
@@ -90,6 +91,12 @@ pub(crate) enum NavMsg {
         found: Option<(crate::open::RawKind, String, String)>,
         /// Asked at a cell (a right-click), not for the selection.
         at_cell: bool,
+    },
+    /// The text a `Take` read, for its sink. `cut` when it was cut to the text budget.
+    Taken {
+        sink: TextSink,
+        text: String,
+        cut: bool,
     },
 }
 
@@ -317,6 +324,12 @@ fn put_cell(row: &mut SnapRow, x: usize, ch: char, style: Style) {
     };
 }
 
+/// The terminal cursor as (absolute row, column).
+fn cursor_pos(t: &Term) -> (usize, usize) {
+    let c = t.cursor();
+    (t.grid().history_rows() + c.y, c.x)
+}
+
 /// Where a copy goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CopyTarget {
@@ -424,6 +437,18 @@ pub(crate) enum ViewCmd {
         at: Option<(usize, usize)>,
         intent: crate::open::Intent,
     },
+    /// Read the text of `source` and send it to `sink` (main runs the sink, `NavMsg::Taken`).
+    Take {
+        source: TextSource,
+        sink: TextSink,
+    },
+    /// Select the unit under the terminal cursor (`selection.select`).
+    SelectAtCursor(SelKind),
+    /// Move the selection's moving end by one motion; with no selection, start one at the
+    /// cursor (`selection.extend`).
+    SelectStep(Motion),
+    /// Select the rows of the newest command block's output (`block.select-output`).
+    SelectBlockOutput,
 }
 
 /// Text taken from the selection, for main to offer on the seat.
@@ -592,6 +617,41 @@ impl View {
         t.grid().history_rows().saturating_sub(self.offset)
     }
 
+    /// One `selection.extend` step: the moving end goes where `motion` takes it. A selection
+    /// that is missing, on the other screen or with a lost end pin is replaced by one that
+    /// starts at the cursor.
+    fn select_step(&mut self, t: &mut Term, motion: Motion) {
+        let alt = t.on_alternate();
+        let ctx = Ctx {
+            top: self.top_abs(t),
+            rows: t.rows().max(1),
+        };
+        let mut s = match self.sel.take() {
+            Some((a, s)) if a == alt && t.grid().pin_pos(s.end).is_some() => s,
+            other => {
+                self.sel = other;
+                self.drop_selection(t);
+                let (abs, col) = cursor_pos(t);
+                match t
+                    .grid_mut()
+                    .selection_begin(SelKind::Simple, abs, col, Side::Left)
+                {
+                    Some(s) => s,
+                    None => return,
+                }
+            }
+        };
+        let end = t.grid().pin_pos(s.end).unwrap_or((0, 0));
+        let (row, col) = copymode::step(t.grid(), end, motion, ctx);
+        let side = match motion {
+            Motion::Left | Motion::WordBack | Motion::BigWordBack | Motion::LineStart => Side::Left,
+            _ => Side::Right,
+        };
+        t.grid_mut().selection_extend(&mut s, row, col, side);
+        self.sel = Some((alt, s));
+        self.dirty = true;
+    }
+
     fn drop_selection(&mut self, t: &mut Term) {
         if let Some((alt, s)) = self.sel.take()
             && alt == t.on_alternate()
@@ -648,6 +708,46 @@ impl View {
                 }
             }
             ViewCmd::Clear => self.drop_selection(t),
+            ViewCmd::Take { source, sink } => {
+                let sel = if source == TextSource::Selection {
+                    self.text(t).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                match source_text(t, source, &sel, crate::ctl::text::TEXT_BUDGET) {
+                    Some((text, cut)) => self.out.push(NavMsg::Taken { sink, text, cut }),
+                    None => tracing::info!(source = ?source, "no command block to read"),
+                }
+            }
+            ViewCmd::SelectAtCursor(kind) => {
+                let (abs, col) = cursor_pos(t);
+                self.drop_selection(t);
+                let alt = t.on_alternate();
+                self.sel = t
+                    .grid_mut()
+                    .selection_begin(kind, abs, col, Side::Left)
+                    .map(|s| (alt, s));
+                self.dirty = true;
+            }
+            ViewCmd::SelectStep(motion) => self.select_step(t, motion),
+            ViewCmd::SelectBlockOutput => {
+                if let Some((a, b)) = last_output_rows(t)
+                    && b > a
+                {
+                    self.drop_selection(t);
+                    let alt = t.on_alternate();
+                    let last_col = t.grid().cols().saturating_sub(1);
+                    if let Some(mut s) =
+                        t.grid_mut()
+                            .selection_begin(SelKind::Line, a, 0, Side::Left)
+                    {
+                        t.grid_mut()
+                            .selection_extend(&mut s, b - 1, last_col, Side::Right);
+                        self.sel = Some((alt, s));
+                        self.dirty = true;
+                    }
+                }
+            }
             ViewCmd::All => {
                 self.drop_selection(t);
                 let g = t.grid();
