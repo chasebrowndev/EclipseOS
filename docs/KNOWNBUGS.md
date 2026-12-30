@@ -46,6 +46,16 @@ Framework 13 (HW-01..HW-07) is fixed. What they leave behind:
 - **A dependency only the dev box has is not a dependency the image has**
   (was HW-01, `xorg-xwayland`).
 
+## AV1-LEAK-01: the `av1_obu` fuzz target leaks on its own seed corpus
+
+LeakSanitizer reports 144 bytes in 3 allocations while replaying
+`apotheosis/fuzz/corpus/av1_obu` (CI fuzz smoke, 2026-12-30). The stack was
+unsymbolized, so it is not yet known whether the fault is in `apoth-media` or in
+the AV1 decoder. `apotheosis/fuzz/smoke.sh` turns leak detection off for that one
+target; crashes and the RSS limit still fail it. Reproduce with
+`cargo +nightly fuzz run av1_obu corpus/av1_obu -- -runs=0` in `apotheosis/`.
+Proposed: symbolize, fix or report upstream, then remove the flag.
+
 ## Still open from this install
 
 - **`eclipseos-postinstall.sh` on an archinstall btrfs layout is untested.**
