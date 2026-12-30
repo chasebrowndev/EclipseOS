@@ -5,7 +5,7 @@
 //! Runs only in the helper, on untrusted bytes; covered by the `mkv_demux` and `mp4_demux`
 //! fuzz targets.
 
-use std::io::BufReader;
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 
 use matroska_demuxer::{DisplayUnit, Frame, MatroskaFile, TrackType};
 use symphonia::core::codecs::CodecParameters;
@@ -25,6 +25,35 @@ use crate::wire::Fail;
 const EBML: [u8; 4] = [0x1a, 0x45, 0xdf, 0xa3];
 /// Largest packet accepted from any container.
 pub const MAX_PACKET: usize = 16 << 20;
+/// Most seeks one Matroska file may make over its life. The demuxer's loops only ever go
+/// back by seeking and the input is finite, so this bounds every loop (see [`SeekBudget`]).
+const MAX_MKV_SEEKS: u64 = 1 << 20;
+
+/// A reader that fails after [`MAX_MKV_SEEKS`] seeks. `matroska-demuxer` 0.8.1 can spin
+/// forever on hostile input: a Segment whose first child is a CRC-32 element makes its
+/// SeekHead search seek back to the segment start and read the same CRC again, with no
+/// progress. Every such loop goes back with a seek, so a seek budget makes it finish with an
+/// error, as a bad file does.
+struct SeekBudget<R> {
+    inner: R,
+    seeks: u64,
+}
+
+impl<R: Read> Read for SeekBudget<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl<R: Seek> Seek for SeekBudget<R> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.seeks += 1;
+        if self.seeks > MAX_MKV_SEEKS {
+            return Err(io::Error::other("seek budget exhausted"));
+        }
+        self.inner.seek(pos)
+    }
+}
 
 /// An untrusted input: an fd the terminal opened (`File`) or bytes (tests, fuzzing).
 pub type Input = Box<dyn MediaSource>;
@@ -134,7 +163,7 @@ pub struct AudioInfo {
 
 enum Inner {
     Mkv {
-        file: Box<MatroskaFile<BufReader<Input>>>,
+        file: Box<MatroskaFile<BufReader<SeekBudget<Input>>>>,
         vtrack: u64,
         atrack: u64,
         /// Nanoseconds per timestamp tick.
@@ -214,7 +243,6 @@ impl Source {
     pub fn open(mut input: Input) -> Result<Source, Fail> {
         let mut magic = [0u8; 8];
         let (is_mkv, is_mp4) = {
-            use std::io::{Read, Seek, SeekFrom};
             let ok = input.read_exact(&mut magic).is_ok();
             input.seek(SeekFrom::Start(0)).map_err(|_| Fail::BadInput)?;
             (ok && magic[..4] == EBML, ok && mp4::is_mp4(&magic))
@@ -244,7 +272,11 @@ impl Source {
     }
 
     fn open_mkv(input: Input) -> Result<Source, Fail> {
-        let file = MatroskaFile::open(BufReader::new(input)).map_err(|_| Fail::BadInput)?;
+        let budget = SeekBudget {
+            inner: input,
+            seeks: 0,
+        };
+        let file = MatroskaFile::open(BufReader::new(budget)).map_err(|_| Fail::BadInput)?;
         let scale = file.info().timestamp_scale().get();
         let duration_ms = file
             .info()
@@ -460,6 +492,33 @@ impl Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Segment whose first child is a CRC-32 element: `matroska-demuxer` 0.8.1 spun on it
+    /// forever (found by the `mkv_demux` fuzz target, 25 s timeout). Must be refused.
+    #[test]
+    fn crc32_first_segment_is_refused_not_spun_on() {
+        let input: &[u8] =
+            include_bytes!("../../../fuzz/corpus/mkv_demux/segment-crc32-first-spins");
+        let r = Source::open(Box::new(std::io::Cursor::new(input.to_vec())));
+        assert!(matches!(r, Err(Fail::BadInput)), "hostile MKV was accepted");
+    }
+
+    #[test]
+    fn seek_budget_fails_once_spent() {
+        let mut b = SeekBudget {
+            inner: std::io::Cursor::new(vec![0u8; 16]),
+            seeks: MAX_MKV_SEEKS,
+        };
+        assert!(
+            b.seek(SeekFrom::Start(1)).is_err(),
+            "one seek past the budget"
+        );
+        let mut ok = SeekBudget {
+            inner: std::io::Cursor::new(vec![0u8; 16]),
+            seeks: 0,
+        };
+        assert_eq!(ok.seek(SeekFrom::Start(3)).unwrap(), 3);
+    }
 
     #[test]
     fn display_aspect_is_declared_and_sane() {

@@ -453,7 +453,11 @@ impl FromHelper {
                     let height = r.u32()?;
                     let gap_ms = r.u32()? as i32;
                     let rgba = r.bytes(MAX_MESSAGE)?;
-                    if (width as u64) * (height as u64) * 4 != rgba.len() as u64 {
+                    // Untrusted sizes: an overflowing product is a bad frame, not a wrap.
+                    let bytes = u64::from(width)
+                        .checked_mul(u64::from(height))
+                        .and_then(|px| px.checked_mul(4));
+                    if bytes != Some(rgba.len() as u64) {
                         return Err(WireError::Bad);
                     }
                     frames.push(ImageFrame {
@@ -571,5 +575,37 @@ mod tests {
         .encode();
         let (tag, body, _) = split(&bad).unwrap();
         assert_eq!(FromHelper::decode(tag, body), Err(WireError::Bad));
+    }
+
+    #[test]
+    fn image_frame_size_product_overflow_is_rejected_not_wrapped() {
+        // Minimised from the helper_wire fuzz target: width * height * 4 overflows u64.
+        let overflow = W::new(7)
+            .u32(1)
+            .u32(0x8686_d002)
+            .u32(0x8686_a686)
+            .u32(0)
+            .bytes(&[0; 16])
+            .done();
+        // The largest dimensions a frame can name, with a body of any length.
+        let max = W::new(7)
+            .u32(1)
+            .u32(u32::MAX)
+            .u32(u32::MAX)
+            .u32(0)
+            .bytes(&[0; 16])
+            .done();
+        // Fits in u64 but does not match its byte count.
+        let big = W::new(7)
+            .u32(1)
+            .u32(0x4000_0000)
+            .u32(0x4000_0000)
+            .u32(0)
+            .bytes(&[0; 16])
+            .done();
+        for msg in [overflow, max, big] {
+            let (tag, body, _) = split(&msg).unwrap();
+            assert_eq!(FromHelper::decode(tag, body), Err(WireError::Bad));
+        }
     }
 }
