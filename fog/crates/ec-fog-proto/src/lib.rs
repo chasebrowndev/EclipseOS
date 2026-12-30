@@ -23,7 +23,7 @@ pub struct Version {
 }
 
 /// The version this build speaks.
-pub const VERSION: Version = Version { major: 0, minor: 6 };
+pub const VERSION: Version = Version { major: 0, minor: 7 };
 
 /// Largest payload accepted or produced, in bytes.
 pub const MAX_FRAME: u32 = 64 << 20;
@@ -377,6 +377,24 @@ pub enum Request {
     CancelThumbnails {
         id: u64,
     },
+    /// Quick Look (FOG §Performance model, Quick Look): a preview of `path`
+    /// (absolute, raw bytes), answered by exactly one [`Reply::Preview`] or
+    /// [`Reply::PreviewFailed`] carrying `id`, which the client chooses.
+    /// `max_edge` bounds the longest edge of an image preview; the daemon
+    /// clamps it to [`PREVIEW_EDGE_MIN`]..=[`PREVIEW_EDGE_MAX`]. A client has
+    /// one preview in flight: a new `Preview` cancels its previous one, which
+    /// is answered with `PreviewFailed` and [`PreviewFailure::Cancelled`].
+    Preview {
+        id: u64,
+        path: Vec<u8>,
+        max_edge: u32,
+    },
+    /// Stop preview `id` (the client's current one). Unknown or finished ids
+    /// are ignored; a preview that was running is still answered, with
+    /// [`PreviewFailure::Cancelled`].
+    CancelPreview {
+        id: u64,
+    },
     /// Desktop applications that can open every path in `paths` (absolute,
     /// raw bytes, regular files; at most [`MAX_OPEN_PATHS`]). Answered with
     /// [`Reply::OpenApps`], or `Error` for the first path that cannot be
@@ -554,6 +572,23 @@ pub enum Reply {
         id: u64,
         cancelled: bool,
     },
+    /// The preview of `path` for request `id`. `size` and `mtime_ns` are the
+    /// file's own, read from the file that was previewed (a followed symlink
+    /// reports its target). `content` says what was found, see
+    /// [`PreviewContent`].
+    Preview {
+        id: u64,
+        path: Vec<u8>,
+        size: u64,
+        mtime_ns: i128,
+        content: PreviewContent,
+    },
+    /// No preview of `path` for request `id`.
+    PreviewFailed {
+        id: u64,
+        path: Vec<u8>,
+        reason: PreviewFailure,
+    },
     /// Removable drives, in `id` order: the whole list, sent in answer to
     /// [`Request::Drives`] and [`Request::SubscribeDrives`] and again on
     /// every change while subscribed.
@@ -654,6 +689,61 @@ pub enum ThumbFailure {
 /// Most paths one [`Request::Thumbnails`] may carry.
 pub const MAX_THUMBNAILS: usize = 512;
 
+/// Smallest and largest longest edge of an image preview, in pixels. A
+/// [`Request::Preview`] asks for any `max_edge`; the daemon clamps it here.
+pub const PREVIEW_EDGE_MIN: u32 = 256;
+pub const PREVIEW_EDGE_MAX: u32 = 2048;
+
+/// Most bytes of a text preview, and most lines of one.
+pub const MAX_PREVIEW_TEXT: usize = 64 << 10;
+pub const MAX_PREVIEW_LINES: usize = 2000;
+
+/// Most entries a directory preview counts.
+pub const MAX_PREVIEW_ITEMS: u32 = 10_000;
+
+/// What a preview found (see [`Reply::Preview`]). Only what Quick Look can
+/// show with no system dependency: images, UTF-8 text, directories, and the
+/// basic facts of everything else.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PreviewContent {
+    /// A PNG downscaled to fit the requested edge, never enlarged. `cached`
+    /// is its absolute path in the daemon's private preview cache (raw
+    /// bytes), which the UI loads from there; pixels never cross the wire.
+    /// `width` and `height` are the original's size in pixels.
+    Image {
+        cached: Vec<u8>,
+        width: u32,
+        height: u32,
+    },
+    /// The file's leading text: valid UTF-8, at most [`MAX_PREVIEW_TEXT`]
+    /// bytes and [`MAX_PREVIEW_LINES`] lines. `truncated` means the file
+    /// holds more than `text`.
+    Text { text: String, truncated: bool },
+    /// Entries in the directory, counted up to [`MAX_PREVIEW_ITEMS`].
+    /// `truncated` means there are more.
+    Directory { items: u32, truncated: bool },
+    /// Anything else (a binary file, a non-image, FIFO, device or socket,
+    /// or a symlink that does not lead to a regular file, `kind` `Symlink`):
+    /// size and mtime only, with `kind`.
+    Other { kind: Kind },
+}
+
+/// Why [`Reply::PreviewFailed`] has no preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PreviewFailure {
+    /// Not an absolute path, or image previews are not configured (no
+    /// cache directory).
+    Refused,
+    /// Stopped by a newer [`Request::Preview`], by [`Request::CancelPreview`],
+    /// or by the client's disconnect (the last cannot be received).
+    Cancelled,
+    /// An image larger than the source limit.
+    TooLarge,
+    /// A recognised image the decoder rejected.
+    Corrupt,
+    /// Reading or writing failed; `errno` as in [`Reply::Error`].
+    Io { errno: i32 },
+}
 /// Most paths one [`Request::OpenApps`] or [`Request::OpenWith`] may carry.
 pub const MAX_OPEN_PATHS: usize = 512;
 
@@ -1435,6 +1525,87 @@ mod tests {
         for r in replies {
             assert_eq!(decode::<Reply>(&encode(&r).unwrap()).unwrap(), r);
         }
+    }
+
+    #[test]
+    fn preview_messages_round_trip() {
+        let reqs = [
+            Request::Preview {
+                id: 3,
+                path: b"/home/u/pic.png".to_vec(),
+                max_edge: 1024,
+            },
+            Request::CancelPreview { id: 3 },
+        ];
+        for r in reqs {
+            assert_eq!(decode::<Request>(&encode(&r).unwrap()).unwrap(), r);
+        }
+        let replies = [
+            Reply::Preview {
+                id: 3,
+                path: b"/home/u/pic.png".to_vec(),
+                size: 4096,
+                mtime_ns: 1_700_000_000_123_456_789,
+                content: PreviewContent::Image {
+                    cached: b"/c/fog/preview/x.png".to_vec(),
+                    width: 4000,
+                    height: 3000,
+                },
+            },
+            Reply::Preview {
+                id: 3,
+                path: b"/home/u/notes.txt".to_vec(),
+                size: 12,
+                mtime_ns: -1,
+                content: PreviewContent::Text {
+                    text: "héllo\n".into(),
+                    truncated: true,
+                },
+            },
+            Reply::Preview {
+                id: 3,
+                path: b"/home/u".to_vec(),
+                size: 4096,
+                mtime_ns: 0,
+                content: PreviewContent::Directory {
+                    items: 12,
+                    truncated: false,
+                },
+            },
+            Reply::Preview {
+                id: 3,
+                path: b"/dev/fifo".to_vec(),
+                size: 0,
+                mtime_ns: 0,
+                content: PreviewContent::Other { kind: Kind::Other },
+            },
+            Reply::PreviewFailed {
+                id: 3,
+                path: b"/x".to_vec(),
+                reason: PreviewFailure::Io { errno: 2 },
+            },
+            Reply::PreviewFailed {
+                id: 3,
+                path: b"/x".to_vec(),
+                reason: PreviewFailure::Cancelled,
+            },
+        ];
+        for r in replies {
+            assert_eq!(decode::<Reply>(&encode(&r).unwrap()).unwrap(), r);
+        }
+    }
+
+    #[test]
+    fn v06_peers_are_refused() {
+        let frame = encode(&Request::Places).unwrap();
+        let mut old = frame.clone();
+        // Envelope prefix: major (u16 varint) then minor (u16 varint).
+        old[4 + 1] = 6;
+        assert!(matches!(
+            decode::<Request>(&old),
+            Err(FrameError::Version { theirs, ours })
+                if theirs == Version { major: 0, minor: 6 } && ours == VERSION
+        ));
     }
 
     #[test]
