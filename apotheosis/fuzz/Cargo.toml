@@ -231,3 +231,17 @@ path = "fuzz_targets/xtgettcap.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "askpass"
+path = "fuzz_targets/askpass.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compose"
+path = "fuzz_targets/compose.rs"
+test = false
+doc = false
+bench = false
