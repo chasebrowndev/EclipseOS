@@ -220,10 +220,10 @@ The compositor draws the wallpaper itself (ADR 0104): one picture per output, de
 | `animations.preset` | off \| subtle \| smooth \| lively | `"smooth"` | live | Animation preset: `off`, `subtle` (short fades), `smooth` (springs, about 200-250ms) or `lively` (bounce, a little slower). Each event's own keys below override it. |
 | `animations.speed` | float 0.25..4 | `1` | live | Speed multiplier: every animation's duration is divided by it. |
 | `animations.reduce-motion` | bool | `#false` | live | Replace motion with a short fade (at most 100ms), or with nothing for window moves and workspace changes. |
-| `animations.window-open.style` | string | _unset_ | live | Style for a window opening: `pop`, `fade`, `slide`, `zoom`, `none`, or an add-on style `pack:style`. Unset follows the preset. |
+| `animations.window-open.style` | string | _unset_ | live | Style for a window opening: `pop`, `fade`, `slide`, `zoom`, `rise` (in from below the screen), `drop` (from above), `none`, or an add-on style `pack:style`. Unset follows the preset. |
 | `animations.window-open.duration-ms` | int 0..10000 | _unset_ | live | Duration of a window opening, in ms before `speed`; 0 is off. Unset follows the preset. |
 | `animations.window-open.curve` | linear \| ease-in \| ease-out \| ease-in-out \| spring \| bounce | _unset_ | live | Curve for a window opening. Unset follows the preset. |
-| `animations.window-close.style` | string | _unset_ | live | Style for a window closing: `pop`, `fade`, `slide`, `none`, or an add-on style `pack:style`. Unset follows the preset. |
+| `animations.window-close.style` | string | _unset_ | live | Style for a window closing: `pop`, `fade`, `slide`, `swipe-down` (off the bottom of the screen), `swipe-up` (off the top), `none`, or an add-on style `pack:style`. Unset follows the preset. |
 | `animations.window-close.duration-ms` | int 0..10000 | _unset_ | live | Duration of a window closing, in ms before `speed`; 0 is off. Unset follows the preset. |
 | `animations.window-close.curve` | linear \| ease-in \| ease-out \| ease-in-out \| spring \| bounce | _unset_ | live | Curve for a window closing. Unset follows the preset. |
 | `animations.window-move.style` | string | _unset_ | live | Style for a window moving or resizing to its new place: `glide`, `morph`, `none`, or an add-on style `pack:style`. Unset follows the preset. |
@@ -265,13 +265,19 @@ The compositor draws the wallpaper itself (ADR 0104): one picture per output, de
 | `animations.toast.style` | string | _unset_ | live | Style for a notification toast arriving or leaving: `slide`, `fade`, `none`, or an add-on style `pack:style`. Unset follows the preset. |
 | `animations.toast.duration-ms` | int 0..10000 | _unset_ | live | Duration of a notification toast arriving or leaving, in ms before `speed`; 0 is off. Unset follows the preset. |
 | `animations.toast.curve` | linear \| ease-in \| ease-out \| ease-in-out \| spring \| bounce | _unset_ | live | Curve for a notification toast arriving or leaving. Unset follows the preset. |
+| `animations.prompt-open.style` | string | _unset_ | live | Style for a prompt appearing (the password prompt, portal dialogs, compositor prompts): `rise`, `drop`, `pop`, `fade`, `none`, or an add-on style `pack:style`. Unset follows the preset. |
+| `animations.prompt-open.duration-ms` | int 0..10000 | _unset_ | live | Duration of a prompt appearing, in ms before `speed`; 0 is off. Unset follows the preset. |
+| `animations.prompt-open.curve` | linear \| ease-in \| ease-out \| ease-in-out \| spring \| bounce | _unset_ | live | Curve for a prompt appearing. Unset follows the preset. |
+| `animations.prompt-close.style` | string | _unset_ | live | Style for a prompt closing: `swipe-down`, `swipe-up`, `pop`, `fade`, `none`, or an add-on style `pack:style`. Unset follows the preset. |
+| `animations.prompt-close.duration-ms` | int 0..10000 | _unset_ | live | Duration of a prompt closing, in ms before `speed`; 0 is off. Unset follows the preset. |
+| `animations.prompt-close.curve` | linear \| ease-in \| ease-out \| ease-in-out \| spring \| bounce | _unset_ | live | Curve for a prompt closing. Unset follows the preset. |
 
 Every event resolves the same way: the preset's row, then any field its block sets (`<event> { style …; duration-ms …; curve …; }`), then `duration-ms / speed` rounded, then `reduce-motion`. A field left out keeps the preset's value, and a block may sit in any config file: fields merge key by key down the search path. A bad child drops its whole block. `style "none"` or `duration-ms 0` is no animation. `duration-ms` is at most 10s. `curve` is one of `linear`, `ease-in`, `ease-out`, `ease-in-out`, `spring`, `bounce`. A style is one of the event's own (below) or an add-on style `pack:style`; one this build does not know falls back to the event's first style. `reduce-motion` turns movement (`window-move`, `workspace-switch`, `window-to-workspace`) off, makes every event that offers `fade` a fade of at most 100ms, `ease-out`, and turns the rest off. Animations are drawn only: a window is always mapped, focused and clickable at its final place, so input never lands on an in-between position (COMP-02 §9).
 
 | event | styles | `off` | `subtle` | `smooth` | `lively` |
 | --- | --- | --- | --- | --- | --- |
-| `window-open` | `pop`, `fade`, `slide`, `zoom`, `none` | none | fade 120ms ease-out | pop 220ms spring | zoom 320ms bounce |
-| `window-close` | `pop`, `fade`, `slide`, `none` | none | fade 120ms ease-out | pop 180ms ease-out | pop 216ms ease-out |
+| `window-open` | `pop`, `fade`, `slide`, `zoom`, `rise`, `drop`, `none` | none | fade 120ms ease-out | pop 220ms spring | zoom 320ms bounce |
+| `window-close` | `pop`, `fade`, `slide`, `swipe-down`, `swipe-up`, `none` | none | fade 120ms ease-out | pop 180ms ease-out | pop 216ms ease-out |
 | `window-move` | `glide`, `morph`, `none` | none | glide 120ms ease-out | glide 220ms spring | morph 280ms bounce |
 | `workspace-switch` | `slide`, `slide-vertical`, `fade`, `none` | none | fade 150ms ease-out | slide 250ms spring | slide 300ms bounce |
 | `window-to-workspace` | `carry`, `fade`, `none` | none | fade 150ms ease-out | carry 250ms spring | carry 300ms spring |
@@ -285,6 +291,8 @@ Every event resolves the same way: the preset's row, then any field its block se
 | `chip-remove` | `grow`, `fade`, `none` | none | fade 120ms ease-out | grow 220ms spring | grow 280ms bounce |
 | `bar-layout` | `glide`, `none` | none | glide 120ms ease-out | glide 220ms spring | glide 264ms spring |
 | `toast` | `slide`, `fade`, `none` | none | fade 120ms ease-out | slide 220ms spring | slide 280ms bounce |
+| `prompt-open` | `rise`, `drop`, `pop`, `fade`, `none` | none | fade 120ms ease-out | rise 340ms spring | rise 408ms spring |
+| `prompt-close` | `swipe-down`, `swipe-up`, `pop`, `fade`, `none` | none | fade 120ms ease-out | swipe-down 200ms ease-in-out | swipe-down 240ms ease-in-out |
 
 Legacy forms still load, and `ec-ctl config migrate` rewrites them: `enabled #false` is `preset "off"` (unless the block names a preset); with `enabled #true`, each `animation "<name>" duration=… curve=…` is a block for its event with the style below, `duration` as milliseconds (an integer or `"150ms"`, `"2s"`, default `150`) and `curve` one of `linear`, `ease-in`, `ease-out`, `ease-in-out` (default `ease-out`). Without `enabled #true` they do nothing. Writing `animations.preset` removes them. `migrate` also adds a `bar-layout` block for a written `bar.motion`, which stays.
 

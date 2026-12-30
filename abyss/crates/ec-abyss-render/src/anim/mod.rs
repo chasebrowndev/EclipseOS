@@ -117,11 +117,80 @@ fn open_from(style: &str) -> Channels {
     }
 }
 
-/// How a `window-close` style ends, as a displacement from the identity:
-/// closing mirrors opening, so `pop` shrinks to 0.92, `slide` sinks 24 px,
-/// and every style fades out.
-pub fn close_to(style: &str) -> Channels {
-    open_from(style)
+/// How far past the output's edge a full-travel style goes, logical px: clear
+/// of the border, shadow and title bar drawn around the rect.
+const CLEARANCE: i32 = 64;
+
+/// The vertical displacement that puts `rect` just off `output`, for the
+/// styles that travel the whole way; `None` for every other style. `rect` and
+/// `output` share one coordinate space.
+fn off_screen(
+    style: &str,
+    rect: Rectangle<i32, Logical>,
+    output: Rectangle<i32, Logical>,
+) -> Option<Channels> {
+    let dy = match style {
+        "rise" | "swipe-down" => output.loc.y + output.size.h - rect.loc.y + CLEARANCE,
+        "drop" | "swipe-up" => output.loc.y - (rect.loc.y + rect.size.h) - CLEARANCE,
+        _ => return None,
+    };
+    Some(Channels {
+        dy: dy as f64,
+        ..Channels::ZERO
+    })
+}
+
+/// How a close style ends for a window or panel at `rect` on `output`, as a
+/// displacement from the identity. The swipes leave the output whole and
+/// opaque; the rest mirror opening, so `pop` shrinks to 0.92, `slide` sinks
+/// 24 px, and they fade out.
+pub fn close_to(style: &str, rect: Rectangle<i32, Logical>, output: Rectangle<i32, Logical>) -> Channels {
+    off_screen(style, rect, output).unwrap_or_else(|| open_from(style))
+}
+
+/// The track of a compositor-drawn prompt panel: `prompt-open` (`leaving`
+/// false) or `prompt-close` (true), with `leg` and `style` as [`resolve`]
+/// gave them. `panel` is output-local logical and `output` the output's
+/// logical size. `track.at(now).0` is the displacement and alpha (minus one)
+/// at `now`; `track.done(now)` says when it has finished.
+pub fn prompt_track(
+    leg: Leg,
+    style: &str,
+    leaving: bool,
+    panel: Rectangle<i32, Logical>,
+    output: Size<i32, Logical>,
+) -> Track {
+    let end = close_to(style, panel, Rectangle::from_size(output));
+    if leaving {
+        Track::leave(leg, end)
+    } else {
+        Track::arrive(leg, end)
+    }
+}
+
+/// What the store needs of a window beyond its place in the space.
+pub trait AnimWindow: SpaceElement {
+    /// Whether it opens under `prompt-open` instead of `window-open`.
+    fn is_prompt(&self) -> bool;
+}
+
+impl AnimWindow for Window {
+    fn is_prompt(&self) -> bool {
+        crate::userdata::is_prompt_window(self)
+    }
+}
+
+/// The geometry of the output `target` belongs to: the one holding its centre,
+/// else the first it touches.
+fn home_output<W: SpaceElement + PartialEq>(
+    space: &Space<W>,
+    target: Rectangle<i32, Logical>,
+) -> Option<Rectangle<i32, Logical>> {
+    let centre = target.loc + Point::from((target.size.w / 2, target.size.h / 2));
+    let geos = || space.outputs().filter_map(|o| space.output_geometry(o));
+    geos()
+        .find(|g| g.contains(centre))
+        .or_else(|| geos().find(|g| g.overlaps(target)))
 }
 
 /// One window's running tracks.
@@ -131,6 +200,9 @@ struct Tracks {
     motion: Option<Track>,
     /// `window-open`, and `workspace-switch` `fade`.
     open: Option<Track>,
+    /// The output `open` travels in from off the edge of (`rise`, `drop`): the
+    /// only one the window is drawn on meanwhile. Meaningless without `open`.
+    home: Option<Rectangle<i32, Logical>>,
     /// An add-on shader playing `window-open` in place of `open` once its
     /// program is compiled. `open` runs beside it as the fallback.
     shader: Option<ShaderRun>,
@@ -215,7 +287,7 @@ impl<W> Default for AnimStore<W> {
     }
 }
 
-impl<W: SpaceElement + Clone + Eq + Hash> AnimStore<W> {
+impl<W: AnimWindow + Clone + Eq + Hash> AnimStore<W> {
     /// True while any window is animating or any ghost is playing out. The
     /// backends keep repainting for as long as this holds and stop the moment
     /// it clears, so an idle compositor is idle (COMP-02 §9).
@@ -263,6 +335,7 @@ impl<W: SpaceElement + Clone + Eq + Hash> AnimStore<W> {
         // Resolved on first use this frame, at most once per event.
         let shed = self.shed;
         let mut open: Option<Option<(Leg, &'static str)>> = None;
+        let mut prompt: Option<Option<(Leg, &'static str)>> = None;
         let mut motion: Option<Option<(Leg, &'static str)>> = None;
         let mut crossfade: Option<Option<(Leg, &'static str)>> = None;
 
@@ -270,6 +343,11 @@ impl<W: SpaceElement + Clone + Eq + Hash> AnimStore<W> {
             let Some(target) = space.element_geometry(window) else {
                 continue;
             };
+            // Mapped but with no buffer yet: nothing to draw, and its size (which
+            // a full travel is measured from) is unknown. Seen once it has one.
+            if target.size.w == 0 || target.size.h == 0 {
+                continue;
+            }
             let target = &target;
             // `focus`: crossfade whenever a window's focus state flips. A
             // window seen for the first time takes its colour immediately.
@@ -287,20 +365,39 @@ impl<W: SpaceElement + Clone + Eq + Hash> AnimStore<W> {
             match self.targets.insert(window.clone(), *target) {
                 // A window that was already here has not moved.
                 Some(previous) if previous == *target => {}
-                // First sighting: `window-open`. It appears at its target
-                // rather than flying in from the origin.
+                // First sighting: `window-open`, or `prompt-open` for a prompt.
+                // It appears at its target rather than flying in from the origin.
                 None => {
-                    if let Some((leg, style)) =
+                    let is_prompt = window.is_prompt();
+                    let resolved = if is_prompt {
+                        *prompt.get_or_insert_with(|| resolve(anims, Event::PromptOpen, now, shed))
+                    } else {
                         *open.get_or_insert_with(|| resolve(anims, Event::WindowOpen, now, shed))
-                    {
+                    };
+                    if let Some((leg, style)) = resolved {
                         // An add-on style sets the run's length; the built-in
-                        // it falls back to runs on the same leg.
-                        let run = self
-                            .shaders
-                            .start(anims, RunKind::Open, now, shed, (0.0, 0.0), 0.0);
+                        // it falls back to runs on the same leg. No add-on
+                        // style serves a prompt.
+                        let run = if is_prompt {
+                            None
+                        } else {
+                            self.shaders
+                                .start(anims, RunKind::Open, now, shed, (0.0, 0.0), 0.0)
+                        };
                         let leg = run.as_ref().map_or(leg, |r| r.leg);
+                        let home = home_output(space, *target);
+                        let travel = home.and_then(|o| off_screen(style, *target, o));
                         let tracks = self.tracks.entry(window.clone()).or_default();
-                        tracks.open = Some(Track::arrive(leg, open_from(style)));
+                        // A full travel with no output to leave from fades.
+                        let from = travel.unwrap_or_else(|| {
+                            open_from(if matches!(style, "rise" | "drop") {
+                                "fade"
+                            } else {
+                                style
+                            })
+                        });
+                        tracks.open = Some(Track::arrive(leg, from));
+                        tracks.home = travel.and(home);
                         tracks.shader = run;
                     }
                 }
@@ -406,6 +503,7 @@ impl<W: SpaceElement + Clone + Eq + Hash> AnimStore<W> {
             let tracks = self.tracks.entry(window.clone()).or_default();
             match style {
                 "fade" => {
+                    tracks.home = None;
                     tracks.open = Some(Track::arrive(
                         leg,
                         Channels {
@@ -557,6 +655,13 @@ impl<W: SpaceElement + Clone + Eq + Hash> AnimStore<W> {
         t
     }
 
+    /// The output rect `window` is confined to while it travels in from off an
+    /// edge: drawn elsewhere it would show up on a neighbouring display.
+    pub fn confined(&self, window: &W) -> Option<Rectangle<i32, Logical>> {
+        let tracks = self.tracks.get(window)?;
+        tracks.open.and(tracks.home)
+    }
+
     /// A ghost's transform this frame, relative to where it left from.
     pub fn ghost_transform(&self, ghost: &Ghost<W>) -> Transform {
         if self.ghost_shader(ghost).is_some() {
@@ -655,6 +760,11 @@ mod tests {
             true
         }
     }
+    impl AnimWindow for Fake {
+        fn is_prompt(&self) -> bool {
+            self.0 >= 100
+        }
+    }
     impl SpaceElement for Fake {
         fn bbox(&self) -> Rectangle<i32, Logical> {
             Rectangle::new((0, 0).into(), self.1.get().into())
@@ -741,6 +851,95 @@ mod tests {
         assert!(!store.running());
         let end = store.transform(&w);
         assert!(end.is_identity() && !end.scaled());
+    }
+
+    /// A 1920x1080 output at the origin, mapped into `space`.
+    fn with_output(space: &mut Space<Fake>) {
+        let o = output();
+        o.change_current_state(
+            Some(smithay::output::Mode {
+                size: (1920, 1080).into(),
+                refresh: 60_000,
+            }),
+            None,
+            None,
+            None,
+        );
+        space.map_output(&o, (0, 0));
+    }
+
+    #[test]
+    fn a_prompt_rises_from_below_its_output_and_a_window_does_not() {
+        let smooth = anims(Preset::Smooth);
+        let (prompt, plain) = (Fake::new(100), Fake::new(1));
+        let mut space = Space::default();
+        with_output(&mut space);
+        space.map_element(prompt.clone(), (500, 300), false);
+        space.map_element(plain.clone(), (0, 0), false);
+        let mut store = AnimStore::default();
+        let t0 = Instant::now();
+        store.sync_at(&space, &smooth, None, t0);
+        let t = store.transform(&prompt);
+        // Top edge below the output's bottom edge, opaque, full size.
+        assert!(300 + t.loc().y > 1080, "{t:?}");
+        assert!(t.alpha == 1.0 && !t.scaled());
+        assert_eq!(store.confined(&prompt).map(|g| g.size.h), Some(1080));
+        assert!(store.transform(&plain).scaled());
+        assert_eq!(store.confined(&plain), None);
+        store.sync_at(&space, &smooth, None, t0 + ms(1000));
+        assert!(store.transform(&prompt).is_identity());
+        assert_eq!(store.confined(&prompt), None);
+    }
+
+    #[test]
+    fn any_window_can_drop_from_above() {
+        let mut a = anims(Preset::Smooth);
+        a.overrides.insert(
+            Event::WindowOpen,
+            ec_abyss_config::animations::Override {
+                style: Some("drop".into()),
+                ..Default::default()
+            },
+        );
+        let w = Fake::new(1);
+        let mut space = Space::default();
+        with_output(&mut space);
+        space.map_element(w.clone(), (100, 100), false);
+        let mut store = AnimStore::default();
+        store.sync_at(&space, &a, None, Instant::now());
+        // Bottom edge above the output's top edge.
+        assert!(100 + 200 + store.transform(&w).loc().y < 0);
+    }
+
+    #[test]
+    fn a_window_with_no_size_yet_opens_once_it_has_one() {
+        let smooth = anims(Preset::Smooth);
+        let w = Fake::new(1);
+        w.1.set((0, 0));
+        let mut space = Space::default();
+        let mut store = AnimStore::default();
+        let t0 = Instant::now();
+        space.map_element(w.clone(), (0, 0), false);
+        store.sync_at(&space, &smooth, None, t0);
+        assert!(!store.running());
+        w.1.set((300, 200));
+        store.sync_at(&space, &smooth, None, t0 + ms(50));
+        assert!(store.running() && store.transform(&w).scaled());
+    }
+
+    #[test]
+    fn a_prompt_track_leaves_the_output_and_arrives_from_it() {
+        let now = Instant::now();
+        let panel = Rectangle::new((600, 400).into(), (400, 200).into());
+        let out = Size::from((1920, 1080));
+        let leg = Leg::new(now, 200, ec_abyss_config::animations::Curve::EaseInOut);
+        let close = prompt_track(leg, "swipe-up", true, panel, out);
+        assert!(close.at(now).0.is_zero());
+        assert!(600.0 + close.at(now + ms(200)).0.dy < 0.0);
+        let open = prompt_track(leg, "rise", false, panel, out);
+        assert!(400.0 + open.at(now).0.dy > 1080.0);
+        assert!(open.at(now + ms(200)).0.is_zero() && open.done(now + ms(200)));
+        assert_eq!(prompt_track(leg, "fade", false, panel, out).at(now).0.alpha, -1.0);
     }
 
     #[test]

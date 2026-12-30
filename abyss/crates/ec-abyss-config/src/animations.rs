@@ -32,10 +32,14 @@ pub enum Event {
     ChipRemove,
     BarLayout,
     Toast,
+    /// `window-open` for a prompt window (the sudo prompt, portal dialogs)
+    /// and the compositor's own prompts.
+    PromptOpen,
+    PromptClose,
 }
 
 impl Event {
-    pub const ALL: [Event; 15] = [
+    pub const ALL: [Event; 17] = [
         Event::WindowOpen,
         Event::WindowClose,
         Event::WindowMove,
@@ -51,6 +55,8 @@ impl Event {
         Event::ChipRemove,
         Event::BarLayout,
         Event::Toast,
+        Event::PromptOpen,
+        Event::PromptClose,
     ];
 
     /// The KDL node name.
@@ -71,6 +77,8 @@ impl Event {
             Event::ChipRemove => "chip-remove",
             Event::BarLayout => "bar-layout",
             Event::Toast => "toast",
+            Event::PromptOpen => "prompt-open",
+            Event::PromptClose => "prompt-close",
         }
     }
 
@@ -83,8 +91,8 @@ impl Event {
     /// (`pack:style`) is never in this list.
     pub fn styles(self) -> &'static [&'static str] {
         match self {
-            Event::WindowOpen => &["pop", "fade", "slide", "zoom", "none"],
-            Event::WindowClose => &["pop", "fade", "slide", "none"],
+            Event::WindowOpen => &["pop", "fade", "slide", "zoom", "rise", "drop", "none"],
+            Event::WindowClose => &["pop", "fade", "slide", "swipe-down", "swipe-up", "none"],
             Event::WindowMove => &["glide", "morph", "none"],
             Event::WorkspaceSwitch => &["slide", "slide-vertical", "fade", "none"],
             Event::WindowToWorkspace => &["carry", "fade", "none"],
@@ -95,6 +103,8 @@ impl Event {
             Event::ChipAdd | Event::ChipRemove => &["grow", "fade", "none"],
             Event::BarLayout => &["glide", "none"],
             Event::Toast => &["slide", "fade", "none"],
+            Event::PromptOpen => &["rise", "drop", "pop", "fade", "none"],
+            Event::PromptClose => &["swipe-down", "swipe-up", "pop", "fade", "none"],
         }
     }
 
@@ -246,6 +256,11 @@ fn smooth(ev: Event) -> (&'static str, u32, Curve) {
         Event::ChipAdd | Event::ChipRemove => ("grow", 220, Spring),
         Event::BarLayout => ("glide", 220, Spring),
         Event::Toast => ("slide", 220, Spring),
+        // Critically damped: it arrives with life and never overshoots.
+        Event::PromptOpen => ("rise", 340, Spring),
+        // Starts and ends gently: `ease-in` would hang for half its length
+        // and then whip away, `ease-out` would jump off the mark.
+        Event::PromptClose => ("swipe-down", 200, EaseInOut),
     }
 }
 
@@ -401,6 +416,8 @@ mod tests {
             (Event::ChipRemove, "grow", 220, Spring),
             (Event::BarLayout, "glide", 220, Spring),
             (Event::Toast, "slide", 220, Spring),
+            (Event::PromptOpen, "rise", 340, Spring),
+            (Event::PromptClose, "swipe-down", 200, EaseInOut),
         ];
         for (ev, s, ms, c) in want {
             assert_eq!(row(&a, ev), (s.to_string(), ms, c), "{}", ev.key());
@@ -423,6 +440,21 @@ mod tests {
             };
             assert_eq!((s.as_str(), ms), want, "{}", ev.key());
         }
+    }
+
+    #[test]
+    fn prompts_never_bounce_in_any_preset() {
+        for p in Preset::ALL {
+            for ev in [Event::PromptOpen, Event::PromptClose] {
+                assert_ne!(with(p).resolve(ev).curve, Curve::Bounce);
+            }
+        }
+        let a = with(Preset::Lively);
+        assert_eq!(row(&a, Event::PromptOpen), ("rise".into(), 408, Curve::Spring));
+        let mut a = with(Preset::Smooth);
+        a.reduce_motion = true;
+        assert_eq!(row(&a, Event::PromptOpen), ("fade".into(), 100, Curve::EaseOut));
+        assert_eq!(row(&a, Event::PromptClose), ("fade".into(), 100, Curve::EaseOut));
     }
 
     #[test]

@@ -309,10 +309,25 @@ fn settles(changed: bool, mapped: bool, rules: bool, named: bool) -> bool {
     changed || (mapped && (named || !rules))
 }
 
+/// Tell the renderer that `window` animates as a prompt (COMP-02 §9).
+pub(super) fn mark_prompt(window: &Window, app_id: &str) {
+    if is_prompt(app_id) {
+        window
+            .user_data()
+            .insert_if_missing(|| ec_abyss_render::userdata::PromptWindow);
+    }
+}
+
+/// Whether `app_id` is one of the OS's own prompt windows.
+pub fn is_prompt(app_id: &str) -> bool {
+    matches!(app_id, "ec-secret-prompt" | "ecl-portal-ui")
+}
+
 /// Returns the placement and whether the window has named itself yet.
 fn evaluate(state: &mut AbyssState, window: &Window, placing: bool) -> (Placement, bool) {
     let mut placement = Placement::default();
     let facts = Facts::gather(state, window);
+    mark_prompt(window, &facts.app_id);
     // A dialog/utility window (xdg_toplevel with a parent, or an X11 window
     // carrying WM_TRANSIENT_FOR / a non-Normal window type) floats by
     // default — nothing declares this via windowrule today, so without this

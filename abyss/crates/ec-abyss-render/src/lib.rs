@@ -3119,7 +3119,10 @@ fn window_elements(
     let deco = &config.decoration;
     // Only windows that reach this output get any decoration work. A window
     // across a seam reaches both outputs and is drawn, cut to each one, on both.
-    let live = windows_on_output(space, output_geo, |w| store.anim.transform(w).loc());
+    let mut live = windows_on_output(space, output_geo, |w| store.anim.transform(w).loc());
+    // A window travelling in from off its own output's edge is not shown on
+    // the display that edge leads to.
+    live.retain(|w| store.anim.confined(w).is_none_or(|home| home == output_geo));
     // The output's own rectangle, output-local physical: nothing of a window
     // (surface tree, popups, decorations) is ever drawn outside it.
     let out_rect = Rectangle::new(
@@ -3152,13 +3155,12 @@ fn window_elements(
     // Whether the bezel's program (glass, frost) can draw here, per mode.
     let mut bezel_ok: [Option<bool>; 2] = [None; 2];
 
-    let keep_frames = anim::resolve(
-        &config.animations,
-        ec_abyss_config::animations::Event::WindowClose,
-        store.anim.now(),
-        store.anim.shed(),
-    )
-    .is_some();
+    let keep_frames = {
+        use ec_abyss_config::animations::Event;
+        [Event::WindowClose, Event::PromptClose]
+            .into_iter()
+            .any(|ev| anim::resolve(&config.animations, ev, store.anim.now(), store.anim.shed()).is_some())
+    };
     if !keep_frames {
         store.anim.forget_frames();
     }
