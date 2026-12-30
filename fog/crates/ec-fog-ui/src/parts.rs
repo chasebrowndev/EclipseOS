@@ -34,20 +34,20 @@ pub fn glyph<'a>(g: Glyph) -> Element<'a, Message> {
         Glyph::Folder => (
             size::GLYPH_LONG,
             size::GLYPH_SHORT,
-            color::GLYPH_FOLDER,
+            color::glyph_folder(),
             Color::TRANSPARENT,
         ),
         Glyph::File => (
             size::GLYPH_SHORT,
             size::GLYPH_LONG,
-            color::GLYPH_FILE,
-            color::GLYPH_EDGE,
+            color::glyph_file(),
+            color::glyph_edge(),
         ),
         Glyph::Place => (
             size::PLACE_GLYPH,
             size::PLACE_GLYPH,
-            color::GLYPH_FILE,
-            color::GLYPH_EDGE,
+            color::glyph_file(),
+            color::glyph_edge(),
         ),
     };
     container(Space::new().width(w).height(h))
@@ -65,7 +65,7 @@ pub fn glyph<'a>(g: Glyph) -> Element<'a, Message> {
 
 /// Something clickable that is not a row: a crumb, a column label, a tray
 /// or trash-bar action, a sheet's button. At rest it is its content; under
-/// the pointer it takes the hover wash (tokens `LIFT_SOFT`), pressed a
+/// the pointer it takes the hover wash (the `hover` token), pressed a
 /// step more. Never gold: the pointer is not state.
 ///
 /// A part because iced's `button` brings its own filled look, and the
@@ -81,8 +81,8 @@ pub fn hover<'a>(
         .on_press(on_press)
         .style(move |_, status| {
             let fill = match status {
-                button::Status::Hovered => color::HOVER,
-                button::Status::Pressed => color::MARK_FILL,
+                button::Status::Hovered => color::hover(),
+                button::Status::Pressed => color::mark(),
                 _ => Color::TRANSPARENT,
             };
             button::Style {
@@ -102,9 +102,9 @@ pub fn hover<'a>(
 /// place, not the pane's live value.
 pub fn drop_well() -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::MARK_FILL)),
+        background: Some(Background::Color(color::mark())),
         border: Border {
-            color: color::TEXT_SECONDARY,
+            color: color::text_secondary(),
             width: size::HAIRLINE,
             radius: look().chip_radius.into(),
         },
@@ -112,9 +112,9 @@ pub fn drop_well() -> container::Style {
     }
 }
 
-/// The thing in hand: its glyph and what it is, on the nearly opaque menu
-/// ground with a strong edge (`ec-ui`'s `drag_ghost`), so it stays
-/// legible over rows, places or the desktop showing through.
+/// The thing in hand: its glyph and what it is, on the opaque menu ground
+/// with its hairline (`ec_ui::theme::menu_surface`), so it stays legible over
+/// rows, places or the desktop showing through.
 pub fn ghost<'a>(g: Glyph, what: String) -> Element<'a, Message> {
     let r = look().chip_radius;
     container(
@@ -122,7 +122,7 @@ pub fn ghost<'a>(g: Glyph, what: String) -> Element<'a, Message> {
             glyph(g),
             iced::widget::text(what)
                 .size(size::TEXT)
-                .color(color::TEXT)
+                .color(color::text())
                 .wrapping(iced::widget::text::Wrapping::None),
         ]
         .spacing(size::GLYPH_GAP)
@@ -133,15 +133,7 @@ pub fn ghost<'a>(g: Glyph, what: String) -> Element<'a, Message> {
     .max_width(size::GHOST_MAX_W)
     .clip(true)
     .align_y(alignment::Vertical::Center)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(color::MENU_GROUND)),
-        border: Border {
-            color: color::BORDER_STRONG,
-            width: size::HAIRLINE,
-            radius: r.into(),
-        },
-        ..Default::default()
-    })
+    .style(ec_ui::theme::menu_surface(r))
     .width(Length::Shrink)
     .into()
 }

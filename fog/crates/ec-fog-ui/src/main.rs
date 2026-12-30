@@ -120,12 +120,12 @@ fn main() -> iced::Result {
         None => resolve(&cwd, std::env::args_os().nth(1)),
     };
     let picking = pick.is_some();
-    // The desktop's rounding, blur, opacity and motion, and the contrast
-    // floor over them (FOG §Visual design).
-    theme::init(
-        ec_fog_config::theme::load(&ec_fog_config::theme::paths()),
-        config.appearance,
-    );
+    // The live palette, faces and accent come from ec-ui: synced before iced
+    // starts (a socket read, never a filesystem one), then followed through
+    // `theme_subscription`. The desktop's rounding, blur and motion, and
+    // fog.kdl's `appearance`, are read here too.
+    ec_ui::ipc::sync_theme_now();
+    theme::init(theme::Desktop::read(), config.appearance);
 
     let app = iced::application(
         move || {
@@ -138,7 +138,7 @@ fn main() -> iced::Result {
         app::update,
         view::view,
     );
-    let result = theme::font::BYTES
+    let result = ec_ui::FONTS
         .iter()
         .fold(app, |app, face| app.font(*face))
         .title(|app: &app::App| match &app.pick {
@@ -146,13 +146,8 @@ fn main() -> iced::Result {
             None => "Fog".to_owned(),
         })
         .subscription(app::subscription)
-        .theme(|_: &app::App| theme::iced_theme())
-        .style(|_: &app::App, _| iced::theme::Style {
-            // The window's own ground is the tint the view paints; the
-            // compositor's blur shows through it.
-            background_color: iced::Color::TRANSPARENT,
-            text_color: theme::color::TEXT,
-        })
+        .theme(|_: &app::App| ec_ui::theme::theme())
+        .style(ec_ui::theme::clear_window)
         .default_font(theme::DEFAULT_FONT)
         .window(window::Settings {
             size: Size::new(theme::size::WINDOW_W, theme::size::WINDOW_H),

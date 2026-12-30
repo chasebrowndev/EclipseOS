@@ -28,7 +28,6 @@ use ec_fog_widgets::scroll_into_view;
 use iced::keyboard::{self, key::Named, Key, Modifiers};
 use iced::widget::operation::{scroll_to, AbsoluteOffset};
 use iced::widget::Id;
-use iced::window::Screenshot;
 use iced::{window, Subscription, Task};
 use jiff::tz::TimeZone;
 
@@ -191,8 +190,15 @@ pub enum Message {
     Act(Action),
     /// A frame is being drawn: step the springs.
     Frame(Instant),
-    /// The window, snapshotted for the sheet that just opened.
-    Backdrop(Screenshot),
+    /// The window was opened: attach its glass (ec-ui's `glass`).
+    GlassWindow(window::Id),
+    /// The attach answered (the compositor took the window's glass or not;
+    /// the panes check `ec_ui::glass::available` for themselves).
+    GlassReady,
+    /// The live theme changed, or the compositor's glass capability did:
+    /// the desktop's values are read again.
+    ThemeChanged,
+    GlassCapability,
     /// The pointer entered a row, or left row `usize`.
     Hover(usize),
     Unhover(usize),
@@ -439,9 +445,7 @@ impl App {
         };
         self.keys = c.keys;
         self.actions = c.actions;
-        if theme::set_appearance(c.appearance) {
-            self.motion.restyled();
-        }
+        theme::set_appearance(c.appearance);
     }
 
     /// Hand `spec` to the tray, which sends it when nothing is in flight.
@@ -793,10 +797,6 @@ fn rescroll(i: usize) -> Task<Message> {
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
     let task = match message {
         Message::Frame(now) => return frame(app, now),
-        Message::Backdrop(shot) => {
-            app.motion.backdrop(shot);
-            return Task::none();
-        }
         Message::Hover(i) => {
             app.motion.hover(Some(i));
             return Task::none();
@@ -830,14 +830,16 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.drag_escaped = false;
             Task::none()
         }
-        Message::Resized => {
-            app.motion.resized();
-            handle(app, Message::Resized)
+        Message::GlassWindow(id) => ec_ui::glass::attach_window(id).map(|_| Message::GlassReady),
+        Message::GlassReady => Task::none(),
+        Message::ThemeChanged | Message::GlassCapability => {
+            theme::set_desktop(theme::Desktop::read());
+            Task::none()
         }
         m => handle(app, m),
     };
-    let motion = motion::sync(app);
-    Task::batch([task, motion])
+    motion::sync(app);
+    task
 }
 
 /// Step the springs, and the benchmark's scroll.
@@ -852,7 +854,7 @@ fn frame(app: &mut App, now: Instant) -> Task<Message> {
     }
     if b.sheet && matches!(app.overlay, Overlay::None) {
         app.overlay = Overlay::Palette(Palette::default());
-        let _ = motion::sync(app);
+        motion::sync(app);
         return Task::none();
     }
     let Some(b) = &mut app.bench else {
@@ -1117,7 +1119,10 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
         }
         // Handled in `update`.
         Message::Frame(_)
-        | Message::Backdrop(_)
+        | Message::GlassWindow(_)
+        | Message::GlassReady
+        | Message::ThemeChanged
+        | Message::GlassCapability
         | Message::Hover(_)
         | Message::Unhover(_)
         | Message::PlaceHover(_)
@@ -1795,6 +1800,9 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         keyboard::listen().map(Message::Key),
         conn::subscription().map(Message::Conn),
         window::resize_events().map(|_| Message::Resized),
+        ec_ui::ipc::theme_subscription(|| Message::ThemeChanged),
+        ec_ui::glass::capability_changes(|| Message::GlassCapability),
+        ec_ui::glass::xdg_window().map(Message::GlassWindow),
     ];
     if !app.tray.jobs.is_empty() {
         subs.push(ec_fog_widgets::tick::every(TRAY_TICK).map(Message::Tick));

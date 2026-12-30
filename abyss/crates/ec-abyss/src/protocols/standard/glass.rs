@@ -53,8 +53,9 @@ const BEVEL_SCALE_SINCE: u32 = ec_protocols::glass::BEVEL_SCALE_SINCE;
 /// the global to it like any other. `ec-lock` is the screen locker: while the
 /// session is locked its panes are drawn over the wallpaper alone (ADR 0129).
 /// `ec-setup` is the graphical installer (D-03 §5): a sheet of glass over the
-/// wallpaper on the live medium.
-pub const DEFAULT_ALLOW: [&str; 10] = [
+/// wallpaper on the live medium. `ec-fog-ui` is the file manager and picker
+/// (FOG §Visual design).
+pub const DEFAULT_ALLOW: [&str; 11] = [
     "ec-hyperion-bar",
     "ec-launcher",
     "ec-toasts",
@@ -65,6 +66,7 @@ pub const DEFAULT_ALLOW: [&str; 10] = [
     "ec-greeter-ui",
     "ec-lock",
     "ec-setup",
+    "ec-fog-ui",
 ];
 
 /// On a surface's data map: whether it already has a glass object, which is
@@ -539,7 +541,7 @@ mod tests {
         for name in ["ec-lock2", "ec-lockd", "lock", "swaylock", "ec-lock "] {
             assert!(!allow.contains(name), "{name}");
         }
-        assert_eq!(DEFAULT_ALLOW.len(), 10);
+        assert_eq!(DEFAULT_ALLOW.len(), 11);
     }
 
     /// The graphical installer (D-03 §5) binds the global; a lookalike may not.

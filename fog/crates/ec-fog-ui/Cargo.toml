@@ -13,8 +13,9 @@ name = "ec-fog-ui"
 path = "src/main.rs"
 
 [dependencies]
-ec-theme = { path = "../../../abyss/crates/ec-theme" }
-ec-style-tokens = { path = "../../../abyss/crates/ec-style-tokens" }
+# The desktop's design system: the palette, fonts, glass panes and the
+# compositor's live theme (ADR 0084). Fog draws with it, as ec-settings does.
+ec-ui = { path = "../../../shell/crates/ec-ui" }
 ec-fog-proto.workspace = true
 ec-fog-config.workspace = true
 ec-fog-widgets.workspace = true

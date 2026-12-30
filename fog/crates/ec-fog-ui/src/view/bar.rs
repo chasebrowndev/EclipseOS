@@ -66,7 +66,7 @@ fn ctl(
                 width: if edge.a > 0.0 { size::HAIRLINE } else { 0.0 },
                 radius: r.into(),
             },
-            text_color: color::TEXT,
+            text_color: color::text(),
             ..Default::default()
         }
     }
@@ -86,7 +86,7 @@ fn dropdown<'a>(
         r = r.push(caption(
             p.to_owned(),
             size::TEXT_SMALL,
-            color::TEXT_TERTIARY,
+            color::text_tertiary(),
         ));
     }
     r = r
@@ -94,20 +94,20 @@ fn dropdown<'a>(
             elide(value)
                 .size(size::TEXT)
                 .font(font::UI)
-                .color(color::TEXT),
+                .color(color::text()),
         )
-        .push(chevron(color::TEXT_SECONDARY));
+        .push(chevron(color::text_secondary()));
     let rest = if open {
-        (color::MARK_FILL, color::RIM)
+        (color::mark(), color::rim())
     } else {
-        (color::FIELD, color::BORDER)
+        (color::field(), color::border())
     };
     button(container(r).width(Length::Fill).center_y(Length::Fill))
         .width(size::DROP_W)
         .height(size::INPUT_H)
         .padding([0.0, size::PAD_X - size::PILL_X])
         .on_press(on)
-        .style(ctl(rest, (color::MARK_FILL, color::BORDER_STRONG)))
+        .style(ctl(rest, (color::mark(), color::border_strong())))
         .into()
 }
 
@@ -115,7 +115,7 @@ fn dropdown<'a>(
 fn top_row<'a>(req: &'a PickRequest, ui: &'a Ui, b: &'a Browser) -> Option<Element<'a, Message>> {
     let _ = b;
     let head = |s: &'static str| {
-        container(caption(s, size::CAPTION, color::TEXT_TERTIARY))
+        container(caption(s, size::CAPTION, color::text_tertiary()))
             .width(size::BAR_LABEL_W)
             .align_y(alignment::Vertical::Center)
             .height(size::INPUT_H)
@@ -126,19 +126,19 @@ fn top_row<'a>(req: &'a PickRequest, ui: &'a Ui, b: &'a Browser) -> Option<Eleme
             let caret = if ui.typing {
                 color::accent()
             } else {
-                color::TEXT_TERTIARY
+                color::text_tertiary()
             };
             let line = row![
-                label(before.to_owned(), size::TEXT, color::TEXT),
+                label(before.to_owned(), size::TEXT, color::text()),
                 super::block(size::CARET_W, size::TEXT, Some(caret)),
-                label(after.to_owned(), size::TEXT, color::TEXT),
+                label(after.to_owned(), size::TEXT, color::text()),
             ]
             .align_y(alignment::Vertical::Center);
             let typing = ui.typing;
             let rest = if typing {
-                (color::MARK_FILL, color::RIM)
+                (color::mark(), color::rim())
             } else {
-                (color::FIELD, color::BORDER)
+                (color::field(), color::border())
             };
             let name = button(
                 container(line)
@@ -150,7 +150,7 @@ fn top_row<'a>(req: &'a PickRequest, ui: &'a Ui, b: &'a Browser) -> Option<Eleme
             .height(size::INPUT_H)
             .padding([0.0, size::PAD_X - size::PILL_X])
             .on_press(Message::PickName)
-            .style(ctl(rest, (color::MARK_FILL, color::BORDER_STRONG)));
+            .style(ctl(rest, (color::mark(), color::border_strong())));
             Some(
                 row![head("name"), name]
                     .align_y(alignment::Vertical::Center)
@@ -167,7 +167,7 @@ fn top_row<'a>(req: &'a PickRequest, ui: &'a Ui, b: &'a Browser) -> Option<Eleme
                 elide(names.join(", "))
                     .size(size::MONO)
                     .font(font::DATA)
-                    .color(color::TEXT_SECONDARY),
+                    .color(color::text_secondary()),
             )
             .padding([0.0, size::PAD_X - size::PILL_X])
             .width(Length::Fill)
@@ -223,7 +223,7 @@ fn checkbox<'a>(name: &str, on: bool, i: usize) -> Element<'a, Message> {
             .width(size::CHECK - 6.0)
             .height(size::CHECK - 6.0)
             .style(move |_| container::Style {
-                background: Some(Background::Color(color::TEXT)),
+                background: Some(Background::Color(color::text())),
                 border: Border {
                     radius: size::GLYPH_R.into(),
                     ..Default::default()
@@ -236,9 +236,9 @@ fn checkbox<'a>(name: &str, on: bool, i: usize) -> Element<'a, Message> {
     .center(size::CHECK)
     .style(move |_| {
         let (fill, edge) = if on {
-            (color::LIFT_STRONG, color::RIM)
+            (color::lift_strong(), color::rim())
         } else {
-            (color::FIELD, color::BORDER_STRONG)
+            (color::field(), color::border_strong())
         };
         pill(fill, edge, None, size::GLYPH_R)
     });
@@ -246,7 +246,7 @@ fn checkbox<'a>(name: &str, on: bool, i: usize) -> Element<'a, Message> {
         container(
             row![
                 boxed,
-                caption(name.to_owned(), size::TEXT, color::TEXT_SECONDARY)
+                caption(name.to_owned(), size::TEXT, color::text_secondary())
             ]
             .spacing(size::GLYPH_GAP)
             .align_y(alignment::Vertical::Center),
@@ -258,8 +258,8 @@ fn checkbox<'a>(name: &str, on: bool, i: usize) -> Element<'a, Message> {
     .on_press(Message::PickToggle(i))
     .style(move |_, status| {
         let fill = match status {
-            button::Status::Hovered => color::HOVER,
-            button::Status::Pressed => color::MARK_FILL,
+            button::Status::Hovered => color::hover(),
+            button::Status::Pressed => color::mark(),
             _ => Color::TRANSPARENT,
         };
         button::Style {
@@ -283,26 +283,29 @@ fn action<'a>(
 ) -> Element<'a, Message> {
     let enabled = on.is_some();
     let fg = match (enabled, primary) {
-        (false, _) => color::TEXT_TERTIARY,
-        (true, true) => color::TEXT,
-        (true, false) => color::TEXT_SECONDARY,
+        (false, _) => color::text_tertiary(),
+        (true, true) => color::text(),
+        (true, false) => color::text_secondary(),
     };
     let (rest, hover) = match (enabled, primary, danger) {
         (_, _, true) => (
-            (color::DANGER_FILL, color::DANGER_BORDER),
-            (color::DANGER_FILL, color::DANGER),
+            (color::danger_fill(), color::danger()),
+            (color::danger_fill(), color::danger()),
         ),
-        (false, _, _) => ((color::FIELD, color::BORDER), (color::FIELD, color::BORDER)),
+        (false, _, _) => (
+            (color::field(), color::border()),
+            (color::field(), color::border()),
+        ),
         (true, true, _) => (
-            (color::LIFT_STRONG, color::RIM),
-            (color::LIFT_HOVER, color::RIM),
+            (color::lift_strong(), color::rim()),
+            (color::lift_hover(), color::rim()),
         ),
         (true, false, _) => (
-            (Color::TRANSPARENT, color::BORDER),
-            (color::MARK_FILL, color::BORDER_STRONG),
+            (Color::TRANSPARENT, color::border()),
+            (color::mark(), color::border_strong()),
         ),
     };
-    let fg = if danger { color::DANGER } else { fg };
+    let fg = if danger { color::danger() } else { fg };
     let b = button(
         container(caption(word, size::TEXT, fg).font(if primary {
             font::UI_MEDIUM
@@ -329,12 +332,12 @@ fn action_row<'a>(req: &'a PickRequest, ui: &'a Ui, b: &'a Browser) -> Element<'
             caption(
                 format!("“{name}” already exists. Replace it?"),
                 size::TEXT,
-                color::TEXT,
+                color::text(),
             ),
             caption(
                 "y replace · esc keep",
                 size::TEXT_SMALL,
-                color::TEXT_TERTIARY
+                color::text_tertiary()
             ),
             Space::new().width(Length::Fill),
             action(
@@ -371,8 +374,8 @@ fn action_row<'a>(req: &'a PickRequest, ui: &'a Ui, b: &'a Browser) -> Element<'
         ));
     }
     let (said, fg) = match ui.hint {
-        Some(h) => (h.to_owned(), color::DANGER),
-        None => (picker::summary(req, ui, b), color::TEXT_SECONDARY),
+        Some(h) => (h.to_owned(), color::danger()),
+        None => (picker::summary(req, ui, b), color::text_secondary()),
     };
     r = r.push(
         container(elide(said).size(size::TEXT_SMALL).font(font::UI).color(fg))
@@ -411,7 +414,7 @@ pub fn menu<'a>(app: &'a App, m: Menu) -> Option<Element<'a, Message>> {
         let fg = if cursor {
             color::accent_text()
         } else {
-            color::TEXT
+            color::text()
         };
         let cell = container(
             elide(name.to_owned())
@@ -430,11 +433,9 @@ pub fn menu<'a>(app: &'a App, m: Menu) -> Option<Element<'a, Message>> {
                 .on_press(Message::PickSet(m.of, i))
                 .style(move |_, status| {
                     let fill = match (cursor, used, status) {
-                        (_, _, button::Status::Hovered | button::Status::Pressed) => {
-                            color::MARK_FILL
-                        }
+                        (_, _, button::Status::Hovered | button::Status::Pressed) => color::mark(),
                         (true, _, _) => color::accent_fill(),
-                        (_, true, _) => color::HOVER,
+                        (_, true, _) => color::hover(),
                         _ => Color::TRANSPARENT,
                     };
                     button::Style {
@@ -448,20 +449,13 @@ pub fn menu<'a>(app: &'a App, m: Menu) -> Option<Element<'a, Message>> {
                 }),
         );
     }
+    // An opaque menu ground (ec-ui's `menu_surface`): a menu is aimed at, so
+    // it is never smoked glass over the rows behind it.
     let l = look();
     let panel = container(col)
         .padding(size::MENU_PAD)
         .width(size::DROP_W)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(color::MENU_GROUND)),
-            border: Border {
-                color: color::BORDER_STRONG,
-                width: size::HAIRLINE,
-                radius: l.inset_radius.into(),
-            },
-            shadow: l.menu_shadow(),
-            ..Default::default()
-        });
+        .style(ec_ui::theme::menu_surface(l.inset_radius));
     // The filter sits first in the action row, choices in the row above it.
     let slot = match m.of {
         Of::Filter => 0,

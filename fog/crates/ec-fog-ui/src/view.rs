@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use ec_fog_config::{Action, Target};
 use ec_fog_proto::{Entry, JobStatus, Kind, SortKey, StatReply, TrashItem};
-use ec_fog_widgets::{draggable, elide, glass, virtual_list};
+use ec_fog_widgets::{draggable, elide, virtual_list};
 use iced::widget::text::Wrapping;
 use iced::widget::{
     column, container, mouse_area, opaque, responsive, row, stack, text, Column, Row, Space,
@@ -41,10 +41,20 @@ use crate::ops::{resolution_label, Confirm, Conflict, Job, JobKind, NameEntry, N
 use crate::palette::{Item, Palette};
 use crate::parts::{self, Glyph};
 use crate::state::{join, split_parent, Browser, Notice};
-use crate::theme::{alpha, color, font, look, motion, size};
+use crate::theme::{alpha, color, font, glass_on, look, motion, size};
+use ec_ui::tokens::{pane::WINDOW_LENS_BEZEL, space};
+use ec_ui::widget::{glass_panel, Fade};
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let l = look();
+    // The window is one lens pane the compositor draws (ec-settings' shape);
+    // the content is drawn over it. With glass off the lens is not drawn and
+    // the window's own opaque ground stands in.
+    ec_ui::glass::root_sole(window(app))
+        .lens(look().radius, WINDOW_LENS_BEZEL)
+        .into()
+}
+
+fn window(app: &App) -> Element<'_, Message> {
     let b = app.tabs.active();
     let m = &app.motion;
     let mut main = Column::new();
@@ -91,7 +101,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let base = container(page)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(move |_| ground(l.window, Some(color::TEXT)));
+        .style(ec_ui::theme::window_pane(glass_on()));
 
     let k = m.sheet.value;
     if let Some(menu) = app.pickui.as_ref().and_then(|u| u.menu) {
@@ -107,6 +117,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             conflict_dialog(app, c, ink(k)),
             None,
             Place::Centre,
+            size::DIALOG_W,
         );
     }
     match &app.overlay {
@@ -116,6 +127,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             palette(app, p, ink(k)),
             Some(Message::Dismiss),
             Place::Top,
+            size::PALETTE_W,
         ),
         Overlay::Confirm(c) => modal(
             app,
@@ -123,13 +135,21 @@ pub fn view(app: &App) -> Element<'_, Message> {
             confirm_dialog(c, ink(k)),
             Some(Message::Confirm(false)),
             Place::Centre,
+            size::DIALOG_W,
         ),
         Overlay::Name(
             n @ NameEntry {
                 what: NameFor::Folder | NameFor::File,
                 ..
             },
-        ) => modal(app, base, name_sheet(n, ink(k)), None, Place::Top),
+        ) => modal(
+            app,
+            base,
+            name_sheet(n, ink(k)),
+            None,
+            Place::Top,
+            size::NAME_W,
+        ),
         _ => base.into(),
     }
 }
@@ -156,24 +176,32 @@ enum Place {
 }
 
 /// A sheet floating over the window: a light scrim (a click on it sends
-/// `dismiss`), then the glass, blurring the window's snapshot, scaling and
-/// fading in on its spring.
+/// `dismiss`), then the sheet, fading and rising in on its spring.
+///
+/// With glass on the body is left out from under the sheet: compositor glass
+/// is drawn beneath the client's own content, so list text would show
+/// through a glass sheet sharp. The window's lens pane and the scrim stand in
+/// for it. With glass off the body stays, and the sheet's ground is opaque.
 fn modal<'a>(
     app: &'a App,
     base: impl Into<Element<'a, Message>>,
     sheet: Element<'a, Message>,
     dismiss: Option<Message>,
     at: Place,
+    width: f32,
 ) -> Element<'a, Message> {
     let l = look();
-    let m = &app.motion;
-    let k = m.sheet.value;
-    let scale = motion::SHEET_FROM + (1.0 - motion::SHEET_FROM) * k;
-    let panel = glass(opaque(sheet), l.sheet())
-        .backdrop(m.backdrop.clone())
-        .opacity(k)
-        .scale(scale);
-    let placed = container(panel).width(Length::Fill).height(Length::Fill);
+    let k = app.motion.sheet.value;
+    let panel: Element<'a, Message> = Fade::new(
+        opaque(sheet_pane(l.radius, sheet)),
+        k,
+        motion::SHEET_RISE,
+        color::base(),
+    )
+    .into();
+    let placed = container(container(panel).width(Length::Fixed(width)))
+        .width(Length::Fill)
+        .height(Length::Fill);
     let placed = match at {
         Place::Top => placed
             .padding(Padding::ZERO.top(size::PALETTE_TOP))
@@ -181,6 +209,17 @@ fn modal<'a>(
         Place::Centre => placed.center(Length::Fill),
     };
     stack![base.into(), scrim(dismiss, k.min(1.0)), placed].into()
+}
+
+/// A floating sheet's ground. Compositor glass is drawn under the client's
+/// own content, so a glass sheet would show the listing through its text: the
+/// sheet is ec-ui's menu material instead, over a listing that stays put.
+fn sheet_pane<'a>(radius: f32, content: Element<'a, Message>) -> Element<'a, Message> {
+    container(content)
+        .padding(space::CARD)
+        .width(Length::Fill)
+        .style(ec_ui::theme::menu_surface(radius))
+        .into()
 }
 
 /// The dimmed window under a sheet; a click on it sends `dismiss`. Opaque:
@@ -191,7 +230,7 @@ fn scrim<'a>(dismiss: Option<Message>, k: f32) -> Element<'a, Message> {
         container(Space::new())
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(move |_| ground(fade(color::SCRIM, k), None)),
+            .style(move |_| ground(fade(color::scrim(), k), None)),
     );
     match dismiss {
         Some(m) => opaque(s.on_press(m)),
@@ -248,7 +287,7 @@ fn block<'a>(w: impl Into<Length>, h: impl Into<Length>, c: Option<Color>) -> El
 }
 
 fn rule_h<'a>(k: f32) -> Element<'a, Message> {
-    block(Length::Fill, size::HAIRLINE, Some(fade(color::RULE, k)))
+    block(Length::Fill, size::HAIRLINE, Some(fade(color::rule(), k)))
 }
 
 /// Nothing modal is open: the regions' own cursors may take the gold.
@@ -259,7 +298,7 @@ fn unobstructed(app: &App) -> bool {
 /// An inset field's ground: one step off the window, a hairline edge.
 fn field_style() -> impl Fn(&iced::Theme) -> container::Style {
     let r = look().inset_radius;
-    move |_| pill(color::FIELD, color::BORDER, None, r)
+    move |_| pill(color::field(), color::border(), None, r)
 }
 
 /// Which cursor is the gold one.
@@ -274,7 +313,7 @@ fn cursor_style(focused: bool) -> container::Style {
     let fill = if focused {
         color::accent_fill()
     } else {
-        color::MARK_FILL
+        color::mark()
     };
     pill(fill, Color::TRANSPARENT, None, look().chip_radius)
 }
@@ -312,9 +351,9 @@ fn tab_strip(app: &App) -> Element<'_, Message> {
                 name,
                 size::TEXT_SMALL,
                 if on {
-                    color::TEXT
+                    color::text()
                 } else {
-                    color::TEXT_TERTIARY
+                    color::text_tertiary()
                 },
             ))
             .max_width(size::TAB_MAX_W)
@@ -398,7 +437,7 @@ fn sidebar(app: &App, k: f32) -> Element<'_, Message> {
                 container(label(
                     title.to_uppercase(),
                     size::MICRO,
-                    color::TEXT_TERTIARY,
+                    color::text_tertiary(),
                 ))
                 .height(size::HEADER_H)
                 .align_y(alignment::Vertical::Center)
@@ -423,8 +462,12 @@ fn sidebar(app: &App, k: f32) -> Element<'_, Message> {
     }
     if app.places.is_empty() {
         col = col.push(block(Length::Fill, size::SECTION_GAP, None)).push(
-            container(caption("no places", size::TEXT_SMALL, color::TEXT_TERTIARY))
-                .padding([0.0, size::PAD_X]),
+            container(caption(
+                "no places",
+                size::TEXT_SMALL,
+                color::text_tertiary(),
+            ))
+            .padding([0.0, size::PAD_X]),
         );
     }
     let width = (size::SIDEBAR_W * k).max(0.0);
@@ -436,10 +479,10 @@ fn sidebar(app: &App, k: f32) -> Element<'_, Message> {
     .width(Length::Fill)
     .height(Length::Fill)
     .clip(true)
-    .style(move |_| ground(color::SIDEBAR, None));
+    .style(ec_ui::theme::sidebar(glass_on()));
     row![
         column,
-        block(size::HAIRLINE, Length::Fill, Some(color::RULE))
+        block(size::HAIRLINE, Length::Fill, Some(color::rule()))
     ]
     .width(width)
     .height(Length::Fill)
@@ -465,9 +508,9 @@ struct PlaceState {
 /// well.
 fn place_row(name: &str, st: PlaceState) -> Element<'static, Message> {
     let fg = if st.cursor || st.current {
-        color::TEXT
+        color::text()
     } else {
-        color::TEXT_SECONDARY
+        color::text_secondary()
     };
     let r = look().chip_radius;
     let style = move |_: &iced::Theme| {
@@ -477,7 +520,7 @@ fn place_row(name: &str, st: PlaceState) -> Element<'static, Message> {
         match (st.cursor, st.current, st.hover) {
             (true, _, _) => cursor_style(true),
             (false, true, _) => cursor_style(false),
-            (false, false, true) => pill(color::HOVER, Color::TRANSPARENT, None, r),
+            (false, false, true) => pill(color::hover(), Color::TRANSPARENT, None, r),
             _ => container::Style::default(),
         }
     };
@@ -527,7 +570,7 @@ fn capsule(app: &App) -> Element<'_, Message> {
             .height(size::CAPSULE_H)
             .width(Length::Fill)
             .align_y(alignment::Vertical::Center)
-            .style(move |_| pill(color::FIELD, color::BORDER, None, r)),
+            .style(move |_| pill(color::field(), color::border(), None, r)),
     )
     .padding(size::INSET)
     .width(Length::Fill)
@@ -551,11 +594,11 @@ fn path_bar(app: &App) -> Element<'_, Message> {
     let act = |name: &'static str, a: Action| {
         parts::hover(
             row![
-                caption(name, size::TEXT_SMALL, color::TEXT_SECONDARY),
+                caption(name, size::TEXT_SMALL, color::text_secondary()),
                 label(
                     format!(" {}", chord_of(app, Target::Action(a))),
                     size::MONO,
-                    color::TEXT_TERTIARY
+                    color::text_tertiary()
                 ),
             ]
             .align_y(alignment::Vertical::Center),
@@ -592,9 +635,9 @@ fn crumb_bar<'a>(path: Vec<u8>) -> Element<'a, Message> {
         let mut r = Row::new().align_y(alignment::Vertical::Center);
         for (i, (s, to)) in segs.into_iter().enumerate() {
             let fg = if i == last {
-                color::TEXT
+                color::text()
             } else {
-                color::TEXT_SECONDARY
+                color::text_secondary()
             };
             // An ancestor's trailing `/` is drawn apart, quieter, outside
             // its hover wash: the wash holds the name alone.
@@ -609,7 +652,7 @@ fn crumb_bar<'a>(path: Vec<u8>) -> Element<'a, Message> {
                 _ => r.push(container(l).padding(pad)),
             };
             if sep {
-                r = r.push(label("/", size::MONO, color::TEXT_TERTIARY));
+                r = r.push(label("/", size::MONO, color::text_tertiary()));
             }
         }
         container(r).width(Length::Fill).clip(true).into()
@@ -623,10 +666,10 @@ fn crumb_bar<'a>(path: Vec<u8>) -> Element<'a, Message> {
 fn line_edit<'a>(line: &LineEdit, caret: Color, ghost: String, k: f32) -> Element<'a, Message> {
     let (before, after) = line.halves();
     row![
-        label(before.to_owned(), size::TEXT, fade(color::TEXT, k)),
+        label(before.to_owned(), size::TEXT, fade(color::text(), k)),
         block(size::CARET_W, size::TEXT, Some(fade(caret, k))),
-        label(after.to_owned(), size::TEXT, fade(color::TEXT, k)),
-        label(ghost, size::TEXT, fade(color::TEXT_TERTIARY, k)),
+        label(after.to_owned(), size::TEXT, fade(color::text(), k)),
+        label(ghost, size::TEXT, fade(color::text_tertiary(), k)),
     ]
     .align_y(alignment::Vertical::Center)
     .into()
@@ -689,14 +732,14 @@ fn header(app: &App, scrollbar: bool) -> Element<'_, Message> {
                 r = r.push(caption(
                     "no folders",
                     size::TEXT_SMALL,
-                    color::TEXT_TERTIARY,
+                    color::text_tertiary(),
                 ));
             }
             for (i, e) in cands.iter().enumerate() {
                 let fg = if i == p.pick % cands.len().max(1) {
-                    color::TEXT
+                    color::text()
                 } else {
-                    color::TEXT_TERTIARY
+                    color::text_tertiary()
                 };
                 r = r.push(label(format!("{}/", e.display()), size::TEXT_SMALL, fg));
             }
@@ -723,9 +766,9 @@ fn header(app: &App, scrollbar: bool) -> Element<'_, Message> {
                         format!("{name}{arrow}"),
                         size::TEXT_SMALL,
                         if on {
-                            color::TEXT_SECONDARY
+                            color::text_secondary()
                         } else {
-                            color::TEXT_TERTIARY
+                            color::text_tertiary()
                         },
                     )
                     .width(Length::Fill)
@@ -740,7 +783,7 @@ fn header(app: &App, scrollbar: bool) -> Element<'_, Message> {
             let mut r = row![col("name", SortKey::Name, Length::Fill, left)];
             if trash {
                 r = r.push(
-                    container(caption("from", size::TEXT_SMALL, color::TEXT_TERTIARY))
+                    container(caption("from", size::TEXT_SMALL, color::text_tertiary()))
                         .width(size::FROM_W),
                 );
             }
@@ -786,7 +829,7 @@ fn list(app: &App) -> Element<'_, Message> {
         } else {
             format!("nothing matches “{}”", b.filter)
         };
-        return container(caption(msg, size::TEXT_SMALL, color::TEXT_TERTIARY))
+        return container(caption(msg, size::TEXT_SMALL, color::text_tertiary()))
             .center(Length::Fill)
             .into();
     }
@@ -904,8 +947,8 @@ fn list_row(
     let is_dir = entry.kind == Kind::Dir;
     let fill = match (cursor, marked) {
         _ if extra.hot => None,
-        (Cursor::No, true) => Some(color::MARK_FILL),
-        (Cursor::No, false) if extra.hover > 0.0 => Some(fade(color::HOVER, extra.hover)),
+        (Cursor::No, true) => Some(color::mark()),
+        (Cursor::No, false) if extra.hover > 0.0 => Some(fade(color::hover(), extra.hover)),
         _ => None,
     };
     let item = extra.trash.flatten();
@@ -927,7 +970,7 @@ fn list_row(
             .color(if cursor == Cursor::Focused {
                 color::accent_text()
             } else {
-                color::TEXT
+                color::text()
             })
             .into(),
     };
@@ -939,7 +982,7 @@ fn list_row(
     };
     let data = |s: String, w: f32| {
         cell(
-            label(s, size::MONO, color::TEXT_SECONDARY)
+            label(s, size::MONO, color::text_secondary())
                 .width(Length::Fill)
                 .align_x(alignment::Horizontal::Right)
                 .into(),
@@ -970,7 +1013,7 @@ fn list_row(
                 .map(|s| i128::from(s) * 1_000_000_000);
             body = body
                 .push(cell(
-                    label(from, size::MONO, color::TEXT_TERTIARY).into(),
+                    label(from, size::MONO, color::text_tertiary()).into(),
                     size::FROM_W.into(),
                 ))
                 .push(data(size_text(entry), size::SIZE_W))
@@ -981,7 +1024,7 @@ fn list_row(
                 .push(data(size_text(entry), size::SIZE_W))
                 .push(data(date_text(entry.mtime_ns, tz), size::DATE_W))
                 .push(cell(
-                    caption(kind_text(entry), size::TEXT_SMALL, color::TEXT_TERTIARY).into(),
+                    caption(kind_text(entry), size::TEXT_SMALL, color::text_tertiary()).into(),
                     size::TYPE_W.into(),
                 ));
         }
@@ -1080,19 +1123,19 @@ fn status_line<'a>(app: &'a App, b: &'a Browser) -> Element<'a, Message> {
     } else {
         format!("{} of {}", group(b.len()), items(b.unfiltered()))
     };
-    left = left.push(caption(count, size::TEXT_SMALL, color::TEXT_SECONDARY));
+    left = left.push(caption(count, size::TEXT_SMALL, color::text_secondary()));
     let hidden = b.total() - b.unfiltered();
     if hidden > 0 {
         left = left.push(caption(
             format!("{} hidden", group(hidden)),
             size::TEXT_SMALL,
-            color::TEXT_TERTIARY,
+            color::text_tertiary(),
         ));
     }
     if !b.filter.is_empty() {
         left = left.push(row![
-            caption("filter ", size::TEXT_SMALL, color::TEXT_TERTIARY),
-            caption(b.filter.clone(), size::TEXT_SMALL, color::TEXT),
+            caption("filter ", size::TEXT_SMALL, color::text_tertiary()),
+            caption(b.filter.clone(), size::TEXT_SMALL, color::text()),
         ]);
     }
     let sel = b.selection();
@@ -1103,27 +1146,37 @@ fn status_line<'a>(app: &'a App, b: &'a Browser) -> Element<'a, Message> {
                 None => format!("{} selected", group(sel.len())),
             },
             size::TEXT_SMALL,
-            color::TEXT,
+            color::text(),
         ));
     }
     if b.pending.is_some() || !b.complete {
-        left = left.push(caption("listing…", size::TEXT_SMALL, color::TEXT_TERTIARY));
+        left = left.push(caption(
+            "listing…",
+            size::TEXT_SMALL,
+            color::text_tertiary(),
+        ));
     }
     if let Overlay::Name(n) = &app.overlay {
         let rename = matches!(n.what, NameFor::Rename { .. });
         // A new name's error sits in the header beside it; an inline
         // rename has no room in its row, so its error comes here.
         let (s, c) = match n.error {
-            Some(e) if rename => (e.to_owned(), color::DANGER),
-            _ if rename => ("enter rename · esc cancel".to_owned(), color::TEXT_TERTIARY),
-            _ => ("enter create · esc cancel".to_owned(), color::TEXT_TERTIARY),
+            Some(e) if rename => (e.to_owned(), color::danger()),
+            _ if rename => (
+                "enter rename · esc cancel".to_owned(),
+                color::text_tertiary(),
+            ),
+            _ => (
+                "enter create · esc cancel".to_owned(),
+                color::text_tertiary(),
+            ),
         };
         left = left.push(caption(s, size::TEXT_SMALL, c));
     } else if let Some((path, errno)) = &b.error {
         left = left.push(caption(
             format!("{} — {}", strerror(*errno), String::from_utf8_lossy(path)),
             size::TEXT_SMALL,
-            color::DANGER,
+            color::danger(),
         ));
     } else if let Some(n) = &b.notice {
         let (s, c) = notice(n);
@@ -1134,7 +1187,7 @@ fn status_line<'a>(app: &'a App, b: &'a Browser) -> Element<'a, Message> {
         right = right.push(caption(
             format!("{} free", bytes(free)),
             size::TEXT_SMALL,
-            color::TEXT_TERTIARY,
+            color::text_tertiary(),
         ));
     }
     // Jobs and the daemon speak only when there is something to say.
@@ -1146,7 +1199,7 @@ fn status_line<'a>(app: &'a App, b: &'a Browser) -> Element<'a, Message> {
                 n => format!("{} jobs", group(n)),
             },
             size::TEXT_SMALL,
-            color::TEXT_SECONDARY,
+            color::text_secondary(),
         ));
     }
     match app.fogd {
@@ -1155,14 +1208,14 @@ fn status_line<'a>(app: &'a App, b: &'a Browser) -> Element<'a, Message> {
             right = right.push(caption(
                 "connecting…",
                 size::TEXT_SMALL,
-                color::TEXT_TERTIARY,
+                color::text_tertiary(),
             ));
         }
         Fogd::Down => {
             right = right.push(caption(
                 "ec-fogd not running",
                 size::TEXT_SMALL,
-                color::DANGER,
+                color::danger(),
             ));
         }
     }
@@ -1187,24 +1240,24 @@ fn strerror(errno: i32) -> String {
 fn notice(n: &Notice) -> (String, Color) {
     let lossy = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
     match n {
-        Notice::Opened(p) => (format!("opened {}", basename(p)), color::TEXT_TERTIARY),
+        Notice::Opened(p) => (format!("opened {}", basename(p)), color::text_tertiary()),
         Notice::OpenFailed(p, e) => (
             format!("cannot open {}: {}", lossy(p), strerror(*e)),
-            color::DANGER,
+            color::danger(),
         ),
-        Notice::Ran(name) => (format!("ran {name}"), color::TEXT_TERTIARY),
-        Notice::RunFailed(name, why) => (format!("{name}: {why}"), color::DANGER),
-        Notice::Unavailable(a) => (format!("{a}: not in this build"), color::TEXT_TERTIARY),
-        Notice::Hint(s) => ((*s).to_owned(), color::TEXT_TERTIARY),
+        Notice::Ran(name) => (format!("ran {name}"), color::text_tertiary()),
+        Notice::RunFailed(name, why) => (format!("{name}: {why}"), color::danger()),
+        Notice::Unavailable(a) => (format!("{a}: not in this build"), color::text_tertiary()),
+        Notice::Hint(s) => ((*s).to_owned(), color::text_tertiary()),
         Notice::Clipboard(op, n) => (
             if *op == ClipOp::Cut {
                 format!("{} cut · paste to move", items(*n))
             } else {
                 format!("{} on the clipboard", items(*n))
             },
-            color::TEXT_SECONDARY,
+            color::text_secondary(),
         ),
-        Notice::NothingToPaste => ("nothing to paste".to_owned(), color::TEXT_TERTIARY),
+        Notice::NothingToPaste => ("nothing to paste".to_owned(), color::text_tertiary()),
         Notice::Done(k, n) => {
             let verb = match k {
                 JobKind::Copy => "copied",
@@ -1214,15 +1267,15 @@ fn notice(n: &Notice) -> (String, Color) {
                 JobKind::Restore => "restored",
                 _ => "done:",
             };
-            (format!("{verb} {}", items(*n)), color::TEXT_SECONDARY)
+            (format!("{verb} {}", items(*n)), color::text_secondary())
         }
         Notice::Skipped(k) => (
             format!("{} skipped · nothing changed", k.label()),
-            color::TEXT_SECONDARY,
+            color::text_secondary(),
         ),
-        Notice::Failed(k, msg) => (format!("{} failed: {msg}", k.label()), color::DANGER),
-        Notice::Undone => ("undone".to_owned(), color::TEXT_SECONDARY),
-        Notice::UndoRefused(why) => (format!("cannot undo: {why}"), color::TEXT_SECONDARY),
+        Notice::Failed(k, msg) => (format!("{} failed: {msg}", k.label()), color::danger()),
+        Notice::Undone => ("undone".to_owned(), color::text_secondary()),
+        Notice::UndoRefused(why) => (format!("cannot undo: {why}"), color::text_secondary()),
     }
 }
 
@@ -1263,22 +1316,22 @@ fn tray<'a>(app: &'a App, jobs: &'a [Job], k: f32) -> Element<'a, Message> {
             container(caption(
                 format!("{} more · {hint}", group(hidden)),
                 size::TEXT_SMALL,
-                fade(color::TEXT_TERTIARY, ink),
+                fade(color::text_tertiary(), ink),
             ))
             .padding([0.0, size::PAD_X])
             .height(size::HEADER_H)
             .align_y(alignment::Vertical::Center),
         );
     }
-    let card = glass(
-        container(col).padding(size::PANEL_PAD).width(Length::Fill),
-        l.panel(),
-    )
-    .opacity(k)
-    .scale(motion::SHEET_FROM + (1.0 - motion::SHEET_FROM) * k);
+    let card = Fade::new(
+        glass_panel(l.radius, !glass_on(), container(col).width(Length::Fill)),
+        k,
+        0.0,
+        color::base(),
+    );
     let shown = jobs.len().min(size::TRAY_ROWS) as f32;
     let full = size::INSET
-        + 2.0 * size::PANEL_PAD
+        + 2.0 * space::CARD
         + shown * (size::ROW_H + size::PROGRESS_H + 4.0 * size::HAIRLINE)
         + (shown - 1.0) * 2.0 * size::HAIRLINE
         + if hidden > 0 {
@@ -1298,7 +1351,7 @@ fn job_row(j: &Job, cursor: bool, now: Instant, k: f32) -> Element<'static, Mess
     let kind_fg = if cursor {
         color::accent_text()
     } else {
-        color::TEXT_SECONDARY
+        color::text_secondary()
     };
     let failed = matches!(j.status, JobStatus::Failed { .. });
     let mut what = job_subject(j);
@@ -1307,26 +1360,26 @@ fn job_row(j: &Job, cursor: bool, now: Instant, k: f32) -> Element<'static, Mess
     }
     let amount = job_amount(j);
     let (state, state_fg) = match &j.status {
-        JobStatus::Queued => ("queued".to_owned(), color::TEXT_TERTIARY),
+        JobStatus::Queued => ("queued".to_owned(), color::text_tertiary()),
         JobStatus::Running => (
             j.eta(now).map(clock).unwrap_or_default(),
-            color::TEXT_TERTIARY,
+            color::text_tertiary(),
         ),
-        JobStatus::Paused => ("paused".to_owned(), color::TEXT),
-        JobStatus::Conflict { .. } => ("waiting".to_owned(), color::TEXT),
-        JobStatus::Done if j.skipped_all() => ("skipped".to_owned(), color::TEXT_SECONDARY),
-        JobStatus::Done => ("done".to_owned(), color::TEXT_TERTIARY),
-        JobStatus::Failed { .. } => ("failed".to_owned(), color::DANGER),
-        JobStatus::Cancelled => ("cancelled".to_owned(), color::TEXT_TERTIARY),
+        JobStatus::Paused => ("paused".to_owned(), color::text()),
+        JobStatus::Conflict { .. } => ("waiting".to_owned(), color::text()),
+        JobStatus::Done if j.skipped_all() => ("skipped".to_owned(), color::text_secondary()),
+        JobStatus::Done => ("done".to_owned(), color::text_tertiary()),
+        JobStatus::Failed { .. } => ("failed".to_owned(), color::danger()),
+        JobStatus::Cancelled => ("cancelled".to_owned(), color::text_tertiary()),
     };
     let ctl = |key: &'static str, word: &'static str, c: JobCtl| {
         parts::hover(
             row![
-                label(key, size::MONO, fade(color::TEXT_TERTIARY, k)),
+                label(key, size::MONO, fade(color::text_tertiary(), k)),
                 caption(
                     format!(" {word}"),
                     size::TEXT_SMALL,
-                    fade(color::TEXT_SECONDARY, k)
+                    fade(color::text_secondary(), k)
                 ),
             ]
             .align_y(alignment::Vertical::Center),
@@ -1355,11 +1408,15 @@ fn job_row(j: &Job, cursor: bool, now: Instant, k: f32) -> Element<'static, Mess
     };
     let body = row![
         caption(j.kind.label(), size::TEXT_SMALL, fade(kind_fg, k)).width(size::KIND_W),
-        elide(what)
-            .size(size::TEXT)
-            .font(font::UI)
-            .color(fade(if failed { color::DANGER } else { color::TEXT }, k)),
-        right(amount, size::AMOUNT_W, color::TEXT_SECONDARY),
+        elide(what).size(size::TEXT).font(font::UI).color(fade(
+            if failed {
+                color::danger()
+            } else {
+                color::text()
+            },
+            k
+        )),
+        right(amount, size::AMOUNT_W, color::text_secondary()),
         right(state, size::ETA_W, state_fg),
         container(controls).padding(Padding::ZERO.left(size::GAP)),
     ]
@@ -1413,9 +1470,9 @@ fn progress<'a>(fraction: Option<f32>, failed: bool, k: f32) -> Element<'a, Mess
     let done = (fraction.unwrap_or(0.0).clamp(0.0, 1.0) * STEPS) as u16;
     let tone = fade(
         if failed {
-            color::DANGER
+            color::danger()
         } else {
-            color::PROGRESS
+            color::progress()
         },
         k,
     );
@@ -1432,7 +1489,7 @@ fn progress<'a>(fraction: Option<f32>, failed: bool, k: f32) -> Element<'a, Mess
     if done < STEPS as u16 {
         bar = bar.push(Space::new().width(Length::FillPortion(STEPS as u16 - done)));
     }
-    let track = fade(color::TRACK, k);
+    let track = fade(color::track(), k);
     container(bar)
         .width(Length::Fill)
         .style(move |_| pill(track, Color::TRANSPARENT, None, r))
@@ -1462,7 +1519,7 @@ fn choice(
     press: Message,
     k: f32,
 ) -> Element<'static, Message> {
-    let danger = fg == color::DANGER;
+    let danger = fg == color::danger();
     let fg = if on && !danger {
         color::accent_text()
     } else {
@@ -1473,7 +1530,7 @@ fn choice(
         words = words.push(label(
             format!("{key} "),
             size::TEXT_SMALL,
-            fade(color::TEXT_TERTIARY, k),
+            fade(color::text_tertiary(), k),
         ));
     }
     words = words.push(caption(word, size::TEXT, fade(fg, k)).font(if on {
@@ -1491,8 +1548,8 @@ fn choice(
             (false, _) => container::Style::default(),
             (true, false) => cursor_style(true),
             (true, true) => pill(
-                color::DANGER_FILL,
-                color::DANGER_BORDER,
+                color::danger_fill(),
+                color::danger(),
                 None,
                 look().chip_radius,
             ),
@@ -1526,7 +1583,7 @@ fn conflict_dialog<'a>(app: &'a App, c: &'a Conflict, k: f32) -> Element<'a, Mes
                 caption(
                     format!("“{}” already exists", basename(&c.dest)),
                     size::TEXT,
-                    f(color::TEXT)
+                    f(color::text())
                 )
                 .font(font::UI_SEMIBOLD)
             )
@@ -1539,13 +1596,13 @@ fn conflict_dialog<'a>(app: &'a App, c: &'a Conflict, k: f32) -> Element<'a, Mes
                     String::new()
                 },
                 size::TEXT_SMALL,
-                f(color::TEXT_TERTIARY)
+                f(color::text_tertiary())
             ),
         ],
         container(label(
             format!("in {}", dir(&c.dest)),
             size::TEXT_SMALL,
-            f(color::TEXT_TERTIARY)
+            f(color::text_tertiary())
         ))
         .clip(true),
     ]
@@ -1570,7 +1627,7 @@ fn conflict_dialog<'a>(app: &'a App, c: &'a Conflict, k: f32) -> Element<'a, Mes
             };
             let fact = |v: String, tag: bool, word: &'static str| {
                 row![
-                    label(v, size::TEXT_SMALL, f(color::TEXT_SECONDARY)),
+                    label(v, size::TEXT_SMALL, f(color::text_secondary())),
                     caption(
                         if tag {
                             format!("  {word}")
@@ -1578,19 +1635,19 @@ fn conflict_dialog<'a>(app: &'a App, c: &'a Conflict, k: f32) -> Element<'a, Mes
                             String::new()
                         },
                         size::TEXT_SMALL,
-                        f(color::TEXT)
+                        f(color::text())
                     ),
                 ]
             };
             container(
                 column![
-                    caption(title, size::CAPTION, f(color::TEXT_TERTIARY)),
+                    caption(title, size::CAPTION, f(color::text_tertiary())),
                     // The header names the full folder; each side needs only
                     // its own folder's name to tell the two apart.
                     container(label(
                         format!("{}/", basename(dir(path).as_bytes())),
                         size::TEXT_SMALL,
-                        f(color::TEXT_SECONDARY)
+                        f(color::text_secondary())
                     ))
                     .clip(true),
                     fact(size_s, larger, "larger"),
@@ -1621,7 +1678,7 @@ fn conflict_dialog<'a>(app: &'a App, c: &'a Conflict, k: f32) -> Element<'a, Mes
             resolution_key(r),
             resolution_label(r),
             r == c.pick,
-            color::TEXT_SECONDARY,
+            color::text_secondary(),
             Message::Resolve(r),
             k,
         ));
@@ -1629,7 +1686,7 @@ fn conflict_dialog<'a>(app: &'a App, c: &'a Conflict, k: f32) -> Element<'a, Mes
     let footer = row![
         parts::hover(
             row![
-                label("a ", size::TEXT_SMALL, f(color::TEXT_TERTIARY)),
+                label("a ", size::TEXT_SMALL, f(color::text_tertiary())),
                 caption(
                     if c.apply_all {
                         "apply to all: on"
@@ -1638,9 +1695,9 @@ fn conflict_dialog<'a>(app: &'a App, c: &'a Conflict, k: f32) -> Element<'a, Mes
                     },
                     size::TEXT_SMALL,
                     f(if c.apply_all {
-                        color::TEXT
+                        color::text()
                     } else {
-                        color::TEXT_SECONDARY
+                        color::text_secondary()
                     })
                 ),
             ]
@@ -1652,7 +1709,7 @@ fn conflict_dialog<'a>(app: &'a App, c: &'a Conflict, k: f32) -> Element<'a, Mes
         caption(
             "enter choose · esc skip",
             size::TEXT_SMALL,
-            f(color::TEXT_TERTIARY)
+            f(color::text_tertiary())
         ),
     ];
     container(column![
@@ -1682,17 +1739,17 @@ fn resolution_key(r: ec_fog_proto::Resolution) -> &'static str {
 fn confirm_dialog(c: &Confirm, k: f32) -> Element<'_, Message> {
     let f = |c: Color| fade(c, k);
     let head = column![
-        caption(c.headline(), size::TEXT, f(color::TEXT)).font(font::UI_SEMIBOLD),
+        caption(c.headline(), size::TEXT, f(color::text())).font(font::UI_SEMIBOLD),
         container(label(
             c.listing(),
             size::TEXT_SMALL,
-            f(color::TEXT_SECONDARY)
+            f(color::text_secondary())
         ))
         .clip(true),
         caption(
             "this cannot be undone",
             size::TEXT_SMALL,
-            f(color::TEXT_TERTIARY)
+            f(color::text_tertiary())
         ),
     ]
     .spacing(size::HAIRLINE * 2.0);
@@ -1701,7 +1758,7 @@ fn confirm_dialog(c: &Confirm, k: f32) -> Element<'_, Message> {
             "esc",
             "cancel",
             !c.delete,
-            color::TEXT_SECONDARY,
+            color::text_secondary(),
             Message::Confirm(false),
             k
         ),
@@ -1709,7 +1766,7 @@ fn confirm_dialog(c: &Confirm, k: f32) -> Element<'_, Message> {
             "",
             "delete permanently",
             c.delete,
-            color::DANGER,
+            color::danger(),
             Message::Confirm(true),
             k
         ),
@@ -1723,7 +1780,7 @@ fn confirm_dialog(c: &Confirm, k: f32) -> Element<'_, Message> {
             caption(
                 "← → choose · enter confirm",
                 size::TEXT_SMALL,
-                f(color::TEXT_TERTIARY)
+                f(color::text_tertiary())
             ),
         ]),
     ])
@@ -1740,12 +1797,15 @@ fn name_sheet(n: &NameEntry, k: f32) -> Element<'_, Message> {
         "new file"
     };
     let (hint, hint_fg) = match n.error {
-        Some(e) => (e.to_owned(), color::DANGER),
-        None => ("enter create · esc cancel".to_owned(), color::TEXT_TERTIARY),
+        Some(e) => (e.to_owned(), color::danger()),
+        None => (
+            "enter create · esc cancel".to_owned(),
+            color::text_tertiary(),
+        ),
     };
     container(
         column![
-            caption(what, size::CAPTION, fade(color::TEXT_TERTIARY, k)),
+            caption(what, size::CAPTION, fade(color::text_tertiary(), k)),
             field(line_edit(&n.line, color::accent(), String::new(), k), k),
             caption(hint, size::TEXT_SMALL, fade(hint_fg, k)),
         ]
@@ -1759,7 +1819,7 @@ fn name_sheet(n: &NameEntry, k: f32) -> Element<'_, Message> {
 /// An inset input field inside a sheet.
 fn field<'a>(content: Element<'a, Message>, k: f32) -> Element<'a, Message> {
     let l = look();
-    let (fill, border) = (fade(color::MARK_FILL, k), fade(color::BORDER, k));
+    let (fill, border) = (fade(color::mark(), k), fade(color::border(), k));
     container(content)
         .padding([0.0, size::PAD_X - size::PILL_X])
         .height(size::INPUT_H)
@@ -1780,8 +1840,8 @@ fn palette<'a>(app: &'a App, p: &'a Palette, k: f32) -> Element<'a, Message> {
     let start = pick.saturating_sub(size::PALETTE_ROWS - 1);
     let input = field(
         row![
-            label(": ", size::TEXT, f(color::TEXT_TERTIARY)),
-            line_edit(&p.line, color::TEXT, String::new(), k),
+            label(": ", size::TEXT, f(color::text_tertiary())),
+            line_edit(&p.line, color::text(), String::new(), k),
         ]
         .into(),
         k,
@@ -1792,7 +1852,7 @@ fn palette<'a>(app: &'a App, p: &'a Palette, k: f32) -> Element<'a, Message> {
             container(caption(
                 "no match",
                 size::TEXT_SMALL,
-                f(color::TEXT_TERTIARY),
+                f(color::text_tertiary()),
             ))
             .padding([size::CHROME_Y, size::PAD_X - size::PILL_X]),
         );
@@ -1821,14 +1881,14 @@ fn palette<'a>(app: &'a App, p: &'a Palette, k: f32) -> Element<'a, Message> {
         let fg = if on {
             color::accent_text()
         } else {
-            color::TEXT_SECONDARY
+            color::text_secondary()
         };
         let r = container(
             row![
                 container(caption(name, size::TEXT, f(fg)))
                     .width(Length::Fill)
                     .clip(true),
-                label(hint, size::TEXT_SMALL, f(color::TEXT_TERTIARY)),
+                label(hint, size::TEXT_SMALL, f(color::text_tertiary())),
             ]
             .align_y(alignment::Vertical::Center),
         )

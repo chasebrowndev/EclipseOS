@@ -9,7 +9,6 @@
 //! column. [`Live`] keeps the last valid config when a reload fails.
 
 mod keys;
-pub mod theme;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -47,7 +46,7 @@ pub struct View {
 pub struct Appearance {
     /// Springs snap straight to their target.
     pub reduce_motion: bool,
-    /// No blur; every glass tint is opaque.
+    /// No blur: every glass ground is opaque (the compositor's glass is off).
     pub reduce_transparency: bool,
 }
 
