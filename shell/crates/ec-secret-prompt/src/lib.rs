@@ -280,22 +280,22 @@ impl Target {
     /// cleaned and capped.
     pub fn heading(&self) -> String {
         match self {
-            Target::Wifi { .. } => "Wi-Fi needs a password".to_owned(),
-            Target::Bluetooth { code: Code::Pin, .. } => "Bluetooth needs a PIN".to_owned(),
+            Target::Wifi { .. } => "Wi-Fi password".to_owned(),
+            Target::Bluetooth { code: Code::Pin, .. } => "Bluetooth PIN".to_owned(),
             Target::Bluetooth {
                 code: Code::Passkey, ..
-            } => "Bluetooth needs a passkey".to_owned(),
+            } => "Bluetooth passkey".to_owned(),
             Target::Bluetooth {
                 code: Code::Confirm(_),
                 ..
-            } => "Does the other device show this code?".to_owned(),
+            } => "Same code on both?".to_owned(),
             Target::Bluetooth {
                 code: Code::Authorize,
                 ..
-            } => "Pair with this device?".to_owned(),
+            } => "Pair this device?".to_owned(),
             Target::Bluetooth {
                 code: Code::Show(_), ..
-            } => "Type this code on the device".to_owned(),
+            } => "Type this on the device".to_owned(),
             Target::ApiKey { .. } => "Add an API key".to_owned(),
             // `sudo` asks for the user's own password; anything else for one it names.
             Target::Terminal(t) if t.elevated() => format!("{} needs your password", program_name(t)),
@@ -303,13 +303,13 @@ impl Target {
         }
     }
 
-    /// The heading's second line for a network, device or account: `("for",
-    /// name)`. A Terminal request builds its own (the command it will run).
-    pub fn subject(&self) -> Option<(&'static str, String)> {
+    /// The line under the heading for a network, device or account: its name.
+    /// A Terminal request builds its own (the command it will run).
+    pub fn subject(&self) -> Option<String> {
         match self {
-            Target::Wifi { ssid } => Some(("for", clean(ssid, SUBJECT_MAX))),
-            Target::Bluetooth { addr, .. } => Some(("for", clean(addr, SUBJECT_MAX))),
-            Target::ApiKey { account } => Some(("for", account.clone())),
+            Target::Wifi { ssid } => Some(clean(ssid, SUBJECT_MAX)),
+            Target::Bluetooth { addr, .. } => Some(clean(addr, SUBJECT_MAX)),
+            Target::ApiKey { account } => Some(account.clone()),
             Target::Terminal(_) => None,
         }
     }
@@ -558,7 +558,7 @@ mod tests {
             account: "work".to_owned(),
         };
         assert_eq!(t.heading(), "Add an API key");
-        assert_eq!(t.subject(), Some(("for", "work".to_owned())));
+        assert_eq!(t.subject(), Some("work".to_owned()));
         assert!(t.takes_input() && t.answers());
         assert!(!t.ready("  \n"));
         assert!(t.ready(" k \n"));
