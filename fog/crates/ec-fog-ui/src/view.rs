@@ -21,6 +21,7 @@
 
 mod bar;
 mod quick;
+mod undo_bar;
 
 use std::time::{Duration, Instant};
 
@@ -81,7 +82,13 @@ fn window(app: &App) -> Element<'_, Message> {
             // position is where the menu opens.
             let frame =
                 right_press(list(app)).on_right_at(|at| Message::ContextAt { at, sidebar: false });
-            column![header(app, overflow), container(frame).height(Length::Fill)].into()
+            // The undo bar floats over the foot of the list, above the tray.
+            let list_area = container(frame).height(Length::Fill);
+            let list_area: Element<'_, Message> = match undo_bar::bar(app, room) {
+                Some(bar) => stack![list_area, bar].into(),
+                None => list_area.into(),
+            };
+            column![header(app, overflow), list_area].into()
         })
         .height(Length::Fill),
     );
@@ -1634,24 +1641,10 @@ fn notice(n: &Notice) -> (String, Color) {
             color::text_secondary(),
         ),
         Notice::NothingToPaste => ("nothing to paste".to_owned(), color::text_tertiary()),
-        Notice::Done(k, n) => {
-            let verb = match k {
-                JobKind::Copy => "copied",
-                JobKind::Move => "moved",
-                JobKind::Trash => "moved to trash",
-                JobKind::Delete => "deleted permanently",
-                JobKind::Restore => "restored",
-                _ => "done:",
-            };
-            (format!("{verb} {}", items(*n)), color::text_secondary())
-        }
         Notice::Skipped(k) => (
             format!("{} skipped · nothing changed", k.label()),
             color::text_secondary(),
         ),
-        Notice::Failed(k, msg) => (format!("{} failed: {msg}", k.label()), color::danger()),
-        Notice::Undone => ("undone".to_owned(), color::text_secondary()),
-        Notice::UndoRefused(why) => (format!("cannot undo: {why}"), color::text_secondary()),
     }
 }
 
@@ -2536,6 +2529,13 @@ mod tests {
             on_conflict: ConflictPolicy::Fail,
         });
         t.on_reply(&Reply::JobAccepted { id: 2 }, now);
+        t.on_reply(
+            &Reply::Journaled {
+                id: 2,
+                undoable: true,
+            },
+            now,
+        );
         t.on_reply(&state(2, JobStatus::Done), now);
         assert_eq!(job_subject(t.get(2).unwrap()), "a.txt");
         t.undo();

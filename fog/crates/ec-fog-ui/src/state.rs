@@ -259,16 +259,9 @@ pub enum Notice {
     Clipboard(ClipOp, usize),
     /// Paste found no files on either clipboard.
     NothingToPaste,
-    /// A job of ours finished: its kind and how many items it named.
-    Done(JobKind, usize),
     /// A job of ours finished having changed nothing: every item it named
-    /// was skipped at a conflict.
+    /// was skipped at a conflict. (Other outcomes are the undo bar's.)
     Skipped(JobKind),
-    /// A job of ours failed: its kind and `ec-fogd`'s message.
-    Failed(JobKind, String),
-    Undone,
-    /// `ec-fogd` refused to undo, and why.
-    UndoRefused(String),
 }
 
 /// How a row was clicked.
@@ -616,6 +609,7 @@ impl Browser {
             | Reply::JobAccepted { .. }
             | Reply::JobProgress { .. }
             | Reply::JobState { .. }
+            | Reply::Journaled { .. }
             | Reply::UndoResult { .. }
             | Reply::TrashList(_)
             | Reply::PlacesList(_)

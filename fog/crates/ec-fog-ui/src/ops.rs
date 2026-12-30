@@ -91,6 +91,23 @@ fn subject(spec: &JobSpec) -> (usize, Vec<u8>) {
     }
 }
 
+/// Where a spec puts things: the folder of a copy or move, the new name of a
+/// rename. Empty for the rest.
+fn dest_of(spec: &JobSpec) -> Vec<u8> {
+    match spec {
+        JobSpec::Copy { dest, .. } | JobSpec::Move { dest, .. } => dest.clone(),
+        JobSpec::Rename { new_name, .. } => new_name.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `Undo` would reverse this job: it is ours, and the journal took
+/// its effects as undoable (a permanent delete, or a job that replaced a
+/// file, is not). Only such a job is offered for undo.
+pub fn reversible(j: &Job) -> bool {
+    j.journaled == Some(true) && !matches!(j.kind, JobKind::Other | JobKind::Undo)
+}
+
 /// One job in the tray.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
@@ -99,6 +116,11 @@ pub struct Job {
     /// Items the spec named, and the first of them.
     pub count: usize,
     pub subject: Vec<u8>,
+    /// Where it put things (see [`dest_of`]).
+    pub dest: Vec<u8>,
+    /// What the journal said about its effects (`Reply::Journaled`): `None`
+    /// if it wrote nothing.
+    pub journaled: Option<bool>,
     /// For an undo: the kind of our job it most likely reverses, whose
     /// count and subject it took. `None` if we did not run one.
     pub undoes: Option<JobKind>,
@@ -116,12 +138,14 @@ pub struct Job {
 }
 
 impl Job {
-    fn new(id: JobId, kind: JobKind) -> Self {
+    pub(crate) fn new(id: JobId, kind: JobKind) -> Self {
         Self {
             id,
             kind,
             count: 0,
             subject: Vec::new(),
+            dest: Vec::new(),
+            journaled: None,
             undoes: None,
             status: JobStatus::Queued,
             bytes_done: 0,
@@ -189,10 +213,15 @@ pub enum TrayEvent {
     },
     /// A job of ours ended (done, failed or cancelled).
     Ended(Job),
-    /// `ec-fogd` answered `Undo`.
+    /// The journal's newest undoable entry moved to a new job: an offer to
+    /// undo the last one is no longer what `Undo` would reverse.
+    Journaled,
+    /// `ec-fogd` answered `Undo`. `of` is the job it most likely reversed,
+    /// if we offered that job.
     Undone {
         ok: bool,
         reason: Option<String>,
+        of: Option<Job>,
     },
 }
 
@@ -252,10 +281,11 @@ impl Tray {
         let mut j = Job::new(id, JobKind::Other);
         if std::mem::take(&mut self.undoing) {
             j.kind = JobKind::Undo;
-            if let Some(of) = self.undo_of.take() {
+            // Read, not taken: `UndoResult` still needs it to name the undo.
+            if let Some(of) = self.undo_of.as_ref() {
                 j.undoes = Some(of.kind);
                 j.count = of.count;
-                j.subject = of.subject;
+                j.subject.clone_from(&of.subject);
             }
         }
         self.jobs.push(j);
@@ -270,10 +300,12 @@ impl Tray {
                     return TrayEvent::None;
                 };
                 let (count, subject) = subject(&spec);
+                let dest = dest_of(&spec);
                 let j = self.entry(*id);
                 j.kind = JobKind::of(&spec);
                 j.count = count;
                 j.subject = subject;
+                j.dest = dest;
                 match self.outbox.pop_front() {
                     Some(next) => {
                         self.inflight = Some(next.clone());
@@ -317,13 +349,10 @@ impl Tray {
                     JobStatus::Done | JobStatus::Cancelled | JobStatus::Failed { .. } => {
                         j.ended = Some(now);
                         let j = j.clone();
-                        // A permanent delete is never undone: undo passes it;
-                        // nor is a job that skipped everything, which
-                        // journaled nothing.
-                        if *state == JobStatus::Done
-                            && !j.skipped_all()
-                            && !matches!(j.kind, JobKind::Delete | JobKind::Undo | JobKind::Other)
-                        {
+                        // Undo reverses the journal's newest undoable entry,
+                        // so only a job the journal took as undoable becomes
+                        // the offer (a later delete does not move it).
+                        if reversible(&j) {
                             self.last_done = Some(j.clone());
                         }
                         TrayEvent::Ended(j)
@@ -331,12 +360,22 @@ impl Tray {
                     JobStatus::Queued | JobStatus::Paused => TrayEvent::None,
                 }
             }
+            Reply::Journaled { id, undoable } => {
+                self.entry(*id).journaled = Some(*undoable);
+                if !*undoable {
+                    return TrayEvent::None;
+                }
+                // The newest undoable entry is this job's now: an older
+                // offer would reverse the wrong thing.
+                self.last_done = None;
+                TrayEvent::Journaled
+            }
             Reply::UndoResult { ok, reason } => {
                 self.undoing = false;
-                self.undo_of = None;
                 TrayEvent::Undone {
                     ok: *ok,
                     reason: reason.clone(),
+                    of: self.undo_of.take(),
                 }
             }
             _ => TrayEvent::None,
@@ -839,9 +878,139 @@ mod tests {
             t.on_reply(&refused, now),
             TrayEvent::Undone {
                 ok: false,
-                reason: Some("target changed since the operation".into())
+                reason: Some("target changed since the operation".into()),
+                of: None,
             }
         );
+    }
+
+    #[test]
+    fn undo_result_names_the_job_it_reversed_after_its_states_arrive() {
+        let mut t = Tray::default();
+        let now = Instant::now();
+        t.submit(JobSpec::Trash {
+            paths: vec![b"/w/Reports".to_vec()],
+            on_conflict: ConflictPolicy::Fail,
+        });
+        t.on_reply(&Reply::JobAccepted { id: 1 }, now);
+        t.on_reply(
+            &Reply::Journaled {
+                id: 1,
+                undoable: true,
+            },
+            now,
+        );
+        t.on_reply(&state(1, JobStatus::Done), now);
+        assert_eq!(t.undo(), Request::Undo);
+        t.on_reply(&state(2, JobStatus::Running), now);
+        t.on_reply(&state(2, JobStatus::Done), now);
+        match t.on_reply(
+            &Reply::UndoResult {
+                ok: true,
+                reason: None,
+            },
+            now,
+        ) {
+            TrayEvent::Undone {
+                ok: true,
+                of: Some(j),
+                ..
+            } => {
+                assert_eq!(
+                    (j.kind, j.subject.as_slice()),
+                    (JobKind::Trash, &b"/w/Reports"[..])
+                );
+            }
+            other => panic!("expected the trash named, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_a_job_the_journal_took_as_undoable_is_offered() {
+        let mut t = Tray::default();
+        let now = Instant::now();
+        // A rename that replaced a file: journaled, but not undoable.
+        t.submit(JobSpec::Copy {
+            srcs: vec![b"/w/a".to_vec()],
+            dest: b"/x".to_vec(),
+            on_conflict: ConflictPolicy::Replace,
+        });
+        t.on_reply(&Reply::JobAccepted { id: 1 }, now);
+        t.on_reply(
+            &Reply::Journaled {
+                id: 1,
+                undoable: false,
+            },
+            now,
+        );
+        t.on_reply(&state(1, JobStatus::Done), now);
+        assert_eq!(t.undo(), Request::Undo);
+        assert_eq!(t.get(1).unwrap().journaled, Some(false));
+        let undone = Reply::UndoResult {
+            ok: true,
+            reason: None,
+        };
+        assert!(matches!(
+            t.on_reply(&undone, now),
+            TrayEvent::Undone { of: None, .. }
+        ));
+        // A job the journal never heard of (nothing written) is not offered.
+        t.submit(JobSpec::Mkdir {
+            path: b"/w/d".to_vec(),
+            on_conflict: ConflictPolicy::Fail,
+        });
+        t.on_reply(&Reply::JobAccepted { id: 2 }, now);
+        t.on_reply(&state(2, JobStatus::Done), now);
+        t.undo();
+        assert!(matches!(
+            t.on_reply(&undone, now),
+            TrayEvent::Undone { of: None, .. }
+        ));
+    }
+
+    #[test]
+    fn another_clients_undoable_entry_withdraws_our_offer() {
+        let mut t = Tray::default();
+        let now = Instant::now();
+        t.submit(JobSpec::Trash {
+            paths: vec![b"/w/a".to_vec()],
+            on_conflict: ConflictPolicy::Fail,
+        });
+        t.on_reply(&Reply::JobAccepted { id: 1 }, now);
+        t.on_reply(
+            &Reply::Journaled {
+                id: 1,
+                undoable: true,
+            },
+            now,
+        );
+        t.on_reply(&state(1, JobStatus::Done), now);
+        assert!(t.last_done.is_some());
+        // The CLI moves something: the newest undoable entry is theirs.
+        assert_eq!(
+            t.on_reply(
+                &Reply::Journaled {
+                    id: 9,
+                    undoable: true
+                },
+                now
+            ),
+            TrayEvent::Journaled
+        );
+        assert!(t.last_done.is_none());
+        t.on_reply(&state(9, JobStatus::Done), now);
+        assert!(t.last_done.is_none(), "a foreign job is never offered");
+        assert_eq!(t.undo(), Request::Undo);
+        assert!(matches!(
+            t.on_reply(
+                &Reply::UndoResult {
+                    ok: true,
+                    reason: None
+                },
+                now
+            ),
+            TrayEvent::Undone { of: None, .. }
+        ));
     }
 
     #[test]
@@ -855,6 +1024,13 @@ mod tests {
         };
         t.submit(mv);
         t.on_reply(&Reply::JobAccepted { id: 1 }, now);
+        t.on_reply(
+            &Reply::Journaled {
+                id: 1,
+                undoable: true,
+            },
+            now,
+        );
         t.on_reply(&state(1, JobStatus::Done), now);
         // A permanent delete after it is not what undo reverses.
         t.submit(JobSpec::Delete {
@@ -862,8 +1038,15 @@ mod tests {
             on_conflict: ConflictPolicy::Fail,
         });
         t.on_reply(&Reply::JobAccepted { id: 2 }, now);
+        t.on_reply(
+            &Reply::Journaled {
+                id: 2,
+                undoable: false,
+            },
+            now,
+        );
         t.on_reply(&state(2, JobStatus::Done), now);
-        t.undo();
+        assert_eq!(t.undo(), Request::Undo);
         t.on_reply(&state(3, JobStatus::Running), now);
         let u = t.get(3).unwrap();
         assert_eq!(

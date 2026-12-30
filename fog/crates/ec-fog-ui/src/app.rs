@@ -48,6 +48,7 @@ use crate::quicklook::{self, Facts, Quick, Step};
 use crate::sidebar::{self, DriveBook, Row, Section};
 use crate::state::{join, Browser, Click, Effect, Notice, Tabs, Via};
 use crate::theme::{self, size};
+use crate::undo::UndoBar;
 use crate::view::chords_of;
 
 pub fn list_id() -> Id {
@@ -94,6 +95,8 @@ pub struct App {
     /// sources that are gone.
     pasted_cut: Option<Vec<Vec<u8>>>,
     pub tray: Tray,
+    /// The line under the listing: what our last operation did, and Undo.
+    pub undo_bar: UndoBar,
     /// Jobs waiting on a conflict answer, oldest first; the first is shown.
     pub conflicts: Vec<Conflict>,
     /// `ListTrash`, by id (the item's path under `Trash/files`), for the
@@ -251,6 +254,10 @@ pub enum Message {
     ClipRead(Option<String>),
     /// Clears finished jobs and refreshes ETAs while the tray is shown.
     Tick(Instant),
+    /// The undo bar's Undo button was pressed.
+    UndoNow,
+    /// The pointer entered (`true`) or left the undo bar: its countdown pauses.
+    UndoHover(bool),
     Job(JobId, JobCtl),
     /// A conflict dialog button.
     Resolve(Resolution),
@@ -419,6 +426,7 @@ impl App {
             clip: None,
             pasted_cut: None,
             tray: Tray::default(),
+            undo_bar: UndoBar::default(),
             conflicts: Vec::new(),
             trash: HashMap::new(),
             motion: Motion::new(true),
@@ -575,9 +583,18 @@ impl App {
 
     /// Hand `spec` to the tray, which sends it when nothing is in flight.
     fn submit(&mut self, spec: JobSpec) {
+        // A new operation makes the offer to undo the last one stale.
+        self.undo_bar.clear_offer();
         if let Some(req) = self.tray.submit(spec) {
             self.request(req);
         }
+    }
+
+    /// Undo the journal's newest entry: the bar's button and the key.
+    fn undo(&mut self) {
+        let req = self.tray.undo();
+        self.undo_bar.clear_offer();
+        self.request(req);
     }
 
     fn notify(&mut self, n: Notice) {
@@ -597,8 +614,10 @@ impl App {
                 }
                 self.conflicts.push(c);
             }
+            TrayEvent::Journaled => self.undo_bar.clear_offer(),
             TrayEvent::Ended(job) => {
                 self.conflicts.retain(|c| c.id != job.id);
+                self.undo_bar.on_ended(&job, Instant::now());
                 // An undone paste of a cut put the files back: that cut
                 // can be pasted again.
                 if job.kind == JobKind::Undo
@@ -611,18 +630,12 @@ impl App {
                 {
                     self.pasted_cut = None;
                 }
+                // The undo bar says what our operations did; the status line
+                // keeps the one thing it does not: nothing changed.
                 let n = match (&job.status, job.kind) {
                     (_, JobKind::Other | JobKind::Undo) => None,
-                    (JobStatus::Failed { msg, .. }, k) => Some(Notice::Failed(k, msg.clone())),
+                    (JobStatus::Failed { .. }, _) => None,
                     (_, k) if job.skipped_all() => Some(Notice::Skipped(k)),
-                    (
-                        JobStatus::Done,
-                        k @ (JobKind::Copy
-                        | JobKind::Move
-                        | JobKind::Trash
-                        | JobKind::Delete
-                        | JobKind::Restore),
-                    ) => Some(Notice::Done(k, job.count)),
                     _ => None,
                 };
                 if let Some(n) = n {
@@ -632,12 +645,9 @@ impl App {
                     self.request(Request::ListTrash);
                 }
             }
-            TrayEvent::Undone { ok, reason } => {
-                self.notify(if ok {
-                    Notice::Undone
-                } else {
-                    Notice::UndoRefused(reason.unwrap_or_else(|| "refused".into()))
-                });
+            TrayEvent::Undone { ok, reason, of } => {
+                self.undo_bar
+                    .on_undone(of.as_ref(), ok, reason.as_deref(), Instant::now());
             }
         }
     }
@@ -1543,9 +1553,18 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::Tick(now) => {
             app.tray.tick(now);
+            app.undo_bar.tick(now);
             if app.tray.jobs.is_empty() && app.focus == Focus::Jobs {
                 app.focus = Focus::List;
             }
+            Task::none()
+        }
+        Message::UndoNow => {
+            app.undo();
+            Task::none()
+        }
+        Message::UndoHover(on) => {
+            app.undo_bar.set_hover(on);
             Task::none()
         }
         Message::Job(id, ctl) => {
@@ -2335,10 +2354,7 @@ fn file_action(app: &mut App, a: Action) -> Option<Task<Message>> {
             }
         }
         Action::Restore => b.notice = Some(Notice::Hint("restore works in the trash")),
-        Action::Undo => {
-            let req = app.tray.undo();
-            app.request(req);
-        }
+        Action::Undo => app.undo(),
         Action::FocusJobs => {
             app.focus = match app.focus {
                 Focus::Jobs => Focus::List,
@@ -2929,7 +2945,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         ec_ui::glass::capability_changes(|| Message::GlassCapability),
         ec_ui::glass::xdg_window().map(Message::GlassWindow),
     ];
-    if !app.tray.jobs.is_empty() {
+    if !app.tray.jobs.is_empty() || app.undo_bar.line().is_some() {
         subs.push(ec_fog_widgets::tick::every(TRAY_TICK).map(Message::Tick));
     }
     if app.tool.held.is_some() {
@@ -3475,6 +3491,13 @@ mod tests {
         let text = a.clip.as_ref().unwrap().uri_list();
         press(&mut a, "ctrl+v");
         reply(&mut a, Reply::JobAccepted { id: 1 });
+        reply(
+            &mut a,
+            Reply::Journaled {
+                id: 1,
+                undoable: true,
+            },
+        );
         reply(
             &mut a,
             Reply::JobState {

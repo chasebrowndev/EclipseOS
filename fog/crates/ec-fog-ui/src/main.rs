@@ -24,6 +24,7 @@ mod quicklook;
 mod sidebar;
 mod state;
 mod theme;
+mod undo;
 mod view;
 
 use std::ffi::OsString;

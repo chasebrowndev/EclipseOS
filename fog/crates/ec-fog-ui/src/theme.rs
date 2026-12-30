@@ -278,6 +278,8 @@ pub mod size {
     pub const MONO_ADVANCE: f32 = 0.62;
     /// Gap between status line segments.
     pub const GAP: f32 = 18.0;
+    /// Below this width the undo bar drops its key hint (a narrow tile).
+    pub const UNDO_HINT_MIN_W: f32 = 420.0;
     /// The job tray: rows shown before it scrolls with its cursor, the
     /// kind column, the byte or file count column, the ETA column, and the
     /// height of each job's progress bar.
