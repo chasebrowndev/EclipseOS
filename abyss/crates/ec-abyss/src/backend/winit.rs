@@ -478,6 +478,7 @@ fn redraw(
     state.stats.maybe_report();
     let time = state.start_time.elapsed();
     send_frames(&state.space, out, lock.as_ref(), time);
+    crate::input::cursor_anim::send_surface_frames(state, out, time);
     crate::protocols::standard::frame_timing::release(state, out);
     state.space.refresh();
     state.popups.cleanup();
