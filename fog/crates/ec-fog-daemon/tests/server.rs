@@ -596,3 +596,118 @@ async fn job_states_reach_every_client() {
         vec![JobStatus::Queued, JobStatus::Running, JobStatus::Done]
     );
 }
+
+/// Read until `SearchDone` for `id`; returns the hit paths and the done
+/// reply's flags.
+async fn search_until_done(h: &mut Harness, id: u64) -> (Vec<String>, bool, bool) {
+    let mut paths = Vec::new();
+    loop {
+        match h.recv().await {
+            Reply::SearchBatch { id: got, hits } if got == id => {
+                paths.extend(
+                    hits.into_iter()
+                        .map(|x| String::from_utf8_lossy(&x.path).into_owned()),
+                );
+            }
+            Reply::SearchDone {
+                id: got,
+                truncated,
+                cancelled,
+            } if got == id => return (paths, truncated, cancelled),
+            Reply::SearchBatch { .. } | Reply::SearchDone { .. } => {}
+            r => panic!("unexpected {r:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_streams_hits_then_done() {
+    let mut h = start().await;
+    let d = tempfile::tempdir().unwrap();
+    fs::create_dir_all(d.path().join("sub/Needle")).unwrap();
+    fs::write(d.path().join("sub/Needle/needle.txt"), b"x").unwrap();
+    fs::write(d.path().join("haystack"), b"x").unwrap();
+    h.send(Request::Search {
+        id: 7,
+        root: raw(d.path()),
+        query: "NEED".into(),
+        show_hidden: false,
+    })
+    .await;
+    let (mut paths, truncated, cancelled) = search_until_done(&mut h, 7).await;
+    paths.sort();
+    assert_eq!(paths, vec!["sub/Needle", "sub/Needle/needle.txt"]);
+    assert!(!truncated && !cancelled);
+    h.quiet().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_refusals_are_errors_without_done() {
+    let mut h = start().await;
+    let d = tempfile::tempdir().unwrap();
+    h.send(Request::Search {
+        id: 1,
+        root: raw(d.path()),
+        query: String::new(),
+        show_hidden: false,
+    })
+    .await;
+    match h.recv().await {
+        Reply::Error { path, errno } => {
+            assert_eq!(path, raw(d.path()));
+            assert_eq!(errno, libc::EINVAL);
+        }
+        r => panic!("unexpected {r:?}"),
+    }
+    h.quiet().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_search_replaces_old_and_stray_cancel_is_ignored() {
+    let mut h = start().await;
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("alpha"), b"x").unwrap();
+    fs::write(d.path().join("beta"), b"x").unwrap();
+    h.send(Request::Search {
+        id: 1,
+        root: raw(d.path()),
+        query: "zzz".into(),
+        show_hidden: false,
+    })
+    .await;
+    // Cancelling an id that is not the current search changes nothing.
+    h.send(Request::CancelSearch { id: 99 }).await;
+    h.send(Request::Search {
+        id: 2,
+        root: raw(d.path()),
+        query: "a".into(),
+        show_hidden: false,
+    })
+    .await;
+    // Replies of both searches may interleave; wait for both to end.
+    let mut paths = Vec::new();
+    let (mut two_done, mut one_done) = (false, false);
+    let t = tokio::time::timeout(Duration::from_secs(5), async {
+        while !(two_done && one_done) {
+            match h.recv().await {
+                Reply::SearchBatch { id: 2, hits } => {
+                    paths.extend(hits.into_iter().map(|x| x.path));
+                }
+                Reply::SearchDone {
+                    id: 2, cancelled, ..
+                } => {
+                    assert!(!cancelled);
+                    two_done = true;
+                }
+                Reply::SearchDone { id: 1, .. } => one_done = true,
+                Reply::SearchBatch { id: 1, hits } => assert!(hits.is_empty()),
+                r => panic!("unexpected {r:?}"),
+            }
+        }
+    })
+    .await;
+    assert!(t.is_ok(), "searches did not both end");
+    paths.sort();
+    assert_eq!(paths, vec![b"alpha".to_vec(), b"beta".to_vec()]);
+    h.quiet().await;
+}
