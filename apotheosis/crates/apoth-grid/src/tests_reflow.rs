@@ -1191,3 +1191,89 @@ fn image_round_trip_keeps_mixed_page_widths() {
     t.check_invariants().unwrap();
     assert_eq!(reader_dump(&t, &[]), before);
 }
+
+/// Plain text against the general unit path (the raw path of `screen/reflow.rs`), over many
+/// widths in both directions: prompt marks and block ids on random rows (also mid-line),
+/// tracked pins, a history line limit that evicts whole pages, and the garbage notices.
+/// Every row, flag, block, pin, the cursor, the history count and the eviction count must
+/// agree with the general path after every resize.
+fn plain_raw_script(seed: u64, raw: bool) -> (Vec<String>, usize) {
+    set_fast_path_off(!raw);
+    let before = fast_rows_taken();
+    let mut r = Rng::new(seed);
+    let (rows0, cols0) = (3 + r.below(5), 8 + r.below(40));
+    let limit = 20 + r.below(80);
+    let cap = Some(2 + r.below(7) as u16);
+    let mut m = Mini::new(rows0, cols0, cap);
+    m.s = Screen::with_page_cap(
+        rows0,
+        cols0,
+        ScreenConfig {
+            history: true,
+            limits: Limits {
+                bytes: 1 << 30,
+                lines: Some(limit),
+            },
+        },
+        cap,
+    );
+    let mut pins = Vec::new();
+    let mut dumps = Vec::new();
+    for i in 0..(30 + r.below(60)) {
+        let len = match r.below(5) {
+            0 => 0,
+            1 => r.below(12),
+            _ => r.below(3 * cols0 + 1),
+        };
+        let text: String = (0..len)
+            .map(|k| (b'a' + ((k * 7 + i) % 26) as u8) as char)
+            .collect();
+        m.line(&text);
+        let y = r.below(m.s.rows());
+        match r.below(6) {
+            0 => m.s.set_row_flag(y, flags::PROMPT_START, true),
+            1 => m.s.set_row_block(y, 1 + r.below(4) as u32),
+            _ => {}
+        }
+        if r.below(4) == 0 {
+            let (y, x) = (r.below(m.s.rows()), r.below(m.s.cols()));
+            if let Some(id) = m.s.track_active(y, x, PinKind::SelectionStart) {
+                pins.push(id);
+            }
+        }
+    }
+    dumps.extend(screen_dump(&m.s, &pins));
+    for _ in 0..12 {
+        let cols = 1 + r.below(70);
+        let rows = 2 + r.below(8);
+        m.resize(rows, cols);
+        let mut garbage = Vec::new();
+        m.s.take_garbage(&mut garbage);
+        dumps.push(format!("cur {:?} garbage {garbage:?}", m.cur));
+        dumps.push(format!("evicted {}", m.s.stats().evicted_pages));
+        dumps.extend(screen_dump(&m.s, &pins));
+    }
+    set_fast_path_off(false);
+    (dumps, fast_rows_taken() - before)
+}
+
+#[test]
+fn plain_raw_path_equals_general_path_over_widths() {
+    let mut raw_total = 0;
+    let mut evicted_any = false;
+    for seed in 1..60u64 {
+        let (raw, taken) = plain_raw_script(seed, true);
+        let (general, none) = plain_raw_script(seed, false);
+        assert_eq!(
+            none, 0,
+            "seed {seed}: general run must not take the raw path"
+        );
+        assert_eq!(raw, general, "seed {seed}");
+        raw_total += taken;
+        evicted_any |= raw
+            .iter()
+            .any(|l| l.starts_with("evicted ") && l != "evicted 0");
+    }
+    assert!(raw_total > 1000, "raw path barely ran: {raw_total}");
+    assert!(evicted_any, "no script evicted a history page");
+}

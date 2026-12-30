@@ -52,6 +52,13 @@ impl PagePool {
             let buf = self.free.swap_remove(i);
             return Page::with_buffer(spec, serial, buf);
         }
+        // Any other recycled buffer, reshaped: its first-touch cost is already paid, and a
+        // reflow hands over the pages of the old width this way (see `reflow_rebuild`).
+        if let Some(mut buf) = self.free.pop() {
+            self.hits += 1;
+            Page::reshape_buffer(&mut buf, &spec);
+            return Page::with_buffer(spec, serial, buf);
+        }
         self.misses += 1;
         Page::new(spec, serial)
     }

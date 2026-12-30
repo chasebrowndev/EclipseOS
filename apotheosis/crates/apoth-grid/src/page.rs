@@ -345,6 +345,18 @@ impl Page {
         p
     }
 
+    /// Shape a recycled buffer (from [`Page::recycle`], of any page layout) into one for a
+    /// page of `spec`: its length becomes `spec.total_bytes()`, and everything outside the cell
+    /// area is zeroed. The cell area may keep old bytes; [`Page::push_row`] clears each row it
+    /// opens, so the result is the same page [`Page::with_buffer`] builds over a zeroed buffer.
+    pub(crate) fn reshape_buffer(buf: &mut Vec<u8>, spec: &PageSpec) {
+        let lay = Layout::of(spec);
+        buf.truncate(lay.total);
+        buf.resize(lay.total, 0);
+        buf[..lay.cells].fill(0);
+        buf[lay.styles..].fill(0);
+    }
+
     /// A fresh page with its own zeroed allocation.
     pub fn new(spec: PageSpec, serial: u64) -> Page {
         Page::with_buffer(spec, serial, vec![0u8; spec.total_bytes()])
@@ -1309,9 +1321,13 @@ impl Page {
             return false;
         }
         let o = self.cell_off(r);
+        // OR-reduced rather than `all`: no early exit, so the loop vectorises.
         self.buf[o..o + len * 8]
             .chunks_exact(8)
-            .all(|ch| word_of(ch) & crate::cell::Cell::PLAIN_MASK == 0)
+            .fold(0u64, |acc, ch| {
+                acc | (word_of(ch) & crate::cell::Cell::PLAIN_MASK)
+            })
+            == 0
     }
 
     /// Copy cells `0..len` of row `src_pos` of `src` into blank row `dst_pos` of this page as
@@ -1343,6 +1359,39 @@ impl Page {
             self.set_high_water(dst_pos, hw);
         }
         any
+    }
+
+    /// Copy `n` cells from column `sc` of row `src_pos` of `src` to column `dc` of blank row
+    /// `dst_pos` of this page as raw words. The caller has checked [`Page::row_is_plain`] on
+    /// the source cells and that the destination row is blank (freshly opened), so the
+    /// result is what [`Page::import_cell`] per cell would produce. The destination's
+    /// high-water is raised to the source's bound (an upper bound, as everywhere). Returns
+    /// whether any copied cell is non-zero.
+    pub fn copy_plain_span(
+        &mut self,
+        dst_pos: usize,
+        dc: usize,
+        src: &Page,
+        src_pos: usize,
+        sc: usize,
+        n: usize,
+    ) -> bool {
+        debug_assert!(dc + n <= self.spec.cols && sc + n <= src.spec.cols);
+        let s = src.cell_off(src_pos) + sc * 8;
+        let d = self.cell_off(dst_pos) + dc * 8;
+        let bytes = n * 8;
+        self.buf[d..d + bytes].copy_from_slice(&src.buf[s..s + bytes]);
+        let src_hw = src.row_high_water(src_pos);
+        if src_hw > sc {
+            let hw = dc + (src_hw - sc).min(n);
+            if hw > self.row_high_water(dst_pos) {
+                self.set_high_water(dst_pos, hw);
+            }
+        }
+        self.buf[d..d + bytes]
+            .chunks_exact(8)
+            .fold(0u64, |acc, ch| acc | word_of(ch))
+            != 0
     }
 
     /// Remove the last row, releasing everything its cells held. Only valid on a page whose

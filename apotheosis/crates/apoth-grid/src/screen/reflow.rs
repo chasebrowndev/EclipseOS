@@ -15,9 +15,15 @@
 //!   every reader treats a column past a page's width as blank ([`Page::cell`] and the
 //!   snapshot fill do), and the page never takes a new row (`open_row` opens a fresh page at
 //!   the screen width). Pins and rows map one to one.
-//! - A single row that fits the new width and holds only plain cells (narrow scalars, no style,
-//!   link or cluster) is moved as raw words without building units.
+//! - A logical line whose cells are all plain (narrow scalars, no style, link or cluster)
+//!   is placed as raw words: unit `o` of the line goes to row `o / cols`, column `o % cols`,
+//!   so each new row is one or two runs copied from the source rows (`plain_line`,
+//!   `place_plain`). A single row that fits the new width is the one-row case of this.
 //! - Every other line takes the general unit path.
+//!
+//! Old pages are handed back to the pool as the walk passes their last row, and a new page
+//! takes any recycled buffer (`PagePool::acquire`), so the new width reuses the old width's
+//! memory instead of first-touching fresh pages.
 //!
 //! The paths produce the same readable state; `tests_reflow` compares them with
 //! `set_keep_off` and `set_fast_path_off`. The lazy, page-by-page conversion of T-02 §3
@@ -26,8 +32,9 @@
 //! milestone: a converted-on-idle page would need every `&self` reader of history
 //! (`copy_abs_row`, `cell_abs`, search, selection, `apoth-term` snapshots) to convert first,
 //! which the current signatures do not allow. The budget `RESIZE` (T-23, 50 ms) is the
-//! acceptance criterion; it is measured by `tests_reflow::resize_reflow_100k_lines_measured`
-//! and `apoth-bench` (T-23 RESIZE).
+//! acceptance criterion; it is measured by `tests_reflow::resize_narrow_100k_lines_measured`,
+//! `tests_reflow::resize_reflow_100k_lines_measured` and `apoth-bench` (T-23 RESIZE,
+//! RESIZE-NARROW).
 //! The per-row loop allocates nothing once the scratch vectors are warm.
 
 use super::*;
@@ -151,6 +158,19 @@ fn old_at(starts: &[usize], abs: usize) -> (usize, usize) {
     (pi, abs - starts[pi])
 }
 
+/// [`old_at`] for a walk: the rows come in order, so the page of the previous lookup (`hint`)
+/// is tried first.
+fn old_at_hint(starts: &[usize], hint: &mut usize, abs: usize) -> (usize, usize) {
+    let cached = *hint;
+    let pi = if starts[cached] <= abs && abs < starts[cached + 1] {
+        cached
+    } else {
+        starts.partition_point(|&s| s <= abs) - 1
+    };
+    *hint = pi;
+    (pi, abs - starts[pi])
+}
+
 #[cfg(test)]
 thread_local! {
     /// Tests turn the single-row fast path off to get the general path's result to compare.
@@ -259,6 +279,143 @@ fn page_at(old: &[Option<Page>], pi: usize) -> &Page {
     old[pi]
         .as_ref()
         .expect("reflow reads a page it already moved")
+}
+
+/// Row metadata of the logical line `range` when every cell the general path would copy is
+/// plain ([`Page::row_is_plain`]); `false` otherwise. Lengths follow the general path: a row
+/// that is not the line's last is `oc` cells, the last row is trimmed of trailing blanks and
+/// kept through the cursor (`cursor` is `(absolute row, column)`).
+fn plain_line(
+    old: &[Option<Page>],
+    starts: &[usize],
+    range: (usize, usize),
+    oc: usize,
+    cursor: (usize, usize),
+    out: &mut Vec<RowMeta>,
+    hint: &mut usize,
+) -> bool {
+    out.clear();
+    let (abs, end) = range;
+    let mut prefix = 0u32;
+    for r in abs..end {
+        let (pi, pos) = old_at_hint(starts, hint, r);
+        let pg = page_at(old, pi);
+        let mut len = oc;
+        if r + 1 == end {
+            len = len.min(pg.row_high_water(pos));
+            while len > 0 && pg.cell(pos, len - 1) == Cell::EMPTY {
+                len -= 1;
+            }
+            if r == cursor.0 {
+                len = len.max(cursor.1 + 1);
+            }
+        }
+        if !pg.row_is_plain(pos, len) {
+            return false;
+        }
+        out.push(RowMeta {
+            pi: pi as u32,
+            pos: pos as u32,
+            prefix,
+            len: len as u32,
+            flags: pg.row_flags(pos),
+            block: pg.row_block(pos),
+        });
+        prefix += len as u32;
+    }
+    true
+}
+
+/// Place the plain logical line `meta` (`total` cells) as new rows of `b`. The general path's
+/// result for such a line: every new row but the last is `WRAPPED`, every row after the first
+/// is `WRAP_CONT` with the block of the source row its first cell came from, and a source row
+/// (not the first) whose first cell starts a new row carries its `PROMPT_START`. Returns the
+/// index of the last new row holding a non-blank cell.
+fn place_plain(
+    b: &mut Builder<'_>,
+    old: &[Option<Page>],
+    meta: &[RowMeta],
+    total: usize,
+) -> Option<usize> {
+    let nc = b.nc;
+    let rows_n = total.max(1).div_ceil(nc);
+    let mut content = None;
+    // The source row holding the current offset; the next source row whose start is unread.
+    let mut rm = 0usize;
+    let mut next_start = 0usize;
+    for k in 0..rows_n {
+        let (o0, o1) = (k * nc, (k * nc + nc).min(total));
+        while rm + 1 < meta.len() && (meta[rm].prefix + meta[rm].len) as usize <= o0 {
+            rm += 1;
+        }
+        let (flags_in, block) = if k == 0 {
+            (0, meta[0].block)
+        } else {
+            (flags::WRAP_CONT, meta[rm].block)
+        };
+        let (di, dpos) = b.new_row(flags_in, block);
+        if k + 1 < rows_n {
+            b.fresh[di].or_row_flags(dpos, flags::WRAPPED);
+        }
+        if k == 0 && meta[0].flags & flags::PROMPT_START != 0 {
+            b.fresh[di].or_row_flags(dpos, flags::PROMPT_START);
+        }
+        while next_start < meta.len() && (meta[next_start].prefix as usize) < o1 {
+            let m = meta[next_start];
+            if next_start != 0 && m.len > 0 && m.flags & flags::PROMPT_START != 0 {
+                b.fresh[di].or_row_flags(dpos, flags::PROMPT_START);
+            }
+            next_start += 1;
+        }
+        let mut o = o0;
+        let mut dc = 0usize;
+        while o < o1 {
+            while (meta[rm].prefix + meta[rm].len) as usize <= o {
+                rm += 1;
+            }
+            let m = meta[rm];
+            let sc = o - m.prefix as usize;
+            let n = (m.len as usize - sc).min(o1 - o);
+            let src = page_at(old, m.pi as usize);
+            if b.fresh[di].copy_plain_span(dpos, dc, src, m.pos as usize, sc, n) {
+                content = Some(k);
+            }
+            o += n;
+            dc += n;
+        }
+    }
+    content
+}
+
+/// Map a position of the plain line `meta` (`total` cells, `nc` columns) to `(row within the
+/// line, column)`, as the general path's `map` does: a position past the last cell lands
+/// after it, clamped to the last column.
+fn plain_map(
+    meta: &[RowMeta],
+    total: usize,
+    nc: usize,
+    rm: usize,
+    col: usize,
+    force_prefix: bool,
+) -> (usize, u16) {
+    if total == 0 {
+        return (0, col.min(nc - 1) as u16);
+    }
+    let m = meta[rm];
+    let prefix = m.prefix as usize;
+    let off = if force_prefix {
+        prefix
+    } else if rm + 1 == meta.len() {
+        prefix + col
+    } else {
+        prefix + col.min(m.len as usize)
+    };
+    if off >= total {
+        let last = total - 1;
+        let c = (last % nc + 1 + (off - total)).min(nc - 1);
+        return (last / nc, c as u16);
+    }
+    (off / nc, (off % nc) as u16)
 }
 
 impl Screen {
@@ -385,9 +542,19 @@ impl Screen {
         let keep_flags = flags::WRAPPED | flags::WRAP_CONT;
 
         let mut abs = 0;
+        let mut released = 0usize;
+        let mut hint = 0usize;
         while abs < total_old {
+            // An old page whose rows are all passed is read no more: its buffer feeds the new
+            // pages (`PagePool::acquire`), so the new width needs little fresh memory.
+            while released < old.len() && starts[released + 1] <= abs {
+                if let Some(pg) = old[released].take() {
+                    b.pool.free.push(pg.recycle());
+                }
+                released += 1;
+            }
             // ---- whole page: a kept history page is its own converted form ----
-            let (kpi, kpos) = old_at(&starts, abs);
+            let (kpi, kpos) = old_at_hint(&starts, &mut hint, abs);
             if kpos == 0 && keep[kpi] {
                 let pg = old[kpi].take().expect("reflow: page moved twice");
                 let n = pg.used_rows();
@@ -408,7 +575,7 @@ impl Screen {
             let mut end = abs + 1;
             if !protected {
                 while end < total_old {
-                    let (pi, pos) = old_at(&starts, end - 1);
+                    let (pi, pos) = old_at_hint(&starts, &mut hint, end - 1);
                     if page_at(&old, pi).row_flags(pos) & flags::WRAPPED == 0 {
                         break;
                     }
@@ -419,7 +586,7 @@ impl Screen {
             // Its units would map column to column, so the row moves as raw words. The
             // result, pins and cursor are those of the general path below (tests compare).
             if end == abs + 1 && fast_path_enabled() {
-                let (pi, pos) = old_at(&starts, abs);
+                let (pi, pos) = old_at_hint(&starts, &mut hint, abs);
                 let pg = page_at(&old, pi);
                 let mut len = oc.min(pg.row_high_water(pos));
                 while len > 0 && pg.cell(pos, len - 1) == Cell::EMPTY {
@@ -461,6 +628,49 @@ impl Screen {
                     abs = end;
                     continue;
                 }
+            }
+
+            // ---- raw path: a logical line of plain cells re-wraps by cell offset ----
+            // Unit `o` of the line lands at row `o / nc`, column `o % nc`, so each new row is
+            // a run of raw words taken from one or two source rows. Same result as the
+            // general path below (tests compare them with `set_fast_path_off`).
+            if !protected
+                && fast_path_enabled()
+                && plain_line(
+                    &old,
+                    &starts,
+                    (abs, end),
+                    oc,
+                    (cursor_abs, cx),
+                    &mut meta,
+                    &mut hint,
+                )
+            {
+                let total = meta.last().map_or(0, |m| (m.prefix + m.len) as usize);
+                meta.iter().for_each(|_| note_fast_row());
+                let line_start = b.rows;
+                if let Some(cr) = place_plain(&mut b, &old, &meta, total) {
+                    last_content = last_content.max(line_start + cr);
+                } else if meta[0].flags & flags::PROMPT_START != 0 || meta[0].block != 0 {
+                    last_content = last_content.max(line_start);
+                }
+                let at = |rm: usize, col: usize, force_prefix: bool| {
+                    let (r, c) = plain_map(&meta, total, nc, rm, col, force_prefix);
+                    (line_start + r, c)
+                };
+                if (abs..end).contains(&cursor_abs) {
+                    cursor_new = at(cursor_abs - abs, cx, false);
+                }
+                if (abs..end).contains(&old_top) {
+                    top_new = at(old_top - abs, 0, true).0;
+                }
+                while pptr < pins_in.len() && pins_in[pptr].abs < end {
+                    let p = pins_in[pptr];
+                    pin_out[p.idx] = Some(at(p.abs - abs, usize::from(p.col), false));
+                    pptr += 1;
+                }
+                abs = end;
+                continue;
             }
 
             // ---- gather units ----
