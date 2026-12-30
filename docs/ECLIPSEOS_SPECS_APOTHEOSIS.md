@@ -1118,6 +1118,9 @@ This section is the only normative scheduler; T-23 §3 rule 3 refers here.
   window's logical size); integer `preferred_buffer_scale` fallback.
 - Surface errors: `Outdated`/`Suboptimal` → reconfigure; `Lost` → recreate surface;
   device lost → rebuild device, pipelines and atlases from CPU state (PERFORMANCE-76).
+  No surface fault ends the process: a failed configure or acquire recreates the surface,
+  repeated failures rebuild the stack with a backoff of at most 2 s, and uncaptured GPU
+  errors are logged, never fatal. One window's fault must not take its tabs down.
 - **Damage to the compositor** (ADR 0119): wgpu's surface path exposes neither buffer age
   nor damage rectangles, so each presented frame is full-surface damage to the compositor.
   We do not build our own swapchain (GRAPHICS-37/38 rejected: unsupported wgpu-hal

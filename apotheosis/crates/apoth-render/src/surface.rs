@@ -204,8 +204,8 @@ pub enum SurfaceFault {
     Timeout,
     /// The device was lost.
     DeviceLost,
-    /// Out of memory or an internal error.
-    Fatal,
+    /// The swapchain could not be configured, or acquiring from it was invalid.
+    ConfigureFailed,
 }
 
 /// What to do about a fault.
@@ -219,8 +219,6 @@ pub enum FaultAction {
     RebuildDevice,
     /// Skip this frame (the next damage or frame callback retries).
     SkipFrame,
-    /// Unrecoverable.
-    Abort,
 }
 
 /// Maps a fault to its action.
@@ -228,10 +226,9 @@ pub enum FaultAction {
 pub fn fault_action(f: SurfaceFault) -> FaultAction {
     match f {
         SurfaceFault::Outdated | SurfaceFault::Suboptimal => FaultAction::Reconfigure,
-        SurfaceFault::Lost => FaultAction::RecreateSurface,
+        SurfaceFault::Lost | SurfaceFault::ConfigureFailed => FaultAction::RecreateSurface,
         SurfaceFault::DeviceLost => FaultAction::RebuildDevice,
         SurfaceFault::Occluded | SurfaceFault::Timeout => FaultAction::SkipFrame,
-        SurfaceFault::Fatal => FaultAction::Abort,
     }
 }
 

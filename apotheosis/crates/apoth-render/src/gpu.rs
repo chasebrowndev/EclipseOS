@@ -224,6 +224,10 @@ impl Gpu {
                     device.set_device_lost_callback(move |_reason, _message| {
                         flag.store(true, Ordering::SeqCst);
                     });
+                    // The default handler panics; a failed call must not end the process.
+                    device.on_uncaptured_error(Arc::new(|e: wgpu::Error| {
+                        tracing::warn!(error = %e, "gpu error");
+                    }));
                     let report = AdapterReport {
                         name: info.name.clone(),
                         class: cand.class,

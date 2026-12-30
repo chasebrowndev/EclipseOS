@@ -445,8 +445,41 @@ pub(crate) struct WindowLayout {
     pub(crate) chrome: ChromeModel,
 }
 
-/// Consecutive reconfigure or recreate faults before the render thread gives up.
-const MAX_FAULT_STREAK: u32 = 30;
+/// Consecutive surface or device faults. The render thread never gives up on them: the
+/// process holds every tab, so it retries at a falling rate until a frame is shown.
+#[derive(Default)]
+struct Recovery {
+    streak: u32,
+    retry_at: Option<Instant>,
+}
+
+impl Recovery {
+    /// Faults retried at once (an ordinary resize race).
+    const IMMEDIATE: u32 = 3;
+    /// Every so many faults the device and surface are rebuilt from scratch.
+    const REBUILD_EVERY: u32 = 8;
+    const MAX_DELAY: Duration = Duration::from_secs(2);
+
+    /// Records a fault; true when a full rebuild is due.
+    fn fault(&mut self, now: Instant) -> bool {
+        self.streak = self.streak.saturating_add(1);
+        if let Some(n) = self.streak.checked_sub(Self::IMMEDIATE + 1) {
+            let delay = Duration::from_millis(16 << n.min(7)).min(Self::MAX_DELAY);
+            self.retry_at = Some(now + delay);
+        }
+        self.streak.is_multiple_of(Self::REBUILD_EVERY)
+    }
+
+    /// How long to hold the next frame, if at all.
+    fn wait(&mut self, now: Instant) -> Option<Duration> {
+        let left = self.retry_at?.checked_duration_since(now);
+        if left.is_none_or(|d| d.is_zero()) {
+            self.retry_at = None;
+            return None;
+        }
+        left
+    }
+}
 
 pub(crate) struct RenderArgs {
     pub(crate) surface: WlSurfaceHandle,
@@ -1071,7 +1104,8 @@ fn run(a: RenderArgs) {
         ..SceneConfig::default()
     };
     let (mut seen_key, mut was_hold, mut seen_focus) = (0u64, false, false);
-    let mut fault_streak = 0u32;
+    let mut recovery = Recovery::default();
+    let mut rebuild = false;
     let mut overlay: Option<Overlay> = None;
     let mut ui_cache = UiFontCache::default();
     let mut raster = UiRaster::new();
@@ -1090,7 +1124,7 @@ fn run(a: RenderArgs) {
     let mut fcount = FrameCount::from_env();
     sched.damage(now_ns());
 
-    'outer: loop {
+    loop {
         let now = now_ns();
         let glass_now = glass.as_ref().is_some_and(apoth_wl::GlassPanes::available);
         if glass_now != glass_seen {
@@ -1174,293 +1208,290 @@ fn run(a: RenderArgs) {
             }
         }
 
-        let msg = match sched.poll(now_ns()) {
-            Poll::Render(r) => {
-                let frame_t0 = stats.as_ref().map(|_| Instant::now());
-                let anim_late = anim_next
-                    .and_then(|d| Instant::now().checked_duration_since(d))
-                    .filter(|_| frame_t0.is_some());
-                glyphs.begin_frame();
-                let mut pending = 0usize;
-                for p in &mut panes {
-                    p.snapshot(&rs);
-                }
-                let clear_bg = window_bg(&panes);
-                for p in &mut panes {
-                    let flat = !p.v.floating && p.pal.bg == clear_bg;
-                    if flat != p.flat {
-                        p.flat = flat;
-                        p.restage = true;
-                    }
-                    if std::mem::take(&mut p.restage) {
-                        stack.renderer.invalidate(p.v.id);
-                        p.reset_scene();
-                    }
-                    pending += p.build(&mut glyphs, &scene_cfg, r.echo, false);
-                    for m in p.view.take_out() {
-                        let _ = to_main.send(MainMsg::Nav(p.v.id, m));
-                    }
-                    if p.view.busy() {
-                        // The search still has history to scan: another frame continues it.
-                        pending += 1;
-                    }
-                }
-                let huds = media_huds(
-                    &panes,
-                    cell(&glyphs),
-                    (scale * f64::from(rs.ui_zoom)) as f32,
-                );
-                let (fx, fading) = fades.apply(
-                    huds,
-                    chrome.media.as_ref().map(|m| m.hovered),
-                    chrome.media_muted,
-                    t0.elapsed().as_millis() as u64,
-                    rs.motion,
-                );
-                if fx != chrome.media_fx {
-                    chrome.media_fx = fx;
+        let held = recovery.wait(Instant::now());
+        if held.is_none() && std::mem::take(&mut rebuild) {
+            glyphs.reset();
+            glyphs.flushed = false;
+            ostack = None;
+            panes.iter_mut().for_each(PaneR::reset_scene);
+            stack.presenter.release_surface();
+            match build_stack(&surface, buffer, &rs, cell(&glyphs), scale) {
+                Ok(s) => {
+                    stack = s;
+                    stack
+                        .presenter
+                        .set_pre_present(pacer.commit_hook(Arc::clone(&ctl)));
                     chrome_dirty = true;
                 }
-                let mut retries = 0;
-                while std::mem::take(&mut glyphs.flushed) {
-                    // An atlas was cleared mid-update: every row of every pane must be
-                    // rebuilt. If the rebuild overflows too, the last pass draws what does
-                    // not fit as blank (it cannot clear again), so no row keeps slots another
-                    // glyph reuses.
-                    retries += 1;
-                    glyphs.degraded = retries >= 2;
-                    stack.renderer.invalidate_all();
-                    pending = 0;
-                    for p in &mut panes {
-                        pending += p.build(&mut glyphs, &scene_cfg, r.echo, true);
-                    }
-                }
-                // The cursor glyphs must not clear an atlas the rows were just built on.
-                glyphs.degraded = true;
-                for p in &mut panes {
-                    p.cursor(&mut glyphs, &scene_cfg, &rs, r.echo, &to_main);
-                    if let Some(d) = p.vdump.as_mut() {
-                        let rows = match p.source {
-                            Source::Composed { .. } => &p.view.composed().rows,
-                            _ => &p.snap.rows,
-                        };
-                        d.write(rows, p.view.offset());
-                    }
-                }
-                glyphs.degraded = false;
-                glyphs.flush(&stack.renderer);
-                if chrome_dirty {
-                    chrome_dirty = false;
-                    let age = overlay
-                        .as_ref()
-                        .map_or(0, |o| o.shown_at.elapsed().as_millis() as u64);
-                    let ui_scale = (scale * f64::from(rs.ui_zoom)) as f32;
-                    let fonts = ui_fonts(&rs, &mut ui_cache, &mut glyphs.fonts);
-                    // Logical pixels per interface unit: the zoom (the output scale is the
-                    // surface's own).
-                    let split = glass_seen && over_src.is_some() && !over_off;
-                    let (panes_out, over_panes) = build_chrome_glass(
-                        stack.renderer.chrome_mut(),
-                        overlay.as_ref(),
-                        &chrome,
-                        buffer,
-                        ui_scale,
-                        chrome_light(&rs, glass_seen),
-                        age,
-                        fonts,
-                        &mut raster,
-                        glass_seen.then_some(rs.ui_zoom),
-                        split.then_some(&mut over_list),
-                    );
-                    // The sheets' frame goes first. The subsurface is synced: its commit is
-                    // cached and applied with the main commit below, so sheet and grid land
-                    // together (see apoth_wl::overlay).
-                    let want = !over_list.is_empty() || !over_panes.is_empty();
-                    if split
-                        && want
-                        && ostack.is_none()
-                        && let Some(src) = &over_src
-                    {
-                        ostack = build_over(src, &stack, buffer, &rs);
-                        over_off = ostack.is_none();
-                    }
-                    if let (Some(o), Some(src)) = (ostack.as_mut(), &over_src)
-                        && (want || o.shown)
-                    {
-                        src.configure(geom.0, geom.1);
-                        o.presenter.resize(buffer);
-                        o.glass.set(&over_panes);
-                        o.shown = o.presenter.present_chrome(&mut o.pass, &over_list) && want;
-                    }
-                    // Sent before the present below, which commits the surface: the
-                    // compositor latches panes and buffer together. Unchanged sends nothing.
-                    if let Some(g) = &glass {
-                        g.set(&panes_out);
-                    }
-                }
-                let a = rs.opacity;
-                // The clear is the focused pane's background (dividers and padding show it).
-                let bg = window_bg(&panes);
-                let clear = [
-                    f32::from(bg.0) / 255.0 * a,
-                    f32::from(bg.1) / 255.0 * a,
-                    f32::from(bg.2) / 255.0 * a,
-                    a,
-                ];
-                // The pre-present hook sends ack, frame request and feedback, and only for a
-                // frame that is actually committed.
-                ctl.set_frame(r.request_frame);
-                ctl.set_size(stack.presenter.size());
-                let quads: Vec<_> = panes.iter().map(PaneR::quads).collect();
-                let list: Vec<PaneDraw<'_>> = panes
-                    .iter()
-                    .zip(&quads)
-                    .map(|(p, (below, above))| PaneDraw {
-                        key: p.v.id,
-                        scene: &p.scene,
-                        cursor: p.show_cursor.then_some(&p.cscene),
-                        origin: Some(p.v.origin),
-                        images_below: below,
-                        images_above: above,
-                        backdrop: p.backdrop(a),
-                    })
-                    .collect();
-                let floats: Vec<usize> = panes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| p.v.floating)
-                    .map(|(i, _)| i)
-                    .collect();
-                let input = FrameInput {
-                    panes: &list,
-                    chrome_before: &floats,
-                    clear,
-                };
-                let present_t0 = frame_t0.map(|_| Instant::now());
-                let outcome = stack.presenter.present(&mut stack.renderer, &input);
-                drop(list);
-                drop(quads);
-                match outcome {
-                    PresentOutcome::Presented(st) => {
-                        fault_streak = 0;
-                        if let Some(f) = fcount.as_mut() {
-                            f.presented();
-                        }
-                        sched.rendered();
-                        anim_next = panes.iter().filter_map(|p| p.due).min();
-                        if let (Some(st_), Some(t0), Some(tp)) =
-                            (stats.as_mut(), frame_t0, present_t0)
-                        {
-                            let total = tp.elapsed();
-                            let sample = crate::stats::Sample {
-                                cpu_ns: ns(tp.saturating_duration_since(t0) + st.record),
-                                present_ns: ns(total.saturating_sub(st.record)),
-                                rows: st.draw.rows_drawn as u64,
-                                glyphs: st.draw.glyphs as u64,
-                                image_quads: st.draw.image_quads as u64,
-                                image_uploads: st.draw.image_uploads as u64,
-                                upload_bytes: st.draw.upload_bytes,
-                                image_bytes: st.draw.image_bytes,
-                                passes: st.draw.passes as u64,
-                                region_copies: st.draw.region_copies as u64,
-                                full: st.draw.full,
-                                anim_due: anim_late.is_some(),
-                                animating: anim_next.is_some(),
-                                anim_late_ns: anim_late.map_or(0, ns),
-                            };
-                            stack.renderer.drain_gpu_times(&mut gpu_times);
-                            for g in gpu_times.drain(..) {
-                                st_.gpu(&g);
-                            }
-                            if let Some(line) = st_.frame(now_ns(), &sample) {
-                                tracing::info!("{line}");
-                            }
-                        }
-                        let due = panes
-                            .iter()
-                            .flat_map(|p| p.due.into_iter().chain(p.blink_due))
-                            .min();
-                        let at = now_ns();
-                        sched.animate(
-                            due.map(|d| {
-                                at + u64::try_from(
-                                    d.saturating_duration_since(Instant::now()).as_nanos(),
-                                )
-                                .unwrap_or(u64::MAX / 2)
-                            }),
-                            at,
-                        );
-                        tracing::trace!(
-                            panes = panes.len(),
-                            rows = st.draw.rows_drawn,
-                            glyphs = st.draw.glyphs,
-                            full = st.draw.full,
-                            "frame"
-                        );
-                    }
-                    PresentOutcome::Skipped(fault) => {
-                        let action = fault_action(fault);
-                        if matches!(action, FaultAction::SkipFrame) {
-                            tracing::debug!(?fault, "frame skipped");
-                        } else {
-                            tracing::warn!(?fault, ?action, "frame skipped");
-                        }
-                        match action {
-                            FaultAction::Abort => {
-                                let _ = to_main.send(MainMsg::RenderFailed(format!(
-                                    "surface fault: {fault:?}"
-                                )));
-                                break 'outer;
-                            }
-                            FaultAction::Reconfigure | FaultAction::RecreateSurface => {
-                                // The presenter already reconfigured or recreated the
-                                // swapchain; redraw at the known size. A fault that keeps
-                                // coming back is fatal rather than a silent spin.
-                                fault_streak += 1;
-                                if fault_streak > MAX_FAULT_STREAK {
-                                    let _ = to_main.send(MainMsg::RenderFailed(format!(
-                                        "surface fault persists: {fault:?}"
-                                    )));
-                                    break 'outer;
-                                }
-                                stack.presenter.resize(buffer);
-                                sched.skipped(now_ns());
-                            }
-                            FaultAction::RebuildDevice | FaultAction::SkipFrame => {
-                                sched.skipped(now_ns());
-                            }
-                        }
-                    }
-                    PresentOutcome::DeviceLost => {
-                        tracing::warn!("device lost; rebuilding the renderer");
-                        glyphs.reset();
-                        glyphs.flushed = false;
-                        ostack = None;
-                        panes.iter_mut().for_each(PaneR::reset_scene);
-                        match build_stack(&surface, buffer, &rs, cell(&glyphs), scale) {
-                            Ok(s) => {
-                                stack = s;
-                                stack
-                                    .presenter
-                                    .set_pre_present(pacer.commit_hook(Arc::clone(&ctl)));
-                                chrome_dirty = true;
-                                sched.damage(now_ns());
-                            }
-                            Err(e) => {
-                                let _ = to_main.send(MainMsg::RenderFailed(e.to_string()));
-                                break 'outer;
-                            }
-                        }
-                    }
-                }
-                if pending > 0 || fading || panes.iter().any(|p| p.blink_fading) {
-                    sched.damage(now_ns());
-                }
-                continue;
+                Err(e) => tracing::warn!(error = %e, "renderer rebuild failed; will retry"),
             }
-            Poll::Idle | Poll::Wait(None) => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Poll::Wait(Some(t)) => {
-                rx.recv_timeout(Duration::from_nanos(t.saturating_sub(now_ns())))
+            sched.damage(now_ns());
+        }
+        let msg = if let Some(wait) = held {
+            rx.recv_timeout(wait)
+        } else {
+            match sched.poll(now_ns()) {
+                Poll::Render(r) => {
+                    let frame_t0 = stats.as_ref().map(|_| Instant::now());
+                    let anim_late = anim_next
+                        .and_then(|d| Instant::now().checked_duration_since(d))
+                        .filter(|_| frame_t0.is_some());
+                    glyphs.begin_frame();
+                    let mut pending = 0usize;
+                    for p in &mut panes {
+                        p.snapshot(&rs);
+                    }
+                    let clear_bg = window_bg(&panes);
+                    for p in &mut panes {
+                        let flat = !p.v.floating && p.pal.bg == clear_bg;
+                        if flat != p.flat {
+                            p.flat = flat;
+                            p.restage = true;
+                        }
+                        if std::mem::take(&mut p.restage) {
+                            stack.renderer.invalidate(p.v.id);
+                            p.reset_scene();
+                        }
+                        pending += p.build(&mut glyphs, &scene_cfg, r.echo, false);
+                        for m in p.view.take_out() {
+                            let _ = to_main.send(MainMsg::Nav(p.v.id, m));
+                        }
+                        if p.view.busy() {
+                            // The search still has history to scan: another frame continues it.
+                            pending += 1;
+                        }
+                    }
+                    let huds = media_huds(
+                        &panes,
+                        cell(&glyphs),
+                        (scale * f64::from(rs.ui_zoom)) as f32,
+                    );
+                    let (fx, fading) = fades.apply(
+                        huds,
+                        chrome.media.as_ref().map(|m| m.hovered),
+                        chrome.media_muted,
+                        t0.elapsed().as_millis() as u64,
+                        rs.motion,
+                    );
+                    if fx != chrome.media_fx {
+                        chrome.media_fx = fx;
+                        chrome_dirty = true;
+                    }
+                    let mut retries = 0;
+                    while std::mem::take(&mut glyphs.flushed) {
+                        // An atlas was cleared mid-update: every row of every pane must be
+                        // rebuilt. If the rebuild overflows too, the last pass draws what does
+                        // not fit as blank (it cannot clear again), so no row keeps slots another
+                        // glyph reuses.
+                        retries += 1;
+                        glyphs.degraded = retries >= 2;
+                        stack.renderer.invalidate_all();
+                        pending = 0;
+                        for p in &mut panes {
+                            pending += p.build(&mut glyphs, &scene_cfg, r.echo, true);
+                        }
+                    }
+                    // The cursor glyphs must not clear an atlas the rows were just built on.
+                    glyphs.degraded = true;
+                    for p in &mut panes {
+                        p.cursor(&mut glyphs, &scene_cfg, &rs, r.echo, &to_main);
+                        if let Some(d) = p.vdump.as_mut() {
+                            let rows = match p.source {
+                                Source::Composed { .. } => &p.view.composed().rows,
+                                _ => &p.snap.rows,
+                            };
+                            d.write(rows, p.view.offset());
+                        }
+                    }
+                    glyphs.degraded = false;
+                    glyphs.flush(&stack.renderer);
+                    if chrome_dirty {
+                        chrome_dirty = false;
+                        let age = overlay
+                            .as_ref()
+                            .map_or(0, |o| o.shown_at.elapsed().as_millis() as u64);
+                        let ui_scale = (scale * f64::from(rs.ui_zoom)) as f32;
+                        let fonts = ui_fonts(&rs, &mut ui_cache, &mut glyphs.fonts);
+                        // Logical pixels per interface unit: the zoom (the output scale is the
+                        // surface's own).
+                        let split = glass_seen && over_src.is_some() && !over_off;
+                        let (panes_out, over_panes) = build_chrome_glass(
+                            stack.renderer.chrome_mut(),
+                            overlay.as_ref(),
+                            &chrome,
+                            buffer,
+                            ui_scale,
+                            chrome_light(&rs, glass_seen),
+                            age,
+                            fonts,
+                            &mut raster,
+                            glass_seen.then_some(rs.ui_zoom),
+                            split.then_some(&mut over_list),
+                        );
+                        // The sheets' frame goes first. The subsurface is synced: its commit is
+                        // cached and applied with the main commit below, so sheet and grid land
+                        // together (see apoth_wl::overlay).
+                        let want = !over_list.is_empty() || !over_panes.is_empty();
+                        if split
+                            && want
+                            && ostack.is_none()
+                            && let Some(src) = &over_src
+                        {
+                            ostack = build_over(src, &stack, buffer, &rs);
+                            over_off = ostack.is_none();
+                        }
+                        if let (Some(o), Some(src)) = (ostack.as_mut(), &over_src)
+                            && (want || o.shown)
+                        {
+                            src.configure(geom.0, geom.1);
+                            o.presenter.resize(buffer);
+                            o.glass.set(&over_panes);
+                            o.shown = o.presenter.present_chrome(&mut o.pass, &over_list) && want;
+                        }
+                        // Sent before the present below, which commits the surface: the
+                        // compositor latches panes and buffer together. Unchanged sends nothing.
+                        if let Some(g) = &glass {
+                            g.set(&panes_out);
+                        }
+                    }
+                    let a = rs.opacity;
+                    // The clear is the focused pane's background (dividers and padding show it).
+                    let bg = window_bg(&panes);
+                    let clear = [
+                        f32::from(bg.0) / 255.0 * a,
+                        f32::from(bg.1) / 255.0 * a,
+                        f32::from(bg.2) / 255.0 * a,
+                        a,
+                    ];
+                    // The pre-present hook sends ack, frame request and feedback, and only for a
+                    // frame that is actually committed.
+                    ctl.set_frame(r.request_frame);
+                    ctl.set_size(stack.presenter.size());
+                    let quads: Vec<_> = panes.iter().map(PaneR::quads).collect();
+                    let list: Vec<PaneDraw<'_>> = panes
+                        .iter()
+                        .zip(&quads)
+                        .map(|(p, (below, above))| PaneDraw {
+                            key: p.v.id,
+                            scene: &p.scene,
+                            cursor: p.show_cursor.then_some(&p.cscene),
+                            origin: Some(p.v.origin),
+                            images_below: below,
+                            images_above: above,
+                            backdrop: p.backdrop(a),
+                        })
+                        .collect();
+                    let floats: Vec<usize> = panes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| p.v.floating)
+                        .map(|(i, _)| i)
+                        .collect();
+                    let input = FrameInput {
+                        panes: &list,
+                        chrome_before: &floats,
+                        clear,
+                    };
+                    let present_t0 = frame_t0.map(|_| Instant::now());
+                    let outcome = stack.presenter.present(&mut stack.renderer, &input);
+                    drop(list);
+                    drop(quads);
+                    match outcome {
+                        PresentOutcome::Presented(st) => {
+                            recovery = Recovery::default();
+                            if let Some(f) = fcount.as_mut() {
+                                f.presented();
+                            }
+                            sched.rendered();
+                            anim_next = panes.iter().filter_map(|p| p.due).min();
+                            if let (Some(st_), Some(t0), Some(tp)) =
+                                (stats.as_mut(), frame_t0, present_t0)
+                            {
+                                let total = tp.elapsed();
+                                let sample = crate::stats::Sample {
+                                    cpu_ns: ns(tp.saturating_duration_since(t0) + st.record),
+                                    present_ns: ns(total.saturating_sub(st.record)),
+                                    rows: st.draw.rows_drawn as u64,
+                                    glyphs: st.draw.glyphs as u64,
+                                    image_quads: st.draw.image_quads as u64,
+                                    image_uploads: st.draw.image_uploads as u64,
+                                    upload_bytes: st.draw.upload_bytes,
+                                    image_bytes: st.draw.image_bytes,
+                                    passes: st.draw.passes as u64,
+                                    region_copies: st.draw.region_copies as u64,
+                                    full: st.draw.full,
+                                    anim_due: anim_late.is_some(),
+                                    animating: anim_next.is_some(),
+                                    anim_late_ns: anim_late.map_or(0, ns),
+                                };
+                                stack.renderer.drain_gpu_times(&mut gpu_times);
+                                for g in gpu_times.drain(..) {
+                                    st_.gpu(&g);
+                                }
+                                if let Some(line) = st_.frame(now_ns(), &sample) {
+                                    tracing::info!("{line}");
+                                }
+                            }
+                            let due = panes
+                                .iter()
+                                .flat_map(|p| p.due.into_iter().chain(p.blink_due))
+                                .min();
+                            let at = now_ns();
+                            sched.animate(
+                                due.map(|d| {
+                                    at + u64::try_from(
+                                        d.saturating_duration_since(Instant::now()).as_nanos(),
+                                    )
+                                    .unwrap_or(u64::MAX / 2)
+                                }),
+                                at,
+                            );
+                            tracing::trace!(
+                                panes = panes.len(),
+                                rows = st.draw.rows_drawn,
+                                glyphs = st.draw.glyphs,
+                                full = st.draw.full,
+                                "frame"
+                            );
+                        }
+                        PresentOutcome::Skipped(fault) => {
+                            let action = fault_action(fault);
+                            if matches!(action, FaultAction::SkipFrame) {
+                                tracing::debug!(?fault, "frame skipped");
+                            } else {
+                                tracing::warn!(?fault, ?action, "frame skipped");
+                            }
+                            match action {
+                                FaultAction::Reconfigure | FaultAction::RecreateSurface => {
+                                    // The presenter redoes the swapchain on its next frame.
+                                    stack.presenter.resize(buffer);
+                                    rebuild |= recovery.fault(Instant::now());
+                                    sched.skipped(now_ns());
+                                    sched.damage(now_ns());
+                                }
+                                FaultAction::RebuildDevice | FaultAction::SkipFrame => {
+                                    sched.skipped(now_ns());
+                                }
+                            }
+                        }
+                        PresentOutcome::DeviceLost => {
+                            tracing::warn!("device lost; rebuilding the renderer");
+                            rebuild = true;
+                            recovery.fault(Instant::now());
+                            sched.damage(now_ns());
+                        }
+                    }
+                    if pending > 0 || fading || panes.iter().any(|p| p.blink_fading) {
+                        sched.damage(now_ns());
+                    }
+                    continue;
+                }
+                Poll::Idle | Poll::Wait(None) => {
+                    rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                }
+                Poll::Wait(Some(t)) => {
+                    rx.recv_timeout(Duration::from_nanos(t.saturating_sub(now_ns())))
+                }
             }
         };
         match msg {
@@ -1561,6 +1592,24 @@ fn run(a: RenderArgs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_backs_off_and_never_gives_up() {
+        let now = Instant::now();
+        let mut r = Recovery::default();
+        for _ in 0..Recovery::IMMEDIATE {
+            r.fault(now);
+            assert_eq!(r.wait(now), None);
+        }
+        let mut rebuilds = 0;
+        for _ in 0..1000 {
+            rebuilds += u32::from(r.fault(now));
+            let d = r.wait(now).expect("held");
+            assert!(d <= Recovery::MAX_DELAY);
+        }
+        assert!(rebuilds > 0);
+        assert_eq!(r.wait(now + Recovery::MAX_DELAY), None);
+    }
 
     fn ui_key(fallback: &[&str]) -> UiFontKey {
         UiFontKey {
