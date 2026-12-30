@@ -51,6 +51,9 @@ const CORPUS: &[(&str, u32)] = &[
     ("\x1b]10;?\x07", deny::COLOUR),
     ("\x1b]11;#010203\x07", deny::COLOUR),
     ("\x1b]9;hello\x07", deny::NOTIFICATION),
+    // The first field is `4=`, not the decimal 4: notification text (spec §6).
+    ("\x1b]9;4=x\x07", deny::NOTIFICATION),
+    ("\x1b]9;4:x\x07", deny::NOTIFICATION),
     ("\x1b]777;notify;t;b\x07", deny::NOTIFICATION),
     ("\x1b]99;;body\x07", deny::NOTIFICATION),
     (
@@ -281,6 +284,32 @@ fn notifications_carry_their_sequence() {
     assert!(
         t.events_ref().progress.is_some(),
         "9;4 is progress, not a notification"
+    );
+}
+
+#[test]
+fn osc9_first_field_decides_progress_or_text() {
+    // The first field is the text up to `;`. Only a decimal 4 is progress; `4=` and `4:` are
+    // notification text (spec §6), and `04` is the decimal 4.
+    let mut t = term_with(0);
+    feed(&mut t, "\x1b]9;4=x\x07\x1b]9;4:y\x07\x1b]9;4 z\x07");
+    let got: Vec<(u16, &str)> = t
+        .events_ref()
+        .notifications
+        .iter()
+        .map(|n| (n.source, n.text.as_str()))
+        .collect();
+    assert_eq!(got, vec![(9, "4=x"), (9, "4:y"), (9, "4 z")]);
+    assert!(t.events_ref().progress.is_none(), "text is not progress");
+    feed(&mut t, "\x1b]9;04;1;50\x07");
+    assert!(
+        t.events_ref().render().iter().any(|l| l == "progress 1 50"),
+        "a zero-padded 4 is still progress"
+    );
+    assert_eq!(
+        t.events_ref().notifications.len(),
+        3,
+        "progress adds no text"
     );
 }
 

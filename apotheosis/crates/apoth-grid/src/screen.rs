@@ -370,6 +370,14 @@ impl Screen {
         self.total_rows - self.rows
     }
 
+    /// Rows in the oldest retained page, the unit eviction drops. Eviction drops whole head
+    /// pages (spec §4), so history over `Limits::lines` is only possible while the excess
+    /// lies inside this page: `history_rows() < head_page_rows()`.
+    #[must_use]
+    pub fn head_page_rows(&self) -> usize {
+        self.pages.first().map_or(0, Page::used_rows)
+    }
+
     /// Pages in the list.
     #[must_use]
     pub fn page_count(&self) -> usize {

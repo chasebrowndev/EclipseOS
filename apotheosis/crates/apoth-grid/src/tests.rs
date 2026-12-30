@@ -613,6 +613,47 @@ fn full_scroll_copies_no_cells_and_keeps_order() {
     s.check_invariants().unwrap();
 }
 
+/// Eviction drops whole head pages (spec §4), so a line limit below one page's rows is only
+/// reached once the oldest page can go: history over the limit is always inside the head page.
+#[test]
+fn lines_limit_is_kept_by_whole_head_pages() {
+    let cfg = |lines| ScreenConfig {
+        history: true,
+        limits: Limits {
+            bytes: usize::MAX,
+            lines: Some(lines),
+        },
+    };
+    // One default page holds every row at this width: nothing can be evicted yet.
+    let mut one = Screen::new(2, 1, cfg(4));
+    for _ in 0..20 {
+        one.scroll_up(Region::full(2, 1), 1, Color::Default);
+    }
+    assert_eq!(one.page_count(), 1);
+    assert_eq!(one.history_rows(), 20, "the only page is kept whole");
+    assert!(one.history_rows() < one.head_page_rows());
+    one.check_invariants().unwrap();
+
+    // Small pages: the excess over the limit never reaches a page's worth of rows.
+    let mut s = Screen::with_page_cap(2, 1, cfg(4), Some(8));
+    let mut evicted = false;
+    for _ in 0..200 {
+        s.scroll_up(Region::full(2, 1), 1, Color::Default);
+        let h = s.history_rows();
+        assert!(
+            h <= 4 || h < s.head_page_rows(),
+            "history {h} over its limit outside the head page"
+        );
+        assert!(
+            h < 8 + 4,
+            "history {h} is more than one page past the limit"
+        );
+        evicted |= s.stats().evicted_pages > 0;
+    }
+    assert!(evicted, "whole head pages were evicted");
+    s.check_invariants().unwrap();
+}
+
 #[test]
 fn eviction_honours_lines_and_reuses_pages() {
     let cfg = ScreenConfig {
