@@ -46,6 +46,13 @@ Framework 13 (HW-01..HW-07) is fixed. What they leave behind:
 - **A dependency only the dev box has is not a dependency the image has**
   (was HW-01, `xorg-xwayland`).
 
+## MKV-01: hostile block sizes overflow in `matroska-demuxer`
+
+`matroska-demuxer` 0.8.1 computes `stream_position()? + block_size` unchecked
+(`lib.rs:1577`, `next_frame`). With overflow checks on, a crafted file panics
+the media helper. Found by the `mkv_demux` fuzz target, which warns instead of
+failing until this is fixed. Proposed: upgrade or patch the crate in its own PR.
+
 ## AV1-01: a malformed AV1 stream aborts the media helper
 
 `rav1d` 1.1.0 panics at `src/decode.rs:4997` (`Option::unwrap` on `None`) on

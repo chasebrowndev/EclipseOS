@@ -18,9 +18,9 @@ for t in "${targets[@]}"; do
   echo "fuzz smoke: $t (${secs}s)"
   mkdir -p "$scratch/$t"
   run=(cargo fuzz run "$t" "$scratch/$t" "corpus/$t" -- -max_total_time="$secs" -rss_limit_mb=4096)
-  # av1_obu hits two open rav1d defects (docs/KNOWNBUGS.md AV1-01, AV1-02): it warns, not fails.
-  if [[ $t == av1_obu ]]; then
-    "${run[@]}" || echo "::warning::av1_obu failed, see docs/KNOWNBUGS.md AV1-01 and AV1-02"
+  # Open defects in third-party decoders (docs/KNOWNBUGS.md AV1-01, AV1-02, MKV-01): warn only.
+  if [[ $t == av1_obu || $t == mkv_demux ]]; then
+    "${run[@]}" || echo "::warning::$t failed, see docs/KNOWNBUGS.md"
   else
     "${run[@]}"
   fi

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! apoth-grid: random edit sequences. No panic; dimensions stay fixed; history stays within
-//! its line limit; every cell is readable afterwards.
+//! its line limit, up to the oldest page (eviction drops whole head pages, spec §4); every
+//! cell is readable afterwards.
 #![no_main]
 use apoth_grid::{CellAttrs, Color, Glyph, Limits, Region, Screen, ScreenConfig};
 use libfuzzer_sys::arbitrary::{Result, Unstructured};
@@ -60,7 +61,12 @@ fn go(u: &mut Unstructured<'_>) -> Result<()> {
         }
     }
     assert_eq!((s.rows(), s.cols()), (rows, cols));
-    assert!(s.history_rows() <= hist, "history over its line limit");
+    // Whole-page eviction: history over the line limit is only the excess inside the head
+    // page, which eviction cannot drop without losing the active area.
+    assert!(
+        s.history_rows() <= hist || s.history_rows() < s.head_page_rows(),
+        "history over its line limit outside the head page"
+    );
     let mut buf = Vec::new();
     for y in 0..rows {
         for x in 0..cols {
