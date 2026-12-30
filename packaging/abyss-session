@@ -16,6 +16,9 @@ export XDG_CONFIG_DIRS="/etc/eclipse/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
 # so on a first login the directory may not exist yet: clients then fall back
 # to their default pointer until it appears; the compositor is unaffected.
 export XCURSOR_THEME=Eclipse
+# 28 rather than the usual 24: the Nib arrow is small for its nominal size. A
+# size already set by the user wins.
+export XCURSOR_SIZE="${XCURSOR_SIZE:-28}"
 # --backend drm is explicit rather than inferred: default_backend() picks DRM
 # only because WAYLAND_DISPLAY and DISPLAY are unset, and a greeter that leaks
 # either into the session would silently start a nested winit compositor.
