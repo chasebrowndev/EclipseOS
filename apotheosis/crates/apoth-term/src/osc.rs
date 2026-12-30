@@ -29,8 +29,14 @@ enum Nine {
     Text,
 }
 
-fn classify_nine(sel: &[u8]) -> Nine {
-    if sel.is_empty() || !sel.iter().all(u8::is_ascii_digit) {
+/// OSC 9 by its first field (T-03 / T-18 §6): everything up to `;`. A decimal 1-12 is a
+/// ConEmu sub-command (`4` is progress, the rest are consumed silently); any other field,
+/// including `4=` or `4:x`, is notification text. The head's selector stops at `=` and `:`
+/// (OSC 1337 needs that), so the byte that ended it is checked here.
+fn classify_nine(head: &StrHead) -> Nine {
+    let sel = head.osc_selector();
+    let field_ends = matches!(head.osc_selector_end(), 0 | b';');
+    if head.truncated() || !field_ends || sel.is_empty() || !sel.iter().all(u8::is_ascii_digit) {
         return Nine::Text;
     }
     let mut v: u64 = 0;
@@ -115,7 +121,7 @@ impl Machine {
                         u32::try_from(self.cfg.osc52_max).unwrap_or(u32::MAX),
                     ),
                     133 | 633 => (StrMode::Mark, CAP_133),
-                    9 => match classify_nine(head.osc_selector()) {
+                    9 => match classify_nine(head) {
                         Nine::Progress => (StrMode::Progress, CAP_PROGRESS),
                         Nine::Silent => return StrRoute::SKIP,
                         Nine::Text => (StrMode::Notify, CAP_NOTIFY),

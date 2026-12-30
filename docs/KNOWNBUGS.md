@@ -46,15 +46,30 @@ Framework 13 (HW-01..HW-07) is fixed. What they leave behind:
 - **A dependency only the dev box has is not a dependency the image has**
   (was HW-01, `xorg-xwayland`).
 
-## AV1-LEAK-01: the `av1_obu` fuzz target leaks on its own seed corpus
+## MKV-01: hostile block sizes overflow in `matroska-demuxer`
 
-LeakSanitizer reports 144 bytes in 3 allocations while replaying
-`apotheosis/fuzz/corpus/av1_obu` (CI fuzz smoke, 2026-12-30). The stack was
-unsymbolized, so it is not yet known whether the fault is in `apoth-media` or in
-the AV1 decoder. `apotheosis/fuzz/smoke.sh` turns leak detection off for that one
-target; crashes and the RSS limit still fail it. Reproduce with
-`cargo +nightly fuzz run av1_obu corpus/av1_obu -- -runs=0` in `apotheosis/`.
-Proposed: symbolize, fix or report upstream, then remove the flag.
+`matroska-demuxer` 0.8.1 computes `stream_position()? + block_size` unchecked
+(`lib.rs:1577`, `next_frame`). With overflow checks on, a crafted file panics
+the media helper. Found by the `mkv_demux` fuzz target, which warns instead of
+failing until this is fixed. Proposed: upgrade or patch the crate in its own PR.
+
+## AV1-01: a malformed AV1 stream aborts the media helper
+
+`rav1d` 1.1.0 panics at `src/decode.rs:4997` (`Option::unwrap` on `None`) on
+input the `av1_obu` fuzz target finds within a minute. The panic cannot cross the
+`extern "C"` API, so the helper process aborts and the terminal reports
+`helper-crashed`. Release builds are affected, not only debug ones. Proposed:
+reduce the input, report it upstream, and take the fixed release.
+
+## AV1-02: `rav1d` leaks a placeholder picture on every drain
+
+`dav1d_get_picture` and `dav1d_picture_unref` both write an allocated, empty
+picture back into the caller's struct (48 bytes each). No public call frees it,
+so `Decoder::drain` (`apotheosis/crates/apoth-media/src/av1.rs`) leaks on every
+packet for the life of the helper. Proposed: report it upstream with AV1-01.
+
+`apotheosis/fuzz/smoke.sh` lets `av1_obu` warn without failing the job until
+both are fixed.
 
 ## Still open from this install
 
