@@ -35,15 +35,19 @@ pub struct Store {
     root: Option<PathBuf>,
 }
 
+/// `$XDG_CACHE_HOME`, else `$HOME/.cache`. Relative values are ignored, as the
+/// XDG base directory spec requires. `None` when there is no usable home.
+pub(crate) fn cache_home() -> Option<PathBuf> {
+    let abs = |v: Option<std::ffi::OsString>| v.map(PathBuf::from).filter(|p| p.is_absolute());
+    abs(std::env::var_os("XDG_CACHE_HOME"))
+        .or_else(|| abs(std::env::var_os("HOME")).map(|h| h.join(".cache")))
+}
+
 impl Store {
-    /// `$XDG_CACHE_HOME/thumbnails`, else `$HOME/.cache/thumbnails`. Relative
-    /// values are ignored, as the XDG base directory spec requires.
+    /// `$XDG_CACHE_HOME/thumbnails`, else `$HOME/.cache/thumbnails`.
     pub fn from_env() -> Self {
-        let abs = |v: Option<std::ffi::OsString>| v.map(PathBuf::from).filter(|p| p.is_absolute());
-        let cache = abs(std::env::var_os("XDG_CACHE_HOME"))
-            .or_else(|| abs(std::env::var_os("HOME")).map(|h| h.join(".cache")));
         Self {
-            root: cache.map(|c| c.join("thumbnails")),
+            root: cache_home().map(|c| c.join("thumbnails")),
         }
     }
 

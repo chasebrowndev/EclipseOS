@@ -487,9 +487,16 @@ impl Browser {
             | Reply::Thumbnail { .. }
             | Reply::ThumbnailFailed { .. }
             | Reply::ThumbnailsDone { .. }
+            // Quick Look: the overlay side is not wired yet.
+            | Reply::Preview { .. }
+            | Reply::PreviewFailed { .. }
             // Open-with menus: the view side is not wired yet.
             | Reply::OpenApps { .. }
-            | Reply::InstalledApps { .. } => Effect::None,
+            | Reply::InstalledApps { .. }
+            // Removable drives: the sidebar side is not wired yet.
+            | Reply::Drives { .. }
+            | Reply::DriveDone { .. }
+            | Reply::DriveFailed { .. } => Effect::None,
         }
     }
 

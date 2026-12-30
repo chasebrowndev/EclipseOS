@@ -5,7 +5,7 @@
 //! formats `image` is built with here. Nothing else is decodable, so a file
 //! of any other type is `Unsupported` by construction.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::BufReader;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -34,6 +34,16 @@ pub(crate) fn limits() -> Limits {
 /// on the descriptor actually read, so a swap after the caller's `stat`
 /// cannot turn the read into a device or FIFO read.
 pub(crate) fn open_regular(path: &Path) -> Result<File, ThumbFailure> {
+    let (f, m) = open_file(path)?;
+    if m.len() > MAX_SOURCE {
+        return Err(ThumbFailure::TooLarge);
+    }
+    Ok(f)
+}
+
+/// [`open_regular`] without the size limit, for readers that take only a
+/// prefix (Quick Look's text). Still refuses anything but a regular file.
+pub(crate) fn open_file(path: &Path) -> Result<(File, Metadata), ThumbFailure> {
     let f = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
@@ -43,25 +53,33 @@ pub(crate) fn open_regular(path: &Path) -> Result<File, ThumbFailure> {
     if !m.is_file() {
         return Err(ThumbFailure::NotAFile);
     }
-    if m.len() > MAX_SOURCE {
-        return Err(ThumbFailure::TooLarge);
-    }
-    Ok(f)
+    Ok((f, m))
 }
 
 /// Decode `path` and shrink it to fit `edge` x `edge`, keeping its aspect.
 pub(crate) fn thumbnail(path: &Path, edge: u32, limits: Limits) -> Result<RgbaImage, ThumbFailure> {
     let file = open_regular(path)?;
+    scaled(file, edge, limits).map(|(_, _, img)| img)
+}
+
+/// Decode an open regular file and shrink it to fit `edge` x `edge`, keeping
+/// its aspect. Returns the original's width and height with the result.
+pub(crate) fn scaled(
+    file: File,
+    edge: u32,
+    limits: Limits,
+) -> Result<(u32, u32, RgbaImage), ThumbFailure> {
     let mut reader = ImageReader::new(BufReader::new(file))
         .with_guessed_format()
         .map_err(io_failure)?;
     reader.limits(limits);
     let img = reader.decode().map_err(decode_failure)?;
+    let (w, h) = (img.width(), img.height());
     // Never enlarge: `thumbnail` would scale a small image up to the edge.
-    if img.width() <= edge && img.height() <= edge {
-        return Ok(img.to_rgba8());
+    if w <= edge && h <= edge {
+        return Ok((w, h, img.to_rgba8()));
     }
-    Ok(img.thumbnail(edge, edge).to_rgba8())
+    Ok((w, h, img.thumbnail(edge, edge).to_rgba8()))
 }
 
 /// Encode `img` as an RGBA PNG carrying `texts` as `tEXt` chunks (the
