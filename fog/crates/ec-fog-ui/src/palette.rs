@@ -7,9 +7,9 @@
 //! ranked.
 
 use ec_fog_config::{Action, CustomAction};
+use ec_fog_proto::fuzzy_match;
 
 use crate::edit::{Edit, LineEdit};
-use crate::state::fuzzy;
 
 /// One palette row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,13 +38,13 @@ impl Palette {
         let q: String = self.line.text().split_whitespace().collect();
         Action::ALL
             .into_iter()
-            .filter(|a| fuzzy(&q, a.name().as_bytes()))
+            .filter(|a| fuzzy_match(&q, a.name().as_bytes()))
             .map(Item::Action)
             .chain(
                 custom
                     .iter()
                     .enumerate()
-                    .filter(|(_, c)| fuzzy(&q, c.name.as_bytes()))
+                    .filter(|(_, c)| fuzzy_match(&q, c.name.as_bytes()))
                     .map(|(i, _)| Item::Custom(i)),
             )
             .collect()

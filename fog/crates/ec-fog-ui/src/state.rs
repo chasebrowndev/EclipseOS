@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use ec_fog_proto::{apply_diff, Entry, Kind, Reply, Sort, SortKey};
+use ec_fog_proto::{apply_diff, fuzzy_match, Entry, Kind, Reply, SearchHit, Sort, SortKey};
 
 use crate::clip::ClipOp;
 use crate::ops::JobKind;
@@ -18,6 +18,17 @@ use crate::ops::JobKind;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     None,
+    /// Several effects, in order.
+    Many(Vec<Effect>),
+    /// Send `Search`: a recursive search below `root` for `query`.
+    Search {
+        id: u64,
+        root: Vec<u8>,
+        query: String,
+        show_hidden: bool,
+    },
+    /// Send `CancelSearch` for search `id`.
+    CancelSearch(u64),
     /// Keep row `usize` (an index into the visible rows) in view.
     Reveal(usize),
     /// A new folder is shown: reset the scroll, then reveal this row.
@@ -161,6 +172,74 @@ pub struct Nav {
     pub via: Via,
 }
 
+/// Where a recursive search stands (FOG §UI and navigation, Search).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// `ec-fogd` is still walking; more hits may come.
+    Running,
+    /// `SearchDone`: every match was sent. `truncated`: the walk hit a bound,
+    /// so more matches may exist.
+    Done { truncated: bool },
+    /// Stopped by `CancelSearch`, by a newer search, or by the connection
+    /// going down.
+    Cancelled,
+    /// Refused, or its root could not be read: the errno.
+    Failed(i32),
+}
+
+/// A recursive search below one folder, as `ec-fogd` answers it. The hits
+/// are shown in place of the folder's rows until the search is dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Search {
+    /// The id the UI chose. A reply with any other id is stale.
+    pub id: u64,
+    /// The folder searched (absolute, raw bytes).
+    pub root: Vec<u8>,
+    /// The text searched for: the field's text when Enter ran it.
+    pub query: String,
+    pub phase: Phase,
+    /// The hits in walk order, never sorted here. Each is an entry named by
+    /// its path relative to `root`, so a row reads as its location.
+    pub hits: Vec<Entry>,
+}
+
+impl Search {
+    fn running(&self) -> bool {
+        self.phase == Phase::Running
+    }
+}
+
+/// A hit as a row: `ec-fogd`'s own kind, size and time.
+fn hit(h: SearchHit) -> Entry {
+    Entry {
+        name: h.path,
+        kind: h.kind,
+        size: h.size,
+        mtime_ns: h.mtime_ns,
+        mode: None,
+    }
+}
+
+/// The last component of a name (a hit's path is relative to its root).
+fn base(name: &[u8]) -> &[u8] {
+    name.rsplit(|&c| c == b'/').next().unwrap_or(name)
+}
+
+/// Whether any component of `name` is a dot-name (hidden).
+fn hidden(name: &[u8]) -> bool {
+    name.split(|&c| c == b'/').any(|p| p.starts_with(b"."))
+}
+
+/// Effects in order, as one: nothing when every part is nothing.
+fn many(parts: impl IntoIterator<Item = Effect>) -> Effect {
+    let mut v: Vec<Effect> = parts.into_iter().filter(|e| *e != Effect::None).collect();
+    match v.len() {
+        0 => Effect::None,
+        1 => v.remove(0),
+        _ => Effect::Many(v),
+    }
+}
+
 /// A one-line report for the status line, replaced by the next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
@@ -247,6 +326,9 @@ pub struct Browser {
     dirs_only: bool,
     /// The folders this tab visited: Back and Forward.
     pub history: History,
+    /// A recursive search whose hits are the rows shown, if one was run and
+    /// not yet dropped (any edit of the filter, or a navigation, drops it).
+    pub search: Option<Search>,
 }
 
 impl Browser {
@@ -280,6 +362,7 @@ impl Browser {
             globs: Vec::new(),
             dirs_only: false,
             history: History::default(),
+            search: None,
         }
     }
 
@@ -294,7 +377,7 @@ impl Browser {
         self.follow(keep)
     }
 
-    /// Whether the picker's mask lets `e` through.
+    /// Whether the picker's mask lets `e` through (a hit by its own name).
     fn masked(&self, e: &Entry) -> bool {
         if e.kind == Kind::Dir {
             return true;
@@ -302,7 +385,8 @@ impl Browser {
         if self.dirs_only {
             return e.kind == Kind::Symlink;
         }
-        self.globs.is_empty() || self.globs.iter().any(|g| crate::picker::glob(g, &e.name))
+        let name = base(&e.name);
+        self.globs.is_empty() || self.globs.iter().any(|g| crate::picker::glob(g, name))
     }
 
     /// The path to (re)request when a connection comes up.
@@ -316,6 +400,10 @@ impl Browser {
     pub fn reconnected(&mut self) {
         self.dir = None;
         self.generation = 0;
+        // The daemon ended its searches with the connection.
+        if let Some(s) = self.search.as_mut().filter(|s| s.running()) {
+            s.phase = Phase::Cancelled;
+        }
     }
 
     /// Visible rows.
@@ -347,7 +435,20 @@ impl Browser {
     /// The entry shown at visible row `i`.
     pub fn row(&self, i: usize) -> Option<&Entry> {
         let idx = *self.visible.get(i)?;
-        self.entries.get(idx as usize)
+        self.source().get(idx as usize)
+    }
+
+    /// What `visible` indexes: the listing, or a search's hits.
+    fn source(&self) -> &[Entry] {
+        match &self.search {
+            Some(s) => &s.hits,
+            None => &self.entries,
+        }
+    }
+
+    /// Whether a search is running below the folder.
+    pub fn searching(&self) -> bool {
+        self.search.as_ref().is_some_and(Search::running)
     }
 
     pub fn selected_entry(&self) -> Option<&Entry> {
@@ -429,6 +530,16 @@ impl Browser {
                     return Effect::None;
                 }
                 let navigating = self.pending.take_if(|n| n.path == path).is_some();
+                // A refused search answers with its root and no `SearchDone`.
+                // Only the folder's own search can be that reply: it is
+                // running on this root.
+                if !navigating {
+                    if let Some(s) = self.search.as_mut().filter(|s| s.running() && s.root == path)
+                    {
+                        s.phase = Phase::Failed(errno);
+                        return Effect::None;
+                    }
+                }
                 if !navigating && path != self.path {
                     return Effect::None;
                 }
@@ -470,6 +581,35 @@ impl Browser {
                 }
                 Effect::None
             }
+            // A batch is kept only for the search it names; the walk's order
+            // is the display order.
+            Reply::SearchBatch { id, hits } => {
+                let live = self
+                    .search
+                    .as_mut()
+                    .filter(|s| s.id == id && s.running())
+                    .map(|s| s.hits.extend(hits.into_iter().map(hit)))
+                    .is_some();
+                if live {
+                    self.refilter();
+                    self.selected = self.selected.min(self.len().saturating_sub(1));
+                }
+                Effect::None
+            }
+            Reply::SearchDone {
+                id,
+                truncated,
+                cancelled,
+            } => {
+                if let Some(s) = self.search.as_mut().filter(|s| s.id == id && s.running()) {
+                    s.phase = if cancelled {
+                        Phase::Cancelled
+                    } else {
+                        Phase::Done { truncated }
+                    };
+                }
+                Effect::None
+            }
             // Jobs, trash and places belong to the window, not a tab;
             // config errors get a view in a later unit.
             Reply::Stat(_)
@@ -481,8 +621,6 @@ impl Browser {
             | Reply::PlacesList(_)
             | Reply::ConfigError { .. }
             | Reply::ConfigReloaded { .. }
-            | Reply::SearchBatch { .. }
-            | Reply::SearchDone { .. }
             // Thumbnails: the view side is not wired yet.
             | Reply::Thumbnail { .. }
             | Reply::ThumbnailFailed { .. }
@@ -590,44 +728,118 @@ impl Browser {
     }
 
     fn navigate_via(&mut self, path: Vec<u8>, select: Option<Vec<u8>>, via: Via) -> Effect {
+        // Navigating cancels the search.
+        let cancel = self.drop_search();
         self.pending = Some(Nav {
             path: path.clone(),
             select,
             via,
         });
-        Effect::List(path)
+        many([cancel, Effect::List(path)])
+    }
+
+    /// Reveal in folder (FOG §UI and navigation, Search): the selected hit's
+    /// folder, with the hit selected there. Outside a search, nothing.
+    pub fn reveal(&mut self) -> Effect {
+        if self.search.is_none() {
+            return Effect::None;
+        }
+        let Some(rel) = self.selected_entry().map(|e| e.name.clone()) else {
+            return Effect::None;
+        };
+        match split_parent(&join(&self.path, &rel)) {
+            Some((parent, name)) => self.navigate(parent, Some(name)),
+            None => Effect::None,
+        }
+    }
+
+    /// Search below the shown folder for the filter's text (FOG §UI and
+    /// navigation, Search): the field's Enter and its "search below" hint.
+    /// Empty text, or a navigation still pending, starts nothing. A search
+    /// already shown is replaced, and a running one is cancelled.
+    pub fn begin_search(&mut self, id: u64) -> Effect {
+        if self.filter.is_empty() || self.pending.is_some() {
+            return Effect::None;
+        }
+        let cancel = self.drop_search();
+        let query = self.filter.clone();
+        self.search = Some(Search {
+            id,
+            root: self.path.clone(),
+            query: query.clone(),
+            phase: Phase::Running,
+            hits: Vec::new(),
+        });
+        self.anchor = None;
+        self.pin = Pin::Top;
+        self.selected = 0;
+        self.refilter();
+        many([
+            cancel,
+            Effect::Search {
+                id,
+                root: self.path.clone(),
+                query,
+                show_hidden: self.show_hidden,
+            },
+        ])
+    }
+
+    /// Drop the search being shown, and return the cancel if it still runs.
+    /// The visible rows go back to the folder's listing. Marks of hits (names
+    /// with a `/`) go with it, and so does an open visual range.
+    fn drop_search(&mut self) -> Effect {
+        let Some(s) = self.search.take() else {
+            return Effect::None;
+        };
+        self.marked.retain(|n| !n.contains(&b'/'));
+        self.anchor = None;
+        self.refilter();
+        if s.running() {
+            Effect::CancelSearch(s.id)
+        } else {
+            Effect::None
+        }
     }
 
     // Filter and hidden files.
 
     /// Type-to-filter: add `s`. The cursor stays on its entry while that
     /// still matches, else goes to the first match; marks and an open
-    /// visual range are kept.
+    /// visual range are kept. A shown search is dropped: the text now
+    /// filters the folder.
     pub fn push_filter(&mut self, s: &str) -> Effect {
         let keep = self.selected_name();
+        let cancel = self.drop_search();
         self.filter.push_str(s);
         self.refilter();
-        match keep.and_then(|n| self.position(&n)) {
+        let fx = match keep.and_then(|n| self.position(&n)) {
             Some(i) => self.jump(i),
             None => self.jump(0),
-        }
+        };
+        many([cancel, fx])
     }
 
     /// Backspace in the filter. The cursor stays on its entry if it still
     /// matches.
     pub fn pop_filter(&mut self) -> Effect {
         let keep = self.selected_name();
+        let cancel = self.drop_search();
         self.filter.pop();
         self.refilter();
-        self.follow(keep)
+        let fx = self.follow(keep);
+        many([cancel, fx])
     }
 
-    /// Esc: drop the filter; the cursor stays on the entry it was on.
+    /// Esc: drop the filter and any search; the cursor stays on the entry it
+    /// was on.
     pub fn clear_filter(&mut self) -> Effect {
         let keep = self.selected_name();
+        let cancel = self.drop_search();
         self.filter.clear();
         self.refilter();
-        self.follow(keep)
+        let fx = self.follow(keep);
+        many([cancel, fx])
     }
 
     pub fn toggle_hidden(&mut self) -> Effect {
@@ -649,18 +861,28 @@ impl Browser {
     }
 
     fn refilter(&mut self) {
-        let shown: Vec<u32> = self
-            .order
-            .iter()
-            .copied()
-            .filter(|&i| {
-                self.entries.get(i as usize).is_some_and(|e| {
-                    (self.show_hidden || !e.name.starts_with(b"."))
-                        && self.masked(e)
-                        && fuzzy(&self.filter, &e.name)
+        let shown: Vec<u32> = match &self.search {
+            // The hits already match the search; the hidden-files setting and
+            // the picker's mask still narrow them, in the walk's order.
+            Some(s) => (0..s.hits.len() as u32)
+                .filter(|&i| {
+                    let e = &s.hits[i as usize];
+                    (self.show_hidden || !hidden(&e.name)) && self.masked(e)
                 })
-            })
-            .collect();
+                .collect(),
+            None => self
+                .order
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    self.entries.get(i as usize).is_some_and(|e| {
+                        (self.show_hidden || !hidden(&e.name))
+                            && self.masked(e)
+                            && fuzzy_match(&self.filter, &e.name)
+                    })
+                })
+                .collect(),
+        };
         self.visible = shown;
     }
 
@@ -754,11 +976,16 @@ impl Browser {
     /// filter hides stay selected.
     pub fn selection(&self) -> Vec<&Entry> {
         let range: HashSet<Vec<u8>> = self.range_names().into_iter().collect();
-        self.order
-            .iter()
-            .filter_map(|&i| self.entries.get(i as usize))
-            .filter(|e| self.marked.contains(&e.name) || range.contains(&e.name))
-            .collect()
+        let keep = |e: &&Entry| self.marked.contains(&e.name) || range.contains(&e.name);
+        match &self.search {
+            Some(s) => s.hits.iter().filter(keep).collect(),
+            None => self
+                .order
+                .iter()
+                .filter_map(|&i| self.entries.get(i as usize))
+                .filter(keep)
+                .collect(),
+        }
     }
 
     /// Bytes in the selection's files. A folder's own size is its
@@ -997,10 +1224,15 @@ impl Tabs {
         }
         let gone = self.tabs.remove(self.active);
         self.active = self.active.min(self.tabs.len() - 1);
-        Some(match gone.dir {
+        let cancel = match &gone.search {
+            Some(s) if s.running() => Effect::CancelSearch(s.id),
+            _ => Effect::None,
+        };
+        let unsub = match gone.dir {
             Some(d) if !self.holds(d) => Effect::Unsubscribe(d),
             _ => Effect::None,
-        })
+        };
+        Some(many([cancel, unsub]))
     }
 
     pub fn select(&mut self, i: usize) {
@@ -1014,17 +1246,6 @@ impl Tabs {
         let n = self.tabs.len() as isize;
         self.active = (self.active as isize + delta).rem_euclid(n) as usize;
     }
-}
-
-/// Fuzzy match for the filter and the palette: every byte of `needle`, in
-/// order, somewhere in `hay`, ASCII case folded. Only a yes or no; nothing
-/// is ranked, so matches keep `ec-fogd`'s order.
-pub fn fuzzy(needle: &str, hay: &[u8]) -> bool {
-    let mut hay = hay.iter();
-    needle
-        .as_bytes()
-        .iter()
-        .all(|n| hay.any(|h| h.eq_ignore_ascii_case(n)))
 }
 
 /// `dir` + `/` + `name`, on raw bytes.
@@ -1851,14 +2072,6 @@ mod tests {
         t.cycle(-1);
         assert_eq!(t.active().path, b"/");
     }
-
-    #[test]
-    fn fuzzy_is_an_ordered_subsequence() {
-        assert!(fuzzy("", b"x"));
-        assert!(fuzzy("crt", b"Cargo.toml") && fuzzy("CT", b"crates"));
-        assert!(!fuzzy("tc", b"crates"));
-        assert!(!fuzzy("aa", b"a"));
-    }
 }
 
 #[cfg(test)]
@@ -2022,5 +2235,275 @@ mod history_tests {
         assert_eq!(b.path, p("/b"));
         assert!(b.history.can_back());
         assert!(!b.history.can_forward());
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    fn listed(names: &[(&str, Kind)]) -> Browser {
+        let mut b = Browser::new(b"/w".to_vec());
+        let entries: Vec<Entry> = names
+            .iter()
+            .map(|&(n, k)| Entry::new(n.as_bytes().to_vec(), k))
+            .collect();
+        let order: Vec<u32> = (0..entries.len() as u32).collect();
+        b.on_reply(Reply::DirSnapshot {
+            path: b"/w".to_vec(),
+            dir: 1,
+            generation: 0,
+            entries,
+            order,
+            complete: true,
+        });
+        b
+    }
+
+    fn hit(path: &str, kind: Kind) -> SearchHit {
+        SearchHit {
+            path: path.as_bytes().to_vec(),
+            kind,
+            size: Some(3),
+            mtime_ns: None,
+        }
+    }
+
+    fn names(b: &Browser) -> Vec<String> {
+        (0..b.len())
+            .map(|i| b.row(i).unwrap().display().into_owned())
+            .collect()
+    }
+
+    fn batch(b: &mut Browser, id: u64, hits: Vec<SearchHit>) {
+        b.on_reply(Reply::SearchBatch { id, hits });
+    }
+
+    fn phase(b: &Browser) -> Phase {
+        b.search.as_ref().unwrap().phase
+    }
+
+    #[test]
+    fn a_search_needs_text_and_asks_the_daemon_under_one_id() {
+        let mut b = listed(&[("a.txt", Kind::File)]);
+        assert_eq!(b.begin_search(3), Effect::None);
+        b.push_filter("t");
+        assert_eq!(
+            b.begin_search(3),
+            Effect::Search {
+                id: 3,
+                root: b"/w".to_vec(),
+                query: "t".into(),
+                show_hidden: false,
+            }
+        );
+        assert!(b.searching());
+    }
+
+    #[test]
+    fn hits_stream_in_walk_order_and_only_the_live_id_is_kept() {
+        let mut b = listed(&[("a.txt", Kind::File)]);
+        b.push_filter("t");
+        b.begin_search(3);
+        // A reply to an older search is not ours.
+        batch(&mut b, 2, vec![hit("stale.txt", Kind::File)]);
+        assert!(b.search.as_ref().unwrap().hits.is_empty());
+        batch(
+            &mut b,
+            3,
+            vec![
+                hit("sub/zeta.txt", Kind::File),
+                hit("alpha.txt", Kind::File),
+            ],
+        );
+        // The walk's order is the display order: nothing is sorted here.
+        assert_eq!(names(&b), ["sub/zeta.txt", "alpha.txt"]);
+        batch(&mut b, 3, vec![hit("beta.txt", Kind::File)]);
+        assert_eq!(names(&b), ["sub/zeta.txt", "alpha.txt", "beta.txt"]);
+        b.on_reply(Reply::SearchDone {
+            id: 3,
+            truncated: false,
+            cancelled: false,
+        });
+        assert_eq!(phase(&b), Phase::Done { truncated: false });
+        assert!(!b.searching());
+        // A batch after the end changes nothing.
+        batch(&mut b, 3, vec![hit("late.txt", Kind::File)]);
+        assert_eq!(names(&b).len(), 3);
+    }
+
+    #[test]
+    fn truncated_and_cancelled_ends_are_phases() {
+        let mut b = listed(&[("a", Kind::File)]);
+        b.push_filter("a");
+        b.begin_search(1);
+        b.on_reply(Reply::SearchDone {
+            id: 1,
+            truncated: true,
+            cancelled: false,
+        });
+        assert_eq!(phase(&b), Phase::Done { truncated: true });
+        b.begin_search(2);
+        b.on_reply(Reply::SearchDone {
+            id: 2,
+            truncated: false,
+            cancelled: true,
+        });
+        assert_eq!(phase(&b), Phase::Cancelled);
+    }
+
+    #[test]
+    fn a_refused_search_is_a_failure_and_not_a_folder_error() {
+        let mut b = listed(&[("a", Kind::File)]);
+        b.push_filter("a");
+        b.begin_search(4);
+        b.on_reply(Reply::Error {
+            path: b"/w".to_vec(),
+            errno: 13,
+        });
+        assert_eq!(phase(&b), Phase::Failed(13));
+        assert_eq!(b.error, None);
+        assert!(!b.searching());
+    }
+
+    #[test]
+    fn navigating_cancels_the_search_and_reveal_selects_the_hit() {
+        let mut b = listed(&[("a", Kind::File)]);
+        b.push_filter("x");
+        b.begin_search(5);
+        batch(&mut b, 5, vec![hit("sub/x.txt", Kind::File)]);
+        assert_eq!(
+            b.reveal(),
+            Effect::Many(vec![
+                Effect::CancelSearch(5),
+                Effect::List(b"/w/sub".to_vec()),
+            ])
+        );
+        assert!(b.search.is_none());
+        assert_eq!(b.pending.as_ref().unwrap().select, Some(b"x.txt".to_vec()));
+    }
+
+    #[test]
+    fn going_elsewhere_cancels_a_running_search() {
+        let mut b = listed(&[("a", Kind::File)]);
+        b.push_filter("a");
+        b.begin_search(6);
+        assert_eq!(
+            b.go(b"/elsewhere".to_vec()),
+            Effect::Many(vec![
+                Effect::CancelSearch(6),
+                Effect::List(b"/elsewhere".to_vec()),
+            ])
+        );
+        assert!(b.search.is_none());
+        assert!(b.filter == "a", "the text stays until the listing arrives");
+    }
+
+    #[test]
+    fn typing_drops_the_hits_back_to_the_live_filter() {
+        let mut b = listed(&[("report.txt", Kind::File), ("notes.md", Kind::File)]);
+        b.push_filter("rep");
+        b.begin_search(6);
+        batch(&mut b, 6, vec![hit("docs/report.pdf", Kind::File)]);
+        assert_eq!(
+            b.push_filter("o"),
+            Effect::Many(vec![Effect::CancelSearch(6), Effect::Reveal(0)])
+        );
+        assert!(b.search.is_none());
+        assert_eq!(names(&b), ["report.txt"]);
+    }
+
+    #[test]
+    fn open_runs_a_file_hit_and_enters_a_folder_hit() {
+        let mut b = listed(&[("a", Kind::File)]);
+        b.push_filter("x");
+        b.begin_search(7);
+        batch(
+            &mut b,
+            7,
+            vec![hit("docs/x.pdf", Kind::File), hit("docs/xdir", Kind::Dir)],
+        );
+        assert_eq!(b.open(), Effect::Open(b"/w/docs/x.pdf".to_vec()));
+        b.step(1);
+        assert_eq!(
+            b.open(),
+            Effect::Many(vec![
+                Effect::CancelSearch(7),
+                Effect::List(b"/w/docs/xdir".to_vec()),
+            ])
+        );
+    }
+
+    #[test]
+    fn escape_clears_the_search_and_the_text() {
+        let mut b = listed(&[("report", Kind::File)]);
+        b.push_filter("re");
+        b.begin_search(8);
+        b.escape();
+        assert!(b.search.is_none());
+        assert!(b.filter.is_empty());
+        assert_eq!(names(&b), ["report"]);
+    }
+
+    #[test]
+    fn hidden_hits_stay_out_unless_asked_for() {
+        let mut b = listed(&[]);
+        b.push_filter("x");
+        b.begin_search(9);
+        batch(
+            &mut b,
+            9,
+            vec![hit(".cache/x", Kind::File), hit("x.txt", Kind::File)],
+        );
+        assert_eq!(names(&b), ["x.txt"]);
+    }
+
+    #[test]
+    fn the_request_carries_the_hidden_files_setting() {
+        let mut b = listed(&[]);
+        b.toggle_hidden();
+        b.push_filter("x");
+        assert!(matches!(
+            b.begin_search(1),
+            Effect::Search {
+                show_hidden: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_reconnect_ends_a_running_search_locally() {
+        let mut b = listed(&[]);
+        b.push_filter("x");
+        b.begin_search(10);
+        b.reconnected();
+        assert_eq!(phase(&b), Phase::Cancelled);
+        assert!(!b.searching());
+    }
+
+    #[test]
+    fn closing_a_tab_cancels_its_running_search() {
+        let mut t = Tabs::new(listed(&[("a", Kind::File)]));
+        t.open();
+        // A new tab shows nothing until its listing arrives.
+        t.active_mut().on_reply(Reply::DirSnapshot {
+            path: b"/w".to_vec(),
+            dir: 2,
+            generation: 0,
+            entries: vec![Entry::new(b"a".to_vec(), Kind::File)],
+            order: vec![0],
+            complete: true,
+        });
+        t.active_mut().push_filter("a");
+        t.active_mut().begin_search(11);
+        // Its listing is unsubscribed too.
+        assert_eq!(
+            t.close(),
+            Some(Effect::Many(vec![
+                Effect::CancelSearch(11),
+                Effect::Unsubscribe(2),
+            ]))
+        );
     }
 }

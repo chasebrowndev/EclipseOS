@@ -46,7 +46,7 @@ use crate::marks::{self, Pick};
 use crate::ops::{resolution_label, Confirm, Conflict, Job, JobKind, NameEntry, NameFor};
 use crate::palette::{Item, Palette};
 use crate::parts::{self, Pointer, Wash};
-use crate::state::{join, split_parent, Browser, Notice};
+use crate::state::{join, split_parent, Browser, Notice, Phase, Search};
 use crate::theme::{alpha, color, font, glass_on, look, motion, size};
 use ec_ui::icons::Icon;
 use ec_ui::tokens::{pane::WINDOW_LENS_BEZEL, space};
@@ -617,26 +617,158 @@ fn place_row(name: &str, mark: Pick, st: PlaceState) -> Element<'static, Message
 /// field takes what is left and its crumbs elide.
 fn capsule(app: &App) -> Element<'_, Message> {
     let r = look().inset_radius;
-    let field = container(path_bar(app))
-        .padding([0.0, size::PILL_X])
-        .height(size::CAPSULE_H)
+    // The search field is always here. On a narrow tile it gives the path
+    // bar the room and drops its hint.
+    responsive(move |room: Size| {
+        let wide = room.width >= size::SEARCH_NARROW_W;
+        let search_w = if wide {
+            size::SEARCH_W
+        } else {
+            size::SEARCH_MIN_W
+        };
+        let field = container(path_bar(app))
+            .padding([0.0, size::PILL_X])
+            .height(size::CAPSULE_H)
+            .width(Length::Fill)
+            .align_y(alignment::Vertical::Center)
+            .style(move |_| pill(color::field(), color::border(), None, r));
+        container(
+            row![
+                tool(app, Action::Back, Icon::GoPrevious, "Back"),
+                tool(app, Action::Forward, Icon::GoNext, "Forward"),
+                tool(app, Action::Parent, Icon::GoUp, "Up"),
+                field,
+                search_field(app, search_w, wide),
+                tool(app, Action::NewFolder, Icon::FolderNew, "New folder"),
+            ]
+            .spacing(size::TOOL_GAP)
+            .align_y(alignment::Vertical::Center),
+        )
+        .padding(size::INSET)
         .width(Length::Fill)
-        .align_y(alignment::Vertical::Center)
-        .style(move |_| pill(color::field(), color::border(), None, r));
-    container(
-        row![
-            tool(app, Action::Back, Icon::GoPrevious, "Back"),
-            tool(app, Action::Forward, Icon::GoNext, "Forward"),
-            tool(app, Action::Parent, Icon::GoUp, "Up"),
-            field,
-            tool(app, Action::NewFolder, Icon::FolderNew, "New folder"),
-        ]
-        .spacing(size::TOOL_GAP)
-        .align_y(alignment::Vertical::Center),
-    )
-    .padding(size::INSET)
-    .width(Length::Fill)
+        .into()
+    })
+    // The toolbar is its own height: a Fill here would take half the column
+    // from the listing.
+    .height(Length::Shrink)
     .into()
+}
+
+/// The search field (FOG §UI and navigation, Search). Its text is the
+/// folder's live filter. Focused, it has the caret, a brighter fill and a
+/// crisp rim: the one live value of the window (the list's cursor goes
+/// neutral meanwhile). Wide, it names its chord and offers "search below"
+/// once there is text; narrow, it is the bare text.
+fn search_field(app: &App, width: f32, wide: bool) -> Element<'_, Message> {
+    let b = app.tabs.active();
+    let focused = app.focus == Focus::Search;
+    let (fill, rim) = if focused {
+        (color::lift_strong(), color::rim())
+    } else if app.search_hover {
+        (color::mark(), color::border())
+    } else {
+        (color::field(), color::border())
+    };
+    let mut inner = Row::new()
+        .spacing(size::GLYPH_GAP)
+        .align_y(alignment::Vertical::Center);
+    inner = inner.push(ec_ui::icons::icon(
+        Icon::EditFind,
+        size::TOOL_ICON,
+        color::text_tertiary(),
+    ));
+    let caret = || block(size::CARET_W, size::TEXT, Some(color::accent()));
+    if b.filter.is_empty() {
+        if focused {
+            inner = inner.push(caret());
+        } else {
+            inner = inner.push(label("search", size::TEXT, color::text_tertiary()));
+            if wide {
+                let keys = chord_of(app, Target::Action(Action::Search));
+                inner = inner.push(label(keys, size::MONO, color::text_tertiary()));
+            }
+        }
+    } else {
+        inner = inner.push(label(b.filter.clone(), size::TEXT, color::text()));
+        if focused {
+            inner = inner.push(caret());
+        }
+    }
+    inner = inner.push(Space::new().width(Length::Fill));
+    if wide && !b.filter.is_empty() {
+        if b.searching() {
+            inner = inner.push(caption(
+                "searching…",
+                size::TEXT_SMALL,
+                color::text_tertiary(),
+            ));
+        } else if b.search.is_none() {
+            inner = inner.push(parts::hover(
+                caption("↵ search below", size::TEXT_SMALL, color::text_secondary()),
+                Message::SearchBelow,
+                [size::HAIRLINE * 2.0, size::CRUMB_X * 2.0],
+            ));
+        }
+    }
+    let l = look();
+    let cell = container(inner)
+        .padding([0.0, size::PILL_X])
+        .width(width)
+        .height(size::CAPSULE_H)
+        .clip(true)
+        .align_y(alignment::Vertical::Center)
+        .style(move |_| pill(fill, rim, None, l.inset_radius));
+    mouse_area(cell)
+        .interaction(iced::mouse::Interaction::Text)
+        .on_press(Message::Act(Action::Search))
+        .on_enter(Message::SearchHover(true))
+        .on_exit(Message::SearchHover(false))
+        .into()
+}
+
+/// What a search says of itself, in words: its state and its count. Only a
+/// failure is danger; a running or stopped search is quiet.
+fn search_state(s: &Search) -> (String, Color) {
+    let q = &s.query;
+    let n = s.hits.len();
+    match s.phase {
+        Phase::Failed(errno) => (
+            format!(
+                "couldn’t search: {} — {}",
+                strerror(errno),
+                basename(&s.root)
+            ),
+            color::danger(),
+        ),
+        Phase::Running if n == 0 => (format!("searching below “{q}”…"), color::text_tertiary()),
+        Phase::Running => (
+            format!("{} so far · searching…", results(n)),
+            color::text_tertiary(),
+        ),
+        Phase::Done { truncated: false } if n == 0 => {
+            (format!("no results below “{q}”"), color::text_secondary())
+        }
+        Phase::Done { truncated: false } => (
+            format!("{} below “{q}”", results(n)),
+            color::text_secondary(),
+        ),
+        Phase::Done { truncated: true } => (
+            format!("{} below “{q}” · stopped at the limit", results(n)),
+            color::text_tertiary(),
+        ),
+        Phase::Cancelled if n == 0 => ("search stopped".to_owned(), color::text_tertiary()),
+        Phase::Cancelled => (
+            format!("{} below “{q}” · stopped", results(n)),
+            color::text_tertiary(),
+        ),
+    }
+}
+
+fn results(n: usize) -> String {
+    match n {
+        1 => "1 result".to_owned(),
+        n => format!("{} results", group(n)),
+    }
 }
 
 /// One toolbar button with its tooltip: the name and every chord bound to
@@ -855,17 +987,20 @@ fn header(app: &App, scrollbar: bool) -> Element<'_, Message> {
         _ => {
             let s = b.sort;
             let trash = app.in_trash();
+            // Hits are in the walk's order, which no column sorts: a search's
+            // labels are plain.
+            let searching = b.search.is_some();
             // A column label: quiet, the sorted one a step up, each a hover
             // target that sorts by it (in ec-fogd).
-            let col = |name: &'static str, key: SortKey, w: Length, at| {
-                let on = s.key == key;
-                let arrow = match (on, s.reverse) {
-                    (false, _) => "",
-                    (true, false) => " ↑",
-                    (true, true) => " ↓",
-                };
-                parts::hover(
-                    caption(
+            let col =
+                |name: &'static str, key: SortKey, w: Length, at| -> Element<'static, Message> {
+                    let on = s.key == key;
+                    let arrow = match (on && !searching, s.reverse) {
+                        (false, _) => "",
+                        (true, false) => " ↑",
+                        (true, true) => " ↓",
+                    };
+                    let text = caption(
                         format!("{name}{arrow}"),
                         size::TEXT_SMALL,
                         if on {
@@ -875,15 +1010,25 @@ fn header(app: &App, scrollbar: bool) -> Element<'_, Message> {
                         },
                     )
                     .width(Length::Fill)
-                    .align_x(at),
-                    Message::Header(key),
-                    [size::HAIRLINE * 2.0, size::COL_PAD],
-                )
-                .width(w)
-            };
+                    .align_x(at);
+                    if searching {
+                        return container(text)
+                            .padding([size::HAIRLINE * 2.0, size::COL_PAD])
+                            .width(w)
+                            .into();
+                    }
+                    parts::hover(
+                        text,
+                        Message::Header(key),
+                        [size::HAIRLINE * 2.0, size::COL_PAD],
+                    )
+                    .width(w)
+                    .into()
+                };
             let left = alignment::Horizontal::Left;
             let right = alignment::Horizontal::Right;
-            let mut r = row![col("name", SortKey::Name, Length::Fill, left)];
+            let name = if searching { "location" } else { "name" };
+            let mut r = row![col(name, SortKey::Name, Length::Fill, left)];
             if trash {
                 r = r.push(
                     container(caption("from", size::TEXT_SMALL, color::text_tertiary()))
@@ -925,6 +1070,13 @@ fn header(app: &App, scrollbar: bool) -> Element<'_, Message> {
 
 fn list(app: &App) -> Element<'_, Message> {
     let b = app.tabs.active();
+    if let (Some(s), 0) = (&b.search, b.len()) {
+        // No hit yet: the search's own state, in the list's place.
+        let (msg, c) = search_state(s);
+        return container(caption(msg, size::TEXT_SMALL, c))
+            .center(Length::Fill)
+            .into();
+    }
     if b.len() == 0 && b.complete && b.pending.is_none() {
         // An empty folder, or a filter with no match, says so quietly.
         let msg = if b.filter.is_empty() {
@@ -1220,25 +1372,30 @@ pub fn bytes(n: u64) -> String {
 
 fn status_line<'a>(app: &'a App, b: &'a Browser) -> Element<'a, Message> {
     let mut left = Row::new().spacing(size::GAP);
-    let count = if b.filter.is_empty() {
-        items(b.len())
+    if let Some(s) = &b.search {
+        let (text, c) = search_state(s);
+        left = left.push(caption(text, size::TEXT_SMALL, c));
     } else {
-        format!("{} of {}", group(b.len()), items(b.unfiltered()))
-    };
-    left = left.push(caption(count, size::TEXT_SMALL, color::text_secondary()));
-    let hidden = b.total() - b.unfiltered();
-    if hidden > 0 {
-        left = left.push(caption(
-            format!("{} hidden", group(hidden)),
-            size::TEXT_SMALL,
-            color::text_tertiary(),
-        ));
-    }
-    if !b.filter.is_empty() {
-        left = left.push(row![
-            caption("filter ", size::TEXT_SMALL, color::text_tertiary()),
-            caption(b.filter.clone(), size::TEXT_SMALL, color::text()),
-        ]);
+        let count = if b.filter.is_empty() {
+            items(b.len())
+        } else {
+            format!("{} of {}", group(b.len()), items(b.unfiltered()))
+        };
+        left = left.push(caption(count, size::TEXT_SMALL, color::text_secondary()));
+        let hidden = b.total() - b.unfiltered();
+        if hidden > 0 {
+            left = left.push(caption(
+                format!("{} hidden", group(hidden)),
+                size::TEXT_SMALL,
+                color::text_tertiary(),
+            ));
+        }
+        if !b.filter.is_empty() {
+            left = left.push(row![
+                caption("filter ", size::TEXT_SMALL, color::text_tertiary()),
+                caption(b.filter.clone(), size::TEXT_SMALL, color::text()),
+            ]);
+        }
     }
     let sel = b.selection();
     if !sel.is_empty() {

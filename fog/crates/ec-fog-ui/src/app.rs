@@ -106,6 +106,11 @@ pub struct App {
     pub pickui: Option<Ui>,
     /// The toolbar's pointer.
     pub tool: Tool,
+    /// The search field under the pointer.
+    pub search_hover: bool,
+    /// The last search id handed out; ids are unique across tabs, so a stale
+    /// reply can never be taken for a live search.
+    pub search_seq: u64,
     /// The row or place the last right press landed on, until its position
     /// arrives as [`Message::ContextAt`].
     ctx_target: Option<CtxTarget>,
@@ -144,6 +149,8 @@ pub enum Focus {
     Places,
     /// The job tray.
     Jobs,
+    /// The search field in the toolbar: its text is the live filter.
+    Search,
 }
 
 /// What floats over the list and takes the keys.
@@ -291,6 +298,10 @@ pub enum Message {
     ContextClip(Option<String>),
     /// A row of the "Choose another app" sheet was chosen.
     AppsPick(usize),
+    /// The search field's "search below" hint was pressed.
+    SearchBelow,
+    /// The pointer entered or left the search field.
+    SearchHover(bool),
 }
 
 const SCRIPT_TICK: Duration = Duration::from_millis(900);
@@ -378,6 +389,8 @@ impl App {
             pick: None,
             pickui: None,
             tool: Tool::default(),
+            search_hover: false,
+            search_seq: 0,
             ctx_target: None,
             ctx_last: None,
             empty_trash: false,
@@ -698,6 +711,25 @@ impl App {
                 self.request(Request::SetSort { dir, sort });
                 Task::none()
             }
+            Effect::Search {
+                id,
+                root,
+                query,
+                show_hidden,
+            } => {
+                self.request(Request::Search {
+                    id,
+                    root,
+                    query,
+                    show_hidden,
+                });
+                Task::none()
+            }
+            Effect::CancelSearch(id) => {
+                self.request(Request::CancelSearch { id });
+                Task::none()
+            }
+            Effect::Many(fxs) => Task::batch(fxs.into_iter().map(|fx| self.apply(tab, fx))),
         }
     }
 
@@ -1295,6 +1327,11 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
             app.overlay = Overlay::None;
             run_action(app, a)
         }
+        Message::SearchBelow => search_below(app),
+        Message::SearchHover(on) => {
+            app.search_hover = on;
+            Task::none()
+        }
         Message::PickAccept => {
             app.pick_accept(false);
             Task::none()
@@ -1602,6 +1639,11 @@ pub fn on_key(
         return Task::none();
     }
 
+    if app.focus == Focus::Search {
+        if let Some(t) = search_key(app, key, text, m) {
+            return t;
+        }
+    }
     if esc {
         // A picker's Escape cancels; a typed filter goes first.
         if app.pick.is_some() && app.tabs.active().filter.is_empty() {
@@ -1641,6 +1683,46 @@ pub fn on_key(
         }
         (None, _) => Task::none(),
     }
+}
+
+/// The search field has the keyboard (FOG §UI and navigation, Search): its
+/// text is the live filter; Enter searches below and hands the keys to the
+/// results; Esc clears the field and returns to the list; Up and Down go to
+/// the list and move it. `None` leaves the key to the general handling (a
+/// chord such as Ctrl+P still runs).
+fn search_key(app: &mut App, key: &Key, text: Option<&str>, m: Modifiers) -> Option<Task<Message>> {
+    match key.as_ref() {
+        Key::Named(Named::Escape) => {
+            app.focus = Focus::List;
+            let fx = app.tabs.active_mut().clear_filter();
+            Some(app.apply_active(fx))
+        }
+        Key::Named(Named::Enter) => {
+            app.focus = Focus::List;
+            Some(search_below(app))
+        }
+        Key::Named(Named::ArrowUp | Named::ArrowDown) => {
+            app.focus = Focus::List;
+            None
+        }
+        Key::Named(Named::Backspace) if !m.control() => {
+            let fx = app.tabs.active_mut().pop_filter();
+            Some(app.apply_active(fx))
+        }
+        _ => {
+            let t = typed(text, m)?;
+            let fx = app.tabs.active_mut().push_filter(t);
+            Some(app.apply_active(fx))
+        }
+    }
+}
+
+/// Search below the shown folder for the field's text, under a new id.
+fn search_below(app: &mut App) -> Task<Message> {
+    app.search_seq += 1;
+    let id = app.search_seq;
+    let fx = app.tabs.active_mut().begin_search(id);
+    app.apply_active(fx)
 }
 
 /// Picker mode's keys: the overwrite question, an open dropdown and the name
@@ -1877,6 +1959,17 @@ pub fn run_action(app: &mut App, a: Action) -> Task<Message> {
                 app.focus = Focus::List;
             }
             return Task::none();
+        }
+        Action::Search => {
+            app.focus = Focus::Search;
+            return Task::none();
+        }
+        Action::Reveal => {
+            let fx = b.reveal();
+            if fx == Effect::None && b.search.is_none() {
+                b.notice = Some(Notice::Hint("reveal works on search results"));
+            }
+            fx
         }
         Action::FocusPlaces => {
             app.focus = match app.focus {
@@ -2184,7 +2277,7 @@ fn open_with_choice(app: &mut App, choice: Option<(Vec<Vec<u8>>, String)>) -> Ta
 fn open_key_menu(app: &mut App) -> Task<Message> {
     let at = key_menu_at(app);
     match app.focus {
-        Focus::Jobs => Task::none(),
+        Focus::Jobs | Focus::Search => Task::none(),
         Focus::Places => {
             let index = app.place_sel;
             match app.places.get(index).map(|p| p.kind) {
@@ -2637,6 +2730,45 @@ mod tests {
         );
         press(&mut a, "ctrl+y");
         assert_eq!(a.tabs.active().selected, 2);
+    }
+
+    #[test]
+    fn the_search_field_takes_text_then_enter_searches_and_esc_clears() {
+        let mut a = app();
+        listed(&mut a, &["report.txt", "notes.md"]);
+        press(&mut a, "ctrl+f");
+        assert_eq!(a.focus, Focus::Search);
+        // Unbound letters go to the field, not the list.
+        press(&mut a, "r");
+        press(&mut a, "e");
+        press(&mut a, "p");
+        assert_eq!(a.tabs.active().filter, "rep");
+        assert_eq!(a.tabs.active().len(), 1);
+        assert!(a.tabs.active().search.is_none());
+        // Enter searches below and hands the keys to the results.
+        press(&mut a, "Enter");
+        assert_eq!(a.focus, Focus::List);
+        let b = a.tabs.active();
+        assert_eq!(b.search.as_ref().map(|s| s.query.as_str()), Some("rep"));
+        assert!(b.searching());
+        // Esc clears the text and the search, and the list keeps the keys.
+        press(&mut a, "Esc");
+        let b = a.tabs.active();
+        assert!(b.search.is_none());
+        assert!(b.filter.is_empty());
+        press(&mut a, "j");
+        assert_eq!(a.tabs.active().selected, 1);
+    }
+
+    #[test]
+    fn a_bare_letter_in_the_list_still_filters_and_slash_still_edits_the_path() {
+        let mut a = app();
+        listed(&mut a, &["x"]);
+        press(&mut a, "x");
+        assert_eq!(a.tabs.active().filter, "x");
+        press(&mut a, "Esc");
+        press(&mut a, "~");
+        assert!(matches!(a.overlay, Overlay::Path(_)));
     }
 
     fn kinds(app: &App) -> Vec<JobKind> {

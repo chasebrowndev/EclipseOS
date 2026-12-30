@@ -12,11 +12,10 @@
 //! another app" sheet is [`AppsSheet`], filtered by typing.
 
 use ec_fog_config::Action;
-use ec_fog_proto::{AppInfo, Kind, PlaceKind, SortKey};
+use ec_fog_proto::{fuzzy_match, AppInfo, Kind, PlaceKind, SortKey};
 
 use crate::anchored::Entry;
 use crate::edit::{Edit, LineEdit};
-use crate::state::fuzzy;
 use crate::theme::size;
 
 /// What a menu is about.
@@ -521,7 +520,7 @@ impl AppsSheet {
         self.apps
             .iter()
             .flatten()
-            .filter(|a| fuzzy(&q, a.name.as_bytes()))
+            .filter(|a| fuzzy_match(&q, a.name.as_bytes()))
             .collect()
     }
 

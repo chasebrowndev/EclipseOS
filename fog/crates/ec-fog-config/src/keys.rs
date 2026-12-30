@@ -52,10 +52,14 @@ pub enum Action {
     SortType,
     SortReverse,
     SortDirsFirst,
+    /// Focus the search field (FOG §UI and navigation, Search).
+    Search,
+    /// Reveal the selected search hit in its folder.
+    Reveal,
 }
 
 impl Action {
-    pub const ALL: [Action; 38] = [
+    pub const ALL: [Action; 40] = [
         Action::Down,
         Action::Up,
         Action::Open,
@@ -94,6 +98,8 @@ impl Action {
         Action::SortType,
         Action::SortReverse,
         Action::SortDirsFirst,
+        Action::Search,
+        Action::Reveal,
     ];
 
     /// The config and palette name.
@@ -137,6 +143,8 @@ impl Action {
             Action::SortType => "sort-type",
             Action::SortReverse => "sort-reverse",
             Action::SortDirsFirst => "sort-dirs-first",
+            Action::Search => "search",
+            Action::Reveal => "reveal",
         }
     }
 

@@ -176,6 +176,13 @@ pub mod size {
     pub const PANEL_PAD: f32 = 8.0;
     /// Path field height.
     pub const CAPSULE_H: f32 = 28.0;
+    /// The search field's width on a wide toolbar.
+    pub const SEARCH_W: f32 = 200.0;
+    /// The search field's width on a narrow one (a tile), where the path
+    /// bar keeps the room.
+    pub const SEARCH_MIN_W: f32 = 96.0;
+    /// Below this toolbar width the search field narrows and drops its hint.
+    pub const SEARCH_NARROW_W: f32 = 560.0;
     /// Horizontal inset of a pill inside its row.
     pub const PILL_X: f32 = 6.0;
     /// The toolbar's gap between its buttons and its path field. Its buttons
