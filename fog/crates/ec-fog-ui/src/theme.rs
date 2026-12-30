@@ -68,11 +68,6 @@ pub mod color {
     pub fn accent_text() -> Color {
         t::accent_text()
     }
-    /// The focused cursor's flat wash: the accent at the palette's selected
-    /// fill. No edge, no glow.
-    pub fn accent_fill() -> Color {
-        t::accent_fill()
-    }
     pub fn danger() -> Color {
         t::danger()
     }
@@ -108,9 +103,41 @@ pub mod color {
     pub fn progress() -> Color {
         t::text_secondary()
     }
-    /// Dims the window under a sheet.
+    /// The focused cursor's wash. Dark: the accent at the palette's selected
+    /// fill, flat, no edge. Light: STYLE.md "Light" puts no gold on a ground,
+    /// so the selection is the neutral lift (the palette's `cell_focus`, white
+    /// at .70) with a crisp ink rim ([`focus_rim`]); the gold stays on the label.
+    pub fn focus_fill() -> Color {
+        if light() {
+            t::cell_focus()
+        } else {
+            t::accent_fill()
+        }
+    }
+    /// The focused cursor's edge: none on dark, the crisp ink rim on light
+    /// (white on white would vanish).
+    pub fn focus_rim() -> Color {
+        if light() {
+            t::highlight_rim()
+        } else {
+            Color::TRANSPARENT
+        }
+    }
+    /// The light scrim's ink alpha (sRGB intent, STYLE.md "Light" ink steps).
+    const SCRIM_LIGHT_ALPHA: f32 = 0.14;
+    /// Dims the window under a sheet. Dark: the base veil. Light: the veil
+    /// is paper white, which would wash the list out instead of dimming it,
+    /// so the scrim is ink at a light wash.
     pub fn scrim() -> Color {
-        t::veil()
+        if light() {
+            super::alpha(t::text(), SCRIM_LIGHT_ALPHA)
+        } else {
+            t::veil()
+        }
+    }
+    /// Whether the live palette is the light scheme (ADR 0084).
+    pub fn light() -> bool {
+        ec_ui::surface::is_light()
     }
 }
 

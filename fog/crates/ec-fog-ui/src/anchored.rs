@@ -156,16 +156,22 @@ fn row_el<'a>(
         .style(move |_, status| {
             let fill = match (enabled, cursor, status) {
                 (false, _, _) => Color::TRANSPARENT,
-                (_, true, _) => color::accent_fill(),
+                (_, true, _) => color::focus_fill(),
                 (_, _, button::Status::Hovered) => color::hover(),
                 (_, _, button::Status::Pressed) => color::mark(),
                 _ => Color::TRANSPARENT,
             };
+            let rim = if enabled && cursor {
+                color::focus_rim()
+            } else {
+                Color::TRANSPARENT
+            };
             button::Style {
                 background: Some(Background::Color(fill)),
                 border: Border {
+                    color: rim,
+                    width: size::HAIRLINE,
                     radius: r.into(),
-                    ..Default::default()
                 },
                 text_color: fg,
                 ..Default::default()

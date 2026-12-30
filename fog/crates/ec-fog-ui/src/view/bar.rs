@@ -434,15 +434,20 @@ pub fn menu<'a>(app: &'a App, m: Menu) -> Option<Element<'a, Message>> {
                 .style(move |_, status| {
                     let fill = match (cursor, used, status) {
                         (_, _, button::Status::Hovered | button::Status::Pressed) => color::mark(),
-                        (true, _, _) => color::accent_fill(),
+                        (true, _, _) => color::focus_fill(),
                         (_, true, _) => color::hover(),
                         _ => Color::TRANSPARENT,
                     };
                     button::Style {
                         background: Some(Background::Color(fill)),
                         border: Border {
+                            color: if cursor {
+                                color::focus_rim()
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                            width: size::HAIRLINE,
                             radius: r.into(),
-                            ..Default::default()
                         },
                         ..Default::default()
                     }

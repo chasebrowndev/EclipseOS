@@ -352,16 +352,17 @@ fn list_focused(app: &App) -> bool {
     app.focus == Focus::List && unobstructed(app)
 }
 
-/// How a cursor, mark or pick is drawn: a flat gold wash while its region
-/// has the keyboard, else a neutral one. No edge, no glow (STYLE.md: "no
-/// gradients of the accent", accent tints are flat fills).
+/// How a cursor, mark or pick is drawn: a flat wash while its region has the
+/// keyboard, else a neutral one. Dark: the gold wash, no edge, no glow
+/// (STYLE.md: "no gradients of the accent", accent tints are flat fills).
+/// Light: the neutral lift with a crisp ink rim ([`color::focus_fill`]).
 fn cursor_style(focused: bool) -> container::Style {
-    let fill = if focused {
-        color::accent_fill()
+    let (fill, rim) = if focused {
+        (color::focus_fill(), color::focus_rim())
     } else {
-        color::mark()
+        (color::mark(), Color::TRANSPARENT)
     };
-    pill(fill, Color::TRANSPARENT, None, look().chip_radius)
+    pill(fill, rim, None, look().chip_radius)
 }
 
 // ---------------------------------------------------------------- tabs
