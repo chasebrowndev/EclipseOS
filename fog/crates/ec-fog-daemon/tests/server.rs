@@ -11,10 +11,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ec_fog_daemon::thumb::Store;
+use ec_fog_daemon::udisks::Drives;
 use ec_fog_daemon::{bind, serve, sort, Cache, Daemon, Dirs, Jobs, LocalBackend, BATCH};
 use ec_fog_proto::{
-    apply_diff, read_frame, write_frame, ConflictPolicy, Entry, JobSpec, JobStatus, Kind, Reply,
-    Request, Sort, SortKey, ThumbFailure, ThumbSize,
+    apply_diff, read_frame, write_frame, ConflictPolicy, DriveFailure, DriveOp, Entry, JobSpec,
+    JobStatus, Kind, Reply, Request, Sort, SortKey, ThumbFailure, ThumbSize,
 };
 use tokio::net::UnixStream;
 
@@ -26,6 +27,31 @@ struct Harness {
 
 async fn start() -> Harness {
     start_with(|_| None).await
+}
+
+/// [`start`], with `drives` as the daemon's removable-drive source.
+async fn start_drives(drives: Drives) -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("run/fog/fogd.sock");
+    let listener = bind(&sock).unwrap();
+    let jobs = Jobs::new(&Dirs {
+        data_home: dir.path().join("data"),
+        state_home: dir.path().join("state"),
+    });
+    tokio::spawn(serve(
+        listener,
+        Arc::new(
+            Daemon::new(Box::new(LocalBackend), Cache::default())
+                .with_jobs(jobs)
+                .with_drives(drives),
+        ),
+    ));
+    let stream = UnixStream::connect(&sock).await.unwrap();
+    Harness {
+        sock,
+        _dir: dir,
+        stream,
+    }
 }
 
 /// [`start`], with thumbnails cached under the path `thumbs` names (none
@@ -926,4 +952,61 @@ async fn open_with_refusals_name_the_path() {
         );
     }
     h.quiet().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn drives_without_udisks_are_empty_and_refused() {
+    // The default daemon has no drive source: no list, and every operation
+    // is refused before anything could reach a bus.
+    let mut h = start().await;
+    h.send(Request::Drives).await;
+    assert_eq!(h.recv().await, Reply::Drives { drives: Vec::new() });
+    h.send(Request::SubscribeDrives).await;
+    assert_eq!(h.recv().await, Reply::Drives { drives: Vec::new() });
+    h.send(Request::UnsubscribeDrives).await;
+    h.quiet().await;
+    let id = "/org/freedesktop/UDisks2/block_devices/sdb1".to_string();
+    h.send(Request::DriveOp {
+        id: id.clone(),
+        op: DriveOp::Mount,
+    })
+    .await;
+    assert_eq!(
+        h.recv().await,
+        Reply::DriveFailed {
+            id,
+            op: DriveOp::Mount,
+            reason: DriveFailure::Unavailable,
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn drives_listing_reads_the_live_bus_read_only() {
+    // Read-only: the system bus's ObjectManager is queried, nothing is
+    // mounted, ejected or powered off. Without a bus or udisks2 the answer
+    // is an empty list, never an error.
+    let mut h = start_drives(Drives::system()).await;
+    h.send(Request::Drives).await;
+    let Reply::Drives { drives } = h.recv().await else {
+        panic!("Drives reply");
+    };
+    assert!(drives.len() <= ec_fog_proto::MAX_DRIVES);
+    for d in &drives {
+        assert!(d.id.starts_with("/org/freedesktop/UDisks2/"), "{}", d.id);
+    }
+    // An id the listing never offered is refused before any call is made.
+    let id = "/org/freedesktop/UDisks2/block_devices/not_listed".to_string();
+    for op in [DriveOp::Mount, DriveOp::Unmount, DriveOp::Eject] {
+        let reply = Drives::system().op(&id, op);
+        let Reply::DriveFailed { reason, .. } = reply else {
+            panic!("{op:?} on an unlisted id must fail, got {reply:?}");
+        };
+        // NotListed when udisks2 answered; Unavailable without a bus.
+        assert!(
+            matches!(reason, DriveFailure::NotListed | DriveFailure::Unavailable),
+            "{op:?}: {reason:?}"
+        );
+        eprintln!("live bus: {op:?} on unlisted id -> {reason:?}");
+    }
 }

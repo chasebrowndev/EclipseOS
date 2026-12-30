@@ -381,7 +381,11 @@ impl Browser {
             | Reply::ThumbnailsDone { .. }
             // Open-with menus: the view side is not wired yet.
             | Reply::OpenApps { .. }
-            | Reply::InstalledApps { .. } => Effect::None,
+            | Reply::InstalledApps { .. }
+            // Removable drives: the sidebar side is not wired yet.
+            | Reply::Drives { .. }
+            | Reply::DriveDone { .. }
+            | Reply::DriveFailed { .. } => Effect::None,
         }
     }
 
