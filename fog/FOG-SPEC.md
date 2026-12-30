@@ -192,7 +192,7 @@ Copy everything, `fsync` the destination, verify sizes, then remove the sources.
 
 - A Properties panel (context menu, `alt+enter`, or the palette) shows, for one item: name, kind, size, location, created, modified and accessed times, owner and group, permissions, link target for a symlink, and the app that opens it (with a Change button that opens the Open with chooser). For a folder, its total size and item count are counted by `ec-fogd` in the background and fill in as they arrive.
 - For several items it shows the count, the total size and the shared values, and lets the user change what they share.
-- Permissions are shown in plain words (Owner can read and write; Others can read) with an Advanced toggle for the full read/write/execute grid. Changing them is a job and undoable. Items the user doesn't own show permissions read-only, with an Authenticate action (see Privileged access).
+- Permissions are shown in plain words (Owner can read and write; Others can read) with an Advanced toggle for the full read/write/execute grid. Changing them is a job and undoable. Items the user doesn't own show permissions read-only, with an Unlock button (see Privileged access).
 - The panel is a floating glass sheet on the right of the window, so the list stays visible and the panel follows the selection while open.
 
 **Tags and stars**
@@ -206,9 +206,12 @@ Copy everything, `fsync` the destination, verify sizes, then remove the sources.
 
 Anything the user's own credentials can't read or write requires authentication, every time, for every caller: UI, CLI, picker or agent.
 
-- `ec-fogd` runs as the user and never holds privileges. A directory that returns `EACCES` shows a locked state with an Authenticate action, not an error.
+The password unlock ships in v1 (owner decision, Dec 30, 2026), so a folder only an admin can open is never a dead end.
+
+- `ec-fogd` runs as the user and never holds privileges. A directory that returns `EACCES` shows a locked state with an Unlock button, not an error.
 - Authentication goes through polkit (`os.eclipse.fog.elevate`, `auth_admin`, never `auth_admin_keep`).
 - A successful prompt opens one **elevated tab**. It ends when the tab closes or after 5 minutes idle. Every destructive operation inside it (move, trash, delete, replace, permission change) prompts again.
+- `fog-elevate` is trusted computing base: every change to it gets the owner's line-by-line review (F-07 §4), the same as the TCB paths in the root `CLAUDE.md`, and it is never delegated to a subagent.
 - Elevated work runs in `fog-elevate`, a short-lived root helper started via polkit. It exposes only list, stat, read, copy, move, trash, delete and chmod/chown, over a pipe to that one tab, and exits with it.
 - Elevated tabs are visually distinct: red-tinted glass and a lock badge in the path bar.
 - Agents can request elevation, but a human must answer the polkit prompt. The `fog` CLI never accepts a password.
@@ -250,13 +253,13 @@ Fog never blocks a frame and always has something to draw: cached state first, t
 
 ## UI and navigation
 
-Usable by mouse and keyboard alike, modelled on Finder and File Explorer: every common action is on screen (toolbar, right-click menu, sidebar) and also has a key binding and a command-palette entry. One window per task, with tabs and an optional split pane. Menus show each action's shortcut beside it, so the keyboard is learned by using the mouse.
+Usable by mouse and keyboard alike, modelled on Finder and File Explorer: every common action is on screen (toolbar, right-click menu, sidebar) and also has a key binding and a command-palette entry. One window per task, with tabs. No split pane (owner decision, Dec 30, 2026): two Fog windows side by side do that job. Menus show each action's shortcut beside it, so the keyboard is learned by using the mouse.
 
 **Layout**
 
-- Toolbar, at the top of each pane: Back, Forward and Up buttons, then the path bar, then the search field, then a view switch (list, grid) and a New folder button. Buttons have hover states and tooltips with their shortcut.
+- Toolbar, at the top of the window: Back, Forward and Up buttons, then the path bar, then the search field, then a view switch (list, grid) and a New folder button. Buttons have hover states and tooltips with their shortcut.
 - Sidebar, in sections: **Favourites** (Home, Desktop, Documents, Downloads, Pictures, Music, Videos, and folders the user pins by dragging them in), **Starred**, **Recent**, **Drives** (each removable drive with an eject button beside it; network locations when connected), **Tags** (pinned tags), and **Trash**. Collapsible, and each section can be folded.
-- Main area: one or two panes (split toggled with a key), each with tabs.
+- Main area: one pane with tabs.
 - Path bar: breadcrumbs by default. Typing `/` or `~`, or pressing `Ctrl+L`, turns it into an editable path with completion.
 - Preview pane: optional, on the right, fed by the Quick Look renderer.
 - Status line: item count, selection size, free space, active jobs.
@@ -288,7 +291,7 @@ Usable by mouse and keyboard alike, modelled on Finder and File Explorer: every 
 | --- | --- |
 | List | The default. Sortable columns (name, size, modified, type) |
 | Grid | Media folders. Thumbnails, adjustable size. Folders that are mostly images or videos open in grid the first time |
-| Columns (Miller) | Deep hierarchies. Each column is a virtualized list |
+| Columns (Miller) | Later, after v1. Deep hierarchies, as in Finder's column view. Each column is a virtualized list |
 
 **Keyboard model**
 
@@ -343,7 +346,7 @@ Glass comes from two sources: the compositor blurs what is behind the window (ex
 
 - Registered via `~/.local/share/xdg-desktop-portal/portals/fog.portal` and `portals.conf` (`org.freedesktop.impl.portal.FileChooser=fog`), both shipped by EclipseOS.
 - Methods: `OpenFile` (single, multiple, directory mode), `SaveFile`, `SaveFiles`. Honors `filters`, `current_filter`, `current_folder`, `current_name`, `choices` and `modal`.
-- Picker window: the same UI in a reduced mode, with no split pane and a filter dropdown and confirm bar at the bottom. It floats centered over the calling app's window (Radiant rule).
+- Picker window: the same UI in a reduced mode, with a filter dropdown and confirm bar at the bottom. It floats centered over the calling app's window (Radiant rule).
 - Parent window: `xdg-foreign` makes the picker a transient of the calling app's window.
 - The picker opens from the daemon's cache, so it is as fast as the main window.
 - Returns `file://` URIs. For sandboxed apps, the portal frontend handles document-portal exports.
@@ -473,7 +476,6 @@ performance {
 keys {
     bind "ctrl+p" "palette"
     bind "space" "quick-look"
-    bind "ctrl+backslash" "split-toggle"
 }
 
 // Agent job policy. Can only tighten the built-in floor.
@@ -521,9 +523,9 @@ Build the daemon and the fast path first. The glass and the picker come after th
 | M1 — Daily driver | Job queue, conflicts, trash, undo journal, watching, keyboard model, config | Used as the only file manager for 2 weeks without data loss |
 | M2 — Glass | Floating glass layers, theming from the EclipseOS theme, thumbnails, Quick Look | Contrast floor passes; scrolling holds 60 fps with blur on |
 | M3 — Picker | `fog-portal`, reduced picker mode, xdg-foreign parenting | Firefox, a GTK4 app, a Qt6 app and a Flatpak all open and save through Fog |
-| M4 — Semantic + CLI | `fog` CLI, `fog-pub` over `eclipse_semantic_v1`, custom actions, elevated tabs | Fog's tree visible via the semantic protocol; CLI covers all job types |
+| M4 — Semantic + CLI | `fog` CLI, `fog-pub` over `eclipse_semantic_v1`, custom actions | Fog's tree visible via the semantic protocol; CLI covers all job types |
 | M5 — Remote | GioBackend, udisks2 mounts, MTP | An SMB share and a phone browse and copy correctly |
-| M7 — Everyday tools | Toolbar with Back, Forward and Up, right-click menus, toolbar search field, sectioned sidebar, undo bar, mouse selection; properties panel, batch rename, archives, tags and stars | A new user copies, moves, finds and restores files with the mouse alone; each tool works from the right-click menu and the palette, is a job and undoes cleanly |
+| M7 — Everyday tools | Toolbar with Back, Forward and Up, right-click menus, toolbar search field, sectioned sidebar, undo bar, mouse selection; properties panel, batch rename, archives, tags and stars; elevated tabs (password unlock, `fog-elevate`) | A new user copies, moves, finds and restores files with the mouse alone; each tool works from the right-click menu and the palette, is a job and undoes cleanly |
 | M8 — Reach | Accessibility (screen reader, text scale, contrast), translations, opt-in search index with first-open offer | Orca reads every control and row; one non-English locale ships complete; turning the index on and off leaves no data behind |
 | M6 — Agents (blocked on `agentd` + ADR 0063) | `fog.*` MCP tools via `agentd`; `fog-activity` add-on: lens pills, Map/Files/Graph/Detail, replay | An agent can find, reveal, move and undo via MCP; a live task's activity shows in every view within one frame |
 
@@ -532,7 +534,6 @@ M7 and M8 come before M6 in build order; M6 waits on `agentd`.
 **Open questions**
 
 - [ ] Does the iced version in use have a virtual list that handles 100k rows, or does `ec-fog-widgets` need its own?
-- [ ] Split pane: in v1 or deferred? Radiant can already tile two Fog windows side by side.
 - [ ] Should `ec-fog-ui` stay resident (hidden) for instant opens, and what does that cost in memory?
 - [ ] ADR 0063: check whether the kernel reports create/delete/rename on fanotify mount marks, and confirm `agentd` holds `CAP_SYS_ADMIN`.
 - [ ] The agent colour (VOL1 L4573) must be decided before M6 visuals ship.
