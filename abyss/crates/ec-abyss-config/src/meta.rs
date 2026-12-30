@@ -1277,6 +1277,17 @@ pub const META: &[Meta] = &[
         "launcher/search",
         "search",
     ),
+    // updates
+    Meta {
+        pane_label: None,
+        caption: Some("New EclipseOS releases and security fixes are announced at once"),
+        ..m(
+            "updates.notify",
+            "Update reminders",
+            "system/general",
+            "general",
+        )
+    },
     // setup
     m("setup.profile", "Profile", "system/setup", "setup"),
     m("setup.complete", "Setup complete", "system/setup", "setup"),

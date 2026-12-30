@@ -14,9 +14,12 @@
 //! `eclipse-update`. Only exit status 0 leads to the power action, through
 //! logind; every other outcome leaves the machine running.
 //!
-//! Discovery runs `checkupdates` on start, every [`CHECK_INTERVAL`], and on
-//! [`Handle::refresh`]. Without `checkupdates` (pacman-contrib) the service
-//! reports [`Update::Unavailable`] and does not retry in a loop.
+//! Discovery is ours: `pacman -Sy` into a private database, under
+//! `unshare --map-root-user` so it needs no root and never touches the system's
+//! sync database, then `pacman -Qu` against it. It runs on start, every
+//! [`CHECK_INTERVAL`], and on [`Handle::refresh`]; a host where it cannot run
+//! reports [`Update::Unavailable`]. Telling the human about what it finds is
+//! [`crate::update_notify`].
 //!
 //! Like every watcher here: one thread, an `mpsc` channel to the GUI, and
 //! [`Handle::try_recv`]. Nothing here is in the TCB. It holds no capability;
@@ -25,7 +28,9 @@
 //! The process, feed and power seams are traits so the tests never run pacman
 //! or touch logind.
 
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -39,11 +44,12 @@ use std::time::{Duration, Instant};
 use ec_ipc::progress::{socket_path, Request as FeedRequest};
 
 use crate::session::{Action, Session};
+use crate::update_notify::Announcer;
 
 /// How often pending updates are rediscovered while the service runs.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
-/// `checkupdates` syncs a temporary database, so it can take a while on a
-/// slow link. Past this it is killed and the check reads as unavailable.
+/// The sync can take a while on a slow link. Past this it is killed and the
+/// check reads as unavailable.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(300);
 /// Feed sends are best effort and must never stall the upgrade.
 const FEED_TIMEOUT: Duration = Duration::from_millis(500);
@@ -184,7 +190,7 @@ const PKEXEC: &str = "/usr/bin/pkexec";
 /// `org.eclipse.update.apply`; keep the two in step.
 pub const HELPER: &str = "/usr/lib/eclipse/ec-update-apply";
 
-/// One package with a pending update, as `checkupdates` names it.
+/// One package with a pending update, as `pacman -Qu` names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingPkg {
     pub name: String,
@@ -231,7 +237,7 @@ pub enum Update {
         eclipse_pending: bool,
         eclipse: Vec<PendingPkg>,
     },
-    /// `checkupdates` is missing or failed. The widget must not offer the update.
+    /// The check could not run or failed. Nothing may be offered.
     Unavailable,
     Event(Event),
 }
@@ -255,6 +261,11 @@ pub struct Captured {
 /// Runs argv, never through a shell. Implemented for real by [`SystemRunner`]
 /// and by a fake in the tests.
 pub trait Runner: Send + Sync {
+    /// The private database directory for one check, held until the returned
+    /// guard drops. The default is a path nothing is written to, for fakes.
+    fn check_db(&self) -> io::Result<(PathBuf, Option<File>)> {
+        Ok((PathBuf::from("/nonexistent/updates-db"), None))
+    }
     /// Runs to completion or `timeout`, collecting stdout.
     fn capture(&self, argv: &[String], timeout: Duration) -> Result<Captured, RunError>;
     /// Runs to completion or `timeout`, calling `line` for each stdout line as
@@ -331,6 +342,32 @@ fn kill_group(child: &Child) {
 }
 
 impl Runner for SystemRunner {
+    /// `$XDG_CACHE_HOME/eclipse/updates-db`, kept between checks so an
+    /// unchanged database is not downloaded again. The lock keeps the bar and
+    /// Settings out of each other's way.
+    fn check_db(&self) -> io::Result<(PathBuf, Option<File>)> {
+        let base = std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let dir = base.join("eclipse/updates-db");
+        std::fs::create_dir_all(&dir)?;
+        let lock = File::create(dir.join("check.lock"))?;
+        // SAFETY: flock on a descriptor we own; released when it closes.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // pacman's own lock, left behind by a check that was killed. Ours is
+        // held, so nothing else is using it.
+        let _ = std::fs::remove_file(dir.join("db.lck"));
+        match std::os::unix::fs::symlink("/var/lib/pacman/local", dir.join("local")) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        Ok((dir, Some(lock)))
+    }
+
     fn capture(&self, argv: &[String], timeout: Duration) -> Result<Captured, RunError> {
         let mut child = spawn_group(argv, false)?;
         let Some(mut out) = child.stdout.take() else {
@@ -527,7 +564,7 @@ impl Power for LogindPower {
     }
 }
 
-/// A package name `checkupdates` may list: `[a-z0-9@._+-]+`, no leading `-`.
+/// A package name a pending list may carry: `[a-z0-9@._+-]+`, no leading `-`.
 /// Lines naming anything else are dropped from the list.
 pub fn valid_pkg_name(name: &str) -> bool {
     !name.is_empty()
@@ -537,14 +574,19 @@ pub fn valid_pkg_name(name: &str) -> bool {
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'@' | b'.' | b'_' | b'+' | b'-'))
 }
 
-/// Parses `checkupdates` output: `name old -> new`, one per line. Lines that
-/// do not have that shape, and names that fail [`valid_pkg_name`], are dropped.
-pub fn parse_checkupdates(text: &str) -> Vec<PendingPkg> {
+/// Parses `pacman -Qu` output: `name old -> new`, one per line. Lines that
+/// do not have that shape, names that fail [`valid_pkg_name`], and packages
+/// pacman holds back (`[ignored]`) are dropped.
+pub fn parse_pending(text: &str) -> Vec<PendingPkg> {
     text.lines()
         .filter_map(|line| {
             let mut it = line.split_whitespace();
             let (name, old, arrow, new) = (it.next()?, it.next()?, it.next()?, it.next()?);
-            if arrow != "->" || !valid_pkg_name(name) {
+            if arrow != "->" || it.next().is_some() || !valid_pkg_name(name) {
+                return None;
+            }
+            // A leading `-` would read as an option to `vercmp`.
+            if old.starts_with('-') || new.starts_with('-') {
                 return None;
             }
             Some(PendingPkg {
@@ -583,8 +625,8 @@ pub const HELPER_VERB: &str = "staged";
 /// The helper argv for the full upgrade. Refused unless an Eclipse update is
 /// pending, so no apply can run for a state the widget was never allowed to
 /// offer.
-pub fn plan(eclipse_pending: bool) -> Result<Vec<String>, String> {
-    if !eclipse_pending {
+pub fn plan(pending: bool) -> Result<Vec<String>, String> {
+    if !pending {
         return Err("no Eclipse update is pending".into());
     }
     Ok(vec![PKEXEC.to_owned(), HELPER.to_owned(), HELPER_VERB.to_owned()])
@@ -715,14 +757,40 @@ impl DownloadTracker {
     }
 }
 
-/// Runs the discovery: `checkupdates`. A failure is `Unavailable`, not an
-/// empty list: a host that cannot say what is pending is not offered an update.
-pub fn discover(runner: &dyn Runner) -> Update {
-    match runner.capture(&["checkupdates".to_owned()], CHECK_TIMEOUT) {
-        // checkupdates exits 2 when nothing is pending.
-        Ok(c) if matches!(c.code, Some(0 | 2)) => classify(parse_checkupdates(&c.stdout)),
-        Ok(_) | Err(_) => Update::Unavailable,
+/// Syncs the private database and lists what is pending. `None` when either
+/// step fails: a host that cannot say what is pending is not offered an update.
+pub fn check(runner: &dyn Runner) -> Option<Vec<PendingPkg>> {
+    let (db, _lock) = runner.check_db().ok()?;
+    let db = db.to_str()?;
+    let sync = [
+        "unshare",
+        "--map-root-user",
+        "--",
+        "pacman",
+        "-Sy",
+        // pacman's download user does not exist inside the namespace.
+        "--disable-sandbox",
+        "--dbpath",
+        db,
+        "--logfile",
+        "/dev/null",
+    ]
+    .map(str::to_owned);
+    if runner.capture(&sync, CHECK_TIMEOUT).ok()?.code != Some(0) {
+        return None;
     }
+    let query = ["pacman", "-Qu", "--dbpath", db].map(str::to_owned);
+    let got = runner.capture(&query, CHECK_TIMEOUT).ok()?;
+    match got.code {
+        Some(0) => Some(parse_pending(&got.stdout)),
+        // pacman exits 1 with no output when nothing is pending.
+        Some(1) if got.stdout.trim().is_empty() => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+pub fn discover(runner: &dyn Runner) -> Update {
+    check(runner).map_or(Update::Unavailable, classify)
 }
 
 /// Single-flight: at most one upgrade at a time. The ticket is released when
@@ -893,6 +961,7 @@ pub fn run_apply_tracked(
 enum Msg {
     Refresh,
     Apply { then: After },
+    Reminders(Option<Duration>),
 }
 
 /// The GUI's end of the update service.
@@ -914,6 +983,12 @@ impl Handle {
     /// from the last one.
     pub fn refresh(&self) {
         let _ = self.commands.send(Msg::Refresh);
+    }
+
+    /// Announce pending updates, reminding about ordinary ones at most once per
+    /// `every`; `None` is off, and the start. Only one process should ask.
+    pub fn set_reminders(&self, every: Option<Duration>) {
+        let _ = self.commands.send(Msg::Reminders(every));
     }
 
     /// How far the running upgrade is; `None` while unknown or idle.
@@ -985,6 +1060,9 @@ struct Service {
     /// The last discovery result. Apply reads its `eclipse_pending`, so an
     /// apply always acts on what the widget last showed.
     current: Option<Update>,
+    /// The full list behind `current`, Arch packages included.
+    pending: Vec<PendingPkg>,
+    announcer: Announcer,
     progress: Progress,
     control: Control,
 }
@@ -1002,6 +1080,8 @@ fn serve(
         out,
         flight: Flight::default(),
         current: None,
+        pending: Vec::new(),
+        announcer: Announcer::default(),
         progress,
         control,
     };
@@ -1010,6 +1090,7 @@ fn serve(
         match commands.recv_timeout(interval) {
             Ok(Msg::Refresh) | Err(RecvTimeoutError::Timeout) => service.refresh(),
             Ok(Msg::Apply { then }) => service.apply(then),
+            Ok(Msg::Reminders(every)) => service.remind_every(every),
             // The handle is gone: nobody is listening.
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -1018,22 +1099,25 @@ fn serve(
 
 impl Service {
     fn refresh(&mut self) {
-        let next = discover(self.deps.runner.as_ref());
+        let found = check(self.deps.runner.as_ref());
+        self.pending = found.clone().unwrap_or_default();
+        let next = found.map_or(Update::Unavailable, classify);
         if self.current.as_ref() != Some(&next) {
             let _ = self.out.send(next.clone());
         }
         self.current = Some(next);
+        self.announcer.consider(self.deps.runner.as_ref(), &self.pending);
+    }
+
+    fn remind_every(&mut self, every: Option<Duration>) {
+        if self.announcer.set_every(every) {
+            self.announcer.consider(self.deps.runner.as_ref(), &self.pending);
+        }
     }
 
     fn apply(&self, then: After) {
-        let eclipse_pending = matches!(
-            &self.current,
-            Some(Update::Pending {
-                eclipse_pending: true,
-                ..
-            })
-        );
-        let argv = match plan(eclipse_pending) {
+        let waiting = matches!(&self.current, Some(Update::Pending { total: 1.., .. }));
+        let argv = match plan(waiting) {
             Ok(argv) => argv,
             Err(reason) => return emit(&self.out, Event::Refused { reason }),
         };
@@ -1247,12 +1331,18 @@ mod tests {
 
     const CHECK_OUT: &str = "eclipseos-abyss 0.1.1-1 -> 0.1.1-2\nglibc 2.40-1 -> 2.41-1\n";
 
-    /// A runner whose checkupdates shows CHECK_OUT: two pending, one Eclipse.
-    fn eclipse_runner() -> FakeRunner {
-        FakeRunner::new(Box::new(|argv: &[String]| match argv[0].as_str() {
-            "checkupdates" => captured(Some(0), CHECK_OUT),
+    /// Answers a check: the sync succeeds and the query shows `list`.
+    fn listing(list: &'static str) -> FakeRunner {
+        FakeRunner::new(Box::new(move |argv: &[String]| match argv[0].as_str() {
+            "unshare" => captured(Some(0), ""),
+            "pacman" => captured(Some(i32::from(list.is_empty())), list),
             _ => Err(RunError::Missing),
         }))
+    }
+
+    /// Two pending, one Eclipse.
+    fn eclipse_runner() -> FakeRunner {
+        listing(CHECK_OUT)
     }
 
     fn deps(runner: FakeRunner, feed: Arc<RecordFeed>, power: Arc<FakePower>) -> (Deps, Arc<FakeRunner>) {
@@ -1280,7 +1370,7 @@ mod tests {
     }
 
     #[test]
-    fn checkupdates_lines_parse_and_bad_names_drop() {
+    fn pending_lines_parse_and_bad_or_held_ones_drop() {
         let text = "eclipseos-abyss 0.1.1-1 -> 0.1.1-2\n\
                     linux 6.1-1 -> 6.2-1 [ignored]\n\
                     Evil;rm 1 -> 2\n\
@@ -1288,9 +1378,9 @@ mod tests {
                     not an update line\n\
                     \n\
                     ec-ctl 1 -> 2\n";
-        let got: Vec<String> = parse_checkupdates(text).into_iter().map(|p| p.name).collect();
-        assert_eq!(got, ["eclipseos-abyss", "linux", "ec-ctl"]);
-        let first = &parse_checkupdates(text)[0];
+        let got: Vec<String> = parse_pending(text).into_iter().map(|p| p.name).collect();
+        assert_eq!(got, ["eclipseos-abyss", "ec-ctl"]);
+        let first = &parse_pending(text)[0];
         assert_eq!((first.old.as_str(), first.new.as_str()), ("0.1.1-1", "0.1.1-2"));
     }
 
@@ -1809,25 +1899,36 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_checkupdates_is_reported_once_without_retry_loop() {
+    fn an_unavailable_check_is_reported_once_without_retry_loop() {
         let runner = FakeRunner::new(Box::new(|_| Err(RunError::Missing)));
         assert_eq!(discover(&runner), Update::Unavailable);
         assert_eq!(runner.calls().len(), 1, "one probe, no loop");
     }
 
     #[test]
-    fn checkupdates_failure_is_unavailable_and_exit_two_is_nothing_pending() {
-        let failing = FakeRunner::new(Box::new(|_| captured(Some(1), "")));
+    fn a_failed_step_is_unavailable_and_an_empty_list_is_up_to_date() {
+        let failing = FakeRunner::new(Box::new(|_| captured(Some(1), "boom")));
         assert_eq!(discover(&failing), Update::Unavailable);
-        let none = FakeRunner::new(Box::new(|_| captured(Some(2), "")));
+        assert_eq!(failing.calls().len(), 1, "no query after a failed sync");
         assert_eq!(
-            discover(&none),
+            discover(&listing("")),
             Update::Pending {
                 total: 0,
                 eclipse_pending: false,
                 eclipse: vec![],
             }
         );
+    }
+
+    #[test]
+    fn the_check_never_touches_the_system_database() {
+        let runner = eclipse_runner();
+        discover(&runner);
+        let calls = runner.calls();
+        assert_eq!(calls[0][..2], argv(&["unshare", "--map-root-user"]));
+        for call in &calls {
+            assert!(call.contains(&"--dbpath".to_owned()), "{call:?}");
+        }
     }
 
     #[test]
@@ -2004,14 +2105,10 @@ mod tests {
     }
 
     #[test]
-    fn apply_without_a_pending_eclipse_update_is_refused() {
-        let runner = FakeRunner::new(Box::new(|argv: &[String]| match argv[0].as_str() {
-            "checkupdates" => captured(Some(2), ""),
-            _ => Err(RunError::Missing),
-        }));
+    fn apply_with_nothing_pending_is_refused() {
         let feed = Arc::new(RecordFeed::default());
         let power = Arc::new(FakePower::ok());
-        let (d, runner) = deps(runner, feed, power.clone());
+        let (d, runner) = deps(listing(""), feed, power.clone());
         let handle = spawn_with(d, Duration::from_secs(3600));
         handle.apply(After::PowerOff);
         let ev = wait_for(&handle, |u| matches!(u, Update::Event(_)));
@@ -2021,21 +2118,15 @@ mod tests {
     }
 
     #[test]
-    fn apply_with_only_non_eclipse_updates_pending_is_refused() {
-        let runner = FakeRunner::new(Box::new(|argv: &[String]| match argv[0].as_str() {
-            "checkupdates" => captured(Some(0), "glibc 2.40-1 -> 2.41-1\n"),
-            _ => Err(RunError::Missing),
-        }));
+    fn apply_with_only_arch_updates_pending_runs() {
         let feed = Arc::new(RecordFeed::default());
         let power = Arc::new(FakePower::ok());
-        let (d, runner) = deps(runner, feed, power.clone());
+        let (d, runner) = deps(listing("glibc 2.40-1 -> 2.41-1\n"), feed, power.clone());
         let handle = spawn_with(d, Duration::from_secs(3600));
         wait_for(&handle, |u| matches!(u, Update::Pending { .. }));
         handle.apply(After::Reboot);
-        let ev = wait_for(&handle, |u| matches!(u, Update::Event(_)));
-        assert!(matches!(ev, Update::Event(Event::Refused { .. })));
-        assert!(power.calls().is_empty());
-        assert!(runner.calls().iter().all(|c| c[0] != PKEXEC));
+        wait_for(&handle, |u| matches!(u, Update::Event(Event::Installed { .. })));
+        assert!(runner.calls().iter().any(|c| c[0] == PKEXEC));
     }
 
     #[test]
@@ -2084,13 +2175,13 @@ mod tests {
         assert!(power.calls().is_empty());
     }
 
-    /// Exercises the real runner against the host's `checkupdates`. Needs
-    /// pacman-contrib and network, so it is ignored by default.
+    /// Exercises the real runner against this host's pacman. Needs network, so
+    /// it is ignored by default.
     #[test]
-    #[ignore = "runs checkupdates on the host"]
+    #[ignore = "syncs package databases over the network"]
     fn real_discovery_runs_on_this_host() {
         let update = discover(&SystemRunner);
-        assert!(matches!(update, Update::Pending { .. } | Update::Unavailable));
+        assert!(matches!(update, Update::Pending { .. }), "{update:?}");
     }
 
     #[test]

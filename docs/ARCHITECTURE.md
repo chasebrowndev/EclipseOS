@@ -182,13 +182,13 @@ Scanning stays on; `Handle::set_scanning` remains for a host that wants it off.
 ## System update and power (`ec_services::updates`, ADR 0085)
 
 The taskbar's power widget offers "Update & reboot" / "Update & power off" only
-while an Eclipse package is pending (`checkupdates`, every 30 min and on
+while an Eclipse package is pending (a private-database `pacman -Sy`, every 30 min and on
 `refresh`). Running it is always a full upgrade (`pacman -Syu`) of every pending
 package; the count shown is all of them. It runs through `pkexec` on polkit action
 `org.eclipse.update.apply`, whose helper `/usr/lib/eclipse/ec-update-apply`
 accepts exactly `all`. Progress reports as feed job `eclipse-update`. Only pacman
 exit 0 leads to logind's Reboot or PowerOff; any other outcome leaves the machine
-running. Without `checkupdates` the item is never offered (ADR 0085).
+running. If the check cannot run the item is never offered (ADR 0085, which also covers the update notifications).
 
 Every upgrade of `/usr/bin/ec-abyss`, from the widget or a hand-typed pacman,
 first runs the `eclipseos-abyss-keep.hook` PreTransaction hook

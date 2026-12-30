@@ -395,6 +395,12 @@ Legacy forms still load, and `ec-ctl config migrate` rewrites them: `enabled #fa
 | `misc.discrete-gpu-apps` | list of strings | _empty_ | live | Desktop-entry ids (the `.desktop` file's name without the suffix) always launched on the discrete GPU in `hybrid` mode, on top of the entries that ask for it themselves (`PrefersNonDefaultGPU`). |
 | `misc.terminal-command` | string | _unset_ | live | Terminal emulator used to launch `Terminal=true` .desktop entries (`$term -e <argv>`). Unset: those entries are dropped from the app index rather than shown and refused, whatever `launcher.search.terminal-apps` says. |
 
+### `updates`
+
+| setting | type | default | reload | what it does |
+| --- | --- | --- | --- | --- |
+| `updates.notify` | daily \| weekly \| monthly \| off | `"weekly"` | live | How often the taskbar reminds you that updates are waiting. A new EclipseOS release or a security fix is announced at once; `off` silences both. |
+
 ### `setup`
 
 | setting | type | default | reload | what it does |
