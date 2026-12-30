@@ -17,7 +17,7 @@ trap 'rm -rf "$scratch"' EXIT
 for t in "${targets[@]}"; do
   echo "fuzz smoke: $t (${secs}s)"
   mkdir -p "$scratch/$t"
-  run=(cargo fuzz run "$t" "$scratch/$t" "corpus/$t" -- -max_total_time="$secs" -rss_limit_mb=4096)
+  run=(cargo fuzz run "$t" "$scratch/$t" "corpus/$t" -- -max_total_time="$secs" -rss_limit_mb=4096 -timeout=25)
   # av1_obu hits two open rav1d defects (docs/KNOWNBUGS.md AV1-01, AV1-02): it warns, not fails.
   if [[ $t == av1_obu ]]; then
     "${run[@]}" || echo "::warning::av1_obu failed, see docs/KNOWNBUGS.md AV1-01 and AV1-02"
