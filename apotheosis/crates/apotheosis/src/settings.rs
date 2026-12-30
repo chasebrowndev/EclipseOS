@@ -12,6 +12,7 @@ use apoth_config::load::default_input;
 use apoth_config::reload::Reloader;
 use apoth_eclipse::TermColors;
 use apoth_font::config::{FontConfig, Ligatures, Style};
+use apoth_font::ranges::CodepointRanges;
 use apoth_grid::Limits;
 use apoth_input::{Mods, PasteNewline, PasteOptions};
 use apoth_render::colour::TextBlending;
@@ -19,6 +20,7 @@ use apoth_render::cursor::CursorShape;
 use apoth_render::surface::AlphaRequest;
 use apoth_term::{CursorStyle, TermConfig};
 use apoth_ui::frame::{TabPosition, TabStyle};
+use apoth_unicode::{Ambiguous, CellWidthOverrides, WidthMethod, Widths};
 use apoth_wl::BlurPath;
 use apoth_wl::window::DecorationPref;
 
@@ -638,6 +640,8 @@ impl Settings {
             lines: usize::try_from(lines).ok().filter(|n| *n > 0),
         };
         term.cursor = CursorStyle { shape, blink };
+        term.widths = widths_config(c);
+        term.backspace_bs = c.str("keyboard.backspace") == Some("bs");
         graphics_config(c, &mut term.graphics);
 
         let env = c
@@ -774,6 +778,35 @@ impl Settings {
             return fallback;
         }
         render_title(&self.tab_template, f, &fallback)
+    }
+}
+
+/// `unicode.width-method`, `unicode.ambiguous-width` and `font.cell-width-override`.
+fn widths_config(c: &Config) -> Widths {
+    let ranges = c
+        .get("font.cell-width-override")
+        .and_then(|v| v.as_map())
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| {
+            let cells: u8 = v.first()?.parse().ok()?;
+            Some((CodepointRanges::parse(k).ok()?, cells))
+        })
+        .flat_map(|(set, cells)| {
+            let r: Vec<_> = set.ranges().iter().map(|&(a, b)| (a, b, cells)).collect();
+            r
+        });
+    Widths {
+        ambiguous: match c.str("unicode.ambiguous-width") {
+            Some("wide") => Ambiguous::Wide,
+            _ => Ambiguous::Narrow,
+        },
+        method: match c.str("unicode.width-method") {
+            Some("wcswidth") => WidthMethod::Wcswidth,
+            _ => WidthMethod::Unicode,
+        },
+        // Entries that overlap each other are all dropped.
+        overrides: CellWidthOverrides::new(ranges).unwrap_or_default(),
     }
 }
 

@@ -68,6 +68,8 @@ pub struct TermConfig {
     pub osc52_write: bool,
     /// Width policy (T-04 §3).
     pub widths: Widths,
+    /// `keyboard.backspace` is `bs`: DECBKM starts set, so Backspace sends 0x08.
+    pub backspace_bs: bool,
     /// Application SemVer for DA2 and XTVERSION.
     pub version: (u32, u32, u32),
     /// Images: caps, quotas, which protocols are on (`graphics.*`, T-15). DA1 advertises
@@ -113,6 +115,7 @@ impl Default for TermConfig {
             osc52_max: 1 << 20,
             osc52_write: true,
             widths: Widths::default(),
+            backspace_bs: false,
             version,
             graphics: crate::graphics::GraphicsConfig::default(),
             cell_px: (8, 16),

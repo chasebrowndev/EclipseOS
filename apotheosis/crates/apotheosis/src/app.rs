@@ -5389,6 +5389,12 @@ impl App {
             .glass
             .system_motion(self.system_reduced_motion);
         self.push_term_colors();
+        let t = &self.settings.term;
+        for pane in self.panes.values() {
+            pane.shared
+                .lock()
+                .set_input_config(t.widths.clone(), t.backspace_bs);
+        }
         if f.render {
             self.send_render_update(f.font);
         }

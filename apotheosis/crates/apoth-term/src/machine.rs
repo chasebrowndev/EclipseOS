@@ -211,7 +211,7 @@ impl Machine {
         );
         let modes = modes::default_word();
         let in_bits = InputModes::default().raw().0;
-        let m = Machine {
+        let mut m = Machine {
             panes: [
                 Pane {
                     grid: main,
@@ -280,6 +280,10 @@ impl Machine {
             cfg,
         };
         m.mirror.store(m.published);
+        if m.cfg.backspace_bs {
+            m.set_mode(false, 67, true);
+            m.publish();
+        }
         m
     }
 

@@ -376,6 +376,18 @@ impl Term {
         self.m.mirror = mirror;
     }
 
+    /// Apply a reloaded `unicode.*`, `font.cell-width-override` and `keyboard.backspace`.
+    /// New widths affect text printed from now on.
+    pub fn set_input_config(&mut self, widths: apoth_unicode::Widths, backspace_bs: bool) {
+        let m = &mut self.m;
+        m.cfg.widths = widths;
+        if m.cfg.backspace_bs != backspace_bs {
+            m.cfg.backspace_bs = backspace_bs;
+            m.set_mode(false, 67, backspace_bs);
+            m.publish();
+        }
+    }
+
     /// Full reset (RIS).
     pub fn reset(&mut self) {
         self.m.ris();
@@ -624,4 +636,25 @@ pub fn abs_row_text(g: &Screen, abs: usize) -> Option<String> {
         }
     }
     Some(s)
+}
+
+#[cfg(test)]
+mod input_config_tests {
+    use super::*;
+
+    #[test]
+    fn backspace_bs_starts_set_survives_reset_and_reloads() {
+        let mut t = Term::new(TermConfig {
+            backspace_bs: true,
+            ..TermConfig::default()
+        });
+        let mirror = Arc::new(InputMirror::default());
+        t.set_input_mirror(mirror.clone());
+        let bs = |m: &InputMirror| m.load().raw().0 & apoth_input::modes::bit::DECBKM != 0;
+        assert!(bs(&mirror));
+        t.reset();
+        assert!(bs(&mirror), "RIS returns to the configured key");
+        t.set_input_config(apoth_unicode::Widths::default(), false);
+        assert!(!bs(&mirror));
+    }
 }
