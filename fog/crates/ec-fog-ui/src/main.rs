@@ -13,6 +13,7 @@ mod clip;
 mod conn;
 mod context;
 mod edit;
+mod marks;
 mod motion;
 mod ops;
 mod palette;

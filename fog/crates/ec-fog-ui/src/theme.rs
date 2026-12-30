@@ -96,15 +96,10 @@ pub mod color {
     pub fn hover() -> Color {
         t::lift_soft()
     }
-    /// A folder's stand-in, warm neutral.
+    /// A folder's mark, warm neutral (never the accent: the cursor is the
+    /// pane's one live value).
     pub fn glyph_folder() -> Color {
         t::neutral()
-    }
-    pub fn glyph_file() -> Color {
-        t::lift_strong()
-    }
-    pub fn glyph_edge() -> Color {
-        t::highlight()
     }
     /// A progress meter's track, and its done part (neutral, never the accent).
     pub fn track() -> Color {
@@ -193,11 +188,10 @@ pub mod size {
     pub const PLACE_H: f32 = 24.0;
     /// tokens `space::BAR_W`: the accent bar at the left of the focused place.
     pub const NAV_BAR_W: f32 = 3.0;
-    /// Icon stand-ins: a place's square, a folder's landscape rect and a
-    /// file's portrait one, their corner, and the gap after them.
-    pub const PLACE_GLYPH: f32 = 12.0;
-    pub const GLYPH_LONG: f32 = 14.0;
-    pub const GLYPH_SHORT: f32 = 11.0;
+    /// A file's, a place's or a drag ghost's mark (`marks`): its side, in a
+    /// 24px row and a 24px sidebar row. The corner of a pill, and the gap
+    /// after the mark.
+    pub const MARK: f32 = 15.0;
     pub const GLYPH_R: f32 = 3.0;
     pub const GLYPH_GAP: f32 = 8.0;
     /// The drag ghost: its height, widest, and the gap it hangs below the

@@ -9,59 +9,20 @@
 //! kind of thing.
 
 use ec_ui::icons::{self, Icon};
-use iced::widget::{button, container, mouse_area, row, Space};
+use iced::widget::{button, container, mouse_area, row};
 use iced::{alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::Message;
+use crate::marks::{self, Pick};
 use crate::theme::{color, look, size};
 
-/// What an icon stand-in stands for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Glyph {
-    /// A folder row: a landscape rect in the warm neutral.
-    Folder,
-    /// Any other row: a portrait outline.
-    File,
-    /// A sidebar place: a small square.
-    Place,
-}
-
-/// A small rounded rect where an icon would be (STYLE.md: "small rounded
-/// rects stand in for icons", "no hand-drawn SVG icons"). A part because
-/// the list, the sidebar and the ghost must agree on it: an icon theme
-/// (FOG §Visual design, "Icons") replaces it in one place.
-pub fn glyph<'a>(g: Glyph) -> Element<'a, Message> {
-    let (w, h, fill, edge) = match g {
-        Glyph::Folder => (
-            size::GLYPH_LONG,
-            size::GLYPH_SHORT,
-            color::glyph_folder(),
-            Color::TRANSPARENT,
-        ),
-        Glyph::File => (
-            size::GLYPH_SHORT,
-            size::GLYPH_LONG,
-            color::glyph_file(),
-            color::glyph_edge(),
-        ),
-        Glyph::Place => (
-            size::PLACE_GLYPH,
-            size::PLACE_GLYPH,
-            color::glyph_file(),
-            color::glyph_edge(),
-        ),
-    };
-    container(Space::new().width(w).height(h))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(fill)),
-            border: Border {
-                color: edge,
-                width: if edge.a > 0.0 { size::HAIRLINE } else { 0.0 },
-                radius: size::GLYPH_R.into(),
-            },
-            ..Default::default()
-        })
-        .into()
+/// A file's or a place's mark, drawn at the row's icon size in the ink its
+/// kind takes (folders the warm neutral, the rest the secondary ink). A part
+/// so the list, the sidebar, the trash and the drag ghost agree on it; the art
+/// and its mapping live in [`crate::marks`].
+pub fn glyph<'a>(pick: Pick) -> Element<'a, Message> {
+    let ink = marks::ink(pick, color::glyph_folder(), color::text_secondary());
+    marks::draw(pick, size::MARK, ink)
 }
 
 /// Something clickable that is not a row: a crumb, a column label, a tray
@@ -116,11 +77,11 @@ pub fn drop_well() -> container::Style {
 /// The thing in hand: its glyph and what it is, on the opaque menu ground
 /// with its hairline (`ec_ui::theme::menu_surface`), so it stays legible over
 /// rows, places or the desktop showing through.
-pub fn ghost<'a>(g: Glyph, what: String) -> Element<'a, Message> {
+pub fn ghost<'a>(pick: Pick, what: String) -> Element<'a, Message> {
     let r = look().chip_radius;
     container(
         row![
-            glyph(g),
+            glyph(pick),
             iced::widget::text(what)
                 .size(size::TEXT)
                 .color(color::text())

@@ -42,9 +42,10 @@ use crate::app::{
 use crate::clip::ClipOp;
 use crate::context::{self, AppsSheet, ContextMenu};
 use crate::edit::LineEdit;
+use crate::marks::{self, Pick};
 use crate::ops::{resolution_label, Confirm, Conflict, Job, JobKind, NameEntry, NameFor};
 use crate::palette::{Item, Palette};
-use crate::parts::{self, Glyph, Pointer, Wash};
+use crate::parts::{self, Pointer, Wash};
 use crate::state::{join, split_parent, Browser, Notice};
 use crate::theme::{alpha, color, font, glass_on, look, motion, size};
 use ec_ui::icons::Icon;
@@ -497,7 +498,8 @@ fn sidebar(app: &App, k: f32) -> Element<'_, Message> {
                 hover: app.place_hover == Some(i) && app.drag.is_none(),
                 hot: drop == Some(DropAt::Place(i)),
             };
-            let place = mouse_area(place_row(&p.label, state))
+            let mark = Pick::plain(marks::place(p.kind, &p.path));
+            let place = mouse_area(place_row(&p.label, mark, state))
                 .on_press(Message::Go(p.path.clone()))
                 .on_enter(Message::PlaceHover(i))
                 .on_exit(Message::PlaceUnhover(i));
@@ -554,7 +556,7 @@ struct PlaceState {
 /// translucent fill + a 3px yellow left bar"); the current place, a
 /// neutral wash; under the pointer, the hover wash; under a drag, the drop
 /// well.
-fn place_row(name: &str, st: PlaceState) -> Element<'static, Message> {
+fn place_row(name: &str, mark: Pick, st: PlaceState) -> Element<'static, Message> {
     let fg = if st.cursor || st.current {
         color::text()
     } else {
@@ -578,7 +580,7 @@ fn place_row(name: &str, st: PlaceState) -> Element<'static, Message> {
         st.cursor.then_some(color::accent()),
     );
     let body = row![
-        parts::glyph(Glyph::Place),
+        parts::glyph(mark),
         elide(name.to_owned())
             .size(size::TEXT)
             .font(font::UI)
@@ -952,10 +954,8 @@ fn list(app: &App) -> Element<'_, Message> {
         _ => None,
     };
     let ghost = app.drag.as_ref().map(|d| {
-        (
-            if d.dir { Glyph::Folder } else { Glyph::File },
-            d.name.clone(),
-        )
+        let kind = if d.dir { Kind::Dir } else { Kind::File };
+        (marks::entry(kind, d.name.as_bytes(), None), d.name.clone())
     });
     virtual_list(b.len(), size::ROW_H, move |i| {
         let cursor = match (i == b.selected, focused) {
@@ -1046,7 +1046,6 @@ fn list_row(
     let Some(entry) = entry else {
         return Space::new().into();
     };
-    let is_dir = entry.kind == Kind::Dir;
     let fill = match (cursor, marked) {
         _ if extra.hot => None,
         (Cursor::No, true) => Some(color::mark()),
@@ -1058,7 +1057,7 @@ fn list_row(
         Some(t) => basename(&t.original_path),
         None => entry.display().into_owned(),
     };
-    let glyph = parts::glyph(if is_dir { Glyph::Folder } else { Glyph::File });
+    let glyph = parts::glyph(marks::entry(entry.kind, &entry.name, entry.mode));
     let name: Element<'static, Message> = match extra.edit {
         // The caret is the gold while a name is typed; the row idles.
         Some(line) => line_edit(line, color::accent(), String::new(), 1.0),

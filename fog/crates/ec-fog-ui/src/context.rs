@@ -120,6 +120,18 @@ pub enum Node {
     Rule,
 }
 
+/// One chord from a joined list (`"l · enter · right"`): `enter` when it is
+/// bound, else the first. A menu row names its action with one key, not all.
+fn one_chord(joined: String) -> String {
+    let mut keys = joined.split(" · ").filter(|k| !k.is_empty());
+    let first = keys.clone().next().unwrap_or_default().to_owned();
+    if keys.any(|k| k == "enter") {
+        "enter".to_owned()
+    } else {
+        first
+    }
+}
+
 fn row(label: &str, shortcut: String, enabled: bool, act: Act) -> Node {
     Node::Row {
         label: label.to_owned(),
@@ -159,7 +171,7 @@ fn selection(
             ),
         ];
     }
-    let mut v = vec![row("Open", chord(Action::Open), true, Act::Open)];
+    let mut v = vec![row("Open", one_chord(chord(Action::Open)), true, Act::Open)];
     if !folders {
         v.push(Node::Sub {
             label: "Open with".to_owned(),
@@ -636,6 +648,19 @@ mod tests {
         for absent in ["Compress", "Extract here", "Star", "Tags", "Properties"] {
             assert!(!labels(&items).iter().any(|l| l == absent), "{absent}");
         }
+    }
+
+    #[test]
+    fn open_shows_one_chord_and_prefers_enter() {
+        assert_eq!(one_chord("l · enter · right".into()), "enter");
+        assert_eq!(one_chord("right · l".into()), "right");
+        assert_eq!(one_chord("enter".into()), "enter");
+        assert_eq!(one_chord(String::new()), "");
+        let items = build(&spec(file()), &|_| "l · enter · right".into());
+        let Node::Row { shortcut, .. } = row_named(&items, "Open") else {
+            panic!()
+        };
+        assert_eq!(shortcut, "enter");
     }
 
     #[test]
