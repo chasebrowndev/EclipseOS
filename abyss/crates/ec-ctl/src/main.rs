@@ -118,6 +118,51 @@ fn fail(json: bool, error: &str, code: u8) -> ExitCode {
     ExitCode::from(code)
 }
 
+/// The program and arguments for a command line in a forwarded group. It
+/// reads the raw words, before [`split`] takes any flag, so they arrive as
+/// typed. Help and a bare group word stay here.
+fn forwarded(args: &[String]) -> Result<Option<(&'static str, Vec<String>)>, String> {
+    let mut lead = 0;
+    let (mut json, mut dry_run, mut socket) = (false, false, false);
+    while let Some(arg) = args.get(lead) {
+        match arg.as_str() {
+            "--json" => json = true,
+            "--dry-run" => dry_run = true,
+            "--socket" => {
+                socket = true;
+                lead += 1;
+            }
+            _ => break,
+        }
+        lead += 1;
+    }
+    let Some(program) = args.get(lead).and_then(|w| table::forwarder(w)) else {
+        return Ok(None);
+    };
+    let flags = || args.iter().take_while(|a| *a != "--");
+    if args.len() == lead + 1 || flags().any(|a| a == "--help" || a == "-h") {
+        return Ok(None);
+    }
+    if socket || flags().any(|a| a == "--socket") {
+        return Err(format!(
+            "--socket is not an option of `ec-ctl {}`; set ECLIPSE_SOCKET_DIR",
+            args[lead]
+        ));
+    }
+    if program != table::SECRET {
+        return Ok(Some((program, args.to_vec())));
+    }
+    // ec-secret has no dry run: forwarding one would write for real.
+    if dry_run || flags().any(|a| a == "--dry-run") {
+        return Err("`ec-ctl account` has no --dry-run".into());
+    }
+    let mut rest = args[lead..].to_vec();
+    if json {
+        rest.push("--json".into());
+    }
+    Ok(Some((program, rest)))
+}
+
 fn print_help(cmds: &[&table::Cmd], json: bool) -> ExitCode {
     if json {
         println!(
@@ -140,6 +185,15 @@ fn main() -> ExitCode {
     }
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let wants_json = raw_args.iter().any(|a| a == "--json");
+    match forwarded(&raw_args) {
+        Err(e) => return fail(wants_json, &e, 2),
+        Ok(Some((program, args))) => {
+            use std::os::unix::process::CommandExt;
+            let e = std::process::Command::new(program).args(args).exec();
+            return fail(wants_json, &format!("cannot run {program}: {e}"), 1);
+        }
+        Ok(None) => {}
+    }
     let line = match split(raw_args) {
         Ok(l) => l,
         Err(e) => return fail(wants_json, &e, 2),
@@ -1915,6 +1969,10 @@ mod line_tests {
                 if l.words[0] != "help" {
                     assert!(std::ptr::eq(found.unwrap(), cmd), "{example}");
                 }
+                // A forwarded command is parsed by its own program.
+                if !cmd.forward.is_empty() {
+                    continue;
+                }
                 for g in &l.given {
                     assert!(cmd.flags.iter().any(|f| f.name == *g), "{example}: {g}");
                 }
@@ -1950,6 +2008,24 @@ mod line_tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn forwarded_groups_pass_their_words_through_untouched() {
+        let w = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let (program, args) = forwarded(&w("--json boot set menu=on --dry-run"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(program, table::SETTINGS);
+        assert_eq!(args, w("--json boot set menu=on --dry-run"));
+        let (program, args) = forwarded(&w("--json account list")).unwrap().unwrap();
+        assert_eq!(program, table::SECRET);
+        assert_eq!(args, w("account list --json"));
+        assert!(forwarded(&w("account remove a --kind api-key --dry-run")).is_err());
+        assert!(forwarded(&w("--socket /x bluetooth on")).is_err());
+        for stays in ["bluetooth", "bluetooth on --help", "help boot", "windows"] {
+            assert_eq!(forwarded(&w(stays)).unwrap(), None, "{stays}");
         }
     }
 

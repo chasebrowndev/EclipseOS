@@ -7,7 +7,8 @@ Read the root `CLAUDE.md` first. Governing spec: COMP-17 §3 (DP-5).
   does its own capability check.
 - **Every action has a command line.** A new Settings action needs an `ec-ctl` verb or an `ec-settingsctl` command
   (`src/bin/ec-settingsctl/`, which `ec-ctl` forwards to) in the same change, calling the same function as the page, never a
-  copy. Add it to the table in `cli.rs` (help, `help --json` and dispatch all read it), with `--dry-run` if it writes.
+  copy. Add it to the table in `cli.rs` (help, `help --json` and dispatch all read it), with `--dry-run` if it writes. A command also needs its row in
+  `abyss/crates/ec-ctl/src/table.rs` (regenerate `docs/EC-CTL.md`); a test here fails if the two differ.
 - **Every control is generated** from `get_config {schema: true}`. There is no
   hand-written key list in this crate. `tests/coverage.rs` fails the build if
   the compositor grows a key this app cannot render — the only way to pass

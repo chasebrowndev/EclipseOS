@@ -409,6 +409,19 @@ mod tests {
         out
     }
 
+    /// `ec-ctl` forwards these and documents them; its page must match.
+    #[test]
+    fn ec_ctl_documents_every_command_as_parsed_here() {
+        let doc = include_str!("../../../../../../docs/EC-CTL.md");
+        for c in COMMANDS {
+            let usage = format!("ec-ctl {} {}", c.path, c.args);
+            assert!(
+                doc.lines().any(|l| l == usage.trim_end()),
+                "docs/EC-CTL.md lacks `{usage}`: update ec-ctl/src/table.rs"
+            );
+        }
+    }
+
     #[test]
     fn every_example_names_its_own_command_and_parses() {
         for c in COMMANDS {
