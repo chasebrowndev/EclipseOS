@@ -32,4 +32,5 @@ Kept so the work survives a lost session. The counts and row tables live in
 - Scrollback limit: exact, as both do. Amend T-02 §4, which allows one page of overshoot.
 
 ## Lookup-and-fix waves
-- Wave 1 (worktrees `apoth-w-term`, `-ctl`, `-font`): 67 rows. In progress.
+- Wave 1: #569 (fonts, render), #570 (terminal), #571 (socket). Done, mostly partial rows.
+- Wave 2 (branches `fix/apoth-w2-{core,nav,ui}`, stacked on #571): in progress.
