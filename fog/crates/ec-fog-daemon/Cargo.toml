@@ -31,6 +31,16 @@ anyhow.workspace = true
 serde.workspace = true
 postcard.workspace = true
 libc.workspace = true
+# udisks2 over the system bus (FOG §Filesystem backend, Mounts). The 5.19
+# line of shell/ and apotheosis/, default features (pure Rust, async-io). The
+# floor is the patched 5.19.2: 5.19.0 is hit by RUSTSEC-2026-0724 and -0740.
+zbus = "5.19.2"
+ignore = "0.4"
+# Thumbnails (FOG §Performance model): pure-Rust decoders only, no system
+# libraries or external thumbnailers. `png` matches the version `image` uses.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+png = "0.18"
+md-5 = "0.10"
 
 [dev-dependencies]
 tempfile.workspace = true
