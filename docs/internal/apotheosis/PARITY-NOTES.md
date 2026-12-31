@@ -20,3 +20,16 @@ Kept so the work survives a lost session. The counts and row tables live in
 
 ## Open rows
 156 of the audit's 200 unproven rows were open or partial after #566.
+
+## Picks from kitty and WezTerm (owner may overrule; details in PRIOR-ART.md)
+- `catch_all` (CONFIG-05): any exact binding in the table wins, user or default. Then a
+  modified `catch_all`, then a bare one (feature matrix). In a key table a match ends the
+  search. Lone modifier presses never match. Neither terminal has a `catch_all` itself.
+- Copy-on-select (INPUT-39): `none`, `primary`, `clipboard`, `both`; default `primary`
+  (T-05 §5); old booleans still accepted. The two terminals' defaults differ.
+- OSC 9;9 (SHELLINTEGRATION-13): honoured. Not an agreement: kitty does, WezTerm does not;
+  the feature matrix asks for it. Absolute path, one pair of quotes stripped, last report wins.
+- Scrollback limit: exact, as both do. Amend T-02 §4, which allows one page of overshoot.
+
+## Lookup-and-fix waves
+- Wave 1 (worktrees `apoth-w-term`, `-ctl`, `-font`): 67 rows. In progress.
