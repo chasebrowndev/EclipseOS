@@ -138,6 +138,10 @@ pub fn value_label(value: &str) -> &str {
         "blur" => "Blur",
         "frost" => "Frost",
         "glass" => "Liquid Glass",
+        // `updates.notify`.
+        "daily" => "Daily",
+        "weekly" => "Weekly",
+        "monthly" => "Monthly",
         other => other,
     }
 }
