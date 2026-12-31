@@ -99,6 +99,12 @@ crate::string_enum! {
 }
 
 crate::string_enum! {
+    /// Which command block `block.jump` lands on (T-14 §4): the previous or next one, or the
+    /// first or last in the scrollback.
+    BlockTarget { Prev = "prev", Next = "next", First = "first", Last = "last" }
+}
+
+crate::string_enum! {
     /// Input broadcast target (T-13 §5).
     BroadcastMode { Off = "off", Tab = "tab", Window = "window", All = "all" }
 }

@@ -3217,10 +3217,11 @@ impl App {
                     self.view_of(id, ViewCmd::HintsCancel);
                 }
             }
-            A::BlockJump { direction } => {
+            A::BlockJump { direction, count } => {
                 self.scrolled = true;
                 self.view(ViewCmd::BlockJump {
-                    older: direction == apoth_action::enums::Order::Prev,
+                    target: direction,
+                    count: count.unwrap_or(1),
                 });
             }
             A::Open { target, argv } => {
@@ -5408,7 +5409,7 @@ impl App {
             );
         }
         if let Outcome::Applied(a) = &outcome {
-            let mut settings = Settings::from_config(self.reloader.config());
+            let mut settings = Settings::from_live_config(self.reloader.config());
             settings.diagnostics = self.reloader.diagnostics().len();
             tracing::info!(
                 keys = a.diff.keys.len(),
@@ -5439,7 +5440,7 @@ impl App {
             None => self.reloader.reset_runtime(key)?,
         };
         if let Some(a) = &change.applied {
-            let mut settings = Settings::from_config(self.reloader.config());
+            let mut settings = Settings::from_live_config(self.reloader.config());
             settings.diagnostics = self.reloader.diagnostics().len();
             tracing::info!(key, keys = a.diff.keys.len(), "runtime override applied");
             self.apply_applied(settings, a);
@@ -5597,8 +5598,16 @@ impl App {
         }
     }
 
-    /// The theme colours in force: Abyss's under `theme "system"`, else the stock scheme.
+    /// The theme colours in force: a named scheme, Abyss's under `theme "system"`, else the
+    /// stock scheme.
     fn theme_colors(&self) -> apoth_eclipse::TermColors {
+        // A named scheme (T-10 §7) paints; a `light=… dark=…` pair follows Abyss's lightness.
+        if let Some(t) = self
+            .settings
+            .scheme_colors(self.abyss_theme.is_none_or(|t| t.dark))
+        {
+            return t;
+        }
         match self.abyss_theme {
             Some(t) if self.settings.theme_system => t,
             _ => apoth_eclipse::TermColors::stock(true),
