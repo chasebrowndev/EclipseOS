@@ -23,7 +23,7 @@ pub struct Version {
 }
 
 /// The version this build speaks.
-pub const VERSION: Version = Version { major: 0, minor: 7 };
+pub const VERSION: Version = Version { major: 0, minor: 8 };
 
 /// Largest payload accepted or produced, in bytes.
 pub const MAX_FRAME: u32 = 64 << 20;
@@ -485,6 +485,16 @@ pub enum Reply {
     JobState {
         id: JobId,
         state: JobStatus,
+    },
+    /// A job's effects were written to the undo journal (broadcast before its
+    /// end state). `undoable` is whether `Undo` can reverse them: false for a
+    /// permanent delete or any job that replaced a file. A job with no
+    /// `Journaled` wrote nothing to the journal. The newest undoable entry is
+    /// the one `Undo` reverses, so a later undoable `Journaled` from any
+    /// client moves that target (FOG §File operations/Undo journal).
+    Journaled {
+        id: JobId,
+        undoable: bool,
     },
     /// `reason` explains a refused undo (FOG §File operations/Undo journal).
     UndoResult {
@@ -1313,6 +1323,14 @@ mod tests {
                 id: 8,
                 state: JobStatus::Cancelled,
             },
+            Reply::Journaled {
+                id: 7,
+                undoable: true,
+            },
+            Reply::Journaled {
+                id: 8,
+                undoable: false,
+            },
             Reply::UndoResult {
                 ok: false,
                 reason: Some("target changed since the operation".into()),
@@ -1593,6 +1611,19 @@ mod tests {
         for r in replies {
             assert_eq!(decode::<Reply>(&encode(&r).unwrap()).unwrap(), r);
         }
+    }
+
+    #[test]
+    fn v07_peers_are_refused() {
+        let frame = encode(&Request::Places).unwrap();
+        let mut old = frame.clone();
+        // Envelope prefix: major (u16 varint) then minor (u16 varint).
+        old[4 + 1] = 7;
+        assert!(matches!(
+            decode::<Request>(&old),
+            Err(FrameError::Version { theirs, ours })
+                if theirs == Version { major: 0, minor: 7 } && ours == VERSION
+        ));
     }
 
     #[test]

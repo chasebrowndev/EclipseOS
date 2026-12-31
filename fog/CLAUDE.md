@@ -19,7 +19,7 @@ guide first; the rest is reference. Standalone cargo workspace (the spec's
 - `ec-fog-proto` — IPC message types, versioned framing; no I/O.
 - `ec-fog-config` — `fog.kdl` parsing over the embedded `config/fog.default.kdl`; the `Action` names.
 - `ec-fog-daemon` — `ec-fogd`: backends, cache, watch, jobs, journal, thumbnails.
-- `ec-fog-widgets` — virtual list, glass shader, reusable widgets.
+- `ec-fog-widgets` — virtual list, spring, drag and elide widgets. Glass is the compositor's (`ec_ui::glass`), not drawn here.
 - `ec-fog-ui` — iced app: windows, views, input, animation.
 - `ec-fog-bench` — latency and frame-time benchmarks against §Performance model.
 

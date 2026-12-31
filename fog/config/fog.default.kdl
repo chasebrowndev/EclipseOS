@@ -43,8 +43,11 @@ keys {
     bind "enter" "open"
     bind "right" "open"
     bind "h" "parent"
-    bind "backspace" "parent"
     bind "left" "parent"
+    bind "alt+up" "parent"
+    bind "backspace" "back"
+    bind "alt+left" "back"
+    bind "alt+right" "forward"
     bind "g" "top"
     bind "home" "top"
     bind "G" "bottom"
@@ -84,6 +87,9 @@ keys {
     bind "alt+4" "sort-type"
     bind "alt+r" "sort-reverse"
     bind "alt+d" "sort-dirs-first"
+    bind "ctrl+f" "search"
+    bind "ctrl+enter" "reveal"
+    bind "ctrl+g" "toggle-view"
 }
 
 // Agent job policy. Operations named here need a confirmation click when an

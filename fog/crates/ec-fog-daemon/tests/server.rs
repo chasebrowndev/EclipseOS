@@ -631,6 +631,10 @@ async fn job_states_reach_every_client() {
                     assert!(matches!(state, JobStatus::Queued | JobStatus::Running));
                 }
                 Reply::JobProgress { id: i, .. } => assert_eq!(i, id),
+                // The mkdir is journaled, and undoable, before it is Done.
+                Reply::Journaled { id: i, undoable } => {
+                    assert_eq!((i, undoable), (id, true));
+                }
                 r => panic!("unexpected {r:?}"),
             }
         }

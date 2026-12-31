@@ -38,6 +38,10 @@ ignore = [
     # it off pin-utils.
     "RUSTSEC-2026-0441",
 
+    # RUSTSEC-2026-0206 — `rustybuzz` is unmaintained. Mirrored from
+    # shell/deny.toml: it enters with ec-ui's iced `svg` feature, and Fog only
+    # shapes SVG it ships or reads from the local system.
+    "RUSTSEC-2026-0206",
     # RUSTSEC-2026-0370/0371/0372 — `zvariant`, `zbus_names` and
     # `zvariant_derive` are flagged unmaintained (folded into zbus 6). Not
     # vulnerabilities, and zbus 5 has no safe upgrade to them. They come in
@@ -75,6 +79,9 @@ allow = [
 exceptions = [
     { crate = "clipboard-win", allow = ["BSL-1.0"] },
     { crate = "error-code", allow = ["BSL-1.0"] },
+    # Mirrored from shell/deny.toml: only rav1e's AVIF encoder under ec-ui's
+    # iced `image` feature, linked and never called.
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
 ]
 
 [bans]
