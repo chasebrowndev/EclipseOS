@@ -967,6 +967,42 @@ pub const META: &[Meta] = &[
         "effects/animations",
         "animations",
     ),
+    m(
+        "animations.prompt-open.style",
+        "Style",
+        "effects/animations",
+        "animations",
+    ),
+    m(
+        "animations.prompt-open.duration-ms",
+        "Duration ms",
+        "effects/animations",
+        "animations",
+    ),
+    m(
+        "animations.prompt-open.curve",
+        "Curve",
+        "effects/animations",
+        "animations",
+    ),
+    m(
+        "animations.prompt-close.style",
+        "Style",
+        "effects/animations",
+        "animations",
+    ),
+    m(
+        "animations.prompt-close.duration-ms",
+        "Duration ms",
+        "effects/animations",
+        "animations",
+    ),
+    m(
+        "animations.prompt-close.curve",
+        "Curve",
+        "effects/animations",
+        "animations",
+    ),
     // xwayland
     m(
         "xwayland.enable",

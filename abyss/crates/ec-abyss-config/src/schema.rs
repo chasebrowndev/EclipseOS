@@ -1415,7 +1415,7 @@ pub const TABLE: &[Key] = &[
         Null,
         Abyss,
         Live,
-        "Style for a window opening: `pop`, `fade`, `slide`, `zoom`, `none`, or an add-on style `pack:style`. Unset \
+        "Style for a window opening: `pop`, `fade`, `slide`, `zoom`, `rise` (in from below the screen), `drop` (from above), `none`, or an add-on style `pack:style`. Unset \
        follows the preset.",
     ),
     k(
@@ -1441,7 +1441,7 @@ pub const TABLE: &[Key] = &[
         Null,
         Abyss,
         Live,
-        "Style for a window closing: `pop`, `fade`, `slide`, `none`, or an add-on style `pack:style`. Unset \
+        "Style for a window closing: `pop`, `fade`, `slide`, `swipe-down` (off the bottom of the screen), `swipe-up` (off the top), `none`, or an add-on style `pack:style`. Unset \
        follows the preset.",
     ),
     k(
@@ -1798,6 +1798,54 @@ pub const TABLE: &[Key] = &[
         Abyss,
         Live,
         "Curve for a notification toast arriving or leaving. Unset follows the preset.",
+    ),
+    k(
+        "animations.prompt-open.style",
+        Ty::Str,
+        Null,
+        Abyss,
+        Live,
+        "Style for a prompt appearing (the password prompt, portal dialogs, compositor prompts): `rise`, `drop`, `pop`, `fade`, `none`, or an add-on style `pack:style`. Unset follows the preset.",
+    ),
+    k(
+        "animations.prompt-open.duration-ms",
+        int(0, ANIMATION_MAX_MS as i64),
+        Null,
+        Abyss,
+        Live,
+        "Duration of a prompt appearing, in ms before `speed`; 0 is off. Unset follows the preset.",
+    ),
+    k(
+        "animations.prompt-open.curve",
+        Ty::Enum(ANIMATION_CURVES),
+        Null,
+        Abyss,
+        Live,
+        "Curve for a prompt appearing. Unset follows the preset.",
+    ),
+    k(
+        "animations.prompt-close.style",
+        Ty::Str,
+        Null,
+        Abyss,
+        Live,
+        "Style for a prompt closing: `swipe-down`, `swipe-up`, `pop`, `fade`, `none`, or an add-on style `pack:style`. Unset follows the preset.",
+    ),
+    k(
+        "animations.prompt-close.duration-ms",
+        int(0, ANIMATION_MAX_MS as i64),
+        Null,
+        Abyss,
+        Live,
+        "Duration of a prompt closing, in ms before `speed`; 0 is off. Unset follows the preset.",
+    ),
+    k(
+        "animations.prompt-close.curve",
+        Ty::Enum(ANIMATION_CURVES),
+        Null,
+        Abyss,
+        Live,
+        "Curve for a prompt closing. Unset follows the preset.",
     ),
     // xwayland
     k(

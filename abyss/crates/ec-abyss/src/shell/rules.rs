@@ -309,6 +309,15 @@ fn settles(changed: bool, mapped: bool, rules: bool, named: bool) -> bool {
     changed || (mapped && (named || !rules))
 }
 
+/// Tell the renderer that `window` animates as a prompt (COMP-02 §9).
+pub(super) fn mark_prompt(window: &Window, app_id: &str) {
+    if is_prompt(app_id) {
+        window
+            .user_data()
+            .insert_if_missing(|| ec_abyss_render::userdata::PromptWindow);
+    }
+}
+
 /// The first-party prompt windows. They float from their initial commit: the
 /// fixed-size default only counts once a buffer is attached, which tiled them
 /// for one configure and reflowed every neighbour. A client that claims one of
@@ -321,6 +330,7 @@ pub fn is_prompt(app_id: &str) -> bool {
 fn evaluate(state: &mut AbyssState, window: &Window, placing: bool) -> (Placement, bool) {
     let mut placement = Placement::default();
     let facts = Facts::gather(state, window);
+    mark_prompt(window, &facts.app_id);
     // A dialog/utility window (xdg_toplevel with a parent, or an X11 window
     // carrying WM_TRANSIENT_FOR / a non-Normal window type) floats by
     // default — nothing declares this via windowrule today, so without this
