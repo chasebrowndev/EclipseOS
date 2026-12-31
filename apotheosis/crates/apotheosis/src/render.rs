@@ -603,11 +603,21 @@ fn build_stack(
     })
 }
 
+/// Whether the window's frame is held by mode 2026 (VTCORE-17). The window is one frame, so
+/// a hold in any pane counts, focused or not; `(focused, shared)` per pane.
+fn window_hold<'a>(panes: impl IntoIterator<Item = (bool, &'a PaneShared)>) -> bool {
+    panes
+        .into_iter()
+        .any(|(_, s)| s.hold.load(Ordering::Acquire))
+}
+
+/// The term's cursor shape code (`CursorStyle::shape`: 0 block, 1 underline, 2 bar) to the
+/// drawn shape. Any other code is not a shape the term can hold; `default` covers it.
 fn shape_of(code: u8, default: CursorShape) -> CursorShape {
     match code {
-        1 | 2 => CursorShape::Block,
-        3 | 4 => CursorShape::Underline,
-        5 | 6 => CursorShape::Beam,
+        0 => CursorShape::Block,
+        1 => CursorShape::Underline,
+        2 => CursorShape::Beam,
         _ => default,
     }
 }
@@ -1179,27 +1189,27 @@ fn run(a: RenderArgs) {
             // A configure waits for its ack: draw a frame at the new size to carry it.
             sched.damage(now);
         }
-        // Typing latency and the mode 2026 hold follow the focused pane; output in any pane
-        // damages the frame.
+        // Typing latency and focus follow the focused pane; output in any pane damages the
+        // frame. The window is one frame, so a mode 2026 hold in any pane holds it.
         if let Some(f) = panes.iter().find(|p| p.v.focused) {
             let k = f.v.shared.last_key_ns.load(Ordering::Acquire);
             if k != seen_key {
                 seen_key = k;
                 sched.note_key(k);
             }
-            let h = f.v.shared.hold.load(Ordering::Acquire);
-            if h != was_hold {
-                was_hold = h;
-                if h {
-                    sched.sync_begin(now);
-                } else {
-                    sched.sync_end(now);
-                }
-            }
             let fo = f.v.shared.focused.load(Ordering::Acquire);
             if fo != seen_focus {
                 seen_focus = fo;
                 sched.damage(now);
+            }
+        }
+        let h = window_hold(panes.iter().map(|p| (p.v.focused, &*p.v.shared)));
+        if h != was_hold {
+            was_hold = h;
+            if h {
+                sched.sync_begin(now);
+            } else {
+                sched.sync_end(now);
             }
         }
         for p in &panes {
@@ -1789,9 +1799,50 @@ mod tests {
 
     #[test]
     fn decscusr_codes_map_to_shapes() {
-        assert_eq!(shape_of(2, CursorShape::Beam), CursorShape::Block);
-        assert_eq!(shape_of(4, CursorShape::Block), CursorShape::Underline);
-        assert_eq!(shape_of(6, CursorShape::Block), CursorShape::Beam);
-        assert_eq!(shape_of(0, CursorShape::Beam), CursorShape::Beam);
+        // The term stores 0 block, 1 underline, 2 bar; anything else is the profile default.
+        assert_eq!(shape_of(0, CursorShape::Beam), CursorShape::Block);
+        assert_eq!(shape_of(1, CursorShape::Block), CursorShape::Underline);
+        assert_eq!(shape_of(2, CursorShape::Block), CursorShape::Beam);
+        assert_eq!(shape_of(3, CursorShape::Beam), CursorShape::Beam);
+    }
+
+    #[test]
+    fn sync_hold_of_an_unfocused_pane_holds_the_window() {
+        // VTCORE-17: a pane that is not focused still holds the frame under mode 2026.
+        let a = PaneShared::new(apoth_term::Term::new(apoth_term::TermConfig::default()));
+        let b = PaneShared::new(apoth_term::Term::new(apoth_term::TermConfig::default()));
+        assert!(!window_hold([(true, &a), (false, &b)]));
+        b.hold.store(true, Ordering::Release);
+        assert!(
+            window_hold([(true, &a), (false, &b)]),
+            "unfocused hold counts"
+        );
+        a.hold.store(true, Ordering::Release);
+        assert!(window_hold([(true, &a), (false, &b)]));
+        b.hold.store(false, Ordering::Release);
+        a.hold.store(false, Ordering::Release);
+        assert!(!window_hold([(true, &a), (false, &b)]));
+    }
+
+    #[test]
+    fn decscusr_from_the_program_reaches_the_drawn_shape() {
+        // RENDERING-26: CSI Ps SP q must draw the shape it asked for, through the term.
+        let now = std::time::Instant::now();
+        for (ps, want) in [
+            (1, CursorShape::Block),
+            (2, CursorShape::Block),
+            (3, CursorShape::Underline),
+            (4, CursorShape::Underline),
+            (5, CursorShape::Beam),
+            (6, CursorShape::Beam),
+        ] {
+            let mut t = apoth_term::Term::new(apoth_term::TermConfig::default());
+            t.feed(format!("\x1b[{ps} q").as_bytes(), now);
+            assert_eq!(
+                shape_of(t.cursor().style.shape, CursorShape::Beam),
+                want,
+                "DECSCUSR {ps}"
+            );
+        }
     }
 }

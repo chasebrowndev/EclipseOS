@@ -253,7 +253,7 @@ impl Machine {
                         }
                     }
                 }
-                self.events.colors_changed = true;
+                self.colors_moved();
             }
             StrMode::ResetDyn(cmd) => {
                 match cmd - 100 {
@@ -262,7 +262,7 @@ impl Machine {
                     12 => self.cursor_color = self.cfg.cursor_color,
                     _ => return,
                 }
-                self.events.colors_changed = true;
+                self.colors_moved();
             }
             StrMode::Cwd => {
                 if let Ok(s) = String::from_utf8(buf.to_vec())
@@ -405,7 +405,7 @@ impl Machine {
                 self.reply(r);
             } else if let Some(c) = color::parse(spec) {
                 self.palette[i] = c;
-                self.events.colors_changed = true;
+                self.colors_moved();
             }
         }
     }
@@ -432,7 +432,7 @@ impl Machine {
                     11 => self.bg = c,
                     _ => self.cursor_color = c,
                 }
-                self.events.colors_changed = true;
+                self.colors_moved();
             }
         }
     }

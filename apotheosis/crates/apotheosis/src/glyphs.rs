@@ -8,10 +8,11 @@
 //! exempt); the rest answer `Pending` and are retried next frame. The T-00 §4.2 worker pool
 //! that would take them is not built yet (M11 gap).
 //!
-//! Atlas pages are never evicted piecemeal: scene rows bake page coordinates when built and
-//! unchanged rows are not looked up again, so a silently reused page would show other
-//! glyphs' texels. A full atlas clears everything and raises `flushed`, and the render
-//! thread rebuilds every row.
+//! Atlas pages are evicted whole, coldest first (RENDERING-02), and only when no frame still
+//! in flight can read them. Scene rows bake page coordinates when built and unchanged rows
+//! are not looked up again, so an eviction raises `flushed`: the render thread rebuilds every
+//! row, and the glyphs on the other pages stay resident. A full atlas with nothing evictable
+//! answers `Pending` and the glyph is retried; the cache is never recreated on overflow.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -146,10 +147,11 @@ pub(crate) struct Glyphs {
     params: RasterParams,
     builtin: bool,
     uploads: Vec<Upload>,
-    /// An atlas ran out of room: everything was cleared, rows must be rebuilt.
+    /// An atlas page was evicted (or the caches were cleared): rows built before it may
+    /// point at its texels, so every row must be rebuilt.
     pub(crate) flushed: bool,
-    /// Set for the last rebuild pass: a full atlas draws the glyph blank instead of clearing
-    /// again, so the pass cannot invalidate rows it already built.
+    /// Set for the last rebuild pass: nothing is evicted, and a full atlas draws the glyph
+    /// blank, so the pass cannot invalidate rows it already built.
     pub(crate) degraded: bool,
     budget: MissBudget,
 }
@@ -263,13 +265,28 @@ impl Glyphs {
         h: u32,
         color: bool,
     ) -> Result<apoth_render::atlas::Placement, AtlasError> {
+        let degraded = self.degraded;
         let atlas = if color {
             &mut self.color
         } else {
             &mut self.mask
         };
-        // `oldest_in_flight` 0: no page is ever a victim; a full atlas reports `Full`.
-        atlas.insert(key, w, h, 0)
+        // A page is evictable only when no frame in flight reads it: the frames the presenter
+        // may still hold are the last `FRAME_LATENCY` before the current one. A degraded pass
+        // evicts nothing (`oldest` 0), so a full atlas reports `Full` and draws blank.
+        let oldest = if degraded {
+            0
+        } else {
+            atlas
+                .frame()
+                .saturating_sub(u64::from(apoth_render::surface::FRAME_LATENCY))
+        };
+        let before = atlas.evictions();
+        let placed = atlas.insert(key, w, h, oldest);
+        if atlas.evictions() != before {
+            self.flushed = true;
+        }
+        placed
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -319,10 +336,8 @@ impl Glyphs {
             }
             Err(AtlasError::TooLarge) => GlyphLookup::Blank,
             Err(AtlasError::Full) if self.degraded => GlyphLookup::Blank,
-            Err(AtlasError::Full) => {
-                self.reset();
-                GlyphLookup::Pending
-            }
+            // Every page holds a glyph of a frame still in flight: retry the glyph next frame.
+            Err(AtlasError::Full) => GlyphLookup::Pending,
         }
     }
 
@@ -397,7 +412,10 @@ impl Glyphs {
         let Some(inst) = resolved.face else {
             return (blank, self.sprite(cp, true));
         };
-        let Some(gid) = inst.face().glyph_for(cp) else {
+        let Some(gid) = self
+            .shaped_single(&text, style)
+            .or_else(|| inst.face().glyph_for(cp))
+        else {
             return (blank, self.sprite(cp, true));
         };
         let half = match req.half {
@@ -450,6 +468,21 @@ impl Glyphs {
             Half::Right => self.outline(&bm.slice(cw, 2 * cw), key),
         };
         (key, r)
+    }
+
+    /// The glyph of a one-character cell shaped alone, so `font.features` substitutions
+    /// (`zero`, `ss01`, ...) apply (FONTS-04). Only with features set; `None` otherwise, or when
+    /// shaping does not give exactly one glyph. Ligatures need a second cell and are not fused.
+    fn shaped_single(&mut self, text: &str, style: Style) -> Option<u32> {
+        if self.fonts.config().style(style).features.is_empty() {
+            return None;
+        }
+        self.shaper
+            .shape_cluster(&mut self.fonts, self.px, text, style, &mut self.pieces)?;
+        match self.pieces.as_slice() {
+            [p] if p.glyph_id != 0 => Some(p.glyph_id),
+            _ => None,
+        }
     }
 
     /// A cluster of two or more scalars (UNICODE-03): cached by its scalars, shaped as a whole
@@ -670,6 +703,26 @@ mod tests {
     }
 
     #[test]
+    fn font_features_substitute_single_cell_glyphs() {
+        // FONTS-04: a feature such as `zero` picks another glyph for a one-character cell.
+        let mut plain = shipped_glyphs();
+        plain.begin_frame();
+        let (k_plain, _) = plain.resolve_new(&req(u32::from('0'), false));
+        let mut g = shipped_glyphs();
+        let mut cfg = g.fonts.config().clone();
+        for st in &mut cfg.styles {
+            st.features = apoth_font::config::parse_features("zero").unwrap();
+        }
+        g.fonts.set_config(cfg);
+        g.begin_frame();
+        let (k_zero, _) = g.resolve_new(&req(u32::from('0'), false));
+        assert_ne!(
+            k_zero.glyph, k_plain.glyph,
+            "the zero feature picks another glyph"
+        );
+    }
+
+    #[test]
     fn misses_beyond_the_budget_are_pending_and_resolve_next_frame() {
         let mut g = glyphs();
         g.begin_frame();
@@ -767,7 +820,8 @@ mod tests {
     }
 
     #[test]
-    fn full_atlas_clears_once_and_degraded_draws_blank() {
+    fn full_atlas_evicts_the_coldest_page_and_never_clears() {
+        // RENDERING-02: a full atlas evicts one page, LRU, when no frame in flight reads it.
         let mut g = glyphs();
         let key = |n: u32| AKey {
             face: 1,
@@ -775,11 +829,9 @@ mod tests {
             half: 0,
             kind: KIND_OUTLINE,
         };
-        // 1024x1024 pages, 4 of them: big bitmaps fill it with no eviction.
         let big = 500;
-        let mut n = 0;
-        while !g.flushed {
-            let r = g.put(
+        let put = |g: &mut Glyphs, n: u32| {
+            g.put(
                 key(n),
                 big,
                 big,
@@ -788,35 +840,53 @@ mod tests {
                 0,
                 0,
                 false,
-            );
+            )
+        };
+        // 1024x1024 pages, 4 of them: all filled in one frame, so nothing is evictable.
+        let mut n = 0;
+        loop {
             assert!(n < 64, "atlas must fill");
-            if r == GlyphLookup::Pending {
+            if put(&mut g, n) == GlyphLookup::Pending {
                 break;
             }
             n += 1;
         }
-        assert!(g.flushed, "a full atlas clears everything and says so");
-        assert!(g.ready.is_empty());
+        assert!(!g.flushed, "a full atlas does not clear");
+        assert!(
+            g.resident(&key(0), false),
+            "resident glyphs survive a full atlas"
+        );
+        assert_eq!(g.mask.evictions(), 0);
+
+        // Frames later the oldest pages are out of flight: the next glyph evicts one page.
+        for _ in 0..3 {
+            g.begin_frame();
+        }
+        assert!(matches!(put(&mut g, 100), GlyphLookup::Ready(_)));
+        assert_eq!(g.mask.evictions(), 1, "exactly one page is reset");
+        assert!(g.flushed, "rows built on the evicted page must be rebuilt");
+        assert!(
+            !g.resident(&key(0), false),
+            "the coldest page's glyphs left"
+        );
+        assert!(
+            g.resident(&key(n - 1), false),
+            "the other pages stay resident"
+        );
+
+        // A degraded pass evicts nothing: a full atlas draws blank and cannot invalidate rows.
         g.flushed = false;
         g.degraded = true;
+        let before = g.mask.evictions();
         let mut blank = false;
-        for i in 100..140 {
-            if g.put(
-                key(i),
-                big,
-                big,
-                vec![0; (big * big) as usize],
-                false,
-                0,
-                0,
-                false,
-            ) == GlyphLookup::Blank
-            {
+        for i in 200..240 {
+            if put(&mut g, i) == GlyphLookup::Blank {
                 blank = true;
                 break;
             }
         }
         assert!(blank, "degraded: full means blank");
-        assert!(!g.flushed, "degraded never clears again");
+        assert_eq!(g.mask.evictions(), before, "degraded never evicts");
+        assert!(!g.flushed, "degraded never invalidates rows");
     }
 }

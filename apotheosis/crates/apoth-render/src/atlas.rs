@@ -157,6 +157,7 @@ pub struct Atlas<K> {
     pages: Vec<PageState>,
     map: HashMap<K, Entry>,
     frame: u64,
+    evictions: u64,
 }
 
 impl<K: Hash + Eq + Copy> Atlas<K> {
@@ -169,6 +170,7 @@ impl<K: Hash + Eq + Copy> Atlas<K> {
             pages: Vec::new(),
             map: HashMap::new(),
             frame: 0,
+            evictions: 0,
         }
     }
 
@@ -188,6 +190,13 @@ impl<K: Hash + Eq + Copy> Atlas<K> {
     #[must_use]
     pub fn frame(&self) -> u64 {
         self.frame
+    }
+
+    /// Pages reset to make room, since creation. Each one dropped the entries on it, so a
+    /// caller that baked their coordinates must rebuild them.
+    #[must_use]
+    pub fn evictions(&self) -> u64 {
+        self.evictions
     }
 
     /// Pages allocated so far (the executor creates a texture per page).
@@ -262,6 +271,7 @@ impl<K: Hash + Eq + Copy> Atlas<K> {
             let i = victim.ok_or(AtlasError::Full)?;
             self.pages[i].sky.reset();
             self.map.retain(|_, e| usize::from(e.place.page) != i);
+            self.evictions += 1;
             let xy = self.pages[i]
                 .sky
                 .alloc(aw, ah)

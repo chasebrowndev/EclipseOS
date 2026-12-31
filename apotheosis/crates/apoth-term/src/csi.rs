@@ -391,12 +391,12 @@ impl Machine {
         if ps > 6 {
             return;
         }
-        let shape = match ps {
-            0..=2 => 0,
-            3 | 4 => 1,
-            _ => 2,
+        // Ps 0 is the xterm default, a blinking block; odd values blink, even are steady.
+        let (shape, blink) = match ps {
+            0..=2 => (0, ps != 2),
+            3 | 4 => (1, ps == 3),
+            _ => (2, ps == 5),
         };
-        let blink = ps == 0 || ps % 2 == 1;
         self.cursor_style.shape = shape;
         self.cursor_style.blink = blink;
         if let Some(i) = crate::modes::index(false, 12) {

@@ -388,6 +388,16 @@ impl Term {
         }
     }
 
+    /// Live `graphics.kitty`, `graphics.sixel` and `graphics.iterm2` for a running pane
+    /// (GRAPHICS-27). The gates read the config at use, so the next APC, sixel or OSC 1337
+    /// obeys the new value and DA1 reports it. Stored images are kept.
+    pub fn set_graphics_toggles(&mut self, kitty: bool, sixel: bool, iterm2: bool) {
+        let g = &mut self.m.cfg.graphics;
+        g.kitty = kitty;
+        g.sixel = sixel;
+        g.iterm2 = iterm2;
+    }
+
     /// Full reset (RIS).
     pub fn reset(&mut self) {
         self.m.ris();
@@ -554,7 +564,7 @@ impl Term {
         m.cfg.cursor_color = cursor;
         m.cfg.ansi = ansi;
         m.cfg.dark = dark;
-        m.events.colors_changed = true;
+        m.colors_moved();
         if flipped && m.mode_on(false, 2031) {
             let v = if dark { 1 } else { 2 };
             m.reply_str(format!("\x1b[?997;{v}n"));

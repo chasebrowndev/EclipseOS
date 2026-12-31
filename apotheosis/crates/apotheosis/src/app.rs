@@ -1032,12 +1032,24 @@ impl App {
         self.session.window(self.mux_win)?.active
     }
 
+    /// The opaque region follows the window's effective alpha (RENDERING-57): an alpha of 1.0
+    /// is opaque, anything less leaves the region empty so the compositor blends it.
+    fn sync_opaque(&self) {
+        let alpha = crate::settings::effective_opacity(
+            self.settings.opacity,
+            &self.settings.glass,
+            self.blur,
+        );
+        self.handle.set_opaque(self.win, alpha >= 1.0);
+    }
+
     fn start_window(&mut self, c: &ConfigureEvent) -> Result<(), String> {
         // T-08 §3: one blur box over the window geometry; apoth-wl keeps it across resizes
         // and blur-path changes, and drops it on the tint path.
         self.handle
             .set_blur(self.win, Some(apoth_wl::BlurRequest::WindowGeometry));
         self.blur = self.handle.blur_path(self.win);
+        self.sync_opaque();
         let scale = self.scale();
         let (fonts, metrics, auto_family) = build_fonts(&self.settings, scale)?;
         self.auto_family = auto_family;
@@ -2329,6 +2341,7 @@ impl App {
             WlEvent::CapabilitiesChanged => self.poke(),
             WlEvent::BlurPathChanged { path, .. } => {
                 self.blur = Some(path);
+                self.sync_opaque();
                 self.send_render_update(false);
             }
             WlEvent::CloseRequested(_) => self.begin_close(),
@@ -5389,11 +5402,13 @@ impl App {
             .glass
             .system_motion(self.system_reduced_motion);
         self.push_term_colors();
+        self.sync_opaque();
         let t = &self.settings.term;
         for pane in self.panes.values() {
-            pane.shared
-                .lock()
-                .set_input_config(t.widths.clone(), t.backspace_bs);
+            let mut term = pane.shared.lock();
+            term.set_input_config(t.widths.clone(), t.backspace_bs);
+            let g = &t.graphics;
+            term.set_graphics_toggles(g.kitty, g.sixel, g.iterm2);
         }
         if f.render {
             self.send_render_update(f.font);
@@ -5428,7 +5443,8 @@ impl App {
         if f.term {
             // HOOK(apoth-term): the running Term has no config setter yet (scrollback,
             // OSC 52, default cursor, sync timeout in the io thread); these keys take effect
-            // for the next pane. The render-side sync timeout and echo window are live.
+            // for the next pane. The render-side sync timeout and echo window are live, and
+            // the graphics toggles are applied to running panes above.
             tracing::debug!("term-owned keys changed; they apply to new panes");
         }
         let mut new_restart = false;

@@ -607,6 +607,24 @@ impl Settings {
         let syn = c.bool("font.synthetic");
         font.synthetic.bold = syn;
         font.synthetic.italic = syn;
+        // `font.map` (FONTS-03): each code-point range to its family. The schema validated
+        // the ranges; an entry that still fails to parse is dropped.
+        font.map = c
+            .get("font.map")
+            .and_then(|v| v.as_map())
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|(range, args)| {
+                let ranges = CodepointRanges::parse(range).ok()?;
+                Some((ranges, args.first()?.clone()))
+            })
+            .collect();
+        // `font.features` (FONTS-04): OpenType features for every style's runs.
+        let feats = apoth_font::config::parse_features(&c.list("font.features").join(" "))
+            .unwrap_or_default();
+        for st in &mut font.styles {
+            st.features.clone_from(&feats);
+        }
 
         let blending = match c.str("render.text-blending") {
             Some("native") => TextBlending::Native,
@@ -619,14 +637,13 @@ impl Settings {
             Some("none") => DecorationPref::None,
             _ => DecorationPref::Auto,
         };
-        let (shape_code, cursor_shape) = match c.str("cursor.style") {
-            Some("underline") => (3u8, CursorShape::Underline),
-            Some("bar") => (5u8, CursorShape::Beam),
-            _ => (1u8, CursorShape::Block),
+        // The term's shape code: 0 block, 1 underline, 2 bar (`CursorStyle::shape`).
+        let (shape, cursor_shape) = match c.str("cursor.style") {
+            Some("underline") => (1u8, CursorShape::Underline),
+            Some("bar") => (2u8, CursorShape::Beam),
+            _ => (0u8, CursorShape::Block),
         };
         let blink = c.bool("cursor.blink");
-        // DECSCUSR: odd = blinking, even = steady.
-        let shape = if blink { shape_code } else { shape_code + 1 };
 
         let mut term = TermConfig {
             sync_timeout: Duration::from_millis(c.millis("render.sync-timeout")),
@@ -1111,5 +1128,39 @@ mod tests {
     #[test]
     fn configured_shell_wins() {
         assert_eq!(resolve_shell(Some("/bin/dash")), "/bin/dash");
+    }
+
+    #[test]
+    fn font_map_and_features_reach_the_font_config() {
+        // FONTS-03 / FONTS-04: `font.map` binds a code-point range to a family; `font.features`
+        // applies to every style's runs.
+        use apoth_config::Value;
+        use apoth_config::model::Origin;
+        let mut c = Config::defaults();
+        assert!(c.set_at(
+            "font.map",
+            Value::Map(vec![("U+E000-F8FF".into(), vec!["DejaVu Serif".into()])]),
+            Origin::builtin()
+        ));
+        assert!(c.set_at(
+            "font.features",
+            Value::List(vec!["+ss01".into(), "-calt".into(), "zero".into()]),
+            Origin::builtin()
+        ));
+        let s = Settings::from_config(&c);
+        assert_eq!(s.font.map.len(), 1);
+        let (ranges, family) = &s.font.map[0];
+        assert!(ranges.contains(0xE000) && ranges.contains(0xF8FF));
+        assert!(!ranges.contains(0xF900));
+        assert_eq!(family, "DejaVu Serif");
+        let want = apoth_font::config::parse_features("+ss01 -calt zero").unwrap();
+        for st in [
+            Style::Regular,
+            Style::Bold,
+            Style::Italic,
+            Style::BoldItalic,
+        ] {
+            assert_eq!(s.font.style(st).features, want);
+        }
     }
 }

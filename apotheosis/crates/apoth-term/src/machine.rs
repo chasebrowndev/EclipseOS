@@ -191,6 +191,17 @@ pub(crate) fn mk_attrs<'a>(
 }
 
 impl Machine {
+    /// A palette or default colour moved (OSC 4/10-12/104/110-112, a theme change). Cells
+    /// hold palette indices and are resolved at snapshot time, so cells already drawn keep
+    /// their old colour until the renderer redraws them: flag the event and force a full
+    /// snapshot on both screens (RENDERING-05/32).
+    pub(crate) fn colors_moved(&mut self) {
+        self.events.colors_changed = true;
+        for p in &mut self.panes {
+            p.grid.mark_full();
+        }
+    }
+
     pub(crate) fn new(cfg: TermConfig, mirror: Arc<InputMirror>) -> Machine {
         let main = Screen::new(
             cfg.rows,
