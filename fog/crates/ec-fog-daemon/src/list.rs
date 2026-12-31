@@ -147,6 +147,7 @@ impl Daemon {
             self.cache().unpin(&raw);
         }
         self.cancel_peer_search(peer);
+        self.cancel_peer_thumbs(peer);
     }
 
     /// Uncached: stream the first batch as a partial snapshot, complete with

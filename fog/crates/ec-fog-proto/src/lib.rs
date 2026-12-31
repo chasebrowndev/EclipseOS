@@ -23,7 +23,7 @@ pub struct Version {
 }
 
 /// The version this build speaks.
-pub const VERSION: Version = Version { major: 0, minor: 3 };
+pub const VERSION: Version = Version { major: 0, minor: 4 };
 
 /// Largest payload accepted or produced, in bytes.
 pub const MAX_FRAME: u32 = 64 << 20;
@@ -357,6 +357,26 @@ pub enum Request {
     CancelSearch {
         id: u64,
     },
+    /// Thumbnails of `paths` (absolute, raw bytes), in priority order: the
+    /// visible rows first (FOG §Performance model, Thumbnails). `id` is
+    /// chosen by the client and echoed in every reply of this batch. A client
+    /// has at most one batch: a new `Thumbnails` cancels its previous one, so
+    /// a scroll re-sends what is now visible and drops the rest. Each path is
+    /// answered with [`Reply::Thumbnail`] or [`Reply::ThumbnailFailed`], then
+    /// the batch ends with [`Reply::ThumbnailsDone`]. More than
+    /// [`MAX_THUMBNAILS`] paths is refused with `Error` (`EINVAL`), with no
+    /// replies.
+    Thumbnails {
+        id: u64,
+        size: ThumbSize,
+        paths: Vec<Vec<u8>>,
+    },
+    /// Stop thumbnail batch `id` (the client's current one). Unknown or
+    /// finished ids are ignored; the batch still ends with
+    /// [`Reply::ThumbnailsDone`].
+    CancelThumbnails {
+        id: u64,
+    },
 }
 
 /// `ec-fogd` to client.
@@ -465,7 +485,58 @@ pub enum Reply {
         truncated: bool,
         cancelled: bool,
     },
+    /// The thumbnail of `path` for batch `id`. `cached` is the absolute path
+    /// of the PNG in the freedesktop thumbnail cache (raw bytes); the UI loads
+    /// it from there. Pixels never cross the wire.
+    Thumbnail {
+        id: u64,
+        path: Vec<u8>,
+        cached: Vec<u8>,
+    },
+    /// No thumbnail of `path` for batch `id`; the UI keeps its placeholder.
+    ThumbnailFailed {
+        id: u64,
+        path: Vec<u8>,
+        reason: ThumbFailure,
+    },
+    /// The last reply of batch `id`. `cancelled`: stopped by a newer
+    /// `Thumbnails`, by `CancelThumbnails`, or by the client's disconnect (the
+    /// last that cannot be received). Replies before it are complete.
+    ThumbnailsDone {
+        id: u64,
+        cancelled: bool,
+    },
 }
+
+/// Largest thumbnail edge a [`ThumbSize`] asks for (freedesktop thumbnail
+/// spec: `normal` 128, `large` 256).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ThumbSize {
+    Normal,
+    Large,
+}
+
+/// Why [`Reply::ThumbnailFailed`] has no thumbnail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ThumbFailure {
+    /// Not an absolute path, inside the thumbnail cache, or thumbnails are
+    /// not configured.
+    Refused,
+    /// A directory, FIFO, device, socket, or other non-regular file.
+    NotAFile,
+    /// Not a format the native decoders read.
+    Unsupported,
+    /// Larger than the source limit, or over the decoder's dimension or
+    /// memory limits.
+    TooLarge,
+    /// The decoder rejected the file.
+    Corrupt,
+    /// Reading or writing failed; `errno` as in [`Reply::Error`].
+    Io { errno: i32 },
+}
+
+/// Most paths one [`Request::Thumbnails`] may carry.
+pub const MAX_THUMBNAILS: usize = 512;
 
 /// One match of a recursive search (see [`Reply::SearchBatch`]).
 /// `kind` comes from the directory entry, without a stat. `size` and
@@ -1098,5 +1169,64 @@ mod tests {
             assert_eq!(read_frame::<_, Reply>(&mut b).await.unwrap(), Some(r));
         }
         assert!(read_frame::<_, Reply>(&mut b).await.unwrap().is_none());
+    }
+
+    #[test]
+    fn v04_thumbnails_round_trip() {
+        let reqs = vec![
+            Request::Thumbnails {
+                id: 3,
+                size: ThumbSize::Large,
+                paths: vec![b"/a/\xffb.png".to_vec(), b"/c".to_vec()],
+            },
+            Request::Thumbnails {
+                id: 0,
+                size: ThumbSize::Normal,
+                paths: Vec::new(),
+            },
+            Request::CancelThumbnails { id: u64::MAX },
+        ];
+        for r in reqs {
+            let frame = encode(&r).unwrap();
+            assert_eq!(decode::<Request>(&frame).unwrap(), r);
+        }
+        let replies = vec![
+            Reply::Thumbnail {
+                id: 3,
+                path: b"/a/x".to_vec(),
+                cached: b"/home/u/.cache/thumbnails/large/0.png".to_vec(),
+            },
+            Reply::ThumbnailFailed {
+                id: 3,
+                path: b"/a/\xfe".to_vec(),
+                reason: ThumbFailure::Io { errno: 13 },
+            },
+            Reply::ThumbnailFailed {
+                id: 3,
+                path: Vec::new(),
+                reason: ThumbFailure::TooLarge,
+            },
+            Reply::ThumbnailsDone {
+                id: 3,
+                cancelled: true,
+            },
+        ];
+        for r in replies {
+            let frame = encode(&r).unwrap();
+            assert_eq!(decode::<Reply>(&frame).unwrap(), r);
+        }
+    }
+
+    #[test]
+    fn v03_peers_are_refused() {
+        let frame = encode(&Request::Places).unwrap();
+        let mut old = frame.clone();
+        // Envelope prefix: major (u16 varint) then minor (u16 varint).
+        old[4 + 1] = 3;
+        assert!(matches!(
+            decode::<Request>(&old),
+            Err(FrameError::Version { theirs, ours })
+                if theirs == Version { major: 0, minor: 3 } && ours == VERSION
+        ));
     }
 }
