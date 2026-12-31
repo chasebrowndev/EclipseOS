@@ -591,6 +591,25 @@ impl View {
         &self.highlights
     }
 
+    /// The selection of the current frame as its first and last viewport cells (inclusive),
+    /// for the accessibility tree (T-20 §2). A block selection is its bounding box.
+    pub(crate) fn selection_span(&self) -> Option<((usize, usize), (usize, usize))> {
+        let mut span: Option<((usize, usize), (usize, usize))> = None;
+        for h in self
+            .highlights
+            .iter()
+            .filter(|h| h.bg.0 == hl::SELECTION && h.start < h.end)
+        {
+            let first = (h.row, h.start);
+            let last = (h.row, h.end - 1);
+            span = Some(match span {
+                None => (first, last),
+                Some((a, b)) => (a.min(first), b.max(last)),
+            });
+        }
+        span
+    }
+
     /// Rows whose baked highlight differs from the previous frame (the caller invalidates them).
     pub(crate) fn changed_rows(&self) -> Vec<u32> {
         let mut rows: Vec<u32> = Vec::new();
@@ -1833,6 +1852,42 @@ mod tests {
             v.sync(&mut t, &l, true);
             assert_eq!(rows_text(&v.composed().rows), before);
         }
+    }
+
+    /// The accessible selection is the box of the selection highlight, in viewport cells.
+    #[test]
+    fn selection_span_is_the_highlighted_box() {
+        let mut v = View::new();
+        v.highlights.push(Highlight {
+            row: 2,
+            start: 3,
+            end: 8,
+            bg: Rgb(hl::SELECTION, 0, 0),
+            fg: None,
+            round: true,
+            rim: None,
+        });
+        v.highlights.push(Highlight {
+            row: 4,
+            start: 0,
+            end: 2,
+            bg: Rgb(hl::SELECTION, 0, 0),
+            fg: None,
+            round: true,
+            rim: None,
+        });
+        v.highlights.push(Highlight {
+            row: 1,
+            start: 0,
+            end: 9,
+            bg: Rgb(hl::MATCH, 0, 0),
+            fg: None,
+            round: true,
+            rim: None,
+        });
+        assert_eq!(v.selection_span(), Some(((2, 3), (4, 1))));
+        v.highlights.clear();
+        assert_eq!(v.selection_span(), None);
     }
 
     #[test]

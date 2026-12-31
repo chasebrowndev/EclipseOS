@@ -158,6 +158,16 @@ pub struct TooltipModel {
     pub bounds: Option<Rect>,
 }
 
+/// A selected span of the visible grid, inclusive, in viewport `(row, column)` cells. A
+/// block or line selection is reported as the box round it (its first and last cells).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectedCells {
+    /// First selected cell.
+    pub start: (usize, usize),
+    /// Last selected cell.
+    pub end: (usize, usize),
+}
+
 /// A pane of the shown tab.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PaneModel {
@@ -177,6 +187,9 @@ pub struct PaneModel {
     pub rows: Vec<RowText>,
     /// Cursor (row, column) when visible.
     pub cursor: Option<(usize, usize)>,
+    /// The selection in view, when there is one (T-20 §2: anchor and focus on the terminal).
+    /// Without it the terminal carries the caret as a degenerate selection.
+    pub selection: Option<SelectedCells>,
     /// The credential state (T-17 §5): exposed as protected.
     pub credential: bool,
     /// Media placements in view (T-20 §5), back to front.
@@ -469,7 +482,7 @@ impl Builder {
                     };
                     self.row_runs(p, y, row, last, &starts, &mut runs, out);
                 }
-                if let Some(sel) = caret(p) {
+                if let Some(sel) = text_selection(p) {
                     term.set_text_selection(sel);
                 }
                 term.set_children(runs);
@@ -597,25 +610,46 @@ fn chunks(len: usize) -> usize {
     len.div_ceil(RUN_GRAPHEMES).max(1)
 }
 
-/// The caret as a degenerate selection at the cursor cell.
-fn caret(p: &PaneModel) -> Option<TextSelection> {
-    let (y, x) = p.cursor?;
+/// The text position of grapheme `gi` of row `y`: its run and its character index in that run.
+/// `gi` may be the row's length (the end of its last run).
+fn position(p: &PaneModel, y: usize, gi: usize) -> Option<TextPosition> {
     let row = p.rows.get(y)?;
-    let gi = row.index_of_col(x);
     let n = chunks(row.len());
     let k = if gi >= row.len() {
         n - 1
     } else {
         gi / RUN_GRAPHEMES
     };
-    let at = TextPosition {
+    Some(TextPosition {
         node: ids::run(p.id, y, k),
         character_index: gi - k * RUN_GRAPHEMES,
-    };
+    })
+}
+
+/// The caret as a degenerate selection at the cursor cell.
+fn caret(p: &PaneModel) -> Option<TextSelection> {
+    let (y, x) = p.cursor?;
+    let gi = p.rows.get(y)?.index_of_col(x);
+    let at = position(p, y, gi)?;
     Some(TextSelection {
         anchor: at,
         focus: at,
     })
+}
+
+/// The selection in view as anchor and focus: the focus is the end of the last selected
+/// cell (exclusive), so a selected range reads back as its text. Without a selection, the
+/// caret.
+fn text_selection(p: &PaneModel) -> Option<TextSelection> {
+    let Some(s) = p.selection else {
+        return caret(p);
+    };
+    let (y0, x0) = s.start;
+    let (y1, x1) = s.end;
+    let (r0, r1) = (p.rows.get(y0)?, p.rows.get(y1)?);
+    let anchor = position(p, y0, r0.index_of_col(x0))?;
+    let focus = position(p, y1, (r1.index_of_col(x1) + 1).min(r1.len()))?;
+    Some(TextSelection { anchor, focus })
 }
 
 fn palette(p: &PaletteModel, out: &mut Vec<(NodeId, Node)>) {

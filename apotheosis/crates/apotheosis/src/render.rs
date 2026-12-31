@@ -742,6 +742,9 @@ impl PaneR {
         let mut t = self.v.shared.lock();
         let d = t.grid_mut().snapshot_dirty(&mut self.snap);
         self.source = self.view.sync(&mut t, &self.snap, d != Damage::None);
+        self.v
+            .shared
+            .set_shown_selection(self.view.selection_span());
         let def = &self.v.defaults;
         for i in 0..=255u8 {
             let mut c = t.palette(i);

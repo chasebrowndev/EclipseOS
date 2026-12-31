@@ -475,6 +475,12 @@ impl Term {
         self.wake(true)
     }
 
+    /// Host-side `graphics.delete`: one image of the active screen by id, or all of them.
+    pub fn graphics_delete(&mut self, id: Option<u32>) -> Wake {
+        self.m.graphics_delete(id);
+        self.wake(true)
+    }
+
     /// Host-side `pane.reset`: [`Term::reset`] and a redraw wake.
     pub fn reset_wake(&mut self) -> Wake {
         self.reset();

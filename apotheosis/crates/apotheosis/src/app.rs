@@ -3543,6 +3543,9 @@ impl App {
             A::MediaTogglePlay {} => self.media_key(crate::pane::MediaWant::Toggle),
             A::MediaPlay {} => self.media_key(crate::pane::MediaWant::Play),
             A::MediaPause {} => self.media_key(crate::pane::MediaWant::Pause),
+            A::GraphicsDelete { id } => {
+                self.term_op(focus, crate::pane::TermOp::GraphicsDelete(id));
+            }
             other => match self.run_more(other) {
                 None => {}
                 Some(other) => {
