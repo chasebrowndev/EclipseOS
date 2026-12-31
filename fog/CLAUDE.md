@@ -19,13 +19,13 @@ guide first; the rest is reference. Standalone cargo workspace (the spec's
 - `ec-fog-proto` — IPC message types, versioned framing; no I/O.
 - `ec-fog-config` — `fog.kdl` parsing over the embedded `config/fog.default.kdl`; the `Action` names.
 - `ec-fog-daemon` — `ec-fogd`: backends, cache, watch, jobs, journal, thumbnails.
-- `ec-fog-widgets` — virtual list, glass shader, reusable widgets.
+- `ec-fog-widgets` — virtual list, spring, drag and elide widgets. Glass is the compositor's (`ec_ui::glass`), not drawn here.
 - `ec-fog-ui` — iced app: windows, views, input, animation.
 - `ec-fog-bench` — latency and frame-time benchmarks against §Performance model.
 
 ## Features
 
-`gio` (remote backends) must stay off in base builds. Agent integration is
+`mtp` (phones, after release) stays off in base builds. SFTP and SMB are pure Rust and always built; no GLib or GVfs. Agent integration is
 not a feature but the fog-activity add-on (ADR 0066): Fog keeps its lens views
 behind the `activity-lens` hook, off unless an installed manifest names it.
 

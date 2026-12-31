@@ -16,36 +16,51 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use ec_fog_config::{Action, Chord, Config, CustomAction, Key as K, Mods, Target};
+use crate::grid;
+use crate::thumbs::{self, Read as ThumbRead, Thumbs};
+use ec_fog_config::{Action, Chord, Config, CustomAction, Key as K, Mods, Target, ViewMode};
 use ec_fog_proto::{
-    ConflictPolicy, JobId, JobSpec, JobStatus, Kind, Place, PlaceKind, Reply, Request, Resolution,
-    SortKey, TrashItem,
+    ConflictPolicy, DriveOp, JobId, JobSpec, JobStatus, Kind, Place, PlaceKind, PreviewContent,
+    Reply, Request, Resolution, SortKey, TrashItem, MAX_OPEN_PATHS, PREVIEW_EDGE_MAX,
 };
-use ec_fog_widgets::scroll_into_view;
+use ec_fog_widgets::{scroll_into_view, Gesture};
+use iced::futures::channel::oneshot;
 use iced::keyboard::{self, key::Named, Key, Modifiers};
-use iced::widget::operation::{scroll_to, AbsoluteOffset};
+use iced::widget::operation::{scroll_by, scroll_to, AbsoluteOffset};
 use iced::widget::Id;
-use iced::window::Screenshot;
-use iced::{window, Subscription, Task};
+use iced::{window, Point, Subscription, Task};
 use jiff::tz::TimeZone;
 
+use crate::anchored::Entry;
 use crate::bench::Bench;
+use crate::boxsel::Mode;
 use crate::clip::{Clip, ClipOp};
 use crate::conn::{self, Link};
+use crate::context::{self, Act, AppsSheet, ContextMenu, MenuSpec, Node, Subject};
 use crate::edit::{Edit, PathEdit};
 use crate::motion::{self, Motion};
 use crate::ops::{Confirm, Conflict, JobKind, NameEntry, Tray, TrayEvent};
 use crate::palette::{Item, Palette};
 use crate::pick::{self, PickMode, PickRequest};
 use crate::picker::{self, Of, Ui};
-use crate::state::{join, Browser, Click, Effect, Notice, Tabs};
+use crate::quicklook::{self, Facts, Quick, Step};
+use crate::sidebar::{self, DriveBook, Row, Section};
+use crate::state::{join, Browser, Click, Effect, Notice, Tabs, Via};
 use crate::theme::{self, size};
+use crate::undo::UndoBar;
+use crate::view::chords_of;
 
 pub fn list_id() -> Id {
     Id::new("fog-list")
+}
+
+/// The places column's scroll content.
+pub fn sidebar_id() -> Id {
+    Id::new("fog-sidebar")
 }
 
 pub struct App {
@@ -55,6 +70,18 @@ pub struct App {
     /// `action "…" { run … }` from fog.kdl.
     pub actions: Vec<CustomAction>,
     pub places: Vec<Place>,
+    /// The removable drives and what is happening to each (sidebar.rs).
+    pub drives: DriveBook,
+    /// The drive row under the pointer: its eject cell shows.
+    pub drive_hover: Option<String>,
+    /// The window's width, for the sidebar's width on a tile.
+    pub room_w: f32,
+    /// The window's height: the grid's viewport before the widget reports it.
+    pub room_h: f32,
+    /// The grid view's thumbnails (thumbs.rs), shared by every grid tab.
+    pub thumbs: Thumbs,
+    /// Columns the grid holds at this width, as the widget last reported.
+    pub grid_cols: usize,
     /// Which region has the keyboard, and so the accent.
     pub focus: Focus,
     /// Cursor in `places`, while the sidebar has focus.
@@ -77,6 +104,8 @@ pub struct App {
     /// sources that are gone.
     pasted_cut: Option<Vec<Vec<u8>>>,
     pub tray: Tray,
+    /// The line under the listing: what our last operation did, and Undo.
+    pub undo_bar: UndoBar,
     /// Jobs waiting on a conflict answer, oldest first; the first is shown.
     pub conflicts: Vec<Conflict>,
     /// `ListTrash`, by id (the item's path under `Trash/files`), for the
@@ -102,6 +131,23 @@ pub struct App {
     pub pick: Option<PickRequest>,
     /// Picker mode's bar: name, filter, choices. `Some` with `pick`.
     pub pickui: Option<Ui>,
+    /// The toolbar's pointer.
+    pub tool: Tool,
+    /// The search field under the pointer.
+    pub search_hover: bool,
+    /// The last search id handed out; ids are unique across tabs, so a stale
+    /// reply can never be taken for a live search.
+    pub search_seq: u64,
+    /// The row or place the last right press landed on, until its position
+    /// arrives as [`Message::ContextAt`].
+    ctx_target: Option<CtxTarget>,
+    /// Where a menu last opened, for the menu key (the keyboard has no pointer).
+    ctx_last: Option<(i32, i32)>,
+    /// Empty trash was asked: the trash's listing will confirm it.
+    empty_trash: bool,
+    /// The last Quick Look request id handed out. Ids are unique for the
+    /// window's life, so a late reply is never taken for the current one.
+    quick_seq: u64,
 }
 
 /// A drag of rows: what they are, and what the ghost says.
@@ -133,6 +179,8 @@ pub enum Focus {
     Places,
     /// The job tray.
     Jobs,
+    /// The search field in the toolbar: its text is the live filter.
+    Search,
 }
 
 /// What floats over the list and takes the keys.
@@ -145,6 +193,39 @@ pub enum Overlay {
     Name(NameEntry),
     /// The permanent-delete confirmation.
     Confirm(Confirm),
+    /// A floating list anchored under a toolbar button: the history, from
+    /// Back or Forward. Esc or a click outside closes it.
+    Menu {
+        from: Action,
+        entries: Vec<Entry<Via>>,
+    },
+    /// The right-click menu, or the menu key's: anchored at a point, with a
+    /// keyboard cursor and an optional submenu (FOG §UI and navigation).
+    Context(ContextMenu),
+    /// "Choose another app": the installed applications, filtered by typing.
+    Apps(AppsSheet),
+    /// Quick Look: the cursor's file, floating over the window. Space or Esc
+    /// closes it; the cursor moves under it (FOG §Performance model).
+    Preview(Quick),
+}
+
+/// What a right press landed on: the row or the sidebar place, for the menu
+/// that [`Message::ContextAt`] opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CtxTarget {
+    Row(usize),
+    Place(usize),
+    /// A drive row, by its index in [`DriveBook::list`].
+    Drive(usize),
+}
+
+/// The toolbar's pointer: the button under it, and a press still held down.
+/// A press that is held past [`theme::motion::HOLD`] opens the history list
+/// and is not a click; one released before that runs the button.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tool {
+    pub hover: Option<Action>,
+    pub held: Option<(Action, Instant)>,
 }
 
 /// A tray button.
@@ -160,12 +241,32 @@ pub enum JobCtl {
 pub enum Message {
     Key(keyboard::Event),
     Conn(conn::Event),
-    Resized,
+    /// The window was resized, to this size.
+    Resized(iced::Size),
+    /// The active tab is shown in this layout (the toolbar's switch).
+    SetView(ViewMode),
+    /// The grid holds this many columns; the widget reports changes.
+    Columns(usize),
+    /// The grid scrolled: its visible band, in content pixels.
+    GridScrolled {
+        top: f32,
+        height: f32,
+    },
+    /// The thumbnail debounce of this generation ran out.
+    ThumbsDue(u64),
+    /// A cached thumbnail was decoded off the UI thread (`None`: it failed).
+    ThumbDecoded {
+        path: Vec<u8>,
+        pixels: Option<(iced::widget::image::Handle, usize)>,
+    },
     Script,
     /// A row was pressed.
     Row(usize),
     /// A row was double-clicked.
     OpenRow(usize),
+    /// A gesture on the list's ground: a box selection, or a click on empty
+    /// space or on a row's metadata.
+    Band(Gesture),
     /// A breadcrumb or place: go there.
     Go(Vec<u8>),
     Header(SortKey),
@@ -181,6 +282,10 @@ pub enum Message {
     ClipRead(Option<String>),
     /// Clears finished jobs and refreshes ETAs while the tray is shown.
     Tick(Instant),
+    /// The undo bar's Undo button was pressed.
+    UndoNow,
+    /// The pointer entered (`true`) or left the undo bar: its countdown pauses.
+    UndoHover(bool),
     Job(JobId, JobCtl),
     /// A conflict dialog button.
     Resolve(Resolution),
@@ -191,8 +296,15 @@ pub enum Message {
     Act(Action),
     /// A frame is being drawn: step the springs.
     Frame(Instant),
-    /// The window, snapshotted for the sheet that just opened.
-    Backdrop(Screenshot),
+    /// The window was opened: attach its glass (ec-ui's `glass`).
+    GlassWindow(window::Id),
+    /// The attach answered (the compositor took the window's glass or not;
+    /// the panes check `ec_ui::glass::available` for themselves).
+    GlassReady,
+    /// The live theme changed, or the compositor's glass capability did:
+    /// the desktop's values are read again.
+    ThemeChanged,
+    GlassCapability,
     /// The pointer entered a row, or left row `usize`.
     Hover(usize),
     Unhover(usize),
@@ -218,6 +330,50 @@ pub enum Message {
     PickName,
     /// The overwrite question's buttons: `true` replaces.
     PickReplace(bool),
+    /// The pointer entered or left a toolbar button.
+    ToolEnter(Action),
+    ToolExit(Action),
+    /// A toolbar button was pressed, or released over.
+    ToolDown(Action),
+    ToolUp(Action),
+    /// The history list opens from a toolbar button: right-click, or a hold.
+    ToolMenu(Action),
+    /// A tick while a toolbar button is held, to see whether it is a hold.
+    Hold(Instant),
+    /// A row of the history list was chosen.
+    HistoryJump(Via),
+    /// A row or a sidebar place was right-pressed. Its position comes next, as
+    /// [`Message::ContextAt`]; the two are published in that order.
+    ContextTarget(CtxTarget),
+    /// A right press over the listing (`sidebar` false) or the places column,
+    /// at window coordinates: opens the menu for the target before it, if any.
+    ContextAt {
+        at: Point,
+        sidebar: bool,
+    },
+    /// A context menu row was chosen, by its path (see [`context::node_at`]).
+    ContextPick(Vec<usize>),
+    /// The Wayland clipboard, read to say whether Paste is enabled.
+    ContextClip(Option<String>),
+    /// A row of the "Choose another app" sheet was chosen.
+    AppsPick(usize),
+    /// The search field's "search below" hint was pressed.
+    SearchBelow,
+    /// The cached PNG of a Quick Look request, read in the background; `None`
+    /// when the read failed.
+    QuickBytes {
+        id: u64,
+        bytes: Option<Vec<u8>>,
+    },
+    /// The pointer entered or left the search field.
+    SearchHover(bool),
+    /// A drive row was pressed: open it, mounting it first if it is not mounted.
+    DriveOpen(String),
+    /// A drive's mount, unmount or eject was asked for (its eject cell or menu).
+    DriveRun(String, DriveOp),
+    /// The pointer entered or left a drive row.
+    DriveHover(String),
+    DriveUnhover(String),
 }
 
 const SCRIPT_TICK: Duration = Duration::from_millis(900);
@@ -277,11 +433,18 @@ impl App {
     pub fn new(path: Vec<u8>, config: Config, tz: TimeZone, home: Vec<u8>) -> Self {
         let mut first = Browser::new(path);
         first.show_hidden = config.view.show_hidden;
+        first.view = config.view.default;
         Self {
             tabs: Tabs::new(first),
             keys: config.keys,
             actions: config.actions,
             places: Vec::new(),
+            drives: DriveBook::default(),
+            drive_hover: None,
+            room_w: size::WINDOW_W,
+            room_h: size::WINDOW_H,
+            thumbs: Thumbs::new(),
+            grid_cols: 1,
             focus: Focus::List,
             place_sel: 0,
             sidebar: true,
@@ -295,6 +458,7 @@ impl App {
             clip: None,
             pasted_cut: None,
             tray: Tray::default(),
+            undo_bar: UndoBar::default(),
             conflicts: Vec::new(),
             trash: HashMap::new(),
             motion: Motion::new(true),
@@ -304,6 +468,13 @@ impl App {
             place_hover: None,
             pick: None,
             pickui: None,
+            tool: Tool::default(),
+            search_hover: false,
+            search_seq: 0,
+            ctx_target: None,
+            ctx_last: None,
+            empty_trash: false,
+            quick_seq: 0,
         }
     }
 
@@ -439,16 +610,23 @@ impl App {
         };
         self.keys = c.keys;
         self.actions = c.actions;
-        if theme::set_appearance(c.appearance) {
-            self.motion.restyled();
-        }
+        theme::set_appearance(c.appearance);
     }
 
     /// Hand `spec` to the tray, which sends it when nothing is in flight.
     fn submit(&mut self, spec: JobSpec) {
+        // A new operation makes the offer to undo the last one stale.
+        self.undo_bar.clear_offer();
         if let Some(req) = self.tray.submit(spec) {
             self.request(req);
         }
+    }
+
+    /// Undo the journal's newest entry: the bar's button and the key.
+    fn undo(&mut self) {
+        let req = self.tray.undo();
+        self.undo_bar.clear_offer();
+        self.request(req);
     }
 
     fn notify(&mut self, n: Notice) {
@@ -468,8 +646,10 @@ impl App {
                 }
                 self.conflicts.push(c);
             }
+            TrayEvent::Journaled => self.undo_bar.clear_offer(),
             TrayEvent::Ended(job) => {
                 self.conflicts.retain(|c| c.id != job.id);
+                self.undo_bar.on_ended(&job, Instant::now());
                 // An undone paste of a cut put the files back: that cut
                 // can be pasted again.
                 if job.kind == JobKind::Undo
@@ -482,18 +662,12 @@ impl App {
                 {
                     self.pasted_cut = None;
                 }
+                // The undo bar says what our operations did; the status line
+                // keeps the one thing it does not: nothing changed.
                 let n = match (&job.status, job.kind) {
                     (_, JobKind::Other | JobKind::Undo) => None,
-                    (JobStatus::Failed { msg, .. }, k) => Some(Notice::Failed(k, msg.clone())),
+                    (JobStatus::Failed { .. }, _) => None,
                     (_, k) if job.skipped_all() => Some(Notice::Skipped(k)),
-                    (
-                        JobStatus::Done,
-                        k @ (JobKind::Copy
-                        | JobKind::Move
-                        | JobKind::Trash
-                        | JobKind::Delete
-                        | JobKind::Restore),
-                    ) => Some(Notice::Done(k, job.count)),
                     _ => None,
                 };
                 if let Some(n) = n {
@@ -503,12 +677,9 @@ impl App {
                     self.request(Request::ListTrash);
                 }
             }
-            TrayEvent::Undone { ok, reason } => {
-                self.notify(if ok {
-                    Notice::Undone
-                } else {
-                    Notice::UndoRefused(reason.unwrap_or_else(|| "refused".into()))
-                });
+            TrayEvent::Undone { ok, reason, of } => {
+                self.undo_bar
+                    .on_undone(of.as_ref(), ok, reason.as_deref(), Instant::now());
             }
         }
     }
@@ -571,6 +742,12 @@ impl App {
         }
     }
 
+    /// A new Quick Look request id.
+    fn next_quick_id(&mut self) -> u64 {
+        self.quick_seq += 1;
+        self.quick_seq
+    }
+
     fn request(&mut self, req: Request) {
         if let Some(link) = &self.link {
             if link.send(req).is_err() {
@@ -587,7 +764,10 @@ impl App {
         let active = tab == self.tabs.index();
         match fx {
             Effect::None => Task::none(),
-            Effect::Reveal(i) if active => scroll_into_view(list_id(), i, size::ROW_H),
+            Effect::Reveal(i) if active => {
+                let (row, h) = self.reveal_at(i);
+                scroll_into_view(list_id(), row, h)
+            }
             Effect::Entered(i) => {
                 if let Some(b) = self.tabs.get(tab) {
                     let path = b.path.clone();
@@ -597,7 +777,11 @@ impl App {
                     self.request(Request::FsInfo { path });
                 }
                 if active {
-                    rescroll(i)
+                    // A new folder starts its thumbnails from the top.
+                    if let Some(req) = self.thumbs.folder_changed() {
+                        self.request(req);
+                    }
+                    rescroll(self, i).chain(self.thumbs_later())
                 } else {
                     Task::none()
                 }
@@ -623,6 +807,25 @@ impl App {
                 self.request(Request::SetSort { dir, sort });
                 Task::none()
             }
+            Effect::Search {
+                id,
+                root,
+                query,
+                show_hidden,
+            } => {
+                self.request(Request::Search {
+                    id,
+                    root,
+                    query,
+                    show_hidden,
+                });
+                Task::none()
+            }
+            Effect::CancelSearch(id) => {
+                self.request(Request::CancelSearch { id });
+                Task::none()
+            }
+            Effect::Many(fxs) => Task::batch(fxs.into_iter().map(|fx| self.apply(tab, fx))),
         }
     }
 
@@ -733,6 +936,60 @@ impl App {
         }
     }
 
+    /// The row and row height that reveal item `i` in the active tab: a list
+    /// row, or the tile row the grid puts it in.
+    fn reveal_at(&self, i: usize) -> (usize, f32) {
+        let b = self.tabs.active();
+        if b.view == ViewMode::Grid {
+            (
+                grid::geometry(b.len(), self.grid_cols).row_of(i),
+                grid::row_h(),
+            )
+        } else {
+            (i, size::ROW_H)
+        }
+    }
+
+    /// Show the active tab in `mode` and reveal its cursor there. Leaving the
+    /// grid stops its thumbnail batch.
+    fn set_view(&mut self, mode: ViewMode) -> Task<Message> {
+        if self.tabs.active().view == mode {
+            return Task::none();
+        }
+        self.tabs.active_mut().view = mode;
+        if mode != ViewMode::Grid {
+            if let Some(req) = self.thumbs.cancel() {
+                self.request(req);
+            }
+        }
+        let reveal = if self.tabs.active().len() > 0 {
+            let sel = self.tabs.active().selected;
+            rescroll(self, sel)
+        } else {
+            Task::none()
+        };
+        reveal.chain(self.thumbs_later())
+    }
+
+    /// Ask for the grid's thumbnails once scrolling settles: a timer whose
+    /// message carries this generation, so a newer schedule supersedes it.
+    /// Nothing is scheduled outside the grid.
+    fn thumbs_later(&mut self) -> Task<Message> {
+        if self.tabs.active().view != ViewMode::Grid {
+            return Task::none();
+        }
+        let gen = self.thumbs.schedule();
+        Task::future(async move {
+            let (tx, rx) = oneshot::channel();
+            std::thread::spawn(move || {
+                std::thread::sleep(thumbs::DEBOUNCE);
+                let _ = tx.send(());
+            });
+            let _ = rx.await;
+            Message::ThumbsDue(gen)
+        })
+    }
+
     fn apply_active(&mut self, fx: Effect) -> Task<Message> {
         self.apply(self.tabs.index(), fx)
     }
@@ -743,7 +1000,7 @@ impl App {
         let b = self.tabs.active();
         let (path, sel) = (b.path.clone(), b.selected);
         self.request(Request::FsInfo { path });
-        rescroll(sel)
+        rescroll(self, sel)
     }
 
     /// Ask for completion's listing if the typed folder changed.
@@ -762,41 +1019,144 @@ impl App {
     }
 }
 
-/// The sidebar's sections, top to bottom: a title and the kinds of place
-/// in it. [`App::places`] is kept sorted by section (stable within one),
-/// so drawing and the places cursor walk the same sequence.
-pub const SECTIONS: [(&str, &[PlaceKind]); 4] = [
-    (
-        "places",
-        &[PlaceKind::Home, PlaceKind::UserDir, PlaceKind::Recent],
-    ),
-    ("bookmarks", &[PlaceKind::Bookmark]),
-    ("devices", &[PlaceKind::Mount]),
-    ("", &[PlaceKind::Trash]),
-];
-
-fn section_of(kind: PlaceKind) -> usize {
-    SECTIONS
-        .iter()
-        .position(|(_, kinds)| kinds.contains(&kind))
-        .unwrap_or(SECTIONS.len())
+/// Every row of the sidebar in drawn order (sidebar.rs). The places cursor
+/// walks this list, so the keys and the drawing agree.
+fn sidebar_rows(app: &App) -> Vec<(Section, Row)> {
+    sidebar::rows(&app.places, app.drives.list())
 }
 
-fn rescroll(i: usize) -> Task<Message> {
+/// Scroll the sidebar so the places cursor's row is in view.
+fn reveal_sidebar(app: &App) -> Task<Message> {
+    let spans = sidebar::spans(&sidebar_rows(app));
+    match spans.get(app.place_sel) {
+        Some(s) => ec_fog_widgets::scroll_span_into_view(sidebar_id(), s.top, s.height),
+        None => Task::none(),
+    }
+}
+
+/// Open drive `id`: visit its mount point, else mount it and visit it once
+/// it is mounted (FOG §Filesystem backend, Mounts).
+fn drive_open(app: &mut App, id: &str) -> Task<Message> {
+    let Some(d) = app.drives.find(id) else {
+        app.notify(Notice::Hint("that drive is no longer there"));
+        return Task::none();
+    };
+    if let Some(mp) = d.mount_point.clone() {
+        let fx = app.tabs.active_mut().go(mp);
+        return app.apply_active(fx);
+    }
+    if app.drives.start(id, DriveOp::Mount, true) {
+        app.request(Request::DriveOp {
+            id: id.to_owned(),
+            op: DriveOp::Mount,
+        });
+    } else {
+        app.notify(Notice::Hint("the drive is busy"));
+    }
+    Task::none()
+}
+
+/// Mount, unmount or eject drive `id`, one operation at a time.
+fn drive_run(app: &mut App, id: &str, op: DriveOp) -> Task<Message> {
+    if app.drives.start(id, op, false) {
+        app.request(Request::DriveOp {
+            id: id.to_owned(),
+            op,
+        });
+    } else {
+        app.notify(Notice::Hint("the drive is busy"));
+    }
+    Task::none()
+}
+
+/// Tabs inside a mount point that went away move to Home, with a hint.
+fn leave_mounts(app: &mut App, gone: &[Vec<u8>]) -> Task<Message> {
+    if gone.is_empty() {
+        return Task::none();
+    }
+    let home = app.home.clone();
+    let inside: Vec<usize> = (0..app.tabs.len())
+        .filter(|&i| {
+            app.tabs
+                .get(i)
+                .is_some_and(|b| gone.iter().any(|mp| sidebar::inside(b.target(), mp)))
+        })
+        .collect();
+    let mut tasks = Vec::new();
+    for i in inside {
+        if let Some(b) = app.tabs.get_mut(i) {
+            b.notice = Some(Notice::Hint("the drive went away: moved to Home"));
+            let fx = b.go(home.clone());
+            tasks.push(app.apply(i, fx));
+        }
+    }
+    Task::batch(tasks)
+}
+
+/// The menu's subject for drive `id` as it is now, or `None` once it is gone.
+fn drive_subject(app: &App, id: &str) -> Option<Subject> {
+    let d = app.drives.find(id)?;
+    Some(Subject::Drive {
+        id: d.id.clone(),
+        mounted: d.mount_point.is_some(),
+        ejectable: d.ejectable,
+        busy: app.drives.busy(id).map(|b| b.op),
+    })
+}
+
+/// A drive menu that is open follows the drive: its items as they are now,
+/// or closed when the drive is gone.
+fn refresh_drive_menu(app: &mut App) {
+    let id = match &app.overlay {
+        Overlay::Context(m) => match &m.spec.subject {
+            Subject::Drive { id, .. } => id.clone(),
+            _ => return,
+        },
+        _ => return,
+    };
+    match drive_subject(app, &id) {
+        Some(s) => {
+            if let Overlay::Context(m) = &mut app.overlay {
+                m.spec.subject = s;
+            }
+            rebuild_context(app);
+        }
+        None => app.overlay = Overlay::None,
+    }
+}
+
+/// Scroll the list to the top, then to item `i`'s row.
+fn rescroll(app: &App, i: usize) -> Task<Message> {
+    let (row, h) = app.reveal_at(i);
     scroll_to(list_id(), AbsoluteOffset { x: 0.0, y: 0.0 }).chain(scroll_into_view(
         list_id(),
-        i,
-        size::ROW_H,
+        row,
+        h,
     ))
+}
+
+/// Decodes a cached thumbnail on a thread of its own: the UI thread gets the
+/// pixels back, never the file.
+fn decode_thumb(path: Vec<u8>, cached: Vec<u8>) -> Task<Message> {
+    Task::future(async move {
+        let (tx, rx) = oneshot::channel();
+        let fallback = path.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(thumbs::decode(cached));
+        });
+        match rx.await {
+            Ok(pixels) => Message::ThumbDecoded { path, pixels },
+            Err(_) => Message::ThumbDecoded {
+                path: fallback,
+                pixels: None,
+            },
+        }
+    })
 }
 
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
     let task = match message {
         Message::Frame(now) => return frame(app, now),
-        Message::Backdrop(shot) => {
-            app.motion.backdrop(shot);
-            return Task::none();
-        }
         Message::Hover(i) => {
             app.motion.hover(Some(i));
             return Task::none();
@@ -830,14 +1190,31 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.drag_escaped = false;
             Task::none()
         }
-        Message::Resized => {
-            app.motion.resized();
-            handle(app, Message::Resized)
+        Message::GlassWindow(id) => ec_ui::glass::attach_window(id).map(|_| Message::GlassReady),
+        Message::GlassReady => Task::none(),
+        Message::ThemeChanged | Message::GlassCapability => {
+            theme::set_desktop(theme::Desktop::read());
+            Task::none()
         }
-        m => handle(app, m),
+        m => {
+            let asked = match &app.overlay {
+                Overlay::Preview(q) if q.loading() => Some(q.id),
+                _ => None,
+            };
+            let task = handle(app, m);
+            // The sheet closed while its file was still loading: stop the
+            // daemon's render. A new cursor file is a new request instead,
+            // and the daemon cancels the old one itself.
+            if let Some(id) = asked {
+                if !matches!(app.overlay, Overlay::Preview(_)) {
+                    app.request(Request::CancelPreview { id });
+                }
+            }
+            task
+        }
     };
-    let motion = motion::sync(app);
-    Task::batch([task, motion])
+    motion::sync(app);
+    task
 }
 
 /// Step the springs, and the benchmark's scroll.
@@ -852,7 +1229,7 @@ fn frame(app: &mut App, now: Instant) -> Task<Message> {
     }
     if b.sheet && matches!(app.overlay, Overlay::None) {
         app.overlay = Overlay::Palette(Palette::default());
-        let _ = motion::sync(app);
+        motion::sync(app);
         return Task::none();
     }
     let Some(b) = &mut app.bench else {
@@ -872,6 +1249,18 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
         Message::Conn(conn::Event::Up(link)) => {
             app.link = Some(link);
             app.fogd = Fogd::Up;
+            // A preview that was waiting when the daemon went away is asked again.
+            let again = match &app.overlay {
+                Overlay::Preview(q) => q.resend().map(|p| (q.id, p.to_vec())),
+                _ => None,
+            };
+            if let Some((id, path)) = again {
+                app.request(Request::Preview {
+                    id,
+                    path,
+                    max_edge: PREVIEW_EDGE_MAX,
+                });
+            }
             let targets: Vec<Vec<u8>> = app
                 .tabs
                 .iter_mut()
@@ -884,11 +1273,13 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
                 app.request(Request::Subscribe { path });
             }
             app.request(Request::Places);
+            app.request(Request::SubscribeDrives);
             if let Overlay::Path(p) = &mut app.overlay {
                 p.forget();
             }
+            app.thumbs.reconnected();
             app.complete();
-            Task::none()
+            app.thumbs_later()
         }
         Message::Conn(conn::Event::Down) => {
             app.link = None;
@@ -896,6 +1287,7 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
             // A new ec-fogd numbers jobs afresh; these can no longer be asked.
             app.tray.reset();
             app.conflicts.clear();
+            app.drives.forget_in_flight();
             if app.focus == Focus::Jobs {
                 app.focus = Focus::List;
             }
@@ -903,11 +1295,58 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::Conn(conn::Event::Reply(Reply::PlacesList(mut places))) => {
             // Kept in drawn order, so the cursor walks what is on screen.
-            places.sort_by_key(|p| section_of(p.kind));
-            app.place_sel = app.place_sel.min(places.len().saturating_sub(1));
+            places.sort_by_key(|p| sidebar::rank(p.kind));
             app.places = places;
+            let n = sidebar_rows(app).len();
+            app.place_sel = app.place_sel.min(n.saturating_sub(1));
             if app.in_trash() {
                 app.request(Request::ListTrash);
+            }
+            Task::none()
+        }
+        Message::Conn(conn::Event::Reply(Reply::Drives { drives })) => {
+            let gone = app.drives.replace(drives);
+            let t = leave_mounts(app, &gone);
+            refresh_drive_menu(app);
+            let n = sidebar_rows(app).len();
+            app.place_sel = app.place_sel.min(n.saturating_sub(1));
+            t
+        }
+        Message::Conn(conn::Event::Reply(Reply::DriveDone {
+            id,
+            op,
+            mount_point,
+        })) => {
+            // Where the drive was mounted, before this operation takes it away.
+            let before = app.drives.find(&id).and_then(|d| d.mount_point.clone());
+            let open = app.drives.done(&id, op, mount_point.as_deref());
+            refresh_drive_menu(app);
+            let mut t = Task::none();
+            if matches!(op, DriveOp::Unmount | DriveOp::Eject) {
+                if let Some(mp) = before {
+                    t = leave_mounts(app, &[mp]);
+                }
+            }
+            if let Some(path) = open {
+                let fx = app.tabs.active_mut().go(path);
+                t = Task::batch([t, app.apply_active(fx)]);
+            }
+            t
+        }
+        Message::Conn(conn::Event::Reply(Reply::DriveFailed { id, op, reason })) => {
+            app.drives.fail(&id, op, reason);
+            refresh_drive_menu(app);
+            Task::none()
+        }
+        Message::DriveOpen(id) => drive_open(app, &id),
+        Message::DriveRun(id, op) => drive_run(app, &id, op),
+        Message::DriveHover(id) => {
+            app.drive_hover = Some(id);
+            Task::none()
+        }
+        Message::DriveUnhover(id) => {
+            if app.drive_hover.as_deref() == Some(id.as_str()) {
+                app.drive_hover = None;
             }
             Task::none()
         }
@@ -916,7 +1355,139 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Conn(conn::Event::Reply(Reply::TrashList(items))) => {
+            if std::mem::take(&mut app.empty_trash) {
+                if items.is_empty() {
+                    app.notify(Notice::Hint("the trash is empty"));
+                } else {
+                    let names = items
+                        .iter()
+                        .map(|t| crate::view::basename(&t.original_path))
+                        .collect();
+                    let paths = items.iter().map(|t| t.id.clone()).collect();
+                    app.overlay = Overlay::Confirm(Confirm::emptying(paths, names));
+                }
+            }
             app.trash = items.into_iter().map(|t| (t.id.clone(), t)).collect();
+            Task::none()
+        }
+        Message::Conn(conn::Event::Reply(Reply::OpenApps { apps })) => {
+            if let Overlay::Context(m) = &mut app.overlay {
+                if m.spec.apps.is_none() {
+                    m.spec.apps = Some(apps);
+                }
+            }
+            rebuild_context(app);
+            Task::none()
+        }
+        Message::Conn(conn::Event::Reply(Reply::InstalledApps { apps })) => {
+            if let Overlay::Apps(s) = &mut app.overlay {
+                if s.apps.is_none() {
+                    s.apps = Some(apps);
+                }
+            }
+            Task::none()
+        }
+        Message::ContextTarget(t) => {
+            app.ctx_target = Some(t);
+            Task::none()
+        }
+        Message::ContextAt { at, sidebar } => {
+            let target = app.ctx_target.take();
+            // A menu, a sheet or a dialog is up: the press belongs to it.
+            if !matches!(app.overlay, Overlay::None) {
+                return Task::none();
+            }
+            let at = (at.x.round() as i32, at.y.round() as i32);
+            app.ctx_last = Some(at);
+            match (target, sidebar) {
+                (Some(CtxTarget::Place(i)), true) => match app.places.get(i).map(|p| p.kind) {
+                    Some(kind) => {
+                        app.place_sel = i;
+                        open_menu(app, at, Subject::Place { index: i, kind }, Vec::new())
+                    }
+                    None => Task::none(),
+                },
+                (Some(CtxTarget::Drive(j)), true) => {
+                    let rows = sidebar_rows(app);
+                    let id = app.drives.list().get(j).map(|d| d.id.clone());
+                    let (Some(id), Some(pos)) =
+                        (id, rows.iter().position(|(_, r)| *r == Row::Drive(j)))
+                    else {
+                        return Task::none();
+                    };
+                    app.place_sel = pos;
+                    match drive_subject(app, &id) {
+                        Some(s) => open_menu(app, at, s, Vec::new()),
+                        None => Task::none(),
+                    }
+                }
+                (Some(CtxTarget::Row(i)), false) => {
+                    if app.pick.is_some() {
+                        // A picker's file offers no menu; its row is the pick.
+                        return Task::none();
+                    }
+                    app.focus = Focus::List;
+                    let b = app.tabs.active_mut();
+                    // A row inside the selection keeps it; any other row is
+                    // selected first (the menu is about what was pressed).
+                    if !b.is_marked(i) {
+                        b.click(i, Click::Only);
+                    }
+                    let paths = b.targets();
+                    let subject = selection_subject(app.tabs.active());
+                    open_menu(app, at, subject, paths)
+                }
+                (None, false) => open_menu(app, at, Subject::Space, Vec::new()),
+                _ => Task::none(),
+            }
+        }
+        Message::ContextPick(path) => context_pick(app, path),
+        Message::ContextClip(text) => {
+            let ok = app.clip.is_some() || text.as_deref().and_then(Clip::parse).is_some();
+            if let Overlay::Context(m) = &mut app.overlay {
+                m.spec.can_paste = ok;
+            }
+            rebuild_context(app);
+            Task::none()
+        }
+        Message::AppsPick(i) => {
+            let choice = match &app.overlay {
+                Overlay::Apps(s) => s.choose(i),
+                _ => None,
+            };
+            open_with_choice(app, choice)
+        }
+        Message::Conn(conn::Event::Reply(Reply::Preview {
+            id,
+            path,
+            size,
+            mtime_ns,
+            content,
+        })) => quick_reply(app, id, &path, size, mtime_ns, content),
+        Message::Conn(conn::Event::Reply(Reply::PreviewFailed { id, path, reason })) => {
+            if let Overlay::Preview(q) = &mut app.overlay {
+                q.on_failed(id, &path, reason);
+            }
+            Task::none()
+        }
+        Message::QuickBytes { id, bytes } => {
+            if let Overlay::Preview(q) = &mut app.overlay {
+                q.on_bytes(id, bytes);
+            }
+            Task::none()
+        }
+        Message::Conn(conn::Event::Reply(Reply::Thumbnail { id, path, cached })) => {
+            match app.thumbs.on_thumbnail(id, path, cached) {
+                Some(ThumbRead::Decode { path, cached }) => decode_thumb(path, cached),
+                None => Task::none(),
+            }
+        }
+        Message::Conn(conn::Event::Reply(Reply::ThumbnailFailed { id, path, .. })) => {
+            app.thumbs.on_failed(id, path);
+            Task::none()
+        }
+        Message::Conn(conn::Event::Reply(Reply::ThumbnailsDone { id, .. })) => {
+            app.thumbs.on_done(id);
             Task::none()
         }
         Message::Conn(conn::Event::Reply(r)) => {
@@ -933,11 +1504,17 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
             if let Overlay::Path(p) = &mut app.overlay {
                 p.on_reply(&r);
             }
+            let listing = matches!(&r, Reply::DirSnapshot { .. } | Reply::DirDiff { .. });
             let fxs = app.tabs.on_reply(r);
             if trash_diff {
                 app.request(Request::ListTrash);
             }
-            Task::batch(fxs.into_iter().map(|(t, fx)| app.apply(t, fx)))
+            let later = if listing {
+                app.thumbs_later()
+            } else {
+                Task::none()
+            };
+            Task::batch(fxs.into_iter().map(|(t, fx)| app.apply(t, fx))).chain(later)
         }
         Message::Key(keyboard::Event::ModifiersChanged(m)) => {
             app.mods = m;
@@ -952,15 +1529,57 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
         }) => on_key(app, &key, &modified_key, text.as_deref(), modifiers),
         Message::Key(_) => Task::none(),
         // A shrinking window can leave the selection below the fold.
-        Message::Resized if app.tabs.active().len() > 0 => {
-            let sel = app.tabs.active().selected;
-            app.apply_active(Effect::Reveal(sel))
+        Message::Resized(size) => {
+            app.room_w = size.width;
+            app.room_h = size.height;
+            let reveal = if app.tabs.active().len() > 0 {
+                let sel = app.tabs.active().selected;
+                app.apply_active(Effect::Reveal(sel))
+            } else {
+                Task::none()
+            };
+            reveal.chain(app.thumbs_later())
         }
-        Message::Resized => Task::none(),
+        Message::SetView(mode) => app.set_view(mode),
+        Message::Columns(n) => {
+            app.grid_cols = n.max(1);
+            let reveal = if app.tabs.active().view == ViewMode::Grid && app.tabs.active().len() > 0
+            {
+                let sel = app.tabs.active().selected;
+                app.apply_active(Effect::Reveal(sel))
+            } else {
+                Task::none()
+            };
+            reveal.chain(app.thumbs_later())
+        }
+        Message::GridScrolled { top, height } => {
+            app.thumbs.set_viewport(top, height);
+            app.thumbs_later()
+        }
+        Message::ThumbsDue(gen) => {
+            let req = {
+                let b = app.tabs.active();
+                if b.view != ViewMode::Grid {
+                    None
+                } else {
+                    let geo = grid::geometry(b.len(), app.grid_cols);
+                    app.thumbs.due(gen, &geo, |i| grid::thumb_path(b, i))
+                }
+            };
+            if let Some(req) = req {
+                app.request(req);
+            }
+            Task::none()
+        }
+        Message::ThumbDecoded { path, pixels } => {
+            app.thumbs.decoded(path, pixels);
+            Task::none()
+        }
         Message::Script => match app.script.pop_front() {
             Some(s) => on_key(app, &s.key, &s.key, s.text.as_deref(), s.mods),
             None => Task::none(),
         },
+        Message::Band(g) => band(app, g),
         Message::Row(i) => {
             app.overlay = Overlay::None;
             app.focus = Focus::List;
@@ -1002,6 +1621,71 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
             app.overlay = Overlay::None;
             Task::none()
         }
+        Message::ToolEnter(a) => {
+            app.tool.hover = Some(a);
+            Task::none()
+        }
+        Message::ToolExit(a) => {
+            if app.tool.hover == Some(a) {
+                app.tool.hover = None;
+            }
+            if app.tool.held.is_some_and(|(h, _)| h == a) {
+                app.tool.held = None;
+            }
+            Task::none()
+        }
+        Message::ToolDown(a) => {
+            // Only Back and Forward hold: their list is worth a press.
+            if matches!(a, Action::Back | Action::Forward) && tool_enabled(app, a) {
+                app.tool.held = Some((a, Instant::now()));
+            }
+            Task::none()
+        }
+        Message::ToolUp(a) => match app.tool.held {
+            Some((h, _)) if h == a => {
+                app.tool.held = None;
+                if tool_enabled(app, a) {
+                    run_action(app, a)
+                } else {
+                    Task::none()
+                }
+            }
+            // A held press that already opened its list was not a click.
+            _ if matches!(a, Action::Parent | Action::NewFolder) => {
+                if tool_enabled(app, a) {
+                    run_action(app, a)
+                } else {
+                    Task::none()
+                }
+            }
+            _ => Task::none(),
+        },
+        Message::ToolMenu(a) => {
+            app.tool.held = None;
+            if matches!(a, Action::Back | Action::Forward) && tool_enabled(app, a) {
+                open_history(app, a);
+            }
+            Task::none()
+        }
+        Message::Hold(now) => {
+            if let Some((a, since)) = app.tool.held {
+                if now.duration_since(since) >= theme::motion::HOLD {
+                    app.tool.held = None;
+                    open_history(app, a);
+                }
+            }
+            Task::none()
+        }
+        Message::HistoryJump(via) => {
+            app.overlay = Overlay::None;
+            let b = app.tabs.active_mut();
+            let fx = match via {
+                Via::Back(n) => b.back_by(n),
+                Via::Forward(n) => b.forward_by(n),
+                Via::New => Effect::None,
+            };
+            app.apply_active(fx)
+        }
         Message::Paste(Some(s)) => {
             let line: String = s.lines().next().unwrap_or_default().to_owned();
             match &mut app.overlay {
@@ -1016,7 +1700,9 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
                         u.name.apply(Edit::Insert(line));
                     }
                 }
-                Overlay::Confirm(_) => {}
+                Overlay::Apps(s) => s.edit(Edit::Insert(line)),
+                Overlay::Confirm(_) | Overlay::Menu { .. } | Overlay::Context(_) => {}
+                Overlay::Preview(_) => {}
             }
             Task::none()
         }
@@ -1040,9 +1726,18 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::Tick(now) => {
             app.tray.tick(now);
+            app.undo_bar.tick(now);
             if app.tray.jobs.is_empty() && app.focus == Focus::Jobs {
                 app.focus = Focus::List;
             }
+            Task::none()
+        }
+        Message::UndoNow => {
+            app.undo();
+            Task::none()
+        }
+        Message::UndoHover(on) => {
+            app.undo_bar.set_hover(on);
             Task::none()
         }
         Message::Job(id, ctl) => {
@@ -1070,6 +1765,11 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
         Message::Act(a) => {
             app.overlay = Overlay::None;
             run_action(app, a)
+        }
+        Message::SearchBelow => search_below(app),
+        Message::SearchHover(on) => {
+            app.search_hover = on;
+            Task::none()
         }
         Message::PickAccept => {
             app.pick_accept(false);
@@ -1117,7 +1817,10 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
         }
         // Handled in `update`.
         Message::Frame(_)
-        | Message::Backdrop(_)
+        | Message::GlassWindow(_)
+        | Message::GlassReady
+        | Message::ThemeChanged
+        | Message::GlassCapability
         | Message::Hover(_)
         | Message::Unhover(_)
         | Message::PlaceHover(_)
@@ -1125,6 +1828,46 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
         | Message::Lift(_)
         | Message::Release
         | Message::DragLost => Task::none(),
+    }
+}
+
+/// A gesture from the list's ground (see `ec_fog_widgets::rubber`). A box
+/// selection takes the modifiers held when it began: Ctrl toggles, Shift
+/// extends, none replaces. A click on a row is a row click; on empty space
+/// it clears the marks, as long as no modifier is held.
+fn band(app: &mut App, g: Gesture) -> Task<Message> {
+    match g {
+        Gesture::Begin => {
+            app.overlay = Overlay::None;
+            app.focus = Focus::List;
+            let mode = Mode::of(app.mods.control(), app.mods.shift());
+            app.tabs.active_mut().band_begin(mode);
+            Task::none()
+        }
+        Gesture::Cover(rows) => {
+            app.tabs.active_mut().band_cover(rows);
+            Task::none()
+        }
+        Gesture::End => {
+            app.tabs.active_mut().band_end();
+            Task::none()
+        }
+        Gesture::Tap {
+            item: Some(i),
+            double: false,
+        } => handle(app, Message::Row(i)),
+        Gesture::Tap {
+            item: Some(i),
+            double: true,
+        } => handle(app, Message::OpenRow(i)),
+        Gesture::Tap { item: None, .. } => {
+            app.overlay = Overlay::None;
+            app.focus = Focus::List;
+            if !(app.mods.control() || app.mods.shift()) {
+                app.tabs.active_mut().clear_marks();
+            }
+            Task::none()
+        }
     }
 }
 
@@ -1183,6 +1926,11 @@ pub fn on_key(
         app.drag_escaped = true;
         return Task::none();
     }
+    // Escape during a box selection puts the marks it started on back.
+    if esc && app.tabs.active().band_active() {
+        app.tabs.active_mut().band_cancel();
+        return Task::none();
+    }
     let enter = matches!(key, Key::Named(Named::Enter));
     let tab = matches!(key, Key::Named(Named::Tab));
     let sideways = match key.as_ref() {
@@ -1211,6 +1959,15 @@ pub fn on_key(
         return Task::none();
     }
 
+    if matches!(app.overlay, Overlay::Context(_)) {
+        return context_key(app, key, m);
+    }
+    if matches!(app.overlay, Overlay::Preview(_)) {
+        return preview_key(app, key, modified, m);
+    }
+    if matches!(app.overlay, Overlay::Apps(_)) {
+        return apps_key(app, key, text, m);
+    }
     match &mut app.overlay {
         Overlay::Palette(p) => {
             let n = p.matches(&app.actions).len();
@@ -1291,6 +2048,13 @@ pub fn on_key(
             }
             return Task::none();
         }
+        Overlay::Menu { .. } => {
+            if esc {
+                app.overlay = Overlay::None;
+                return Task::none();
+            }
+        }
+        Overlay::Context(_) | Overlay::Apps(_) | Overlay::Preview(_) => {}
         Overlay::None => {}
     }
 
@@ -1300,31 +2064,66 @@ pub fn on_key(
 
     let bound = chord(key, modified, m).and_then(|c| app.keys.get(&c).cloned());
 
+    // The menu key and Shift+F10 open the selection's menu.
+    if matches!(key, Key::Named(Named::ContextMenu))
+        || (matches!(key, Key::Named(Named::F10)) && m.shift())
+    {
+        return open_key_menu(app);
+    }
+
     if app.focus == Focus::Places {
         if esc {
             app.focus = Focus::List;
             return Task::none();
         }
-        let n = app.places.len();
-        match bound {
+        let rows = sidebar_rows(app);
+        let n = rows.len();
+        let moved = match bound {
             Some(Target::Action(Action::Down)) => {
-                app.place_sel = (app.place_sel + 1).min(n.saturating_sub(1))
+                app.place_sel = (app.place_sel + 1).min(n.saturating_sub(1));
+                true
             }
-            Some(Target::Action(Action::Up)) => app.place_sel = app.place_sel.saturating_sub(1),
-            Some(Target::Action(Action::Top)) => app.place_sel = 0,
-            Some(Target::Action(Action::Bottom)) => app.place_sel = n.saturating_sub(1),
+            Some(Target::Action(Action::Up)) => {
+                app.place_sel = app.place_sel.saturating_sub(1);
+                true
+            }
+            Some(Target::Action(Action::Top)) => {
+                app.place_sel = 0;
+                true
+            }
+            Some(Target::Action(Action::Bottom)) => {
+                app.place_sel = n.saturating_sub(1);
+                true
+            }
             Some(Target::Action(Action::Open)) => {
-                if let Some(p) = app.places.get(app.place_sel) {
-                    let path = p.path.clone();
-                    app.focus = Focus::List;
-                    let fx = app.tabs.active_mut().go(path);
-                    return app.apply_active(fx);
+                let row = rows.get(app.place_sel).map(|(_, r)| *r);
+                match row {
+                    Some(Row::Place(i)) => {
+                        if let Some(p) = app.places.get(i) {
+                            let path = p.path.clone();
+                            app.focus = Focus::List;
+                            let fx = app.tabs.active_mut().go(path);
+                            return app.apply_active(fx);
+                        }
+                    }
+                    Some(Row::Drive(j)) => {
+                        if let Some(id) = app.drives.list().get(j).map(|d| d.id.clone()) {
+                            app.focus = Focus::List;
+                            return drive_open(app, &id);
+                        }
+                    }
+                    None => {}
                 }
+                false
             }
             Some(t) => return run(app, t),
-            None => {}
-        }
-        return Task::none();
+            None => false,
+        };
+        return if moved {
+            reveal_sidebar(app)
+        } else {
+            Task::none()
+        };
     }
 
     if app.focus == Focus::Jobs {
@@ -1355,6 +2154,11 @@ pub fn on_key(
         return Task::none();
     }
 
+    if app.focus == Focus::Search {
+        if let Some(t) = search_key(app, key, text, m) {
+            return t;
+        }
+    }
     if esc {
         // A picker's Escape cancels; a typed filter goes first.
         if app.pick.is_some() && app.tabs.active().filter.is_empty() {
@@ -1367,6 +2171,25 @@ pub fn on_key(
     if let (Some(ui), true) = (&mut app.pickui, bound.is_some() || typed.is_some()) {
         // The cursor now rests where the user put it.
         ui.touched = Some(app.tabs.active().path.clone());
+    }
+    // The grid's sideways keys step a cell, not a row. Filtering keeps letters.
+    if app.tabs.active().view == ViewMode::Grid
+        && app.tabs.active().filter.is_empty()
+        && !m.control()
+        && !m.alt()
+    {
+        let step = match (key, typed) {
+            (Key::Named(Named::ArrowLeft), _) | (_, Some("h")) => Some((-1, 0)),
+            (Key::Named(Named::ArrowRight), _) | (_, Some("l")) => Some((1, 0)),
+            (_, Some("k")) => Some((0, -1)),
+            (_, Some("j")) => Some((0, 1)),
+            _ => None,
+        };
+        if let Some((dx, dy)) = step {
+            let cols = app.grid_cols;
+            let fx = app.tabs.active_mut().grid_step(dx, dy, cols);
+            return app.apply_active(fx);
+        }
     }
     if !app.tabs.active().filter.is_empty() {
         // While filtering, typing extends the filter and Backspace edits it;
@@ -1394,6 +2217,46 @@ pub fn on_key(
         }
         (None, _) => Task::none(),
     }
+}
+
+/// The search field has the keyboard (FOG §UI and navigation, Search): its
+/// text is the live filter; Enter searches below and hands the keys to the
+/// results; Esc clears the field and returns to the list; Up and Down go to
+/// the list and move it. `None` leaves the key to the general handling (a
+/// chord such as Ctrl+P still runs).
+fn search_key(app: &mut App, key: &Key, text: Option<&str>, m: Modifiers) -> Option<Task<Message>> {
+    match key.as_ref() {
+        Key::Named(Named::Escape) => {
+            app.focus = Focus::List;
+            let fx = app.tabs.active_mut().clear_filter();
+            Some(app.apply_active(fx))
+        }
+        Key::Named(Named::Enter) => {
+            app.focus = Focus::List;
+            Some(search_below(app))
+        }
+        Key::Named(Named::ArrowUp | Named::ArrowDown) => {
+            app.focus = Focus::List;
+            None
+        }
+        Key::Named(Named::Backspace) if !m.control() => {
+            let fx = app.tabs.active_mut().pop_filter();
+            Some(app.apply_active(fx))
+        }
+        _ => {
+            let t = typed(text, m)?;
+            let fx = app.tabs.active_mut().push_filter(t);
+            Some(app.apply_active(fx))
+        }
+    }
+}
+
+/// Search below the shown folder for the field's text, under a new id.
+fn search_below(app: &mut App) -> Task<Message> {
+    app.search_seq += 1;
+    let id = app.search_seq;
+    let fx = app.tabs.active_mut().begin_search(id);
+    app.apply_active(fx)
 }
 
 /// Picker mode's keys: the overwrite question, an open dropdown and the name
@@ -1493,6 +2356,48 @@ fn run_item(app: &mut App, item: Item) -> Task<Message> {
     }
 }
 
+/// Whether a toolbar button does anything now: Back and Forward need history
+/// to move through, Up needs a parent (none at `/`), New folder is not for
+/// the trash.
+pub fn tool_enabled(app: &App, a: Action) -> bool {
+    let b = app.tabs.active();
+    match a {
+        Action::Back => b.history.can_back(),
+        Action::Forward => b.history.can_forward(),
+        Action::Parent => join_parent(&b.path),
+        Action::NewFolder => !app.in_trash(),
+        _ => false,
+    }
+}
+
+/// Whether `path` has a parent to go Up to.
+fn join_parent(path: &[u8]) -> bool {
+    crate::state::split_parent(path).is_some()
+}
+
+/// Open the history list of a toolbar button, if there is any history.
+fn open_history(app: &mut App, from: Action) {
+    let b = app.tabs.active();
+    // A row names its folder; the full path is the tooltip's job, not the list's.
+    let label = |p: &[u8]| crate::view::basename(p);
+    let entries: Vec<Entry<Via>> = match from {
+        Action::Back => b
+            .history
+            .back_steps()
+            .map(|(n, p)| Entry::row(label(p), "", Via::Back(n)))
+            .collect(),
+        Action::Forward => b
+            .history
+            .forward_steps()
+            .map(|(n, p)| Entry::row(label(p), "", Via::Forward(n)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if !entries.is_empty() {
+        app.overlay = Overlay::Menu { from, entries };
+    }
+}
+
 fn run(app: &mut App, t: Target) -> Task<Message> {
     match t {
         Target::Action(a) => run_action(app, a),
@@ -1511,12 +2416,28 @@ pub fn run_action(app: &mut App, a: Action) -> Task<Message> {
     if let Some(t) = file_action(app, a) {
         return t;
     }
+    if a == Action::QuickLook {
+        return quick_open(app);
+    }
+    if a == Action::ToggleView {
+        let next = match app.tabs.active().view {
+            ViewMode::Grid => ViewMode::List,
+            _ => ViewMode::Grid,
+        };
+        return app.set_view(next);
+    }
+    let (grid, cols) = (app.tabs.active().view == ViewMode::Grid, app.grid_cols);
     let b = app.tabs.active_mut();
     let fx = match a {
+        Action::ToggleView => Effect::None,
+        Action::Down if grid => b.grid_step(0, 1, cols),
+        Action::Up if grid => b.grid_step(0, -1, cols),
         Action::Down => b.step(1),
         Action::Up => b.step(-1),
         Action::Open => b.open(),
         Action::Parent => b.parent(),
+        Action::Back => b.back(),
+        Action::Forward => b.forward(),
         Action::Top => b.first(),
         Action::Bottom => b.last(),
         Action::Visual => {
@@ -1534,10 +2455,12 @@ pub fn run_action(app: &mut App, a: Action) -> Task<Message> {
         Action::SortType => b.sort_by(SortKey::Type),
         Action::SortReverse => b.sort_reverse(),
         Action::SortDirsFirst => b.sort_dirs_first(),
-        Action::QuickLook | Action::SplitToggle => {
+        Action::SplitToggle => {
             b.notice = Some(Notice::Unavailable(a.name()));
             Effect::None
         }
+        // Opened above, before the listing is borrowed.
+        Action::QuickLook => Effect::None,
         // Handled by `file_action`.
         Action::Copy
         | Action::Cut
@@ -1565,7 +2488,7 @@ pub fn run_action(app: &mut App, a: Action) -> Task<Message> {
         Action::NewTab => {
             let fx = app.tabs.open();
             let t = app.apply_active(fx);
-            return t.chain(rescroll(0));
+            return t.chain(rescroll(app, 0));
         }
         Action::CloseTab => {
             return match app.tabs.close() {
@@ -1586,6 +2509,17 @@ pub fn run_action(app: &mut App, a: Action) -> Task<Message> {
                 app.focus = Focus::List;
             }
             return Task::none();
+        }
+        Action::Search => {
+            app.focus = Focus::Search;
+            return Task::none();
+        }
+        Action::Reveal => {
+            let fx = b.reveal();
+            if fx == Effect::None && b.search.is_none() {
+                b.notice = Some(Notice::Hint("reveal works on search results"));
+            }
+            fx
         }
         Action::FocusPlaces => {
             app.focus = match app.focus {
@@ -1668,10 +2602,7 @@ fn file_action(app: &mut App, a: Action) -> Option<Task<Message>> {
             }
         }
         Action::Restore => b.notice = Some(Notice::Hint("restore works in the trash")),
-        Action::Undo => {
-            let req = app.tray.undo();
-            app.request(req);
-        }
+        Action::Undo => app.undo(),
         Action::FocusJobs => {
             app.focus = match app.focus {
                 Focus::Jobs => Focus::List,
@@ -1682,6 +2613,469 @@ fn file_action(app: &mut App, a: Action) -> Option<Task<Message>> {
         _ => return None,
     }
     Some(Task::none())
+}
+
+/// The menu's place for a keyboard open: where a pointer last opened one, else
+/// under the list's first row, past the places column.
+fn key_menu_at(app: &App) -> (i32, i32) {
+    app.ctx_last
+        .unwrap_or((size::CONTEXT_AT_X as i32, size::CONTEXT_AT_Y as i32))
+}
+
+/// What a menu is about for the listing's picked rows: how many, and whether
+/// one of them is a folder (which cannot be opened with an application).
+fn selection_subject(b: &Browser) -> Subject {
+    let picked = b.picked();
+    Subject::Selection {
+        n: picked.len(),
+        folders: picked.iter().any(|e| context::navigable(e.kind)),
+    }
+}
+
+/// The menu's inputs for `subject` in the active tab, from the app's state
+/// and config.
+fn menu_spec(app: &App, subject: Subject) -> MenuSpec {
+    let customs = app
+        .actions
+        .iter()
+        .enumerate()
+        .map(|(index, a)| context::Custom {
+            index,
+            name: a.name.clone(),
+            key: a
+                .key
+                .map(|k| k.to_string())
+                .unwrap_or_else(|| chords_of(app, Target::Custom(a.name.clone())).join(" · ")),
+            terminal: a.name.to_ascii_lowercase().contains("terminal"),
+        })
+        .collect();
+    MenuSpec {
+        subject,
+        trash: app.in_trash(),
+        picker: app.pick.is_some(),
+        can_paste: app.clip.is_some(),
+        apps: None,
+        customs,
+    }
+}
+
+/// Open the menu for `subject` at `at`, on `paths`. Nothing opens when the
+/// context offers nothing. "Open with" asks `ec-fogd` for the applications
+/// that open the paths; the clipboard is read to say whether Paste is live.
+fn open_menu(
+    app: &mut App,
+    at: (i32, i32),
+    subject: Subject,
+    paths: Vec<Vec<u8>>,
+) -> Task<Message> {
+    let mut spec = menu_spec(app, subject);
+    let items = context::build(&spec, &|a| chords_of(app, Target::Action(a)).join(" · "));
+    if items.is_empty() {
+        return Task::none();
+    }
+    let cursor = context::first_pick(&items).unwrap_or(0);
+    let files = matches!(spec.subject, Subject::Selection { folders: false, .. })
+        && !spec.trash
+        && !spec.picker;
+    if files && paths.len() <= MAX_OPEN_PATHS {
+        app.request(Request::OpenApps {
+            paths: paths.clone(),
+        });
+    } else {
+        spec.apps = Some(Vec::new());
+    }
+    let read_clipboard = !spec.picker;
+    app.overlay = Overlay::Context(ContextMenu {
+        at,
+        paths,
+        spec,
+        items,
+        cursor,
+        sub: None,
+    });
+    if read_clipboard {
+        iced::clipboard::read().map(Message::ContextClip)
+    } else {
+        Task::none()
+    }
+}
+
+/// Rebuild the open menu's items from its spec: the clipboard or the
+/// applications answered. The keyboard keeps its row when it can.
+fn rebuild_context(app: &mut App) {
+    let Overlay::Context(m) = &app.overlay else {
+        return;
+    };
+    let items = context::build(&m.spec, &|a| chords_of(app, Target::Action(a)).join(" · "));
+    if let Overlay::Context(m) = &mut app.overlay {
+        m.items = items;
+        if !m.items.get(m.cursor).is_some_and(context::pickable) {
+            m.cursor = context::first_pick(&m.items).unwrap_or(0);
+        }
+    }
+}
+
+/// Row `path` of the open menu was chosen: a submenu opens, a row runs.
+fn context_pick(app: &mut App, path: Vec<usize>) -> Task<Message> {
+    let (node, paths) = match &app.overlay {
+        Overlay::Context(m) => (context::node_at(&m.items, &path).cloned(), m.paths.clone()),
+        _ => return Task::none(),
+    };
+    match node {
+        Some(Node::Sub { enabled: true, .. }) => {
+            if let Overlay::Context(m) = &mut app.overlay {
+                m.cursor = path[0];
+                m.sub = None;
+                m.open_sub();
+            }
+            Task::none()
+        }
+        Some(Node::Row {
+            enabled: true, act, ..
+        }) => {
+            app.overlay = Overlay::None;
+            run_act(app, act, paths)
+        }
+        _ => Task::none(),
+    }
+}
+
+/// Keys while a context menu is open: Esc backs out of a submenu, then closes
+/// the menu; the arrows move (Right opens a submenu, Left leaves it); Enter
+/// chooses. Everything else is held by the menu.
+fn context_key(app: &mut App, key: &Key, m: Modifiers) -> Task<Message> {
+    if matches!(key, Key::Named(Named::Escape)) {
+        let closed_sub = match &mut app.overlay {
+            Overlay::Context(c) => c.close_sub(),
+            _ => false,
+        };
+        if !closed_sub {
+            app.overlay = Overlay::None;
+        }
+        return Task::none();
+    }
+    if matches!(key, Key::Named(Named::Enter)) {
+        let path = match &app.overlay {
+            Overlay::Context(c) => c.current(),
+            _ => return Task::none(),
+        };
+        return context_pick(app, path);
+    }
+    if let Overlay::Context(c) = &mut app.overlay {
+        match key.as_ref() {
+            Key::Named(Named::ArrowRight) => {
+                c.open_sub();
+            }
+            Key::Named(Named::ArrowLeft) => {
+                c.close_sub();
+            }
+            _ => {
+                if let Some(d) = step_of(key, m) {
+                    c.step(d);
+                }
+            }
+        }
+    }
+    Task::none()
+}
+
+/// Keys in "Choose another app": Esc closes, the arrows move the pick, Enter
+/// opens with the pick, typing filters.
+fn apps_key(app: &mut App, key: &Key, text: Option<&str>, m: Modifiers) -> Task<Message> {
+    if matches!(key, Key::Named(Named::Escape)) {
+        app.overlay = Overlay::None;
+        return Task::none();
+    }
+    if matches!(key, Key::Named(Named::Enter)) {
+        let choice = match &app.overlay {
+            Overlay::Apps(s) => s.choose(s.pick),
+            _ => None,
+        };
+        return open_with_choice(app, choice);
+    }
+    if let Some(d) = step_of(key, m) {
+        if let Overlay::Apps(s) = &mut app.overlay {
+            s.step(d);
+        }
+        return Task::none();
+    }
+    if is_paste(key, m) {
+        return iced::clipboard::read().map(Message::Paste);
+    }
+    if let Some(e) = edit_of(key, text, m) {
+        if let Overlay::Apps(s) = &mut app.overlay {
+            s.edit(e);
+        }
+    }
+    Task::none()
+}
+
+/// Open the selection with the chosen application, and close the sheet.
+fn open_with_choice(app: &mut App, choice: Option<(Vec<Vec<u8>>, String)>) -> Task<Message> {
+    if let Some((paths, id)) = choice {
+        app.overlay = Overlay::None;
+        app.request(Request::OpenWith { paths, app: id });
+    }
+    Task::none()
+}
+
+/// Quick Look (FOG §Performance model, Quick Look): the cursor's file in a
+/// sheet. Each file is one request; the daemon answers it once.
+fn quick_open(app: &mut App) -> Task<Message> {
+    let Some(facts) = quick_facts(app) else {
+        app.tabs.active_mut().notice = Some(Notice::Hint("nothing to preview"));
+        return Task::none();
+    };
+    let id = app.next_quick_id();
+    let path = facts.path.clone();
+    app.overlay = Overlay::Preview(Quick::open(id, facts));
+    app.request(Request::Preview {
+        id,
+        path,
+        max_edge: PREVIEW_EDGE_MAX,
+    });
+    Task::none()
+}
+
+/// The cursor's file as the sheet holds it: its listing facts, no I/O.
+fn quick_facts(app: &App) -> Option<Facts> {
+    let b = app.tabs.active();
+    let e = b.selected_entry()?;
+    Some(Facts {
+        path: join(&b.path, &e.name),
+        name: e.name.clone(),
+        kind: e.kind,
+        mode: e.mode,
+        size: e.size,
+        mtime_ns: e.mtime_ns,
+        at: (b.selected + 1, b.len()),
+    })
+}
+
+/// The cursor moved: the sheet follows. Another file is a new request.
+fn quick_follow(app: &mut App) -> Task<Message> {
+    let Some(facts) = quick_facts(app) else {
+        return Task::none();
+    };
+    let id = app.next_quick_id();
+    let Overlay::Preview(q) = &mut app.overlay else {
+        return Task::none();
+    };
+    if !q.follow(id, facts) {
+        return Task::none();
+    }
+    let req = Request::Preview {
+        id,
+        path: q.facts.path.clone(),
+        max_edge: PREVIEW_EDGE_MAX,
+    };
+    app.request(req);
+    Task::none()
+}
+
+/// A daemon reply for the sheet. A cached PNG is read in the background.
+fn quick_reply(
+    app: &mut App,
+    id: u64,
+    path: &[u8],
+    size: u64,
+    mtime_ns: i128,
+    content: PreviewContent,
+) -> Task<Message> {
+    let Overlay::Preview(q) = &mut app.overlay else {
+        return Task::none();
+    };
+    match q.on_reply(id, path, size, mtime_ns, content) {
+        Step::Ignore => Task::none(),
+        // A new text starts at its top, not where the last one was scrolled.
+        Step::Shown => scroll_to(quicklook::text_id(), AbsoluteOffset { x: 0.0, y: 0.0 }),
+        Step::Read(cached) => read_cached(id, cached),
+    }
+}
+
+/// Read the daemon's cached PNG on a thread of its own: the UI thread does no
+/// file I/O. The bytes come back as [`Message::QuickBytes`].
+fn read_cached(id: u64, cached: Vec<u8>) -> Task<Message> {
+    Task::future(async move {
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let path = PathBuf::from(OsString::from_vec(cached));
+            let _ = tx.send(std::fs::read(path).ok());
+        });
+        let bytes = rx.await.ok().flatten();
+        Message::QuickBytes { id, bytes }
+    })
+}
+
+/// Keys while the sheet is up. Space (or whatever quick-look is bound to) and
+/// Esc close it. The arrows, j and k move the cursor and the sheet follows;
+/// g and G go to the ends. Enter opens the file as usual. The page keys scroll
+/// a text. Everything else is held by the sheet.
+fn preview_key(app: &mut App, key: &Key, modified: &Key, m: Modifiers) -> Task<Message> {
+    let bound = chord(key, modified, m).and_then(|c| app.keys.get(&c).cloned());
+    if matches!(key, Key::Named(Named::Escape))
+        || matches!(bound, Some(Target::Action(Action::QuickLook)))
+    {
+        app.overlay = Overlay::None;
+        return Task::none();
+    }
+    if matches!(key, Key::Named(Named::Enter)) {
+        app.overlay = Overlay::None;
+        return run_action(app, Action::Open);
+    }
+    match key {
+        Key::Named(Named::ArrowDown | Named::ArrowRight) => return preview_move(app, 1),
+        Key::Named(Named::ArrowUp | Named::ArrowLeft) => return preview_move(app, -1),
+        Key::Named(Named::PageDown) => {
+            return scroll_by(
+                quicklook::text_id(),
+                AbsoluteOffset {
+                    x: 0.0,
+                    y: size::QUICK_PAGE,
+                },
+            );
+        }
+        Key::Named(Named::PageUp) => {
+            return scroll_by(
+                quicklook::text_id(),
+                AbsoluteOffset {
+                    x: 0.0,
+                    y: -size::QUICK_PAGE,
+                },
+            );
+        }
+        _ => {}
+    }
+    match bound {
+        Some(Target::Action(Action::Down)) => preview_move(app, 1),
+        Some(Target::Action(Action::Up)) => preview_move(app, -1),
+        Some(Target::Action(Action::Top)) => preview_jump(app, false),
+        Some(Target::Action(Action::Bottom)) => preview_jump(app, true),
+        _ => Task::none(),
+    }
+}
+
+/// Move the cursor by `d` rows, and the sheet with it.
+fn preview_move(app: &mut App, d: isize) -> Task<Message> {
+    let fx = app.tabs.active_mut().step(d);
+    let t = app.apply_active(fx);
+    Task::batch([t, quick_follow(app)])
+}
+
+/// Move the cursor to the first or the last row, and the sheet with it.
+fn preview_jump(app: &mut App, end: bool) -> Task<Message> {
+    let b = app.tabs.active_mut();
+    let fx = if end { b.last() } else { b.first() };
+    let t = app.apply_active(fx);
+    Task::batch([t, quick_follow(app)])
+}
+
+/// The menu key or Shift+F10: the selection's menu in the list (the empty
+/// space's when nothing is picked), the place's in the sidebar.
+fn open_key_menu(app: &mut App) -> Task<Message> {
+    let at = key_menu_at(app);
+    match app.focus {
+        Focus::Jobs | Focus::Search => Task::none(),
+        Focus::Places => match sidebar_rows(app).get(app.place_sel).map(|(_, r)| *r) {
+            Some(Row::Place(index)) => match app.places.get(index).map(|p| p.kind) {
+                Some(kind) => open_menu(app, at, Subject::Place { index, kind }, Vec::new()),
+                None => Task::none(),
+            },
+            Some(Row::Drive(j)) => {
+                let id = app.drives.list().get(j).map(|d| d.id.clone());
+                match id.and_then(|id| drive_subject(app, &id)) {
+                    Some(s) => open_menu(app, at, s, Vec::new()),
+                    None => Task::none(),
+                }
+            }
+            None => Task::none(),
+        },
+        Focus::List => {
+            let b = app.tabs.active();
+            let paths = b.targets();
+            if paths.is_empty() {
+                return open_menu(app, at, Subject::Space, Vec::new());
+            }
+            let subject = selection_subject(b);
+            open_menu(app, at, subject, paths)
+        }
+    }
+}
+
+/// Run what a menu row means, on the paths the menu was opened on. Every
+/// change goes through the same action or job the keys use.
+fn run_act(app: &mut App, act: Act, paths: Vec<Vec<u8>>) -> Task<Message> {
+    match act {
+        Act::Open => run_action(app, Action::Open),
+        Act::QuickLook => run_action(app, Action::QuickLook),
+        Act::OpenWith(id) => {
+            app.request(Request::OpenWith { paths, app: id });
+            Task::none()
+        }
+        Act::ChooseApp => {
+            app.overlay = Overlay::Apps(AppsSheet::new(paths));
+            app.request(Request::InstalledApps);
+            Task::none()
+        }
+        Act::Cut => run_action(app, Action::Cut),
+        Act::Copy => run_action(app, Action::Copy),
+        Act::Paste => run_action(app, Action::Paste),
+        Act::Rename => run_action(app, Action::Rename),
+        Act::Trash => run_action(app, Action::Trash),
+        Act::Delete => run_action(app, Action::Delete),
+        Act::Restore => run_action(app, Action::Restore),
+        Act::NewFolder => run_action(app, Action::NewFolder),
+        Act::NewFile => run_action(app, Action::NewFile),
+        Act::ToggleHidden => run_action(app, Action::ToggleHidden),
+        Act::Sort(key) => run_action(
+            app,
+            match key {
+                SortKey::Name => Action::SortName,
+                SortKey::Size => Action::SortSize,
+                SortKey::Modified => Action::SortModified,
+                SortKey::Type => Action::SortType,
+            },
+        ),
+        Act::Duplicate => {
+            // A copy into the folder it is in: the copy job keeps both names.
+            let dest = app.tabs.active().path.clone();
+            let clip = Clip {
+                op: ClipOp::Copy,
+                paths,
+            };
+            if let Some(job) = clip.job(dest) {
+                app.submit(job);
+            }
+            Task::none()
+        }
+        Act::CopyPath => {
+            let text = paths
+                .iter()
+                .map(|p| String::from_utf8_lossy(p).into_owned())
+                .collect::<Vec<_>>()
+                .join("\n");
+            app.notify(Notice::Hint("path copied"));
+            iced::clipboard::write(text)
+        }
+        Act::Custom(i) => run_custom(app, i),
+        Act::DriveOpen(id) => drive_open(app, &id),
+        Act::DriveRun(id, op) => drive_run(app, &id, op),
+        Act::NewTab(i) => {
+            let Some(path) = app.places.get(i).map(|p| p.path.clone()) else {
+                return Task::none();
+            };
+            let fx = app.tabs.open();
+            let opened = app.apply_active(fx);
+            let fx = app.tabs.active_mut().go(path);
+            opened.chain(app.apply_active(fx))
+        }
+        Act::EmptyTrash => {
+            // The trash's listing names what to delete; its reply confirms.
+            app.empty_trash = true;
+            app.request(Request::ListTrash);
+            Task::none()
+        }
+    }
 }
 
 /// Spawn custom action `i` on the executor, never the UI thread, with
@@ -1794,11 +3188,27 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     let mut subs = vec![
         keyboard::listen().map(Message::Key),
         conn::subscription().map(Message::Conn),
-        window::resize_events().map(|_| Message::Resized),
+        window::resize_events().map(|(_, size)| Message::Resized(size)),
+        ec_ui::ipc::theme_subscription(|| Message::ThemeChanged),
+        ec_ui::glass::capability_changes(|| Message::GlassCapability),
+        ec_ui::glass::xdg_window().map(Message::GlassWindow),
     ];
-    if !app.tray.jobs.is_empty() {
+    if !app.tray.jobs.is_empty() || app.undo_bar.line().is_some() {
         subs.push(ec_fog_widgets::tick::every(TRAY_TICK).map(Message::Tick));
     }
+    if app.tool.held.is_some() {
+        subs.push(ec_fog_widgets::tick::every(theme::motion::HOLD_TICK).map(Message::Hold));
+    }
+    // The mouse's Back and Forward side buttons, wherever the pointer is.
+    subs.push(iced::event::listen_with(|e, _, _| match e {
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Back)) => {
+            Some(Message::Act(Action::Back))
+        }
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Forward)) => {
+            Some(Message::Act(Action::Forward))
+        }
+        _ => None,
+    }));
     if !app.script.is_empty() {
         subs.push(ec_fog_widgets::tick::every(SCRIPT_TICK).map(|_| Message::Script));
     }
@@ -2028,6 +3438,45 @@ mod tests {
         );
         press(&mut a, "ctrl+y");
         assert_eq!(a.tabs.active().selected, 2);
+    }
+
+    #[test]
+    fn the_search_field_takes_text_then_enter_searches_and_esc_clears() {
+        let mut a = app();
+        listed(&mut a, &["report.txt", "notes.md"]);
+        press(&mut a, "ctrl+f");
+        assert_eq!(a.focus, Focus::Search);
+        // Unbound letters go to the field, not the list.
+        press(&mut a, "r");
+        press(&mut a, "e");
+        press(&mut a, "p");
+        assert_eq!(a.tabs.active().filter, "rep");
+        assert_eq!(a.tabs.active().len(), 1);
+        assert!(a.tabs.active().search.is_none());
+        // Enter searches below and hands the keys to the results.
+        press(&mut a, "Enter");
+        assert_eq!(a.focus, Focus::List);
+        let b = a.tabs.active();
+        assert_eq!(b.search.as_ref().map(|s| s.query.as_str()), Some("rep"));
+        assert!(b.searching());
+        // Esc clears the text and the search, and the list keeps the keys.
+        press(&mut a, "Esc");
+        let b = a.tabs.active();
+        assert!(b.search.is_none());
+        assert!(b.filter.is_empty());
+        press(&mut a, "j");
+        assert_eq!(a.tabs.active().selected, 1);
+    }
+
+    #[test]
+    fn a_bare_letter_in_the_list_still_filters_and_slash_still_edits_the_path() {
+        let mut a = app();
+        listed(&mut a, &["x"]);
+        press(&mut a, "x");
+        assert_eq!(a.tabs.active().filter, "x");
+        press(&mut a, "Esc");
+        press(&mut a, "~");
+        assert!(matches!(a.overlay, Overlay::Path(_)));
     }
 
     fn kinds(app: &App) -> Vec<JobKind> {
@@ -2292,6 +3741,13 @@ mod tests {
         reply(&mut a, Reply::JobAccepted { id: 1 });
         reply(
             &mut a,
+            Reply::Journaled {
+                id: 1,
+                undoable: true,
+            },
+        );
+        reply(
+            &mut a,
             Reply::JobState {
                 id: 1,
                 state: JobStatus::Done,
@@ -2371,6 +3827,120 @@ mod tests {
         }
         press(&mut a, "Enter");
         assert_eq!(a.tabs.active().target(), b"/usb");
+    }
+
+    fn drive(id: &str, mount: Option<&str>) -> ec_fog_proto::Drive {
+        ec_fog_proto::Drive {
+            id: id.into(),
+            label: "Stick".into(),
+            size: 8 << 30,
+            mount_point: mount.map(|m| m.as_bytes().to_vec()),
+            ejectable: true,
+        }
+    }
+
+    #[test]
+    fn a_click_on_an_unmounted_drive_mounts_it_then_visits_it() {
+        let mut a = app();
+        listed(&mut a, &["a"]);
+        reply(
+            &mut a,
+            Reply::Drives {
+                drives: vec![drive("/dev/a", None)],
+            },
+        );
+        let _ = update(&mut a, Message::DriveOpen("/dev/a".into()));
+        assert_eq!(a.drives.busy("/dev/a").map(|b| b.op), Some(DriveOp::Mount));
+        // A second click while it mounts sends nothing new.
+        let _ = update(&mut a, Message::DriveOpen("/dev/a".into()));
+        reply(
+            &mut a,
+            Reply::DriveDone {
+                id: "/dev/a".into(),
+                op: DriveOp::Mount,
+                mount_point: Some(b"/run/media/u/A".to_vec()),
+            },
+        );
+        assert_eq!(a.tabs.active().target(), b"/run/media/u/A");
+        assert!(a.drives.busy("/dev/a").is_none());
+    }
+
+    #[test]
+    fn a_tab_inside_a_drive_that_goes_away_moves_home() {
+        let mut a = app();
+        listed(&mut a, &["a"]);
+        reply(
+            &mut a,
+            Reply::Drives {
+                drives: vec![drive("/dev/a", Some("/run/media/u/A"))],
+            },
+        );
+        let fx = a.tabs.active_mut().go(b"/run/media/u/A/docs".to_vec());
+        let _ = a.apply_active(fx);
+        assert_eq!(a.tabs.active().target(), b"/run/media/u/A/docs");
+        reply(
+            &mut a,
+            Reply::Drives {
+                drives: vec![drive("/dev/a", None)],
+            },
+        );
+        assert_eq!(a.tabs.active().target(), b"/home/u");
+    }
+
+    #[test]
+    fn the_keyboard_opens_a_drive_row_and_a_failure_is_said_in_words() {
+        let mut a = app();
+        listed(&mut a, &["a"]);
+        let _ = update(
+            &mut a,
+            Message::Conn(conn::Event::Reply(Reply::PlacesList(vec![Place {
+                kind: ec_fog_proto::PlaceKind::Home,
+                label: "Home".into(),
+                path: b"/home/u".to_vec(),
+            }]))),
+        );
+        reply(
+            &mut a,
+            Reply::Drives {
+                drives: vec![drive("/dev/a", None)],
+            },
+        );
+        press(&mut a, "Tab");
+        press(&mut a, "j");
+        assert_eq!(a.place_sel, 1);
+        press(&mut a, "Enter");
+        assert_eq!(a.focus, Focus::List);
+        assert!(a.drives.busy("/dev/a").is_some());
+        reply(
+            &mut a,
+            Reply::DriveFailed {
+                id: "/dev/a".into(),
+                op: DriveOp::Mount,
+                reason: ec_fog_proto::DriveFailure::NotAuthorized,
+            },
+        );
+        assert_eq!(
+            a.drives.status("/dev/a").map(|s| s.text()),
+            Some("Mount failed: an administrator has to allow it".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_drive_that_vanishes_closes_its_open_menu() {
+        let mut a = app();
+        listed(&mut a, &["a"]);
+        reply(
+            &mut a,
+            Reply::Drives {
+                drives: vec![drive("/dev/a", None)],
+            },
+        );
+        let at = (10, 10);
+        let subject = drive_subject(&a, "/dev/a").expect("listed");
+        let _ = open_menu(&mut a, at, subject, Vec::new());
+        assert!(matches!(a.overlay, Overlay::Context(_)));
+        reply(&mut a, Reply::Drives { drives: Vec::new() });
+        assert_eq!(a.overlay, Overlay::None);
     }
 
     #[test]
