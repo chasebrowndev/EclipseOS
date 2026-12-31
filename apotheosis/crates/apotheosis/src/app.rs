@@ -3098,8 +3098,8 @@ impl App {
         self.geo.map_or(1, |g| apoth_ui::palette::max_rows(g.area))
     }
 
-    fn open_palette(&mut self, query: &str) {
-        let mut p = Palette::new(pal::Mode::Actions, query);
+    fn open_palette(&mut self, query: &str, mode: pal::Mode) {
+        let mut p = Palette::new(mode, query);
         p.refresh(&self.keymap, &self.palette_tabs());
         self.palette = Some(p);
         self.ui_state = UiState::default();
@@ -3339,10 +3339,16 @@ impl App {
                 if self.palette.is_some() {
                     self.close_palette();
                 } else {
-                    self.open_palette("");
+                    self.open_palette("", pal::Mode::Actions);
                 }
             }
-            A::PaletteOpen { query } => self.open_palette(query.as_deref().unwrap_or("")),
+            A::PaletteOpen { query, mode } => self.open_palette(
+                query.as_deref().unwrap_or(""),
+                match mode {
+                    None | Some(apoth_action::enums::PaletteMode::Actions) => pal::Mode::Actions,
+                    Some(apoth_action::enums::PaletteMode::Tabs) => pal::Mode::Tabs,
+                },
+            ),
             A::PaletteClose {} => self.close_palette(),
             A::PaneSplit {
                 direction,
@@ -4086,7 +4092,7 @@ impl App {
             return;
         }
         self.nav.copy = Some(pane);
-        if let Some(i) = self.keymap.table_index("copy-mode") {
+        if let Some(i) = crate::binds::copy_enter_table(&self.keymap, &self.keys) {
             self.keys.push(i, false, None, Instant::now());
         }
         self.scrolled = true;
