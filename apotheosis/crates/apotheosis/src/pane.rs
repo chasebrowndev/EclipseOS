@@ -639,11 +639,16 @@ fn io_main(a: IoArgs, poke: Arc<OwnedFd>) {
                 break;
             }
             if let Some(r) = shared.take_resize() {
-                let dims = {
-                    let mut t = shared.lock_io();
-                    t.set_cell_px(r.cell.0, r.cell.1);
-                    t.resize(r.rows, r.cols)
-                };
+                // One step: the new size and cell go in together, so the mode 2048 report
+                // carries the new size, and its bytes reach the child now (REMOTE-24).
+                let mut dims = (0, 0);
+                st = io.step(|t| {
+                    dims = t.resize_with_cell(r.rows, r.cols, r.cell);
+                    apoth_term::Wake {
+                        dirty: true,
+                        ..apoth_term::Wake::default()
+                    }
+                });
                 let _ = to_main.send(MainMsg::Resized(id, dims));
                 if !shared.dirty.swap(true, Ordering::AcqRel) {
                     let _ = to_render.send(RenderMsg::Poke);

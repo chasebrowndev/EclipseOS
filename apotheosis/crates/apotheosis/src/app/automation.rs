@@ -16,9 +16,10 @@ use std::time::Instant;
 use apoth_action::enums::{Scope, Urgency};
 use apoth_action::{Action, Cause, Event, EventKind, FieldValue};
 use apoth_config::Diagnostic;
+use apoth_term::Occasion;
 
 use super::App;
-use crate::notify::{self, Note, RateGate, when_allows};
+use crate::notify::{self, Note, RateGate, occasion_when, when_allows};
 use crate::pane::{CommandInfo, PaneEvents, PaneKey};
 use crate::profiles::{self, Context, Switch};
 use crate::rules::{Confirm, Queue, Rules, Snapshot, Vars, set_var};
@@ -667,12 +668,17 @@ impl App {
             .get(&id)
             .map(|p| p.title.clone())
             .unwrap_or_default();
-        let note = Note::from_osc(n.source, &n.text, &title);
+        // OSC 99 with a title keeps its own title and urgency (INTEGRATION-01).
+        let note = if n.title.is_empty() {
+            Note::from_osc(n.source, &n.text, &title)
+        } else {
+            Note::new(&n.title, &n.text, n.urgency)
+        };
         let mut ev = Event::new(EventKind::Notification, Cause::Sequence);
         let _ = ev.set("title", FieldValue::Str(note.title.clone()));
         let _ = ev.set("body", FieldValue::Str(note.body.clone()));
         self.ctl_emit(ev, Some(id));
-        self.deliver_for(id, note);
+        self.deliver_for(id, note, n.occasion);
     }
 
     /// A bell with `bell.notify` on.
@@ -686,14 +692,17 @@ impl App {
             .map(|p| p.title.clone())
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "Apotheosis".into());
-        self.deliver_for(id, Note::new(&title, "Bell", 1));
+        self.deliver_for(id, Note::new(&title, "Bell", 1), Occasion::Always);
     }
 
-    /// Deliver a pane's notification if `notifications.when` and the rate allow it.
-    fn deliver_for(&mut self, id: PaneKey, note: Note) {
+    /// Deliver a pane's notification if `notifications.when`, the sequence's own `o=`
+    /// occasion (INTEGRATION-02) and the rate all allow it.
+    fn deliver_for(&mut self, id: PaneKey, note: Note, occasion: Occasion) {
         let focused = self.win_focused && self.focused() == Some(id);
         let visible = self.placed.iter().any(|p| p.id == id);
-        if !when_allows(self.settings.notify.when, focused, visible) {
+        if !when_allows(self.settings.notify.when, focused, visible)
+            || !when_allows(occasion_when(occasion), focused, visible)
+        {
             return;
         }
         if !self

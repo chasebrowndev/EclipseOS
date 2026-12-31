@@ -454,6 +454,8 @@ pub struct BindOptions {
     pub global: bool,
     /// Pass the key through when the action would be a no-op.
     pub performable: bool,
+    /// Also forward the key to the program after the action runs (INPUT-28).
+    pub unconsumed: bool,
 }
 
 impl Default for BindOptions {
@@ -464,6 +466,7 @@ impl Default for BindOptions {
             release: false,
             global: false,
             performable: false,
+            unconsumed: false,
         }
     }
 }
@@ -501,6 +504,7 @@ impl Bind {
                 "release" => o.release = prop_bool(k, v)?,
                 "global" => o.global = prop_bool(k, v)?,
                 "performable" => o.performable = prop_bool(k, v)?,
+                "unconsumed" => o.unconsumed = prop_bool(k, v)?,
                 "mode" => o.mode = Some(ModeCond::parse(v)?),
                 _ => {
                     return Err(ParseError::new(
@@ -509,7 +513,15 @@ impl Bind {
                     )
                     .with_suggestion(crate::error::suggest(
                         k,
-                        ["repeat", "mode", "release", "global", "performable"].into_iter(),
+                        [
+                            "repeat",
+                            "mode",
+                            "release",
+                            "global",
+                            "performable",
+                            "unconsumed",
+                        ]
+                        .into_iter(),
                     )));
                 }
             }
@@ -542,6 +554,9 @@ impl Bind {
         }
         if self.opts.performable {
             v.push(("performable", "true".to_string()));
+        }
+        if self.opts.unconsumed {
+            v.push(("unconsumed", "true".to_string()));
         }
         v
     }
@@ -736,5 +751,18 @@ mod tests {
         assert_eq!(e.kind, ErrorKind::UnknownParam);
         assert_eq!(e.suggestion.as_deref(), Some("release"));
         assert_eq!(Bind::parse("a", &[]).unwrap().opts, BindOptions::default());
+    }
+
+    #[test]
+    fn unconsumed_round_trips_and_is_checked_by_name() {
+        // INPUT-28: `unconsumed` is a known option, parsed and written back.
+        let b = Bind::parse("ctrl+k", &[("unconsumed", "true")]).unwrap();
+        assert!(b.opts.unconsumed);
+        assert!(
+            b.format_props()
+                .contains(&("unconsumed", "true".to_string()))
+        );
+        let e = Bind::parse("ctrl+k", &[("unconsumd", "true")]).unwrap_err();
+        assert_eq!(e.suggestion.as_deref(), Some("unconsumed"));
     }
 }

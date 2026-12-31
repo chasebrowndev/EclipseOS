@@ -271,6 +271,7 @@ dependencies = [
  "apoth-grid",
  "apoth-image",
  "apoth-input",
+ "apoth-terminfo",
  "apoth-unicode",
  "apoth-vt",
  "base64",

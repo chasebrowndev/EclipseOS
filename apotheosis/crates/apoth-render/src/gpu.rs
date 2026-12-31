@@ -139,9 +139,19 @@ pub(crate) fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-const MISSING_DRIVER: &str = "no Vulkan adapter found; install the Vulkan driver for this GPU \
+pub(crate) const MISSING_DRIVER: &str = "no Vulkan adapter found; install the Vulkan driver for this GPU \
      (vulkan-radeon, vulkan-intel or nvidia-utils); software rendering needs lavapipe \
      (vulkan-swrast) and render.allow-software";
+
+/// The error for a failed surface creation (T-09 §7). With no Vulkan adapter at all the
+/// missing driver is the cause and says so; otherwise the surface error stands.
+pub(crate) fn surface_error(no_vulkan_adapter: bool, detail: &str) -> RenderError {
+    if no_vulkan_adapter {
+        RenderError::NoAdapter(MISSING_DRIVER.to_owned())
+    } else {
+        RenderError::Surface(detail.to_owned())
+    }
+}
 
 impl Gpu {
     /// A device with no surface (offscreen rendering, goldens).
@@ -296,5 +306,19 @@ mod tests {
     fn errors_name_what_is_missing() {
         let e = RenderError::NoAdapter(MISSING_DRIVER.to_owned());
         assert!(e.to_string().contains("Vulkan driver"));
+    }
+
+    #[test]
+    fn a_failed_surface_with_no_vulkan_adapter_names_the_driver() {
+        // INTEGRATION-67: the surface fails first when no ICD loads; the cause is the driver.
+        let e = surface_error(true, "FailedToCreateSurfaceForAnyBackend");
+        assert!(matches!(e, RenderError::NoAdapter(_)));
+        let text = e.to_string();
+        assert!(
+            text.contains("Vulkan driver") && !text.contains("surface error"),
+            "{text}"
+        );
+        let other = surface_error(false, "bad handle");
+        assert!(matches!(other, RenderError::Surface(ref s) if s == "bad handle"));
     }
 }

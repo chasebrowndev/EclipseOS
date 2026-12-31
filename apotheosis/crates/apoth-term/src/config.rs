@@ -76,6 +76,8 @@ pub struct TermConfig {
     pub alt_scroll: bool,
     /// Application SemVer for DA2 and XTVERSION.
     pub version: (u32, u32, u32),
+    /// The `TERM` exported to this pane's child: the `TN` answer of XTGETTCAP (T-19 §4).
+    pub term_name: String,
     /// Images: caps, quotas, which protocols are on (`graphics.*`, T-15). DA1 advertises
     /// sixel (attribute 4) when `graphics.sixel` is on.
     pub graphics: crate::graphics::GraphicsConfig,
@@ -129,6 +131,7 @@ impl Default for TermConfig {
             alt_sends_escape: true,
             alt_scroll: true,
             version,
+            term_name: "xterm-256color".to_owned(),
             graphics: crate::graphics::GraphicsConfig::default(),
             cell_px: (8, 16),
             scrollback: Limits::default(),

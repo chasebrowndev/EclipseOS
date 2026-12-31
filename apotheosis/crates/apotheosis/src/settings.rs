@@ -166,6 +166,8 @@ pub(crate) struct Settings {
     pub(crate) cursor_shape: CursorShape,
     pub(crate) unfocused_cursor_hidden: bool,
     pub(crate) allow_software: bool,
+    /// `keyboard.ime`: text-input-v3 may be enabled (INPUT-09).
+    pub(crate) ime: bool,
     pub(crate) echo_window: Duration,
     pub(crate) sync_timeout: Duration,
     pub(crate) bell_audible: bool,
@@ -887,6 +889,7 @@ impl Settings {
             cursor_shape,
             unfocused_cursor_hidden: c.str("cursor.unfocused-style") == Some("none"),
             allow_software: c.bool("render.allow-software"),
+            ime: c.bool("keyboard.ime"),
             echo_window: Duration::from_millis(c.millis("render.echo-window")),
             sync_timeout: Duration::from_millis(c.millis("render.sync-timeout")),
             bell_audible: c.bool("bell.audible"),
