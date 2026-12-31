@@ -33,4 +33,6 @@ Kept so the work survives a lost session. The counts and row tables live in
 
 ## Lookup-and-fix waves
 - Wave 1: #569 (fonts, render), #570 (terminal), #571 (socket). Done, mostly partial rows.
-- Wave 2 (branches `fix/apoth-w2-{core,nav,ui}`, stacked on #571): in progress.
+- Wave 2: #572 (chrome), #573 (config, picks); navigation in progress on `fix/apoth-w2-nav`.
+- Wave 3 (`fix/apoth-w3-{a,b}`, on #573): the 49 rows no earlier wave covered. In progress.
+- Then: rerun `workflows/apoth-parity-audit.js` on the stack top plus #546, update STATUS.md on #546.
