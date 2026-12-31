@@ -50,9 +50,8 @@ impl Batches {
     }
 }
 
-const HEADING: &str = "An agent is asking to act on several things at once";
-const BODY: &str =
-    "Approving lets the agent do this to exactly the targets listed, each once, without asking again.";
+const HEADING: &str = "Allow all of these?";
+const BODY: &str = "Each listed target once, and nothing else.";
 const WELL: &str = "Agent's summary (untrusted):";
 
 /// Queue a preflight. False when this agent already has one waiting.

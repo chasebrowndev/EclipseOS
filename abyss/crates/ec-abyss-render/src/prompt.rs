@@ -56,6 +56,10 @@ pub const PROMPT_BLUR_SIZE: i32 = 8;
 /// to it; a lower one cannot be asked for. Chosen against the leak bound in
 /// this module's tests (see `docs/GLASS_PROFILING.md`).
 pub const PROMPT_MIN_TINT_ALPHA: f32 = 0.25;
+/// The adaptive tint strength of a prompt (ADR 0092, 0128): a backdrop that
+/// would fight the text is pulled toward the scheme's surface before the tint.
+/// Fixed at full; not configurable.
+pub const PROMPT_ADAPT: f32 = 1.0;
 /// The most members (buttons) one prompt draws; more is a failure.
 pub const PROMPT_MAX_MEMBERS: usize = 8;
 
@@ -301,7 +305,7 @@ where
                 0.0,
                 1.0,
                 if light { 1.0 } else { 0.0 },
-                0.0,
+                PROMPT_ADAPT,
                 1.0,
             );
             effects::set_body_tint(uniforms, tint);

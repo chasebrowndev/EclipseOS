@@ -472,11 +472,10 @@ pub fn answer(state: &mut AbyssState, choice: Choice) {
 
 // ---- the prompt -------------------------------------------------------------
 
-const HEADING: &str = "Authentication required";
-const WRONG: &str = "That did not work. Check the password and try again.";
-const BODY: &str = "Something on this computer needs an administrator's approval. What you type \
-                    here goes only to the system's password check.";
-const WELL: &str = "The request says (not verified):";
+const HEADING: &str = "Administrator password";
+const WRONG: &str = "Wrong password. Try again.";
+const BODY: &str = "It goes only to the system's password check.";
+const WELL: &str = "Request (not verified):";
 
 /// Authenticate is `Other`, not `Grant`: knowing the password is the grant, and
 /// Enter with one typed is how a password is submitted. An empty field keeps the

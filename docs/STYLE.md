@@ -123,8 +123,10 @@ the same rules (ADR 0084).
   an ink seam (.10 / .06), and bar-cell ink steps on hovered buttons. Close keeps its danger cell
 - Trusted-UI prompts use the built-in dark or light palette matching the theme's
   brightness, never a user theme's colours (ADR 0084). The panel body is glass (ADR 0128):
-  the palette ground at .40 over a fixed blur floor of at least 6 passes,
-  with the frames, wells and buttons opaque; the blur and tint are not themeable
+  the palette ground (.64 dark, .80 light) over a fixed blur floor of at least 6 passes with the
+  adaptive tint on. The phrase frame, wells and fields are tinted cells at .55, buttons are
+  lenses, and none of it is themeable. Corners 22 (panel) and 14 (cells); heading and body are
+  centred; buttons share each row's width equally. Keep the copy to a heading and one line
 
 ## Accent discipline
 **Never hard-code gold; use the accent colour.** A surface reads `accent` and `accent_text` from

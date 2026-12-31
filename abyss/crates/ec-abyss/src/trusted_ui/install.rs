@@ -31,8 +31,7 @@ const TOKEN_BASE: u64 = (1 << 61) | (1 << 59);
 const MAX_WAITING: usize = 4;
 
 const HEADING: &str = "Install this agent?";
-const BODY: &str = "The package asks for the capabilities below. What any of its tasks is granted \
-never exceeds what you approve here. Lines marked + are new since the installed version.";
+const BODY: &str = "Its tasks can never get more than this. + marks what is new.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Display {
