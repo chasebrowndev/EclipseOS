@@ -284,6 +284,14 @@ impl Machine {
             m.set_mode(false, 67, true);
             m.publish();
         }
+        if !m.cfg.alt_sends_escape {
+            m.set_mode(false, 1036, false);
+            m.publish();
+        }
+        if !m.cfg.alt_scroll {
+            m.set_mode(false, 1007, false);
+            m.publish();
+        }
         m
     }
 

@@ -489,6 +489,50 @@ fn selection_text_survives_reflow() {
 }
 
 #[test]
+fn word_chars_forward_extends_only_to_the_right() {
+    let mut m = Mini::new(3, 10, None);
+    m.line("a/b c");
+    let o = ExtractOpts::default();
+    let wc = WordChars::new("").with_forward("/");
+    let mut t = String::new();
+    // Extending forward from 'a' takes the forward-set '/' and 'b'.
+    let (a, x) = find(&m.s, 'a');
+    let sel =
+        m.s.selection_begin(SelKind::Word, a, x, Side::Left)
+            .unwrap();
+    m.s.selection_text(&sel, &wc, &o, &mut t);
+    assert_eq!(t, "a/b");
+    m.s.selection_clear(sel);
+    // Starting on 'b' stops at '/' on the left, which is not a word character.
+    let (a, x) = find(&m.s, 'b');
+    let sel =
+        m.s.selection_begin(SelKind::Word, a, x, Side::Left)
+            .unwrap();
+    t.clear();
+    m.s.selection_text(&sel, &wc, &o, &mut t);
+    assert_eq!(t, "b");
+    m.s.selection_clear(sel);
+    // A '/' anchor is not a word character, so neither side extends into the word.
+    let (a, x) = find(&m.s, '/');
+    let sel =
+        m.s.selection_begin(SelKind::Word, a, x, Side::Left)
+            .unwrap();
+    t.clear();
+    m.s.selection_text(&sel, &wc, &o, &mut t);
+    assert_eq!(t, "/");
+    m.s.selection_clear(sel);
+    // Without the forward set the same click on 'a' stops at '/'.
+    let (a, x) = find(&m.s, 'a');
+    let sel =
+        m.s.selection_begin(SelKind::Word, a, x, Side::Left)
+            .unwrap();
+    t.clear();
+    m.s.selection_text(&sel, &WordChars::new(""), &o, &mut t);
+    assert_eq!(t, "a");
+    m.s.selection_clear(sel);
+}
+
+#[test]
 fn word_line_block_selection() {
     let mut m = Mini::new(5, 10, Some(8));
     m.line("foo bar_baz");

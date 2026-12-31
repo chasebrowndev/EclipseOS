@@ -244,7 +244,10 @@ impl KeyboardBackend for KbvmBackend {
         let eff = ModifierMask(self.mods_effective);
 
         let cur = table.lookup(group, eff, kc).with_ctrl_transform(false);
-        let remaining = cur.remaining_mods().0;
+        // Shift stays reported while it is active, even when the key type consumed it: the
+        // CSI u modifier field carries every active Shift and the shifted alternate key needs
+        // it (INPUT-04, INPUT-66). Other consumed modifiers are still removed (INPUT-06).
+        let remaining = cur.remaining_mods().0 | (self.mods_effective & self.mods.shift);
         let repeats = cur.repeats();
         let first = cur.into_iter().next()?;
         let sym = first.keysym();
@@ -464,7 +467,7 @@ xkb_keymap {
     minimum = 8; maximum = 255;
     <ESC> = 9; <AE02> = 11; <AE11> = 20; <AE12> = 21;
     <BKSP> = 22; <TAB> = 23; <AD01> = 24; <AD06> = 29; <AD11> = 34;
-    <RTRN> = 36; <LCTL> = 37; <AC01> = 38; <LFSH> = 50; <AB01> = 52; <AB03> = 54;
+    <RTRN> = 36; <LCTL> = 37; <AC01> = 38; <LFSH> = 50; <AB01> = 52; <AB03> = 54; <AB05> = 56;
     <SPCE> = 65; <CAPS> = 66; <FK01> = 67; <NMLK> = 77; <KP7> = 79; <LALT> = 64;
     <LEFT> = 113; <LVL3> = 92; <LWIN> = 133; <HYPR> = 207; <I253> = 253;
   };
@@ -519,6 +522,7 @@ xkb_keymap {
     key <RTRN> { [ Return ] };
     key <LCTL> { [ Control_L ] };
     key <AC01> { type = "ALPHABETIC", symbols[Group1] = [ a, A ] };
+    key <AB05> { type = "ALPHABETIC", symbols[Group1] = [ b, B ] };
     key <LFSH> { [ Shift_L ] };
     key <AB01> { type = "ALPHABETIC", symbols[Group1] = [ z, Z ], symbols[Group2] = [ y, Y ] };
     key <AB03> {
@@ -572,6 +576,7 @@ xkb_keymap {
     const SHIFT_L: u32 = 42;
     const Z_US: u32 = 44;
     const C: u32 = 46;
+    const B_US: u32 = 48;
     const F1: u32 = 59;
     const KP7: u32 = 71;
     const LEFT: u32 = 105;
@@ -603,12 +608,13 @@ xkb_keymap {
         assert!(l.repeats);
         assert_eq!(l.base, Some('y'));
 
-        // Shift is consumed by the type: Shift+y is text "Y" with no Shift reported.
+        // Shift is consumed by the type (the text is "Y"), but it stays reported: kitty's CSI u
+        // carries every active modifier and the shifted alternate needs it (INPUT-06, INPUT-66).
         with(&mut b, SHIFT, 0, 0);
         let l = b.lookup(Y_US).unwrap();
         assert_eq!(
             (l.key, l.text.as_str(), l.mods),
-            (Key::Char('y'), "Y", Mods::NONE)
+            (Key::Char('y'), "Y", Mods::SHIFT)
         );
         let l = b.lookup(E2).unwrap();
         assert_eq!((l.key, l.text.as_str()), (Key::Char('2'), "@"));
@@ -621,6 +627,64 @@ xkb_keymap {
             (l.key, l.text.as_str(), l.mods),
             (Key::Char('y'), "Y", Mods::CAPS)
         );
+    }
+
+    /// The kitty encoding of a physical key press through the real lookup path (not a
+    /// hand-built event), under the given kitty flags.
+    fn kitty(b: &KbvmBackend, evdev: u32, flags: u32) -> String {
+        let l = b.lookup(evdev).expect("key has a symbol");
+        let mut out = [0u8; 64];
+        let n = encode_key(
+            &l.event(KeyKind::Press),
+            InputModes::default().with_kitty(flags),
+            &mut out,
+        );
+        String::from_utf8_lossy(&out[..n]).into_owned()
+    }
+
+    #[test]
+    fn consumed_shift_reaches_the_kitty_encoder() {
+        let mut b = backend();
+        // INPUT-01/04/05: Shift consumed by the key type is still a reported modifier.
+        with(&mut b, CTRL | SHIFT, 0, 0);
+        assert_eq!(kitty(&b, B_US, 1), "\x1b[98;6u", "ctrl+shift+b, flags 1");
+        assert_eq!(kitty(&b, B_US, 0), "\x02", "legacy ctrl+shift+b is ^B");
+        with(&mut b, MOD1 | SHIFT, 0, 0);
+        assert_eq!(kitty(&b, B_US, 1), "\x1b[98;4u", "alt+shift+b, flags 1");
+        with(&mut b, SHIFT, 0, 0);
+        assert_eq!(kitty(&b, A, 1), "A", "shift+a is text under flag 1");
+        assert_eq!(
+            kitty(&b, A, 8),
+            "\x1b[97;2u",
+            "shift+a, all keys as escapes"
+        );
+        // INPUT-66: the shifted alternate is emitted when flag 4 asks for alternate keys.
+        assert_eq!(
+            kitty(&b, A, 13),
+            "\x1b[97:65;2u",
+            "alternate key 65 for shift+a"
+        );
+        with(&mut b, CTRL | SHIFT, 0, 0);
+        assert_eq!(
+            kitty(&b, B_US, 5),
+            "\x1b[98:66;6u",
+            "alternate key 66 for ctrl+shift+b"
+        );
+        // Without Shift no alternate is reported, and an unshifted key has no mods field.
+        with(&mut b, CTRL, 0, 0);
+        assert_eq!(kitty(&b, B_US, 5), "\x1b[98;5u");
+        with(&mut b, 0, 0, 0);
+        assert_eq!(kitty(&b, B_US, 5), "b");
+        // modifyOtherKeys level 2 reports the Shift that the key type consumed, with the shifted code.
+        with(&mut b, CTRL | SHIFT, 0, 0);
+        let l = b.lookup(B_US).unwrap();
+        let mut out = [0u8; 64];
+        let n = encode_key(
+            &l.event(KeyKind::Press),
+            InputModes::default().with_mok_level(2),
+            &mut out,
+        );
+        assert_eq!(&out[..n], b"\x1b[27;6;66~");
     }
 
     #[test]

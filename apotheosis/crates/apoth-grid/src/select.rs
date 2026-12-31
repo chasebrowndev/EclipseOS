@@ -61,6 +61,8 @@ pub struct Selection {
 #[derive(Clone, Debug, Default)]
 pub struct WordChars {
     extra: String,
+    /// `selection.word-chars-forward`: extra word characters seen only while extending forward.
+    forward: String,
 }
 
 /// The word class of a character: a word is a run of one class other than `Space`. Public so
@@ -81,7 +83,15 @@ impl WordChars {
     pub fn new(extra: &str) -> WordChars {
         WordChars {
             extra: extra.to_owned(),
+            forward: String::new(),
         }
+    }
+
+    /// Adds the forward-extension set (`selection.word-chars-forward`).
+    #[must_use]
+    pub fn with_forward(mut self, forward: &str) -> WordChars {
+        self.forward = forward.to_owned();
+        self
     }
 
     /// The class of `c`; `None` (an empty cell) is a space.
@@ -91,6 +101,16 @@ impl WordChars {
             None | Some(' ') => Class::Space,
             Some(c) if c.is_alphanumeric() || c == '_' || self.extra.contains(c) => Class::Word,
             Some(_) => Class::Other,
+        }
+    }
+
+    /// The class of `c` when a selection extends forward: the base class, plus `Word` for
+    /// characters of the forward set.
+    #[must_use]
+    fn class_forward(&self, c: Option<char>) -> Class {
+        match (self.class(c), c) {
+            (Class::Other, Some(c)) if self.forward.contains(c) => Class::Word,
+            (k, _) => k,
         }
     }
 }
@@ -214,6 +234,16 @@ impl Screen {
         }
     }
 
+    fn class_at_forward(&self, wc: &WordChars, abs: usize, col: usize) -> Class {
+        let col = self.head_col(abs, col);
+        match self.row_ref(abs) {
+            Some((p, pos)) => wc.class_forward(first_char(p, pos, col)),
+            None => Class::Space,
+        }
+    }
+
+    /// Word bounds around `at`. The backward walk uses the base classes; the forward walk also
+    /// takes `selection.word-chars-forward` (INPUT-37), so the two sides may differ.
     fn word_bounds(&self, wc: &WordChars, at: (usize, usize)) -> ((usize, usize), (usize, usize)) {
         let k = self.class_at(wc, at.0, at.1);
         let (mut s, mut e) = (at, at);
@@ -243,7 +273,7 @@ impl Screen {
                 }
                 continue;
             }
-            if n > MAX_WALK || self.class_at(wc, p.0, p.1) != k {
+            if n > MAX_WALK || self.class_at_forward(wc, p.0, p.1) != k {
                 break;
             }
             e = p;

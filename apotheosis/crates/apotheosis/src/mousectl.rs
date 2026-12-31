@@ -365,6 +365,7 @@ mod tests {
             clear_on_typing: true,
             trim_trailing: true,
             word_extra: String::new(),
+            word_forward: String::new(),
             triple_line: true,
             multi_click: Duration::from_millis(400),
             scroll_lines: 3,

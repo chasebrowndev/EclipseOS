@@ -361,6 +361,8 @@ pub(crate) struct Preedit {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ViewSettings {
     pub(crate) word_extra: String,
+    /// `selection.word-chars-forward` (chars mode only).
+    pub(crate) word_forward: String,
     pub(crate) trim_trailing: bool,
 }
 
@@ -789,7 +791,7 @@ impl View {
                 return text.map(|text| Copied { target, text });
             }
             ViewCmd::Settings(s) => {
-                self.wc = WordChars::new(&s.word_extra);
+                self.wc = WordChars::new(&s.word_extra).with_forward(&s.word_forward);
                 self.opts = ExtractOpts {
                     trim_trailing: s.trim_trailing,
                 };
@@ -933,8 +935,28 @@ impl View {
             }
             ViewCmd::Activate { row, col } => {
                 let abs = self.top_abs(t) + row;
-                if let Some((_, uri)) = t.grid().link_at_abs(abs, col) {
-                    let visible = link_text(t, abs, col, &uri);
+                let link = match t.grid().link_at_abs(abs, col) {
+                    Some((_, uri)) => {
+                        let visible = link_text(t, abs, col, &uri);
+                        Some((uri, visible))
+                    }
+                    // A plain URL the hint matcher finds under the pointer (INPUT-35).
+                    None => {
+                        let top = self.top_abs(t);
+                        find_hints(
+                            t,
+                            top,
+                            t.rows(),
+                            &[HintKind::Url],
+                            usize::MAX,
+                            "abcdefghijklmnopqrstuvwxyz",
+                        )
+                        .into_iter()
+                        .find(|i| i.start <= (abs, col) && (abs, col) <= i.end)
+                        .map(|i| (i.text.clone(), i.text))
+                    }
+                };
+                if let Some((uri, visible)) = link {
                     self.out.push(NavMsg::Open { uri, visible });
                 }
             }
@@ -1480,6 +1502,7 @@ mod tests {
             t,
             ViewCmd::Settings(ViewSettings {
                 word_extra: "-./_".into(),
+                word_forward: String::new(),
                 trim_trailing: true,
             }),
         );
@@ -2001,6 +2024,27 @@ mod tests {
         assert_eq!(v.take_out(), vec![NavMsg::Link(None)]);
         v.apply(&mut t, ViewCmd::Activate { row: 0, col: 0 });
         assert!(v.take_out().is_empty(), "no link, nothing to open");
+    }
+
+    #[test]
+    fn ctrl_click_opens_a_plain_detected_url() {
+        let mut t = term(3, 40, "see https://x.org/a, commit 1a2b3c4d\r\n");
+        let mut v = View::new();
+        // Column 6 is inside the URL: the open-modifier click opens it (INPUT-35).
+        v.apply(&mut t, ViewCmd::Activate { row: 0, col: 6 });
+        assert_eq!(
+            v.take_out(),
+            vec![NavMsg::Open {
+                uri: "https://x.org/a".into(),
+                visible: "https://x.org/a".into()
+            }]
+        );
+        // Column 0 is plain text: nothing opens.
+        v.apply(&mut t, ViewCmd::Activate { row: 0, col: 0 });
+        assert!(
+            v.take_out().is_empty(),
+            "no link and no URL under the pointer"
+        );
     }
 
     #[test]

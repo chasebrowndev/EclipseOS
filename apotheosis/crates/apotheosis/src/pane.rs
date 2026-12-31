@@ -336,8 +336,9 @@ pub(crate) type PaneKey = u64;
 
 /// Messages to the main loop. Pane messages carry the pane's id: one io thread per pane.
 pub(crate) enum MainMsg {
-    /// The user's Compose table, loaded off the main thread at startup (`None`: no file).
-    Compose(Option<apoth_input::compose::Table>),
+    /// The Compose table for generation `u64`, loaded off the main thread (`None`: no file, or
+    /// `keyboard.compose "off"`). A table for an older generation is dropped (INPUT-08).
+    Compose(u64, Option<apoth_input::compose::Table>),
     /// One reply unit for the pane's PTY, in arrival order.
     Reply(PaneKey, Vec<u8>),
     /// A control-socket reply computed on a worker, for client `u64`.
