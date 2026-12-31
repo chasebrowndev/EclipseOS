@@ -397,26 +397,14 @@ impl CopyOnSelect {
         matches!(self, CopyOnSelect::Clipboard | CopyOnSelect::Both)
     }
 
-    /// The four-way value, or the legacy bool row (`true` = primary). The schema row
-    /// (`apoth-config`, not this crate) is still a bool defaulting to `false`; while it sits at
-    /// that built-in default the spec default `primary` applies, and an explicit `false` from
-    /// any user layer means `none`.
+    /// The schema's four-way value (INPUT-39; default `primary`). Legacy booleans load as
+    /// `primary` or `none` in `apoth-config`, so only the enum reaches here.
     fn of(c: &Config) -> CopyOnSelect {
-        let path = "selection.copy-on-select";
-        match c.str(path) {
-            Some("none") => return CopyOnSelect::None,
-            Some("clipboard") => return CopyOnSelect::Clipboard,
-            Some("both") => return CopyOnSelect::Both,
-            Some(_) => return CopyOnSelect::Primary,
-            None => {}
-        }
-        let builtin = c
-            .origin(path)
-            .is_none_or(|o| o.layer == apoth_config::model::Layer::Default);
-        if c.bool(path) || builtin {
-            CopyOnSelect::Primary
-        } else {
-            CopyOnSelect::None
+        match c.str("selection.copy-on-select") {
+            Some("none") => CopyOnSelect::None,
+            Some("clipboard") => CopyOnSelect::Clipboard,
+            Some("both") => CopyOnSelect::Both,
+            _ => CopyOnSelect::Primary,
         }
     }
 }

@@ -418,3 +418,27 @@ fn an_unparsed_sequence_entry_denies_rather_than_allows() {
         "a misspelt decision must not allow the class: {e:?}"
     );
 }
+
+#[test]
+fn copy_on_select_takes_all_four_values_and_legacy_bools() {
+    // INPUT-39: the four-way enum, default primary.
+    for v in ["none", "primary", "clipboard", "both"] {
+        let r = user(&format!(
+            "version 1\nselection {{\n    copy-on-select \"{v}\"\n}}\n"
+        ));
+        assert!(r.is_valid(), "{v}: {}", r.render());
+        assert_eq!(r.config.str("selection.copy-on-select"), Some(v));
+    }
+    let r = user("");
+    assert_eq!(r.config.str("selection.copy-on-select"), Some("primary"));
+    // Legacy booleans still load: true is primary, false is none.
+    let r = user("version 1\nselection {\n    copy-on-select #true\n}\n");
+    assert!(r.is_valid(), "{}", r.render());
+    assert_eq!(r.config.str("selection.copy-on-select"), Some("primary"));
+    let r = user("version 1\nselection {\n    copy-on-select #false\n}\n");
+    assert!(r.is_valid(), "{}", r.render());
+    assert_eq!(r.config.str("selection.copy-on-select"), Some("none"));
+    // Anything else is refused, not coerced.
+    let r = user("version 1\nselection {\n    copy-on-select \"always\"\n}\n");
+    assert!(!r.is_valid());
+}

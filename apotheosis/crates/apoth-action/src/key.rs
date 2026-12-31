@@ -219,9 +219,18 @@ impl ArgType for ChordList {
     }
 }
 
-/// How well a chord matched a key event. Higher wins.
+/// The keysym name that matches any key whose modifiers equal the chord's (CONFIG-05).
+pub const CATCH_ALL: &str = "catch_all";
+
+/// How well a chord matched a key event. Higher wins. A `catch_all` chord ranks below every
+/// exact chord, so an exact bind in the same table always wins; a modified catch-all ranks
+/// above a bare one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Strength {
+    /// `catch_all` with no modifiers.
+    CatchAll,
+    /// `ctrl+catch_all` and other modified catch-alls.
+    CatchAllModified,
     /// Matched the symbol the key would produce unshifted.
     Unshifted,
     /// Matched the produced symbol.
@@ -243,15 +252,60 @@ pub struct KeyEvent<'a> {
     pub physical: &'a str,
 }
 
+/// Modifier keys by physical name and by keysym name. A lone press of one of these never
+/// matches a chord (CONFIG-05).
+const MODIFIER_PHYSICAL: &[&str] = &[
+    "ShiftLeft",
+    "ShiftRight",
+    "ControlLeft",
+    "ControlRight",
+    "AltLeft",
+    "AltRight",
+    "MetaLeft",
+    "MetaRight",
+    "SuperLeft",
+    "SuperRight",
+    "HyperLeft",
+    "HyperRight",
+];
+const MODIFIER_SYMBOLS: &[&str] = &[
+    "Shift_L",
+    "Shift_R",
+    "Control_L",
+    "Control_R",
+    "Alt_L",
+    "Alt_R",
+    "Meta_L",
+    "Meta_R",
+    "Super_L",
+    "Super_R",
+    "Hyper_L",
+    "Hyper_R",
+    "ISO_Level3_Shift",
+    "ISO_Level5_Shift",
+];
+
+fn lone_modifier(ev: &KeyEvent<'_>) -> bool {
+    MODIFIER_PHYSICAL.contains(&ev.physical)
+        || MODIFIER_SYMBOLS.contains(&ev.produced)
+        || MODIFIER_SYMBOLS.contains(&ev.unshifted)
+}
+
 impl KeyChord {
-    /// Match against a key event: physical beats symbol beats unshifted symbol (T-11 §3).
-    /// Modifiers must be exactly equal.
+    /// Match against a key event: physical beats symbol beats unshifted symbol, and any exact
+    /// chord beats `catch_all` (T-11 §3, CONFIG-05). Modifiers must be exactly equal. A lone
+    /// modifier press matches nothing.
     pub fn match_strength(&self, ev: &KeyEvent<'_>) -> Option<Strength> {
-        if self.mods != ev.mods {
+        if self.mods != ev.mods || lone_modifier(ev) {
             return None;
         }
         match &self.key {
             Key::Physical(p) => (p == ev.physical).then_some(Strength::Physical),
+            Key::Symbol(s) if s == CATCH_ALL => Some(if self.mods == Mods::NONE {
+                Strength::CatchAll
+            } else {
+                Strength::CatchAllModified
+            }),
             Key::Symbol(s) => {
                 if s == ev.produced {
                     Some(Strength::Symbol)
@@ -672,6 +726,51 @@ mod tests {
         assert_eq!(best_match(&chords, &ev), Some(2));
         assert_eq!(best_match(&chords[..2], &ev), Some(1));
         assert_eq!(best_match(&[c("ctrl+q")], &ev), None);
+    }
+
+    #[test]
+    fn catch_all_ranks_below_exact_and_modified_above_bare() {
+        let ev = KeyEvent {
+            mods: Mods::NONE,
+            produced: "x",
+            unshifted: "x",
+            physical: "KeyX",
+        };
+        let bare = c("catch_all").match_strength(&ev);
+        assert_eq!(bare, Some(Strength::CatchAll));
+        assert_eq!(c("x").match_strength(&ev), Some(Strength::Symbol));
+        assert!(Strength::CatchAll < Strength::CatchAllModified);
+        assert!(Strength::CatchAllModified < Strength::Unshifted);
+        // Modifiers must match exactly: a bare catch_all does not take ctrl+x.
+        let ctrl = KeyEvent {
+            mods: Mods::CTRL,
+            ..ev
+        };
+        assert_eq!(c("catch_all").match_strength(&ctrl), None);
+        assert_eq!(
+            c("ctrl+catch_all").match_strength(&ctrl),
+            Some(Strength::CatchAllModified)
+        );
+        assert_eq!(c("ctrl+catch_all").match_strength(&ev), None);
+        // A catch_all never matches a lone modifier press.
+        for (mods, physical, produced) in [
+            (Mods::SHIFT, "ShiftLeft", "Shift_L"),
+            (Mods::CTRL, "ControlRight", "Control_R"),
+            (Mods::NONE, "AltLeft", "Alt_L"),
+        ] {
+            let m = KeyEvent {
+                mods,
+                produced,
+                unshifted: produced,
+                physical,
+            };
+            assert_eq!(c("catch_all").match_strength(&m), None, "{physical}");
+            assert_eq!(c("ctrl+catch_all").match_strength(&m), None, "{physical}");
+        }
+        // The best of several chords: the exact one wins over either catch_all.
+        let chords = [c("catch_all"), c("ctrl+catch_all"), c("x")];
+        assert_eq!(best_match(&chords, &ev), Some(2));
+        assert_eq!(best_match(&chords[..2], &ctrl), Some(1));
     }
 
     #[test]

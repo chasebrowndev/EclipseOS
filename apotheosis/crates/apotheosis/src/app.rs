@@ -3600,14 +3600,20 @@ impl App {
         if bytes.is_empty() || self.paste.is_some() {
             return;
         }
+        let osc52 = origin == Origin::Selection
+            && self
+                .nav
+                .osc52_tag
+                .is_some_and(|(h, _)| h == nav::content_hash(&bytes));
+        // Rule (e) also covers a shell in the foreground without an OSC 133 mark (T-18 §4).
         let target = paste::Target {
             at_prompt: p.shared.at_prompt.load(Ordering::Acquire),
             bracketed_ok: p.shared.bracketed_ok.load(Ordering::Acquire),
-            osc52: origin == Origin::Selection
+            osc52,
+            shell: osc52
                 && self
-                    .nav
-                    .osc52_tag
-                    .is_some_and(|(h, _)| h == nav::content_hash(&bytes)),
+                    .foreground_name(id)
+                    .is_some_and(|n| paste::is_shell(&n)),
         };
         match paste::needs_confirm_at(&bytes, origin, modes, &self.settings.input.paste, target) {
             None => self.send_paste(id, &bytes),
@@ -5242,7 +5248,7 @@ impl App {
     fn on_events(&mut self, id: PaneKey, mut e: PaneEvents) {
         let uri = e.cwd.clone();
         if let Some(uri) = e.cwd.take() {
-            let path = crate::ctl::osc7::local_path(&uri, &self.hostname);
+            let path = crate::ctl::osc7::reported_path(&uri, &self.hostname);
             if let Some(p) = self.panes.get_mut(&id) {
                 p.cwd = path.clone();
                 let host = uri

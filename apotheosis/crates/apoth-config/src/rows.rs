@@ -42,6 +42,7 @@ const SHM_TX: &[&str] = &["local-only", "off"];
 const BLENDING: &[&str] = &["linear-corrected", "linear", "native"];
 const POWER: &[&str] = &["auto", "low", "high"];
 const HINTING: &[&str] = &["none", "light", "full"];
+const COPY_ON_SELECT: &[&str] = &["none", "primary", "clipboard", "both"];
 const GUARD: &[&str] = &["auto", "always", "never"];
 const PASTE_NL: &[&str] = &["as-is", "cr", "confirm"];
 const A11Y: &[&str] = &["auto", "on", "off"];
@@ -217,7 +218,7 @@ rows! {
     ("keyboard.ime", Ty::Bool, Dv::Bool(true), Window, false, Live, Behaviour, "Enable input methods."; "Input method", &[]),
     ("keyboard.xkb-backend", Ty::Enum(XKB_BACKEND), Dv::Str("kbvm"), Global, false, Restart, Behaviour, "Keymap backend."; "XKB backend", &[]),
     ("keyboard.backspace", Ty::Enum(BACKSPACE), Dv::Str("del"), Pane, true, Live, Behaviour, "Byte sent by Backspace."; "Backspace sends", &[]),
-    ("selection.copy-on-select", Ty::Bool, Dv::Bool(false), Window, true, Live, Behaviour, "Copy to the primary selection when selecting."; "Copy on select", &[]),
+    ("selection.copy-on-select", Ty::Enum(COPY_ON_SELECT), Dv::Str("primary"), Window, true, Live, Behaviour, "Copy the selection on release: none, primary, clipboard or both."; "Copy on select", &[]),
     ("selection.clear-on-copy", Ty::Bool, Dv::Bool(false), Window, true, Live, Behaviour, "Clear the selection after copying."; "Clear on copy", &[]),
     ("selection.clear-on-typing", Ty::Bool, Dv::Bool(true), Window, true, Live, Behaviour, "Clear the selection when typing."; "Clear on typing", &[]),
     ("selection.trim-trailing-spaces", Ty::Bool, Dv::Bool(true), Window, true, Live, Behaviour, "Trim trailing spaces from copied lines."; "Trim trailing spaces", &[]),

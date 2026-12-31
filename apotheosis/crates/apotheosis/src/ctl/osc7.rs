@@ -40,6 +40,18 @@ fn decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The path of a pane's reported working directory: an OSC 7 `file://` URI (host checked by
+/// [`local_path`]), or an OSC 9;9 absolute path, which the terminal already decoded and which
+/// carries no host (INTEGRATION-25).
+#[must_use]
+pub(crate) fn reported_path(report: &str, hostname: &str) -> Option<PathBuf> {
+    if report.starts_with('/') {
+        Some(PathBuf::from(report))
+    } else {
+        local_path(report, hostname)
+    }
+}
+
 /// This machine's host name (read once at startup).
 #[must_use]
 pub(crate) fn hostname() -> String {
@@ -71,5 +83,20 @@ mod tests {
         assert_eq!(local_path("file:///a%00b", "box"), None);
         assert_eq!(local_path("file:///a%zz", "box"), None);
         assert_eq!(local_path("http://box/tmp", "box"), None);
+    }
+
+    #[test]
+    fn conemu_paths_are_taken_as_written() {
+        // OSC 9;9 paths are not percent-decoded; a `%` is part of the name.
+        assert_eq!(
+            reported_path("/home/u/50%25", "box"),
+            Some(PathBuf::from("/home/u/50%25"))
+        );
+        assert_eq!(
+            reported_path("file:///home/u/50%25", "box"),
+            Some(PathBuf::from("/home/u/50%"))
+        );
+        assert_eq!(reported_path("file://other/tmp", "box"), None);
+        assert_eq!(reported_path("relative", "box"), None);
     }
 }

@@ -36,14 +36,17 @@ pub(crate) struct Pending99 {
 
 enum Nine {
     Progress,
+    /// `9;9;<path>`: the working directory (INTEGRATION-25, T-14 §3).
+    Cwd,
     Silent,
     Text,
 }
 
 /// OSC 9 by its first field (T-03 / T-18 §6): everything up to `;`. A decimal 1-12 is a
-/// ConEmu sub-command (`4` is progress, the rest are consumed silently); any other field,
-/// including `4=` or `4:x`, is notification text. The head's selector stops at `=` and `:`
-/// (OSC 1337 needs that), so the byte that ended it is checked here.
+/// ConEmu sub-command (`4` is progress, `9` reports the working directory, the rest are
+/// consumed silently); any other field, including `4=` or `4:x`, is notification text. The
+/// head's selector stops at `=` and `:` (OSC 1337 needs that), so the byte that ended it is
+/// checked here.
 fn classify_nine(head: &StrHead) -> Nine {
     let sel = head.osc_selector();
     let field_ends = matches!(head.osc_selector_end(), 0 | b';');
@@ -56,6 +59,7 @@ fn classify_nine(head: &StrHead) -> Nine {
     }
     match v {
         4 => Nine::Progress,
+        9 => Nine::Cwd,
         1..=12 => Nine::Silent,
         _ => Nine::Text,
     }
@@ -109,6 +113,22 @@ pub(crate) fn b64_decode(s: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The path of an OSC 9;9 report (T-03 §3, INTEGRATION-25): an absolute path with one pair of
+/// surrounding double quotes removed. It is not percent-decoded, and any control character
+/// (NUL included) refuses it. The report is stored as the path itself, so a consumer tells it
+/// from an OSC 7 URI by the leading `/`.
+fn conemu_cwd(raw: &[u8]) -> Option<String> {
+    let raw = match raw {
+        [b'"', inner @ .., b'"'] => inner,
+        other => other,
+    };
+    if raw.first() != Some(&b'/') {
+        return None;
+    }
+    let s = String::from_utf8(raw.to_vec()).ok()?;
+    (!s.chars().any(char::is_control)).then_some(s)
+}
+
 impl Machine {
     pub(crate) fn str_start(&mut self, kind: StrKind, head: &StrHead) -> StrRoute {
         self.sbuf.clear();
@@ -134,6 +154,7 @@ impl Machine {
                     133 | 633 => (StrMode::Mark, CAP_133),
                     9 => match classify_nine(head) {
                         Nine::Progress => (StrMode::Progress, CAP_PROGRESS),
+                        Nine::Cwd => (StrMode::ConEmuCwd, CAP_SMALL),
                         Nine::Silent => return StrRoute::SKIP,
                         Nine::Text => (StrMode::Notify, CAP_NOTIFY),
                     },
@@ -283,6 +304,15 @@ impl Machine {
                 {
                     self.cwd_uri = Some(s.clone());
                     self.events.cwd = Some(s);
+                }
+            }
+            StrMode::ConEmuCwd => {
+                // The buffer is `9;<path>`. A report that is not an absolute path is ignored.
+                if self.cfg.shell_integration
+                    && let Some(path) = conemu_cwd(buf.strip_prefix(b"9;").unwrap_or_default())
+                {
+                    self.cwd_uri = Some(path.clone());
+                    self.events.cwd = Some(path);
                 }
             }
             StrMode::Link => self.osc_link(buf),

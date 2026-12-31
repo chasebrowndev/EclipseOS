@@ -688,7 +688,7 @@ impl App {
             let _ = ev.set("command", FieldValue::Str(cmd));
         }
         if let Some(cwd) = c.cwd {
-            let cwd = crate::ctl::osc7::local_path(&cwd, &self.hostname)
+            let cwd = crate::ctl::osc7::reported_path(&cwd, &self.hostname)
                 .map_or(cwd, |p| p.to_string_lossy().into_owned());
             let _ = ev.set("cwd", FieldValue::Str(cwd));
         }
