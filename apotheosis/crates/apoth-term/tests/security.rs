@@ -527,3 +527,38 @@ fn command_transitions_are_queued_in_order() {
     let b = t.blocks().get(ids[0]).unwrap();
     assert_eq!((b.exit, b.cmdline.as_deref()), (Some(2), Some("ls")));
 }
+
+/// SHELLINTEGRATION-01: `shell-integration.enabled #false` (`TermConfig::shell_integration`
+/// off) makes OSC 7 and OSC 133 do nothing: no block, no mark event, no cwd. The text the
+/// sequences wrap is still ordinary output.
+#[test]
+fn shell_integration_off_ignores_osc_7_and_133() {
+    let mut t = Term::new(TermConfig {
+        rows: 4,
+        cols: 20,
+        shell_integration: false,
+        ..TermConfig::default()
+    });
+    feed(
+        &mut t,
+        "\x1b]7;file://h/tmp\x07\x1b]133;A\x07$ \x1b]133;B\x07make\r\n\x1b]133;C;cmdline=make\x07out\r\n\x1b]133;D;0\x07",
+    );
+    assert!(t.blocks().is_empty(), "no block may be recorded");
+    assert!(t.events_ref().marks.is_empty(), "no mark event");
+    assert!(t.events_ref().cwd.is_none(), "no cwd from OSC 7");
+    assert!(!t.at_prompt());
+    assert_eq!(t.row_text(0).trim_end(), "$ make");
+}
+
+/// The live switch: a pane that was started with integration on stops honouring it after the
+/// setting turns off, and honours it again when it turns back on.
+#[test]
+fn shell_integration_can_be_switched_live() {
+    let mut t = term_with(0);
+    t.set_shell_integration(false);
+    feed(&mut t, "\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n");
+    assert!(t.blocks().is_empty());
+    t.set_shell_integration(true);
+    feed(&mut t, "\x1b]133;A\x07$ \x1b]133;B\x07pwd\r\n");
+    assert_eq!(t.blocks().len(), 1);
+}

@@ -119,7 +119,23 @@ impl PanePx {
     }
 }
 
-/// Place the tab's panes (stack header lines are skipped: this binary makes no stacks).
+/// The grid (rows, cols) of a tiled rectangle: one column or row less on each side that has a
+/// neighbour (the divider), never less than one cell.
+fn grid_dims(r: apoth_mux::Rect, size: Size) -> (usize, usize) {
+    let w = if r.x + r.w < size.cols {
+        r.w.saturating_sub(1)
+    } else {
+        r.w
+    };
+    let h = if r.y + r.h < size.rows {
+        r.h.saturating_sub(1)
+    } else {
+        r.h
+    };
+    (h.max(1) as usize, w.max(1) as usize)
+}
+
+/// Place the tab's panes (stack header lines are skipped: they are not panes' grids).
 pub(crate) fn panes(
     placed: &[Placed],
     size: Size,
@@ -131,23 +147,13 @@ pub(crate) fn panes(
         .filter(|p| !p.header)
         .map(|p| {
             let r = p.rect;
-            let w = if r.x + r.w < size.cols {
-                r.w.saturating_sub(1)
-            } else {
-                r.w
-            };
-            let h = if r.y + r.h < size.rows {
-                r.h.saturating_sub(1)
-            } else {
-                r.h
-            };
             PanePx {
                 id: p.pane,
                 origin: (
                     origin.0 + (r.x * cell.0) as i32,
                     origin.1 + (r.y * cell.1) as i32,
                 ),
-                dims: (h.max(1) as usize, w.max(1) as usize),
+                dims: grid_dims(r, size),
                 floating: false,
             }
         })
@@ -174,10 +180,18 @@ pub(crate) fn floats(tab: &apoth_mux::Tab, origin: (i32, i32), cell: (u32, u32))
 
 /// Every pane's grid in the tab, shown or not (hidden floats keep their size).
 pub(crate) fn all_dims(tab: &apoth_mux::Tab, cell: (u32, u32)) -> Vec<(PaneId, (usize, usize))> {
-    let mut v: Vec<_> = panes(&tab.layout(), tab.size(), (0, 0), cell)
+    let size = tab.size();
+    let mut v: Vec<_> = panes(&tab.layout(), size, (0, 0), cell)
         .into_iter()
         .map(|p| (p.id, p.dims))
         .collect();
+    // MUX-17: a stack member that is not expanded has no placement, but its grid is the body
+    // its stack gives the expanded member. Sized so, its output is kept at the right width.
+    v.extend(
+        tab.hidden_stack_bodies()
+            .into_iter()
+            .map(|(id, r)| (id, grid_dims(r, size))),
+    );
     v.extend(
         tab.floats()
             .iter()

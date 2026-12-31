@@ -265,7 +265,8 @@ impl Machine {
                 self.colors_moved();
             }
             StrMode::Cwd => {
-                if let Ok(s) = String::from_utf8(buf.to_vec())
+                if self.cfg.shell_integration
+                    && let Ok(s) = String::from_utf8(buf.to_vec())
                     && s.starts_with("file://")
                     && !s.chars().any(char::is_control)
                 {
@@ -511,6 +512,9 @@ impl Machine {
 
     /// OSC 133 / 633 marks (T-14 §1). `A`-`D` raise a mark event; `L` and `P` do not.
     fn osc_mark(&mut self, buf: &[u8]) {
+        if !self.cfg.shell_integration {
+            return;
+        }
         let Some(&k) = buf.first() else {
             return;
         };

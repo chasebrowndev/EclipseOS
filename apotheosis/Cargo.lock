@@ -376,6 +376,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "signal-hook",
  "tracing",
  "tracing-journald",
  "tracing-subscriber",

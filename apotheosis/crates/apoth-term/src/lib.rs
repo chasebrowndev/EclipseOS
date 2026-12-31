@@ -416,6 +416,22 @@ impl Term {
         g.iterm2 = iterm2;
     }
 
+    /// Live `shell-integration.enabled` for a running pane (SHELLINTEGRATION-01). Off: OSC 7 and
+    /// OSC 133/633 are ignored from the next sequence on; blocks already recorded are kept.
+    pub fn set_shell_integration(&mut self, on: bool) {
+        self.m.cfg.shell_integration = on;
+    }
+
+    /// Live `scrollback.lines` and `scrollback.bytes` for a running pane (SCROLLBACKSEARCH-03).
+    /// Both screens take them now: history over a new bound is evicted at once, and later output
+    /// obeys it. The stored config keeps them for a screen made later.
+    pub fn set_scrollback_limits(&mut self, limits: apoth_grid::Limits) {
+        self.m.cfg.scrollback = limits;
+        for p in &mut self.m.panes {
+            p.grid.set_limits(limits);
+        }
+    }
+
     /// Full reset (RIS).
     pub fn reset(&mut self) {
         self.m.ris();
@@ -669,6 +685,71 @@ pub fn abs_row_text(g: &Screen, abs: usize) -> Option<String> {
 #[cfg(test)]
 mod input_config_tests {
     use super::*;
+
+    /// SCROLLBACKSEARCH-03: a live `scrollback.lines` change reaches a running pane's history.
+    /// Eviction is by whole pages (T-02 §4), so the history falls to about one page rather than
+    /// to the exact line count; the test feeds enough output for several pages.
+    #[test]
+    fn a_live_scrollback_limit_applies_to_the_running_screen() {
+        let now = Instant::now();
+        let mut t = Term::new(TermConfig {
+            rows: 5,
+            cols: 20,
+            ..TermConfig::default()
+        });
+        let mut text = Vec::new();
+        for i in 0..20_000 {
+            text.extend_from_slice(format!("line {i}\r\n").as_bytes());
+        }
+        t.feed(&text, now);
+        let before = t.grid().history_rows();
+        assert!(before > 10_000, "history before the change: {before}");
+        t.set_scrollback_limits(apoth_grid::Limits {
+            bytes: 64 << 20,
+            lines: Some(10),
+        });
+        let after = t.grid().history_rows();
+        assert!(
+            after < before / 2,
+            "the new bound evicts at once: {before} -> {after}"
+        );
+        t.feed(&text, now);
+        assert!(
+            t.grid().history_rows() < before / 2,
+            "later output obeys the bound too"
+        );
+        // The limit is part of the stored config: a screen made later (a history clear) takes it.
+        assert_eq!(t.m.cfg.scrollback.lines, Some(10));
+    }
+
+    /// CONFIG-31: `set_graphics_toggles` reaches a running pane both ways: DA1 names sixel only
+    /// while it is on, and a kitty APC is answered only while kitty graphics are on.
+    #[test]
+    fn live_graphics_toggles_change_da1_and_kitty_both_ways() {
+        let now = Instant::now();
+        let mut t = Term::new(TermConfig::default());
+        let da1 = |t: &mut Term| {
+            t.feed(b"\x1b[c", now);
+            String::from_utf8(t.replies().take_all()).unwrap()
+        };
+        assert_eq!(da1(&mut t), "\x1b[?62;4;22c");
+        t.set_graphics_toggles(true, false, true);
+        assert_eq!(da1(&mut t), "\x1b[?62;22c", "sixel off");
+        t.set_graphics_toggles(true, true, true);
+        assert_eq!(da1(&mut t), "\x1b[?62;4;22c", "sixel back on");
+        // A kitty query (`a=q`, 1x1 RGB, no data) is answered with OK only while kitty is on.
+        let query = b"\x1b_Gi=31,s=1,v=1,a=q,f=24;AAAA\x1b\\";
+        t.set_graphics_toggles(false, true, true);
+        t.feed(query, now);
+        assert!(
+            t.replies().take_all().is_empty(),
+            "kitty off answers nothing"
+        );
+        t.set_graphics_toggles(true, true, true);
+        t.feed(query, now);
+        let r = String::from_utf8(t.replies().take_all()).unwrap();
+        assert!(r.contains("OK"), "kitty back on: {r:?}");
+    }
 
     #[test]
     fn backspace_bs_starts_set_survives_reset_and_reloads() {

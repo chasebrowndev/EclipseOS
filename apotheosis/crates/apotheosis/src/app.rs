@@ -634,6 +634,7 @@ pub(crate) fn run(
         tracing::warn!(binds = app.keymap.dropped, "some binds were not understood");
     }
     app.start_watch(&files);
+    app.start_reload_signal();
     let mut errors = errors;
     errors.extend(error_positions(&app.recompile_rules()));
     app.seed_consent(automation::load_consent());
@@ -5155,7 +5156,15 @@ impl App {
         if e.audio_unavailable {
             self.media_muted_notice(id);
         }
+        let vars_changed = !e.vars.is_empty();
         self.auto_pane_events(id, &mut e, uri.as_deref());
+        // The window title template may read a program-set variable, and the title above was
+        // rendered before this batch's variables were stored. Render it again so a SetUserVar
+        // shows at once, with or without an OSC 2 in the same write (UI-07, SHELLINTEGRATION-16).
+        if vars_changed && self.focused() == Some(id) {
+            let title = self.window_title_now();
+            self.handle.set_title(self.win, &title);
+        }
     }
 
     // --------------------------------------------------------------- lifecycle
@@ -5274,6 +5283,31 @@ impl App {
                 tracing::warn!(%why, "cannot watch the configuration; polling");
                 self.start_poll();
             }
+        }
+    }
+
+    /// CONFIG-11: SIGUSR1 reloads the configuration (`reload::reload_signal`). Without it the
+    /// signal's default action ends the terminal.
+    fn start_reload_signal(&mut self) {
+        let rd = match crate::reload::reload_signal() {
+            Ok(rd) => rd,
+            Err(e) => {
+                tracing::warn!(errno = e.raw_os_error(), "cannot listen for SIGUSR1");
+                return;
+            }
+        };
+        let registered = self.lh.insert_source(
+            Generic::new(rd, Interest::READ, Mode::Level),
+            |_, rd, app: &mut App| {
+                if crate::reload::drain_reload_signal(rd) {
+                    tracing::info!("config reload requested by SIGUSR1");
+                    app.start_reload();
+                }
+                Ok(PostAction::Continue)
+            },
+        );
+        if let Err(e) = registered {
+            tracing::warn!(why = %e.error, "cannot listen for SIGUSR1");
         }
     }
 
@@ -5475,6 +5509,8 @@ impl App {
             );
             let g = &t.graphics;
             term.set_graphics_toggles(g.kitty, g.sixel, g.iterm2);
+            term.set_scrollback_limits(t.scrollback);
+            term.set_shell_integration(t.shell_integration);
         }
         if f.render {
             self.send_render_update(f.font);
@@ -5507,11 +5543,9 @@ impl App {
             }
         }
         if f.term {
-            // HOOK(apoth-term): the running Term has no config setter yet (scrollback,
-            // OSC 52, default cursor, sync timeout in the io thread); these keys take effect
-            // for the next pane. The render-side sync timeout and echo window are live, and
-            // the graphics toggles are applied to running panes above.
-            tracing::debug!("term-owned keys changed; they apply to new panes");
+            // The running Terms take scrollback and the graphics toggles above. OSC 52, the
+            // default cursor and the sync timeout in the io thread still apply to new panes.
+            tracing::debug!("term-owned keys changed; some apply to new panes");
         }
         let mut new_restart = false;
         for (path, class) in &a.deferred {

@@ -99,6 +99,9 @@ pub struct TermConfig {
     pub cursor: CursorStyle,
     /// Denied sequence classes ([`deny`] bits; 0 = everything allowed).
     pub deny: u32,
+    /// `shell-integration.enabled`: when off, OSC 7 (cwd) and OSC 133/633 (marks, blocks) are
+    /// ignored as if the terminal did not know them (SHELLINTEGRATION-01).
+    pub shell_integration: bool,
 }
 
 impl Default for TermConfig {
@@ -137,6 +140,7 @@ impl Default for TermConfig {
                 blink: false,
             },
             deny: 0,
+            shell_integration: true,
         }
     }
 }

@@ -699,6 +699,7 @@ impl Settings {
         term.backspace_bs = c.str("keyboard.backspace") == Some("bs");
         term.alt_sends_escape = c.bool("keyboard.alt-sends-escape");
         term.alt_scroll = c.bool("mouse.alternate-scroll-mode");
+        term.shell_integration = c.bool("shell-integration.enabled");
         graphics_config(c, &mut term.graphics);
 
         let env = c
@@ -887,14 +888,40 @@ fn render_title(template: &str, f: &crate::rules::Snapshot, fallback: &str) -> S
 /// Shell resolution (CONFIG-41): `shell.program`, then `$SHELL`, then the passwd entry of the
 /// real uid, then `/bin/sh`.
 pub(crate) fn resolve_shell(configured: Option<&str>) -> String {
+    let env = std::env::var("SHELL").ok();
+    let passwd = passwd_shell(Path::new("/etc/passwd"), rustix::process::getuid().as_raw());
+    if configured.is_none()
+        && let Some(e) = env.as_deref().filter(|e| !e.is_empty())
+        && !usable_shell(e)
+    {
+        tracing::warn!("$SHELL is not an executable file; using the passwd shell");
+    }
+    choose_shell(configured, env.as_deref(), passwd.as_deref(), usable_shell)
+}
+
+/// The pure choice behind `resolve_shell`: a configured program is taken as given; otherwise the
+/// first usable of `$SHELL` and the passwd shell, then `/bin/sh` (CONFIG-41).
+pub(crate) fn choose_shell(
+    configured: Option<&str>,
+    env: Option<&str>,
+    passwd: Option<&str>,
+    usable: impl Fn(&str) -> bool,
+) -> String {
     if let Some(p) = configured {
         return p.to_owned();
     }
-    if let Some(s) = std::env::var("SHELL").ok().filter(|s| !s.is_empty()) {
-        return s;
-    }
-    passwd_shell(Path::new("/etc/passwd"), rustix::process::getuid().as_raw())
-        .unwrap_or_else(|| "/bin/sh".to_owned())
+    [env.filter(|e| !e.is_empty()), passwd]
+        .into_iter()
+        .flatten()
+        .find(|&p| usable(p))
+        .unwrap_or("/bin/sh")
+        .to_owned()
+}
+
+/// A shell is usable when it is an executable regular file (following symlinks).
+pub(crate) fn usable_shell(path: &str) -> bool {
+    rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+        && std::fs::metadata(path).is_ok_and(|m| m.is_file())
 }
 
 /// The login shell of `uid` in a passwd-format file.
@@ -1242,6 +1269,40 @@ mod tests {
     #[test]
     fn configured_shell_wins() {
         assert_eq!(resolve_shell(Some("/bin/dash")), "/bin/dash");
+    }
+
+    /// CONFIG-41: an unusable `$SHELL` (missing, or not an executable file) falls back to the
+    /// passwd shell, then `/bin/sh`. A configured `shell.program` is taken as given.
+    #[test]
+    fn an_unusable_shell_env_falls_back_to_the_passwd_shell() {
+        let usable = |p: &str| p == "/bin/zsh" || p == "/bin/sh";
+        assert_eq!(
+            choose_shell(None, Some("/nonexistent/sh"), Some("/bin/zsh"), usable),
+            "/bin/zsh"
+        );
+        assert_eq!(
+            choose_shell(None, Some("/etc/passwd"), Some("/bin/zsh"), usable),
+            "/bin/zsh"
+        );
+        assert_eq!(
+            choose_shell(None, Some("/bin/sh"), Some("/bin/zsh"), usable),
+            "/bin/sh"
+        );
+        assert_eq!(
+            choose_shell(None, None, Some("/nonexistent/x"), usable),
+            "/bin/sh"
+        );
+        assert_eq!(
+            choose_shell(Some("/bin/dash"), Some("/nonexistent"), None, usable),
+            "/bin/dash"
+        );
+    }
+
+    #[test]
+    fn usable_shell_needs_an_executable_file() {
+        assert!(usable_shell("/bin/sh"));
+        assert!(!usable_shell("/etc/passwd"));
+        assert!(!usable_shell("/nonexistent/sh"));
     }
 
     #[test]
