@@ -715,3 +715,26 @@ mod tests {
         assert_eq!(m::EYE_FRAME_MS, bar::EYE_FRAME_MS);
     }
 }
+
+/// The heights the password sheet opens at, as measured, so the first fit
+/// changes nothing: a window resized under a sheet is how its panes came to
+/// land apart from their content.
+pub mod prompt {
+    /// A field sheet whose line is machine text (a command, an address).
+    pub const FIELD_H: f32 = 280.0;
+    /// A field sheet whose line is a name (Wi-Fi, API key).
+    pub const NAMED_H: f32 = 282.0;
+    /// A sheet showing a code, and a bare yes/no one.
+    pub const CODE_H: f32 = 273.0;
+    pub const YES_NO_H: f32 = 209.0;
+    /// A Terminal sheet's warning chip and the air above it.
+    pub const CHIP_ROW_H: f32 = 42.0;
+    /// A Terminal sheet's folded Details link and the air above it.
+    pub const DETAILS_LINK_H: f32 = 40.0;
+    /// The line under the title and its gap, when there is none.
+    pub const SECOND_LINE_H: f32 = 19.0;
+    /// One more line of a wrapped command.
+    pub const CMD_LINE_H: f32 = 15.0;
+    /// Characters of the mono line that fit the sheet; past it, it wraps.
+    pub const LINE_CHARS: usize = 46;
+}
