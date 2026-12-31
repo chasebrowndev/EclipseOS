@@ -271,6 +271,15 @@ fn generate() -> String {
          values you actually have; `ec-ctl config migrate` splits a legacy\n\
          single-file `abyss.kdl` into the two.\n\n\
          KDL v2: booleans are `#true` and `#false`, never bare `true`.\n\n\
+         From a shell or an agent, use `ec-ctl` ([EC-CTL.md](EC-CTL.md)); the value is\n\
+         typed by the setting's type, so `true`, not `#true`:\n\n\
+         ```sh\n\
+         ec-ctl set KEY=VALUE [KEY=VALUE...]     # several pairs are one atomic write\n\
+         ec-ctl set KEY='[\"a\",\"b\"]'              # a list of strings; '[]' empties it\n\
+         ec-ctl config add KEY ITEM...           # also: config remove KEY ITEM...\n\
+         ec-ctl unset KEY...                     # back to the default\n\
+         ec-ctl config list --json               # also: config describe KEY --json\n\
+         ```\n\n\
          Add-ons are not configured here (ADR 0066). An installed add-on package's\n\
          manifest in `/usr/share/eclipse/addons/` turns on hooks; no key in either file\n\
          can. `get_config` reports them on every reply as `addons: [{\"id\", \"name\",\n\

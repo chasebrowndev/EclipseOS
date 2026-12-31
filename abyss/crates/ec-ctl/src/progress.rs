@@ -14,39 +14,29 @@ use std::{
 use ec_ipc::progress::{socket_path, Request};
 use serde_json::Value;
 
-pub const USAGE: &str = "\
-ec-ctl progress — show work in the progress widget
+const USAGE: &str = "see `ec-ctl help progress`";
 
-  progress start <id> [--label L] [--total BYTES]
-  progress set <id> <value> [--eta SECS]
-                               0.4 or 40% is a fraction; 400 is bytes (needs --total);
-                               --eta is your own estimate of the seconds left
-  progress done <id>
-  progress abort <id>          the work failed or was cancelled; not kept as a typical run
-  progress list
-";
-
-pub fn run(args: &[String]) -> ExitCode {
-    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
-        print!("{USAGE}");
-        return ExitCode::SUCCESS;
-    }
-    match parse(args).and_then(send) {
-        Ok(Reply::Ok) => ExitCode::SUCCESS,
-        Ok(Reply::Jobs(text)) => {
-            print!("{text}");
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("ec-ctl: {e}");
-            ExitCode::FAILURE
-        }
+pub fn run(args: &[String], json: bool) -> ExitCode {
+    match parse(args) {
+        Err(e) => super::fail(json, &e, 2),
+        Ok(req) => match send(req) {
+            Ok(reply) => {
+                match reply {
+                    Reply::Ok if json => println!("{}", serde_json::json!({"ok": true})),
+                    Reply::Ok => {}
+                    Reply::Jobs(_, v) if json => println!("{v}"),
+                    Reply::Jobs(text, _) => print!("{text}"),
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => super::fail(json, &e, 1),
+        },
     }
 }
 
 enum Reply {
     Ok,
-    Jobs(String),
+    Jobs(String, Value),
 }
 
 fn parse(args: &[String]) -> Result<Request, String> {
@@ -153,7 +143,7 @@ fn send(req: Request) -> Result<Reply, String> {
         return Err(why.to_owned());
     }
     match req {
-        Request::List => Ok(Reply::Jobs(list_text(&v))),
+        Request::List => Ok(Reply::Jobs(list_text(&v), v)),
         _ => Ok(Reply::Ok),
     }
 }
