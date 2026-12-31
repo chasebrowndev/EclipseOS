@@ -43,6 +43,8 @@ pub enum Rule {
     StyleFamily,
     /// The n-th `font.map` entry.
     Map(usize),
+    /// `font.emoji-family`, for a cluster with emoji presentation.
+    Emoji,
     /// The n-th `font.fallback` family.
     Fallback(usize),
     /// System coverage index.
@@ -458,12 +460,30 @@ impl FontSystem {
                 return r;
             }
         }
+        // `font.emoji-family` next, for emoji presentation only (colour faces first).
+        let emoji_family = match presentation(&cps) {
+            Presentation::Emoji => self.config.emoji_family.clone(),
+            _ => None,
+        };
+        if let Some(fam) = emoji_family.as_deref() {
+            for &filter in passes {
+                if let Some(p) = self.family_cover(fam, style, &required, filter)
+                    && let Some(i) = self.instance(&p, style, false)
+                {
+                    return Resolved {
+                        face: Some(i),
+                        rule: Rule::Emoji,
+                        partial: false,
+                    };
+                }
+            }
+        }
         for &filter in passes {
             if let Some(r) = self.resolve_pass(style, &required, base, script, filter) {
                 return r;
             }
         }
-        self.resolve_partial(style, &required, base)
+        self.resolve_partial(style, &required, base, emoji_family.as_deref())
     }
 
     // 1. font.map
@@ -645,7 +665,13 @@ impl FontSystem {
 
     /// No face covers the whole cluster: take the face covering the most code points, as long
     /// as it covers the base. Otherwise the tofu.
-    fn resolve_partial(&mut self, style: Style, required: &[u32], base: u32) -> Resolved {
+    fn resolve_partial(
+        &mut self,
+        style: Style,
+        required: &[u32],
+        base: u32,
+        emoji_family: Option<&str>,
+    ) -> Resolved {
         let mut best: Option<(usize, FaceRef, Rule)> = None;
         let consider = |sys: &FontSystem,
                         r: FaceRef,
@@ -665,6 +691,11 @@ impl FontSystem {
                 for p in self.pick_in_family(fam, style) {
                     consider(self, p.r, Rule::Map(n), &mut best);
                 }
+            }
+        }
+        if let Some(fam) = emoji_family {
+            for p in self.pick_in_family(fam, style) {
+                consider(self, p.r, Rule::Emoji, &mut best);
             }
         }
         if let Some(fam) = self.style_family(style) {
