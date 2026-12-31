@@ -23,7 +23,7 @@ pub struct Version {
 }
 
 /// The version this build speaks.
-pub const VERSION: Version = Version { major: 0, minor: 2 };
+pub const VERSION: Version = Version { major: 0, minor: 3 };
 
 /// Largest payload accepted or produced, in bytes.
 pub const MAX_FRAME: u32 = 64 << 20;
@@ -335,6 +335,28 @@ pub enum Request {
     FsInfo {
         path: Vec<u8>,
     },
+    /// Recursive search of the names under the directory `root` (FOG
+    /// §UI and navigation/Search). `id` is chosen by the client and echoed in
+    /// every [`Reply::SearchBatch`] and the closing [`Reply::SearchDone`].
+    /// `query` is a non-empty, case-insensitive subsequence match on each
+    /// name (see [`fuzzy_match`]). `show_hidden` is the view's hidden-files
+    /// setting. Walks never follow symlinks or leave `root`'s filesystem,
+    /// and honour `.gitignore` and `.ignore` files and skip cache
+    /// directories (`CACHEDIR.TAG`). A client has at most one search: a new
+    /// `Search` cancels its previous one, which ends with `SearchDone` with
+    /// `cancelled` set. Refused with `Error` (`EINVAL` for an empty or
+    /// overlong query, else the errno of `root`) before any batch.
+    Search {
+        id: u64,
+        root: Vec<u8>,
+        query: String,
+        show_hidden: bool,
+    },
+    /// Stop search `id` (the client's current one). Unknown or finished ids
+    /// are ignored; the search still ends with `SearchDone`.
+    CancelSearch {
+        id: u64,
+    },
 }
 
 /// `ec-fogd` to client.
@@ -427,6 +449,48 @@ pub enum Reply {
     ConfigReloaded {
         text: String,
     },
+    /// Hits of search `id`, in walk order (not sorted), in batches of up to
+    /// 256. `path` is relative to the search root, components joined with
+    /// `/`, raw bytes.
+    SearchBatch {
+        id: u64,
+        hits: Vec<SearchHit>,
+    },
+    /// The last reply of search `id`. `truncated`: the walk stopped at the
+    /// hit or entry bound, so more matches may exist. `cancelled`: stopped
+    /// by `CancelSearch`, a newer `Search`, or the client's disconnect (the
+    /// last that cannot be received). Batches before it are complete.
+    SearchDone {
+        id: u64,
+        truncated: bool,
+        cancelled: bool,
+    },
+}
+
+/// One match of a recursive search (see [`Reply::SearchBatch`]).
+/// `kind` comes from the directory entry, without a stat. `size` and
+/// `mtime_ns` are read with one `lstat` per match, and are `None` if that
+/// failed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub path: Vec<u8>,
+    pub kind: Kind,
+    pub size: Option<u64>,
+    pub mtime_ns: Option<i128>,
+}
+
+/// Longest accepted [`Request::Search`] query, in bytes.
+pub const MAX_QUERY: usize = 256;
+
+/// Case-insensitive (ASCII) subsequence match: every byte of `needle`, in
+/// order, somewhere in `hay`. The type-to-filter and search matcher (FOG
+/// §UI and navigation/Keyboard model); nothing is ranked.
+pub fn fuzzy_match(needle: &str, hay: &[u8]) -> bool {
+    let mut hay = hay.iter();
+    needle
+        .as_bytes()
+        .iter()
+        .all(|n| hay.any(|h| h.eq_ignore_ascii_case(n)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -881,11 +945,29 @@ mod tests {
                 },
             },
             Request::FsInfo { path: p(b"/\xffm") },
+            Request::Search {
+                id: 4,
+                root: p(b"/\xffroot"),
+                query: "rep".into(),
+                show_hidden: true,
+            },
+            Request::CancelSearch { id: 4 },
         ];
         assert_eq!(ConflictPolicy::default(), ConflictPolicy::Fail);
         for r in reqs {
             assert_eq!(decode::<Request>(&encode(&r).unwrap()).unwrap(), r);
         }
+    }
+
+    #[test]
+    fn fuzzy_is_an_ordered_case_folded_subsequence() {
+        assert!(fuzzy_match("", b"x"));
+        assert!(fuzzy_match("RPT", b"report.txt"));
+        assert!(fuzzy_match("rep", b"REPORT"));
+        assert!(!fuzzy_match("tr", b"report"));
+        assert!(!fuzzy_match("aa", b"a"));
+        // Raw non-UTF-8 bytes are matched as bytes; only ASCII folds.
+        assert!(fuzzy_match("ab", b"\xffa\xfeb"));
     }
 
     #[tokio::test]
@@ -984,6 +1066,28 @@ mod tests {
             },
             Reply::ConfigReloaded {
                 text: String::new(),
+            },
+            Reply::SearchBatch {
+                id: u64::MAX,
+                hits: vec![
+                    SearchHit {
+                        path: b"a/\xffb".to_vec(),
+                        kind: Kind::Symlink,
+                        size: None,
+                        mtime_ns: None,
+                    },
+                    SearchHit {
+                        path: b"c".to_vec(),
+                        kind: Kind::File,
+                        size: Some(u64::MAX),
+                        mtime_ns: Some(-1),
+                    },
+                ],
+            },
+            Reply::SearchDone {
+                id: 9,
+                truncated: true,
+                cancelled: false,
             },
         ];
         for r in &replies {

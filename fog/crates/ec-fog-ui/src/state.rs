@@ -372,7 +372,9 @@ impl Browser {
             | Reply::TrashList(_)
             | Reply::PlacesList(_)
             | Reply::ConfigError { .. }
-            | Reply::ConfigReloaded { .. } => Effect::None,
+            | Reply::ConfigReloaded { .. }
+            | Reply::SearchBatch { .. }
+            | Reply::SearchDone { .. } => Effect::None,
         }
     }
 

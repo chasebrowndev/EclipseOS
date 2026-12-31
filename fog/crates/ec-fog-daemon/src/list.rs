@@ -146,6 +146,7 @@ impl Daemon {
         for raw in self.hub.drop_peer(peer) {
             self.cache().unpin(&raw);
         }
+        self.cancel_peer_search(peer);
     }
 
     /// Uncached: stream the first batch as a partial snapshot, complete with

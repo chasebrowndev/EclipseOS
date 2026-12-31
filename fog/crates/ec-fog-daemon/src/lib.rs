@@ -17,6 +17,7 @@ pub mod meta;
 pub mod open;
 pub mod ops;
 pub mod places;
+mod search;
 pub mod sort;
 pub mod trash;
 pub mod watch;
@@ -55,6 +56,8 @@ pub struct Daemon {
     jobs: Jobs,
     hub: watch::Hub,
     sorts: Mutex<Sorts>,
+    /// Each client's one running search, keyed by peer id.
+    searches: Mutex<HashMap<u64, search::Active>>,
 }
 
 /// Per-folder sort (FOG §Configuration: per-folder view state), kept for
@@ -75,6 +78,7 @@ impl Daemon {
             jobs: Jobs::unconfigured(),
             hub: watch::Hub::default(),
             sorts: Mutex::default(),
+            searches: Mutex::default(),
         }
     }
 
@@ -141,6 +145,15 @@ impl Daemon {
             Request::SetSort { dir, sort } => {
                 self.set_sort(dir, sort, Some(peer.id), &mut |r| send(&peer.tx, &r))
             }
+            Request::Search {
+                id,
+                root,
+                query,
+                show_hidden,
+            } => self.search(Some(peer.id), id, root, query, show_hidden, &mut |r| {
+                deliver(&peer.tx, &r)
+            }),
+            Request::CancelSearch { id } => self.cancel_search(peer.id, id),
             req => self.handle(req, &mut |r| send(&peer.tx, &r)),
         }
     }
@@ -168,7 +181,16 @@ impl Daemon {
             Request::Places => out(Reply::PlacesList(places::current())),
             Request::SetSort { dir, sort } => self.set_sort(dir, sort, None, out),
             Request::FsInfo { path } => out(fs_info(path)),
-            Request::Unsubscribe { .. } => {}
+            Request::Unsubscribe { .. } | Request::CancelSearch { .. } => {}
+            Request::Search {
+                id,
+                root,
+                query,
+                show_hidden,
+            } => self.search(None, id, root, query, show_hidden, &mut |r| {
+                out(r);
+                true
+            }),
             Request::Job(spec) => self.jobs.submit(spec, out),
             Request::JobControl { id, action } => self.jobs.control(id, action, out),
             Request::Undo => self.jobs.undo(out),
@@ -352,6 +374,12 @@ async fn forward(mut events: broadcast::Receiver<Reply>, tx: mpsc::Sender<Vec<u8
 /// Encode and queue a reply from a blocking thread. A client that went away
 /// is ignored.
 fn send(tx: &mpsc::Sender<Vec<u8>>, r: &Reply) {
+    deliver(tx, r);
+}
+
+/// [`send`], reporting whether the client is still connected. A reply that
+/// cannot be encoded is dropped and counts as delivered.
+fn deliver(tx: &mpsc::Sender<Vec<u8>>, r: &Reply) -> bool {
     let frame = match ec_fog_proto::encode(r) {
         Ok(f) => f,
         Err(e) => {
@@ -365,9 +393,9 @@ fn send(tx: &mpsc::Sender<Vec<u8>>, r: &Reply) {
             };
             match ec_fog_proto::encode(&fallback) {
                 Ok(f) => f,
-                Err(_) => return,
+                Err(_) => return true,
             }
         }
     };
-    let _ = tx.blocking_send(frame);
+    tx.blocking_send(frame).is_ok()
 }
