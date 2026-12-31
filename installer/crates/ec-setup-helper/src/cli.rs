@@ -41,6 +41,7 @@ fn fail_line(stdout: &mut dyn Write, msg: &str) {
         pct: 0,
         msg: msg.to_owned(),
         failed: true,
+        enroll_code: None,
     };
     if let Ok(mut s) = serde_json::to_string(&p) {
         s.push('\n');

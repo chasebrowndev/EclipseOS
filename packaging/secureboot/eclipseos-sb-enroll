@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# ADR 0139: queue this machine's key for enrollment. shim's MokManager picks it
+# up on the next boot, asks for the password printed here, and enrolls it. That
+# is the one screen the user sees.
+#
+#   eclipseos-sb-enroll            queue it; print the password, alone, on stdout
+#
+# Prints nothing and queues nothing if the key is already enrolled.
+set -euo pipefail
+
+KEYDIR="${EOS_SB_KEYDIR:-/var/lib/eclipseos/secureboot}"
+cer="$KEYDIR/mok.cer"
+[[ -f "$cer" ]] || { echo "eclipseos-sb-enroll: no key; run eclipseos-sb-keygen" >&2; exit 1; }
+[[ -d /sys/firmware/efi ]] || { echo "eclipseos-sb-enroll: not booted via UEFI" >&2; exit 1; }
+
+if mokutil --test-key "$cer" >/dev/null 2>&1; then
+  exit 0   # mokutil exits 0 when the key is already enrolled
+fi
+
+# Typed on a firmware text screen with whatever keyboard layout shim has (US),
+# so: lowercase letters and digits only, none that look alike. Long enough that
+# nobody guesses it in the minutes before the OS boots; the threat is someone
+# at the console, not a network.
+alphabet='abcdefghjkmnpqrstuvwxyz23456789'
+pw=''
+while (( ${#pw} < 8 )); do
+  b="$(head -c1 /dev/urandom | od -An -tu1 | tr -d ' ')"
+  (( b < 248 )) || continue   # 248 = 8 * 31, so the modulus is unbiased
+  pw+="${alphabet:$(( b % 31 )):1}"
+done
+
+hash="$(mktemp)"
+trap 'rm -f "$hash"' EXIT
+openssl passwd -6 "$pw" >"$hash"
+# A request already queued (from an earlier run) is replaced, not stacked.
+mokutil --revoke-import >/dev/null 2>&1 || true
+mokutil --import "$cer" --hash-file "$hash" >/dev/null
+printf '%s\n' "$pw"

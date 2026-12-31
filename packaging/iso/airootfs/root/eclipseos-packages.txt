@@ -17,6 +17,9 @@ base
 # than a USB stick. install-eclipseos.sh copies its stub to the ESP by hand.
 limine
 efibootmgr
+# Secure Boot (ADR 0139): Microsoft-signed shim, the per-machine key, and the
+# hooks that keep Limine and its hashes sealed. Inert without a key.
+eclipseos-secureboot
 
 ## filesystem and disk tools the installer needs
 e2fsprogs

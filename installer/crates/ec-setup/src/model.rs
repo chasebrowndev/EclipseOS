@@ -265,6 +265,9 @@ pub struct Install {
     pub elapsed: u32,
     /// Whole seconds since the helper last reported anything.
     pub quiet: u32,
+    /// What shim's MokManager asks for on the first boot (ADR 0139); sent with
+    /// the closing line and shown on the Done screen.
+    pub enroll_code: Option<String>,
 }
 
 impl Install {
@@ -279,6 +282,7 @@ impl Install {
             restarting: false,
             elapsed: 0,
             quiet: 0,
+            enroll_code: None,
         }
     }
 }
@@ -1337,8 +1341,12 @@ impl Model {
                 pct,
                 msg,
                 failed,
+                enroll_code,
             }) => {
                 self.install.quiet = 0;
+                if enroll_code.is_some() {
+                    self.install.enroll_code = enroll_code;
+                }
                 self.install.pct = pct.min(100);
                 self.install.stage = Some(stage);
                 self.install.note = msg;
@@ -2062,6 +2070,7 @@ mod tests {
                 pct,
                 msg: "x".into(),
                 failed,
+                enroll_code: None,
             }))
         };
         m.update(p(Stage::Pacstrap, 40, false));
@@ -2082,6 +2091,7 @@ mod tests {
             pct: 44,
             msg: "package download failed".into(),
             failed: true,
+            enroll_code: None,
         })));
         assert_eq!(m.install.phase, Phase::Failed);
         assert_eq!(m.install.failed_at, Some(Stage::Pacstrap));
@@ -2117,6 +2127,7 @@ mod tests {
             pct: 100,
             msg: "installed".into(),
             failed: false,
+            enroll_code: None,
         })));
         let fx = m.update(Message::Restart);
         assert!(matches!(fx.as_slice(), [Effect::Reboot]));
@@ -2297,6 +2308,7 @@ mod tests {
             pct: 30,
             msg: "installing packages".into(),
             failed: false,
+            enroll_code: None,
         })));
         assert_eq!((m.install.elapsed, m.install.quiet), (2, 0));
     }

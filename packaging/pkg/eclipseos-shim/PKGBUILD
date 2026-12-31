@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Maintainer: chase <chase.brown.dev@gmail.com>
+#
+# The Microsoft-signed shim EclipseOS boots through (ADR 0139). Repackages
+# Fedora's shim-x64 release so the repo signs it and nothing is fetched at
+# install time. This is the packaging file's licence; shim is BSD-2-Clause.
+#
+# Why this one: it is dual-signed (Microsoft UEFI CA 2011 *and* CA 2023), so it
+# boots firmware that trusts only the old CA and firmware that trusts only the
+# new one. A shim signed with just the 2023 CA does not boot the former; the
+# 2011 CA expired on 2026-06-26 and every new shim build is 2023-only. check()
+# refuses a bump to a build that dropped either signature.
+#
+# Embedded vendor trust: this shim carries Fedora's Secure Boot CA, so anything
+# Fedora signed also boots here without enrollment. That is how the install
+# medium boots Fedora's signed GRUB and kernel with no prompt. EclipseOS's own
+# key (MOK) is enrolled on top, once, at first boot.
+
+pkgname=eclipseos-shim
+_shimver=16.1
+_rel=7
+pkgver=16.1.7
+pkgrel=1
+pkgdesc="Microsoft-signed shim (Fedora build, dual-signed 2011+2023) and MokManager for EclipseOS Secure Boot"
+arch=(x86_64)
+url="https://github.com/rhboot/shim"
+license=(BSD-2-Clause)
+options=(!strip !debug)
+source=("shim-x64-$_shimver-$_rel.x86_64.rpm::https://kojipkgs.fedoraproject.org/packages/shim/$_shimver/$_rel/x86_64/shim-x64-$_shimver-$_rel.x86_64.rpm"
+        "COPYRIGHT-$_shimver::https://raw.githubusercontent.com/rhboot/shim/$_shimver/COPYRIGHT")
+noextract=("shim-x64-$_shimver-$_rel.x86_64.rpm")
+sha256sums=('0a119f3488e5da27ca55c1864ee8e131afa5ecf27689385ba09b805eb00dd608'
+            '15edf527919ddcb2f514ab9d16ad07ef219e4bb490e0b79560be510f0c159cc2')
+
+prepare() {
+  mkdir -p rpm
+  bsdtar -xf "shim-x64-$_shimver-$_rel.x86_64.rpm" -C rpm
+}
+
+check() {
+  local f="rpm/usr/lib/efi/shim/$_shimver-$_rel/EFI/BOOT/BOOTX64.EFI"
+  # Both Authenticode signatures name their signer in the certificate chain.
+  grep -aq 'Microsoft Corporation UEFI CA 2011' "$f" ||
+    { echo "shim no longer carries the Microsoft UEFI CA 2011 signature" >&2; return 1; }
+  grep -aq 'Microsoft UEFI CA 2023' "$f" ||
+    { echo "shim no longer carries the Microsoft UEFI CA 2023 signature" >&2; return 1; }
+}
+
+package() {
+  local d="rpm/usr/lib/efi/shim/$_shimver-$_rel/EFI"
+  install -Dm0644 "$d/BOOT/BOOTX64.EFI" "$pkgdir/usr/share/eclipseos/shim/shimx64.efi"
+  # MokManager is signed by Fedora's CA, which the shim above trusts.
+  install -Dm0644 "$d/fedora/mmx64.efi" "$pkgdir/usr/share/eclipseos/shim/mmx64.efi"
+  install -Dm0644 "$srcdir/COPYRIGHT-$_shimver" "$pkgdir/usr/share/licenses/$pkgname/COPYRIGHT"
+}

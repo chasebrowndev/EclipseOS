@@ -143,6 +143,14 @@ mount --mkdir "$ESP" /mnt/boot
 # --- base system -------------------------------------------------------------
 # The live medium's own package list, minus the archiso-only pieces. Installing
 # exactly what booted is the point: what you just tried is what you get.
+# --- Secure Boot key (ADR 0139) -----------------------------------------------
+# Before pacstrap, not after: the NVIDIA module is built by DKMS during
+# pacstrap, and DKMS signs it only if the key is already there to sign with.
+say "creating this machine's Secure Boot signing key"
+EOS_SB_KEYDIR=/mnt/var/lib/eclipseos/secureboot EOS_SB_KEYPATH=/var/lib/eclipseos/secureboot \
+  EOS_SB_DKMS_DIR=/mnt/etc/dkms/framework.conf.d EOS_SB_HOSTNAME="$HOSTNAME" \
+  eclipseos-sb-keygen
+
 say "installing packages (this is the long part)"
 mapfile -t PKGS < <(grep -vE '^\s*(#|$)' /root/eclipseos-packages.txt)
 
@@ -343,6 +351,19 @@ if (( NVIDIA_OPEN )); then
     [[ -f ${k}vmlinuz ]] || continue
     compgen -G "${k}updates/dkms/nvidia.ko*" >/dev/null ||
       die "the NVIDIA kernel module did not build for $(basename "$k"); not continuing"
+    # Signed with the machine key by DKMS, or Secure Boot lockdown (and any
+    # kernel that enforces module signatures) refuses it. The signature is
+    # appended to the module before it is compressed.
+    for m in "${k}"updates/dkms/nvidia.ko*; do
+      case "$m" in
+        *.zst) tail=$(zstd -dc "$m" | tail -c 28) ;;
+        *.xz) tail=$(xz -dc "$m" | tail -c 28) ;;
+        *.gz) tail=$(gzip -dc "$m" | tail -c 28) ;;
+        *) tail=$(tail -c 28 "$m") ;;
+      esac
+      [[ $tail == *'~Module signature appended~'* ]] ||
+        die "the NVIDIA kernel module for $(basename "$k") is not signed with the machine key"
+    done
   done
   # D-01 §2.3: modules load in early userspace; the stock hooks (kms too) stay,
   # since `modconf` carries nvidia-utils' nouveau blacklist into the initramfs.
@@ -390,9 +411,12 @@ CHROOT
 # not GRUB, whose generated config is a script nobody reads and whose failures
 # are correspondingly hard to read. Limine's UEFI install is two files: the
 # stub at the removable fallback path, which needs no NVRAM entry to be found,
-# and a config that says exactly what it does.
+# and a config that says exactly what it does. Under Secure Boot (ADR 0139)
+# that path holds shim, which loads Limine from beside it.
 say "installing Limine"
-install -Dm0644 /mnt/usr/share/limine/BOOTX64.EFI /mnt/boot/EFI/BOOT/BOOTX64.EFI
+# The stub itself is not copied to the ESP: BOOTX64.EFI there is Microsoft-signed
+# shim (ADR 0139), which loads Limine signed with this machine's key. That is
+# eclipseos-sb-seal's job, below, once limine.conf exists.
 
 # The ESP is mounted at /boot, so the kernel and initramfs sit at the root of
 # the volume Limine boots from -- that is what `boot():/` resolves to.
@@ -425,20 +449,21 @@ timeout: 2
     module_path: boot():/initramfs-linux-lts.img
 LIMINE
 
-# Nothing else refreshes the copy on the ESP, so a `limine` upgrade would leave
-# the machine booting last release's stub indefinitely.
-install -Dm0644 /dev/stdin /mnt/etc/pacman.d/hooks/95-limine-esp.hook <<'HOOK'
-[Trigger]
-Type = Path
-Operation = Install
-Operation = Upgrade
-Target = usr/share/limine/BOOTX64.EFI
+# Seal the boot chain: shim at the removable path, Limine signed with the
+# machine key and carrying a hash of this config, a BLAKE2B hash of every file
+# the config names. The hooks eclipseos-secureboot ships redo this whenever the
+# kernel, initramfs, microcode or Limine changes; nothing here needs a Limine
+# copy hook any more (the old one would have overwritten shim).
+say "sealing the boot chain for Secure Boot"
+arch-chroot /mnt eclipseos-sb-seal
 
-[Action]
-Description = Copying the Limine stub to the ESP...
-When = PostTransaction
-Exec = /usr/bin/install -Dm0644 /usr/share/limine/BOOTX64.EFI /boot/EFI/BOOT/BOOTX64.EFI
-HOOK
+# Queue the one-time key enrollment. shim's MokManager (a blue text screen, before
+# EclipseOS starts) asks for this password on the first boot and then enrolls the
+# key; after that Secure Boot stays on and nothing asks again. Shown at the end,
+# on screen, because nothing can be pasted on a tty.
+MOK_PW="$(arch-chroot /mnt eclipseos-sb-enroll)" ||
+  die "could not queue the Secure Boot key enrollment (mokutil needs the UEFI variables)"
+
 
 say "set a password for root"
 arch-chroot /mnt passwd
@@ -464,4 +489,10 @@ SSHD
 fi
 
 umount -R /mnt
+if [[ -n ${MOK_PW:-} ]]; then
+  say "Secure Boot: the first boot shows a blue screen from shim, before EclipseOS starts."
+  printf '   Press a key, choose "Enroll MOK", then "Continue", then "Yes", and\n'
+  printf '   type this password when asked:   %s\n' "$MOK_PW"
+  printf '   Then choose "Reboot". Secure Boot can stay on; you do not need to open the BIOS.\n'
+fi
 say "done. reboot, pick Abyss at the greeter."

@@ -82,7 +82,15 @@ rm -f /var/cache/pacman/pkg/eclipseos-*.pkg.tar.zst{,.sig}
 
 echo "==> mkarchiso"
 rm -rf "$WORK"
-mkarchiso -v -w "$WORK" -o "$OUT" "$here"
+# ADR 0139: the UEFI boot files are Fedora's shim, GRUB and kernel, which a
+# Microsoft-signed shim trusts, so the medium boots with Secure Boot on and no
+# key enrolled. mkarchiso builds its own GRUB with grub-mkstandalone; put a
+# stand-in first on PATH that lays down the signed chain instead.
+shimbin="$(mktemp -d)"
+trap 'rm -rf "$shimbin"' EXIT
+install -m0755 "$here/tools/grub-mkstandalone" "$shimbin/grub-mkstandalone"
+ECLIPSEOS_AIROOTFS="$WORK/x86_64/airootfs" PATH="$shimbin:$PATH" \
+  mkarchiso -v -w "$WORK" -o "$OUT" "$here"
 
 echo
 echo "==> iso in $OUT"

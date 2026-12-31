@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Stand-in for grub-mkstandalone while mkarchiso builds the UEFI boot files
+# (ADR 0139). build-iso.sh puts this first on PATH; mkarchiso's `uefi.grub`
+# bootmode then calls it exactly as it would call the real one:
+#
+#   grub-mkstandalone -O x86_64-efi ... -o <isofs>/EFI/BOOT/BOOTx64.EFI boot/grub/grub.cfg=<embed.cfg>
+#
+# A GRUB we build ourselves is not signed by anyone shim trusts, so the medium
+# would not boot with Secure Boot on. Instead the output directory gets what
+# eclipseos-live-boot and eclipseos-shim ship: Fedora's signed shim, MokManager
+# and GRUB, plus a small grub.cfg beside them (that GRUB reads its config from its
+# own directory) which finds the volume and loads the profile's grub.cfg. Both
+# configs use only built-in commands: a signed GRUB refuses insmod under Secure
+# Boot, and Fedora's has no `probe`.
+set -euo pipefail
+
+target='' out='' embed=''
+while (($#)); do
+  case "$1" in
+    -O) target="$2"; shift 2 ;;
+    -o) out="$2"; shift 2 ;;
+    --modules=*|--locales=*|--themes=*|--sbat=*|--disable-shim-lock) shift ;;
+    boot/grub/grub.cfg=*) embed="${1#*=}"; shift ;;
+    *) shift ;;
+  esac
+done
+
+# No 32-bit shim or GRUB exists in this chain, and the 32-bit UEFI machines
+# that need one are not a target. mkarchiso only builds it opportunistically.
+[[ "$target" == i386-efi ]] && exit 0
+
+[[ "$target" == x86_64-efi ]] || { echo "grub-mkstandalone shim: unsupported target '$target'" >&2; exit 1; }
+[[ -n "$out" && -f "$embed" ]] || { echo "grub-mkstandalone shim: no output or embedded config" >&2; exit 1; }
+
+root="${ECLIPSEOS_AIROOTFS:?build-iso.sh sets ECLIPSEOS_AIROOTFS}"
+shim="$root/usr/share/eclipseos/shim"
+live="$root/usr/share/eclipseos/live-boot"
+for f in "$shim/shimx64.efi" "$shim/mmx64.efi" "$live/grubx64.efi"; do
+  [[ -f "$f" ]] || { echo "grub-mkstandalone shim: $f is missing (packages eclipseos-shim, eclipseos-live-boot)" >&2; exit 1; }
+done
+
+dir="$(dirname "$out")"
+install -Dm0644 "$shim/shimx64.efi" "$out"
+install -Dm0644 "$shim/mmx64.efi" "$dir/mmx64.efi"
+install -Dm0644 "$live/grubx64.efi" "$dir/grubx64.efi"
+
+# mkarchiso's embedded config also calls `probe`, which Fedora's GRUB does not
+# have. The volume UUID is already substituted into the real grub.cfg, so all
+# the first stage has to do is find the volume and hand over to it.
+vol_file="$(sed -n "s/.*--file '\([^']*\)'.*/\1/p" "$embed" | head -n1)"
+[[ -n "$vol_file" ]] || { echo "grub-mkstandalone shim: no volume marker in $embed" >&2; exit 1; }
+cat >"$dir/grub.cfg" <<CFG
+# Written by packaging/iso/tools/grub-mkstandalone (ADR 0139).
+if search --no-floppy --set=root --file '$vol_file'; then
+    configfile (\$root)/boot/grub/grub.cfg
+else
+    echo "Could not find the EclipseOS volume ('$vol_file')."
+fi
+CFG
+chmod 0644 "$dir/grub.cfg"

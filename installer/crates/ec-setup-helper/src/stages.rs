@@ -143,18 +143,6 @@ pub fn with_eclipseos_include(text: &str) -> Option<String> {
     Some(s)
 }
 
-/// Nothing else refreshes the stub on the ESP, so without this a `limine`
-/// upgrade would leave the machine booting last release's stub (D-03 §4).
-pub const LIMINE_HOOK: &str = "[Trigger]\n\
-Type = Path\n\
-Operation = Install\n\
-Operation = Upgrade\n\
-Target = usr/share/limine/BOOTX64.EFI\n\n\
-[Action]\n\
-Description = Copying the Limine stub to the ESP...\n\
-When = PostTransaction\n\
-Exec = /usr/bin/install -Dm0644 /usr/share/limine/BOOTX64.EFI /boot/EFI/BOOT/BOOTX64.EFI\n";
-
 /// Compressed swap in RAM (D-07 §6): no partition, nothing to size.
 pub const ZRAM_CONF: &str = "[zram0]\nzram-size = min(ram / 2, 4096)\ncompression-algorithm = zstd\n";
 
@@ -280,8 +268,98 @@ pub fn verify_nvidia(env: &Env) -> Result<()> {
     }
 }
 
+/// The NVIDIA module DKMS built for each installed kernel, as the path inside
+/// the target (`/usr/lib/modules/<kver>/updates/dkms/nvidia.ko.zst`).
+pub fn nvidia_module_paths(modules_dir: &std::path::Path) -> Vec<String> {
+    let Ok(rd) = fs::read_dir(modules_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for k in rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("vmlinuz").is_file())
+    {
+        let Some(kver) = k.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        for n in ["nvidia.ko", "nvidia.ko.zst", "nvidia.ko.xz", "nvidia.ko.gz"] {
+            if k.join("updates/dkms").join(n).is_file() {
+                out.push(format!("/usr/lib/modules/{kver}/updates/dkms/{n}"));
+                break;
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// ADR 0139: the module must carry a signature from the machine key. DKMS
+/// signs it during pacstrap when the key exists first (`secureboot_key`); an
+/// unsigned module loads today but not under any kernel that enforces module
+/// signatures, so refuse now rather than after the first lockdown.
+pub fn verify_nvidia_signed(env: &Env) -> Result<()> {
+    let paths = nvidia_module_paths(&env.paths.target.join("usr/lib/modules"));
+    if paths.is_empty() {
+        return Err(Error::Refused("no NVIDIA module to check"));
+    }
+    for p in paths {
+        let out = env
+            .runner
+            .capture(&chroot(env).args(["modinfo", "-F", "signer"]).arg(&p))?;
+        if String::from_utf8_lossy(&out).trim().is_empty() {
+            return Err(Error::Refused(
+                "the NVIDIA kernel module was not signed with the machine key",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn chroot(env: &Env) -> Cmd {
     Cmd::new(Tool::ArchChroot).arg(&env.paths.target)
+}
+
+// ---- Secure Boot (ADR 0139) ---------------------------------------------------
+
+/// Where the machine's signing key is seen from on the installed system.
+const SB_KEYPATH: &str = "/var/lib/eclipseos/secureboot";
+
+/// Make the machine's key in the target. Before pacstrap: DKMS builds the
+/// NVIDIA module inside it and signs only with a key that is already there.
+pub fn secureboot_key(env: &Env, hostname: &str) -> Result<()> {
+    let t = &env.paths.target;
+    env.runner.run(
+        &Cmd::new(Tool::SbKeygen)
+            .arg("--keydir")
+            .arg(t.join(SB_KEYPATH.trim_start_matches('/')))
+            .args(["--keypath", SB_KEYPATH])
+            .arg("--dkms-dir")
+            .arg(t.join("etc/dkms/framework.conf.d"))
+            .args(["--hostname", hostname]),
+    )
+}
+
+/// `eclipseos-sb-enroll`'s alphabet: lowercase letters and digits, without the
+/// ones that look alike (i l o 0 1).
+const ENROLL_ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+
+/// The code MokManager asks for: eight characters from that alphabet.
+pub fn valid_enroll_code(s: &str) -> bool {
+    s.len() == 8 && s.bytes().all(|b| ENROLL_ALPHABET.contains(&b))
+}
+
+/// Queue the one-time key enrollment and return the code the user will type.
+/// Nothing is logged: the code is shown on the Done screen and nowhere else.
+pub fn enroll_secureboot(env: &Env) -> Result<String> {
+    let out = env.runner.capture(&chroot(env).arg("eclipseos-sb-enroll"))?;
+    let code = String::from_utf8(out).map_err(|_| Error::Refused("enrollment code"))?;
+    let code = code.trim();
+    if valid_enroll_code(code) {
+        Ok(code.to_owned())
+    } else {
+        Err(Error::Refused("enrollment code"))
+    }
 }
 
 // ---- Partition ---------------------------------------------------------------
@@ -763,11 +841,10 @@ pub fn configure(env: &Env, plan: &Plan, nvidia: bool, nvidia_pm: bool) -> Resul
 
 pub fn bootloader(env: &Env, l: &Layout, ucode: Option<Ucode>, nvidia: bool) -> Result<()> {
     let t = &env.paths.target;
-    // Limine's UEFI install is two files: the stub at the removable fallback
-    // path, which needs no NVRAM entry, and a config that says what it does.
-    let stub = target::read_limine_stub(t)?;
-    target::write(t, TargetFile::LimineStub, &stub)?;
-    target::write(t, TargetFile::LimineHook, LIMINE_HOOK.as_bytes())?;
+    // Under Secure Boot (ADR 0139) the removable fallback path holds shim, which
+    // loads Limine signed with this machine's key from beside it. Writing both is
+    // eclipseos-sb-seal's job, below, once the config exists; copying the stub
+    // here, or keeping the old pacman hook that does, would overwrite shim.
 
     let out = env.runner.capture(
         &Cmd::new(Tool::Blkid)
@@ -785,6 +862,10 @@ pub fn bootloader(env: &Env, l: &Layout, ucode: Option<Ucode>, nvidia: bool) -> 
         TargetFile::LimineConf,
         limine_conf(uuid, ucode, nvidia).as_bytes(),
     )?;
+    // Shim at the removable path, Limine signed and carrying a hash of this
+    // config, a hash of every file the config names. The hooks the package ships
+    // redo this whenever the kernel, initramfs, microcode or Limine changes.
+    env.runner.run(&chroot(env).arg("eclipseos-sb-seal"))?;
     // A firmware entry as well as the removable path, so machines that prefer
     // NVRAM entries boot it. Best effort: the fallback path is what must work.
     let _ = env.runner.run(
@@ -1035,14 +1116,48 @@ mod tests {
     }
 
     #[test]
-    fn the_limine_hook_matches_the_reference_script() {
-        let script = include_str!("../../../../packaging/iso/airootfs/root/install-eclipseos.sh");
-        let body = script
-            .split("95-limine-esp.hook <<'HOOK'\n")
-            .nth(1)
-            .and_then(|r| r.split("\nHOOK").next())
-            .unwrap();
-        assert_eq!(LIMINE_HOOK, format!("{body}\n"));
+    fn enrollment_codes_are_eight_typeable_characters() {
+        assert!(valid_enroll_code("abcd2345"));
+        assert!(valid_enroll_code("zzzzzzzz") && valid_enroll_code("22222222"));
+        // Wrong length, upper case, the look-alikes the alphabet leaves out, and
+        // anything not typeable.
+        for bad in [
+            "",
+            "abcd234",
+            "abcd23456",
+            "ABCD2345",
+            "abcd0345",
+            "abcd1345",
+            "abcdi345",
+            "abcdl345",
+            "abcdo345",
+            "abcd 345",
+            "abcd234é",
+        ] {
+            assert!(!valid_enroll_code(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn nvidia_module_paths_name_one_module_per_installed_kernel() {
+        let t = crate::testutil::TempDir::new();
+        let m = t.path().join("usr/lib/modules");
+        assert!(nvidia_module_paths(&m).is_empty(), "no modules dir");
+        for (k, file) in [("6.1-arch1-1", "nvidia.ko.zst"), ("6.1-lts", "nvidia.ko")] {
+            fs::create_dir_all(m.join(k).join("updates/dkms")).unwrap();
+            fs::write(m.join(k).join("vmlinuz"), b"k").unwrap();
+            fs::write(m.join(k).join("updates/dkms").join(file), b"m").unwrap();
+        }
+        // A directory without a kernel is not an installed kernel.
+        fs::create_dir_all(m.join("extramodules-old/updates/dkms")).unwrap();
+        fs::write(m.join("extramodules-old/updates/dkms/nvidia.ko"), b"m").unwrap();
+        assert_eq!(
+            nvidia_module_paths(&m),
+            [
+                "/usr/lib/modules/6.1-arch1-1/updates/dkms/nvidia.ko.zst",
+                "/usr/lib/modules/6.1-lts/updates/dkms/nvidia.ko",
+            ]
+        );
     }
 
     #[test]

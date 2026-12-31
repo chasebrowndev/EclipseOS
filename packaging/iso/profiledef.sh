@@ -13,7 +13,9 @@ buildmodes=('iso')
 # systemd-boot image, with Secure Boot out of the picture; GRUB's stub is the
 # more forgiving of the two across firmware. mkarchiso rejects both bootmodes
 # together -- they each own /EFI/BOOT/BOOTx64.EFI -- so this is a swap, not an
-# addition. Revisit if the medium ever needs to boot Secure Boot signed.
+# addition. The medium does boot Secure Boot signed now (ADR 0139): build-iso.sh
+# swaps grub-mkstandalone for tools/grub-mkstandalone, which lays down Fedora's
+# signed shim, GRUB and kernel instead of a GRUB built here.
 bootmodes=('bios.syslinux'
            'uefi.grub')
 pacman_conf="pacman.conf"

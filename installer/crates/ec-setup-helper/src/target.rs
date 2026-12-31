@@ -25,8 +25,6 @@ pub enum TargetFile {
     PacmanConf,
     SudoersWheel,
     LimineConf,
-    LimineStub,
-    LimineHook,
     Vconsole,
     ZramGenerator,
     MkinitcpioNvidia,
@@ -37,7 +35,7 @@ pub enum TargetFile {
     SyncDbSig,
 }
 
-pub const ALL: [TargetFile; 18] = [
+pub const ALL: [TargetFile; 16] = [
     TargetFile::Hostname,
     TargetFile::LocaleGen,
     TargetFile::LocaleConf,
@@ -46,8 +44,6 @@ pub const ALL: [TargetFile; 18] = [
     TargetFile::PacmanConf,
     TargetFile::SudoersWheel,
     TargetFile::LimineConf,
-    TargetFile::LimineStub,
-    TargetFile::LimineHook,
     TargetFile::Vconsole,
     TargetFile::ZramGenerator,
     TargetFile::MkinitcpioNvidia,
@@ -70,8 +66,6 @@ impl TargetFile {
             TargetFile::PacmanConf => "etc/pacman.conf",
             TargetFile::SudoersWheel => "etc/sudoers.d/wheel",
             TargetFile::LimineConf => "boot/limine.conf",
-            TargetFile::LimineStub => "boot/EFI/BOOT/BOOTX64.EFI",
-            TargetFile::LimineHook => "etc/pacman.d/hooks/95-limine-esp.hook",
             TargetFile::Vconsole => "etc/vconsole.conf",
             TargetFile::ZramGenerator => "etc/systemd/zram-generator.conf",
             TargetFile::MkinitcpioNvidia => "etc/mkinitcpio.conf.d/eclipseos-nvidia.conf",
@@ -91,9 +85,6 @@ impl TargetFile {
         }
     }
 }
-
-/// Where `LimineStub` comes from: the `limine` package's copy inside the target.
-pub const LIMINE_STUB_SRC: &str = "usr/share/limine/BOOTX64.EFI";
 
 const MAX_READ: u64 = 4 * 1024 * 1024;
 
@@ -243,11 +234,6 @@ pub fn read(target: &Path, f: TargetFile) -> Result<Vec<u8>> {
     }
 }
 
-/// The stub the `limine` package installed into the target.
-pub fn read_limine_stub(target: &Path) -> Result<Vec<u8>> {
-    read_bounded(&target.join(LIMINE_STUB_SRC))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,13 +280,10 @@ mod tests {
     fn writes_with_mode_creating_parents() {
         let t = TempDir::new();
         write(t.path(), TargetFile::SudoersWheel, b"%wheel ALL=(ALL:ALL) ALL\n").unwrap();
-        write(t.path(), TargetFile::LimineStub, b"MZ").unwrap();
+        write(t.path(), TargetFile::LimineConf, b"MZ").unwrap();
         let md = fs::metadata(t.path().join("etc/sudoers.d/wheel")).unwrap();
         assert_eq!(md.mode() & 0o777, 0o440);
-        assert_eq!(
-            fs::read(t.path().join("boot/EFI/BOOT/BOOTX64.EFI")).unwrap(),
-            b"MZ"
-        );
+        assert_eq!(fs::read(t.path().join("boot/limine.conf")).unwrap(), b"MZ");
         // No temp file left behind.
         let names: Vec<_> = fs::read_dir(t.path().join("etc/sudoers.d")).unwrap().collect();
         assert_eq!(names.len(), 1);

@@ -128,7 +128,7 @@ La pila de agentes se distribuye por separado, como el paquete opcional `eclipse
 
 ## Instalación
 
-**Necesitarás:** una PC UEFI de 64 bits, una memoria USB (la ISO pesa unos pocos GB) y una conexión a internet durante la instalación. Desactiva Secure Boot; todavía no es compatible. El instalador borra el disco que elijas, así que haz una copia de seguridad antes.
+**Necesitarás:** una PC UEFI de 64 bits, una memoria USB (la ISO pesa unos pocos GB) y una conexión a internet durante la instalación. Secure Boot puede quedarse activado: la memoria USB arranca con él, y el primer arranque del sistema instalado muestra una sola vez una pantalla para registrar la clave (el instalador te dice el código que debes escribir). El instalador borra el disco que elijas, así que haz una copia de seguridad antes.
 
 1. **Obtén la ISO.** Descarga `eclipseos-YYYY.MM.DD-x86_64.iso` y `SHA256SUMS` de la [última release](https://github.com/chasebrowndev/EclipseOS/releases/latest) (en *Assets*; la ISO pesa unos 2 GB). Verifícala antes de escribirla:
    ```

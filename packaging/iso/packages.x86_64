@@ -122,3 +122,11 @@ eclipseos-meta
 
 ## The graphical installer (D-07); live medium only, not in eclipseos-packages.txt
 eclipseos-setup
+
+## UEFI boot of the medium under Secure Boot (ADR 0139): Fedora's signed GRUB and
+## kernel. Live medium only, not in eclipseos-packages.txt
+eclipseos-live-boot
+## Also on the medium: eclipseos-sb-keygen runs from here before pacstrap, so the
+## NVIDIA modules DKMS builds are signed, and eclipseos-sb-seal is the rescue
+## (arch-chroot, run it) for a machine whose boot hashes went stale.
+eclipseos-secureboot

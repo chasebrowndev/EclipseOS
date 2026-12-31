@@ -131,7 +131,7 @@ The agent stack ships separately, as the optional `eclipseos-agents` add-on, and
 
 **v0.4.3, early.** The author uses it as their everyday desktop, but expect rough edges. [STATUS.md](docs/STATUS.md) records what is built and verified, and [KNOWNBUGS.md](docs/KNOWNBUGS.md) lists what isn't working yet.
 
-**Hardware.** The author daily-drives it on three machines: an AMD laptop (Framework 13), a desktop with an NVIDIA-only GPU (games included), and a hybrid Intel + NVIDIA laptop. The remaining rough spots are around hybrid setups with several or rotated displays (GPU-03 to GPU-05 in KNOWNBUGS). Secure Boot must be off. Other hardware is likely to work but hasn't been seen.
+**Hardware.** The author daily-drives it on three machines: an AMD laptop (Framework 13), a desktop with an NVIDIA-only GPU (games included), and a hybrid Intel + NVIDIA laptop. The remaining rough spots are around hybrid setups with several or rotated displays (GPU-03 to GPU-05 in KNOWNBUGS). Other hardware is likely to work but hasn't been seen.
 
 **Known gaps in the security model.** EclipseOS aims for "no ambient authority", and these parts don't meet that yet:
 - Clipboard: pasting is deliberately unmediated. Copying a password and pasting it works like anywhere else, because that is useful. The clipboard permission checks in the spec apply to agents, and the agent clipboard path doesn't exist yet.
@@ -141,7 +141,7 @@ Early users should treat the agent and policy layer as experimental.
 
 ## Install
 
-**You will need:** a 64-bit UEFI PC, a USB stick (the ISO is a few GB), and an internet connection during install. Turn Secure Boot off; it isn't supported yet. The installer erases the disk you pick, so back up first.
+**You will need:** a 64-bit UEFI PC, a USB stick (the ISO is a few GB), and an internet connection during install. Secure Boot can stay on: the USB stick boots with it, and the first start of the installed system shows a one-time key enrollment screen (the installer tells you the code to type). The installer erases the disk you pick, so back up first.
 
 1. **Get the ISO.** Download `eclipseos-YYYY.MM.DD-x86_64.iso` and `SHA256SUMS` from the [latest release](https://github.com/chasebrowndev/EclipseOS/releases/latest) (under *Assets*; the ISO is about 2 GB). Check it before you write it:
    ```

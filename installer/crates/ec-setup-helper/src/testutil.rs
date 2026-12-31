@@ -57,6 +57,7 @@ pub fn fake_paths(t: &TempDir) -> Paths {
         pkg_list: r.join("root/eclipseos-packages.txt"),
         packaging_key: r.join("root/eclipseos-packaging.asc"),
         live_pacman_conf: r.join("etc/pacman.conf"),
+        sb_keygen: r.join("usr/bin/eclipseos-sb-keygen"),
         install_pacman_conf: r.join("root/eclipseos-install-pacman.conf"),
         mirrorlist: r.join("etc/pacman.d/mirrorlist"),
         retry_backoff: std::time::Duration::ZERO,
@@ -120,6 +121,15 @@ impl FakeRunner {
 
     pub fn issued(&self, tool: Tool) -> bool {
         self.tools().contains(&tool)
+    }
+
+    /// Every command issued, in order, as its tool and arguments.
+    pub fn calls(&self) -> Vec<(Tool, Vec<String>)> {
+        self.log
+            .borrow()
+            .iter()
+            .map(|l| (l.tool, l.args.clone()))
+            .collect()
     }
 }
 
@@ -190,8 +200,16 @@ pub fn runner() -> FakeRunner {
     FakeRunner::new(|c| match c.tool {
         Tool::Lsblk => Ok(LSBLK.as_bytes().to_vec()),
         Tool::Gpg => Ok(format!("fpr:::::::::{}:\n", "AB".repeat(20)).into_bytes()),
+        // ADR 0139: what the target's tools print. The enrollment code is made
+        // up; `modinfo -F signer` names the machine key.
+        Tool::ArchChroot if has_arg(c, "eclipseos-sb-enroll") => Ok(b"abcd2345\n".to_vec()),
+        Tool::ArchChroot if has_arg(c, "modinfo") => Ok(b"EclipseOS Secure Boot (test)\n".to_vec()),
         _ => Ok(Vec::new()),
     })
+}
+
+fn has_arg(c: &Cmd, a: &str) -> bool {
+    c.args.iter().any(|x| x == a)
 }
 
 /// The uid tests run as, standing in for `liveuser`.
@@ -217,6 +235,8 @@ pub fn make_live(p: &Paths) {
     )
     .unwrap();
     std::fs::write(&p.live_pacman_conf, "[options]\nHoldPkg = pacman glibc\n").unwrap();
+    std::fs::create_dir_all(p.sb_keygen.parent().unwrap()).unwrap();
+    std::fs::write(&p.sb_keygen, "#!/bin/sh\n").unwrap();
     std::fs::create_dir_all(&p.repo).unwrap();
     std::fs::write(&p.pkg_list, "# base\n\nbase\nlinux\nlimine\neclipseos-meta\n").unwrap();
     std::fs::write(&p.packaging_key, b"KEYDATA").unwrap();
