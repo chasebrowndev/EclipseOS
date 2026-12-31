@@ -25,7 +25,7 @@ guide first; the rest is reference. Standalone cargo workspace (the spec's
 
 ## Features
 
-`gio` (remote backends) must stay off in base builds. Agent integration is
+`mtp` (phones, after release) stays off in base builds. SFTP and SMB are pure Rust and always built; no GLib or GVfs. Agent integration is
 not a feature but the fog-activity add-on (ADR 0066): Fog keeps its lens views
 behind the `activity-lens` hook, off unless an installed manifest names it.
 
