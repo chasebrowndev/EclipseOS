@@ -109,6 +109,7 @@ pub mod color {
         accent,
         accent_text,
         accent_border,
+        accent_fill,
         text,
         text_secondary,
         text_tertiary,

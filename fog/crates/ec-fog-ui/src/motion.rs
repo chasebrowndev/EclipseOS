@@ -1,39 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Motion (FOG §Visual design): springs for the sidebar, the tray, the
-//! sheets, the selection pill and the hover wash, and the blurred snapshot
-//! a sheet floats on.
+//! sheets, the selection pill and the hover wash. The glass itself is the
+//! compositor's and does not move with them.
 //!
 //! Nothing here gates input. State changes at once; the springs only follow
 //! it on screen, stepped by `window::frames` while any of them moves. Under
 //! `reduce-motion`, or with the compositor's animations off, every spring
 //! snaps.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ec_fog_widgets::{Backdrop, Params, Spring};
-use iced::window::{self, Screenshot};
-use iced::Task;
+use ec_fog_widgets::{Params, Spring};
 
-use crate::app::{App, Message, Overlay};
+use crate::app::{App, Overlay};
 use crate::ops::{NameEntry, NameFor};
 use crate::theme::{look, motion};
 
 /// A cursor jump longer than this many rows snaps instead of sweeping.
 const PILL_JUMP: f32 = 8.0;
-/// How long a sheet waits for its snapshot before opening without blur.
-const SNAPSHOT_WAIT: Duration = Duration::from_millis(160);
 
 #[derive(Debug)]
 pub struct Motion {
     /// 0 closed to 1 open, for every sheet: palette, dialogs, name sheet.
     pub sheet: Spring,
     sheet_open: bool,
-    /// The window as it was when the sheet opened, blurred under it.
-    pub backdrop: Option<Arc<Backdrop>>,
-    /// A snapshot was asked for at this instant and has not come.
-    waiting: Option<Instant>,
     pub sidebar: Spring,
     pub tray: Spring,
     /// The list cursor's row, fractional while the pill slides.
@@ -54,8 +45,6 @@ impl Motion {
         Motion {
             sheet: Spring::at(0.0),
             sheet_open: false,
-            backdrop: None,
-            waiting: None,
             sidebar: Spring::at(if sidebar { 1.0 } else { 0.0 }),
             tray: Spring::at(0.0),
             pill: Spring::at(0.0),
@@ -69,10 +58,9 @@ impl Motion {
 
     /// Whether frames are needed.
     pub fn busy(&self) -> bool {
-        self.waiting.is_some()
-            || [self.sheet, self.sidebar, self.tray, self.pill, self.hover]
-                .iter()
-                .any(|s| !s.settled())
+        [self.sheet, self.sidebar, self.tray, self.pill, self.hover]
+            .iter()
+            .any(|s| !s.settled())
     }
 
     /// One frame at `now`.
@@ -81,14 +69,6 @@ impl Motion {
             .last
             .map(|l| now.saturating_duration_since(l))
             .unwrap_or(Duration::from_micros(16_667));
-        if self
-            .waiting
-            .is_some_and(|w| now.duration_since(w) >= SNAPSHOT_WAIT)
-        {
-            // No snapshot in time: open on the plain tint.
-            self.waiting = None;
-            go(&mut self.sheet, 1.0, bouncy(motion::SHEET));
-        }
         let l = look();
         for (s, p) in [
             (&mut self.sheet, l.bouncy(motion::SHEET)),
@@ -105,36 +85,6 @@ impl Motion {
         self.last = self.busy().then_some(now);
     }
 
-    /// The snapshot for the open sheet arrived.
-    pub fn backdrop(&mut self, shot: Screenshot) {
-        if !self.sheet_open {
-            return;
-        }
-        if let Some(blur) = look().blur {
-            self.backdrop = Some(Backdrop::new(shot, blur));
-        }
-        if self.waiting.take().is_some() {
-            go(&mut self.sheet, 1.0, bouncy(motion::SHEET));
-        }
-    }
-
-    /// The look was rebuilt (fog.kdl reloaded). Without blur now, a sheet
-    /// drops its blurred snapshot, or stops waiting for one; springs that
-    /// can no longer move snap on the next frame.
-    pub fn restyled(&mut self) {
-        if look().blur.is_none() {
-            self.backdrop = None;
-            if self.waiting.take().is_some() {
-                go(&mut self.sheet, 1.0, bouncy(motion::SHEET));
-            }
-        }
-    }
-
-    /// The window changed size: a snapshot no longer lines up.
-    pub fn resized(&mut self) {
-        self.backdrop = None;
-    }
-
     pub fn hover(&mut self, row: Option<usize>) {
         if row == self.hovered {
             return;
@@ -145,10 +95,6 @@ impl Motion {
             go(&mut self.hover, 1.0, look().spring(motion::HOVER));
         }
     }
-}
-
-fn bouncy(settle: Duration) -> Option<Params> {
-    look().bouncy(settle)
 }
 
 /// Retarget `s`; snap when there is no motion.
@@ -166,6 +112,8 @@ pub fn sheet_open(app: &App) -> bool {
             app.overlay,
             Overlay::Palette(_)
                 | Overlay::Confirm(_)
+                | Overlay::Apps(_)
+                | Overlay::Preview(_)
                 | Overlay::Name(NameEntry {
                     what: NameFor::Folder | NameFor::File,
                     ..
@@ -173,9 +121,8 @@ pub fn sheet_open(app: &App) -> bool {
         )
 }
 
-/// Point the springs at the state `app` is now in. A sheet that just opened
-/// asks for the window's snapshot to blur under it.
-pub fn sync(app: &mut App) -> Task<Message> {
+/// Point the springs at the state `app` is now in.
+pub fn sync(app: &mut App) {
     let open = sheet_open(app);
     let sidebar = app.sidebar;
     let tray = !app.tray.jobs.is_empty();
@@ -213,22 +160,11 @@ pub fn sync(app: &mut App) -> Task<Message> {
         go(&mut m.pill, cursor, l.spring(motion::PILL));
     }
 
-    let mut task = Task::none();
     if open != m.sheet_open {
         m.sheet_open = open;
         m.sheet.snap(0.0);
-        m.backdrop = None;
-        m.waiting = None;
         if open {
-            if l.blur.is_some() {
-                m.waiting = Some(Instant::now());
-                task = window::latest()
-                    .and_then(window::screenshot)
-                    .map(Message::Backdrop);
-            } else {
-                go(&mut m.sheet, 1.0, l.bouncy(motion::SHEET));
-            }
+            go(&mut m.sheet, 1.0, l.bouncy(motion::SHEET));
         }
     }
-    task
 }
