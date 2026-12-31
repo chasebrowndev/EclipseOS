@@ -562,6 +562,28 @@ fn layout_apply_spawn_only_with_argv() {
     assert!(k("layout.apply ghost").contains(Class::Spawn));
 }
 
+#[test]
+fn palette_open_takes_its_starting_mode() {
+    use apoth_action::enums::PaletteMode;
+    assert!(matches!(
+        Action::parse("palette.open mode=tabs"),
+        Ok(Action::PaletteOpen {
+            query: None,
+            mode: Some(PaletteMode::Tabs),
+        })
+    ));
+    assert!(matches!(
+        Action::parse("palette.open"),
+        Ok(Action::PaletteOpen {
+            query: None,
+            mode: None,
+        })
+    ));
+    // Modes the palette does not implement yet are a parse error, not a silent default.
+    assert!(Action::parse("palette.open mode=workspaces").is_err());
+    assert!(Action::parse("palette.open mode=nonsense").is_err());
+}
+
 fn def(name: &str, members: &[&str]) -> MacroDef {
     MacroDef {
         name: name.into(),

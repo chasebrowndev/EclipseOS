@@ -923,6 +923,137 @@ const HANDLED: &[&str] = &[
     "window.toggle-maximize",
 ];
 
+/// Registry ids `run_action` does not run yet, each with its reason (AUTOMATION-16 asks for a
+/// recorded reason per absent action). A test holds every registry id to one of the two lists.
+#[cfg(test)]
+const UNHANDLED: &[(&str, &str)] = &[
+    (
+        "bookmark.add",
+        "the spec makes bookmarks tracked pins (T-02 §2) and names no verbs",
+    ),
+    (
+        "bookmark.jump",
+        "the spec makes bookmarks tracked pins (T-02 §2) and names no verbs",
+    ),
+    (
+        "bookmark.remove",
+        "the spec makes bookmarks tracked pins (T-02 §2) and names no verbs",
+    ),
+    (
+        "coprocess.run",
+        "T-11 §1 gives its class only; no behaviour is specified",
+    ),
+    (
+        "debug.toggle-inspector",
+        "needs an inspector surface (frontend work)",
+    ),
+    (
+        "debug.toggle-key-overlay",
+        "needs a key-debug overlay (frontend work); key events never leave the process",
+    ),
+    (
+        "font.clear-caches",
+        "needs a glyph and atlas drop on the render thread (T-07, graphics area)",
+    ),
+    (
+        "graphics.delete",
+        "T-15 §4 specifies eviction, not a user delete; needs image-store and render changes",
+    ),
+    (
+        "graphics.hide",
+        "T-15 §4 specifies eviction, not a user hide; needs image-store and render changes",
+    ),
+    (
+        "graphics.save",
+        "needs an image-store save path (T-15, graphics area)",
+    ),
+    (
+        "interface.focus-next",
+        "T-08 §5 cycles focus over the tab strip and bars; needs the glass focus model",
+    ),
+    (
+        "interface.focus-prev",
+        "T-08 §5 cycles focus over the tab strip and bars; needs the glass focus model",
+    ),
+    ("interface.toggle-status-bar", "the spec has no status bar"),
+    (
+        "mark.clear",
+        "T-11 §1 names the family; user marks are not specified (T-14 §1 marks are OSC 133)",
+    ),
+    (
+        "mark.jump",
+        "T-11 §1 names the family; user marks are not specified (T-14 §1 marks are OSC 133)",
+    ),
+    (
+        "mark.set",
+        "T-11 §1 names the family; user marks are not specified (T-14 §1 marks are OSC 133)",
+    ),
+    (
+        "media.delete",
+        "playback control is media Tier B (T-16 §1), not shipped",
+    ),
+    (
+        "media.hide",
+        "playback control is media Tier B (T-16 §1), not shipped",
+    ),
+    (
+        "media.mute",
+        "playback control is media Tier B (T-16 §1), not shipped",
+    ),
+    (
+        "media.rate",
+        "playback control is media Tier B (T-16 §1), not shipped",
+    ),
+    (
+        "media.save",
+        "playback control is media Tier B (T-16 §1), not shipped",
+    ),
+    (
+        "media.seek",
+        "playback control is media Tier B (T-16 §1), not shipped",
+    ),
+    (
+        "media.volume",
+        "playback control is media Tier B (T-16 §1), not shipped",
+    ),
+    (
+        "tab.detach",
+        "T-13 §4 needs a second window in one process; a process holds one mux window (ADR 0120)",
+    ),
+    (
+        "theme.toggle-variant",
+        "the spec has no variant toggle; T-10 §7 gives only the light/dark pair",
+    ),
+    (
+        "var.get",
+        "the spec gives no reply for an action; action.run replies null (T-12 §2)",
+    ),
+    (
+        "window.toggle-decorations",
+        "T-08 §3 has window.decorations, not a toggle; needs xdg-decoration changes (T-09)",
+    ),
+    (
+        "window.toggle-quick-terminal",
+        "the quick terminal is R2 (T-08 §4)",
+    ),
+    (
+        "workspace.move-window",
+        "T-13 §4 needs several windows per process; a process holds one mux window (ADR 0120)",
+    ),
+    (
+        "workspace.next",
+        "T-13 §4 needs several windows per process; a process holds one mux window (ADR 0120)",
+    ),
+    (
+        "workspace.prev",
+        "T-13 §4 needs several windows per process; a process holds one mux window (ADR 0120)",
+    ),
+    (
+        "workspace.switch",
+        "T-13 §4 needs several windows per process; a process holds one mux window (ADR 0120)",
+    ),
+];
+
 /// Does the dispatcher handle action `id` yet?
 pub(crate) fn handles(id: &str) -> bool {
     HANDLED.binary_search(&id).is_ok()
@@ -2967,8 +3098,8 @@ impl App {
         self.geo.map_or(1, |g| apoth_ui::palette::max_rows(g.area))
     }
 
-    fn open_palette(&mut self, query: &str) {
-        let mut p = Palette::new(pal::Mode::Actions, query);
+    fn open_palette(&mut self, query: &str, mode: pal::Mode) {
+        let mut p = Palette::new(mode, query);
         p.refresh(&self.keymap, &self.palette_tabs());
         self.palette = Some(p);
         self.ui_state = UiState::default();
@@ -3208,10 +3339,16 @@ impl App {
                 if self.palette.is_some() {
                     self.close_palette();
                 } else {
-                    self.open_palette("");
+                    self.open_palette("", pal::Mode::Actions);
                 }
             }
-            A::PaletteOpen { query } => self.open_palette(query.as_deref().unwrap_or("")),
+            A::PaletteOpen { query, mode } => self.open_palette(
+                query.as_deref().unwrap_or(""),
+                match mode {
+                    None | Some(apoth_action::enums::PaletteMode::Actions) => pal::Mode::Actions,
+                    Some(apoth_action::enums::PaletteMode::Tabs) => pal::Mode::Tabs,
+                },
+            ),
             A::PaletteClose {} => self.close_palette(),
             A::PaneSplit {
                 direction,
@@ -3958,7 +4095,7 @@ impl App {
             return;
         }
         self.nav.copy = Some(pane);
-        if let Some(i) = self.keymap.table_index("copy-mode") {
+        if let Some(i) = crate::binds::copy_enter_table(&self.keymap, &self.keys) {
             self.keys.push(i, false, None, Instant::now());
         }
         self.scrolled = true;
@@ -6570,6 +6707,29 @@ xkb_keymap {
             );
         }
         assert!(handles("tab.new") && !handles("workspace.next"));
+    }
+
+    #[test]
+    fn every_registry_id_is_handled_or_has_a_reason() {
+        // AUTOMATION-16: an action absent from the dispatcher needs a recorded reason, and a
+        // reason never outlives the handler it describes.
+        for item in apoth_action::REGISTRY {
+            let listed = UNHANDLED.iter().any(|(id, _)| *id == item.id);
+            assert!(
+                handles(item.id) != listed,
+                "{} must be handled xor listed in UNHANDLED",
+                item.id
+            );
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for (id, why) in UNHANDLED {
+            assert!(!why.is_empty(), "{id} has no reason");
+            assert!(seen.insert(*id), "{id} is listed twice");
+            assert!(
+                apoth_action::REGISTRY.iter().any(|i| i.id == *id),
+                "{id} is not a registry id"
+            );
+        }
     }
 
     #[test]

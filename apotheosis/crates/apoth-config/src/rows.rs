@@ -275,7 +275,7 @@ rows! {
     ("media.shm-transmission", Ty::Enum(SHM_TX), Dv::Str("local-only"), Pane, true, Live, Behaviour, "Shared-memory transmission."; "Shared-memory transmission", &[]),
     ("render.allow-software", Ty::Bool, Dv::Bool(false), Global, false, Restart, Behaviour, "Accept a software adapter when no GPU is found."; "Allow software rendering", &[]),
     ("render.sync-timeout", Ty::dur(0, 10000), Dv::Int(1000), Global, false, Live, Behaviour, "Longest synchronized-output hold."; "Sync timeout", &[]),
-    ("render.echo-window", Ty::dur(0, 100), Dv::Int(10), Global, false, Live, Behaviour, "Output within this of a keypress is drawn inline."; "Echo window", &[]),
+    ("render.echo-window", Ty::dur(0, 100), Dv::Int(30), Global, false, Live, Behaviour, "Output within this of a keypress is drawn inline."; "Echo window", &[]),
     ("render.text-blending", Ty::Enum(BLENDING), Dv::Str("linear-corrected"), Global, false, Live, Appearance, "Glyph alpha blending."; "Text blending", &[]),
     ("render.low-latency", Ty::Bool, Dv::Bool(false), Global, false, Live, Behaviour, "Favour latency over throughput."; "Low latency", &[]),
     ("render.max-fps", Ty::int(0, 1000), Dv::Int(0), Global, false, Live, Behaviour, "Frame cap; 0 follows the display."; "Frame cap", &[]),

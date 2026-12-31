@@ -110,7 +110,9 @@ pub(crate) fn load_from(dir: &Path, name: &str) -> Result<LayoutSpec, &'static s
         .ok_or("the file holds no layout of that name")
 }
 
-/// Write `spec` as `dir/NAME.kdl`: a temp file (0600), fsync, rename over the old file.
+/// Write `spec` as `dir/NAME.kdl`: a temp file (0600), fsync, rename over the old file, then
+/// fsync the directory so the rename itself survives a crash (MUX-24). A failed write or
+/// rename leaves no temp file behind.
 pub(crate) fn save_to(dir: &Path, name: &str, spec: &LayoutSpec) -> Result<(), &'static str> {
     if !valid_name(name) {
         return Err("not a layout name");
@@ -122,7 +124,7 @@ pub(crate) fn save_to(dir: &Path, name: &str, spec: &LayoutSpec) -> Result<(), &
         .map_err(|_| "cannot create the layouts directory")?;
     let text = write_layouts(std::slice::from_ref(spec));
     let tmp = dir.join(format!(".{name}.kdl.tmp"));
-    {
+    let written = {
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -132,9 +134,19 @@ pub(crate) fn save_to(dir: &Path, name: &str, spec: &LayoutSpec) -> Result<(), &
             .map_err(|_| "cannot write the layout file")?;
         f.write_all(text.as_bytes())
             .and_then(|()| f.sync_all())
-            .map_err(|_| "cannot write the layout file")?;
+            .map_err(|_| "cannot write the layout file")
+    };
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
     }
-    std::fs::rename(&tmp, dir.join(format!("{name}.kdl"))).map_err(|_| "cannot save the layout")
+    if std::fs::rename(&tmp, dir.join(format!("{name}.kdl"))).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("cannot save the layout");
+    }
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|_| "cannot save the layout")
 }
 
 /// The layout called `name` from the user's directory.
@@ -412,6 +424,16 @@ mod tests {
         assert!(back.has_command());
         // Overwriting is atomic: the old file is replaced, no temp is left behind.
         save_to(&d, "dev", &spec).unwrap();
+        assert!(!d.join(".dev.kdl.tmp").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_temp_file() {
+        // MUX-24: the rename target is a directory, so the rename fails and the temp goes.
+        let d = dir("rename-fails");
+        std::fs::create_dir_all(d.join("dev.kdl")).unwrap();
+        assert_eq!(save_to(&d, "dev", &sample()), Err("cannot save the layout"));
         assert!(!d.join(".dev.kdl.tmp").exists());
         let _ = std::fs::remove_dir_all(&d);
     }

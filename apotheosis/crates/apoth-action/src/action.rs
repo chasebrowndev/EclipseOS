@@ -20,7 +20,7 @@ use crate::argv::Argv;
 use crate::class::{Class, ClassContext, Classification, NoContext, OverrideClass, Refusal};
 use crate::enums::{
     BlockTarget, Board, BroadcastMode, CaptureDest, CwdPolicy, Dir, LaunchType, LayoutVerb, Motion,
-    OpenPlacement, Order, Scope, SelectUnit, Signal, Source, SplitDir, Urgency,
+    OpenPlacement, Order, PaletteMode, Scope, SelectUnit, Signal, Source, SplitDir, Urgency,
 };
 use crate::error::{ErrorKind, ParseError, suggest};
 use crate::key::ChordList;
@@ -497,8 +497,8 @@ define_actions! {
     PaletteToggle = "palette.toggle" [Layout] "Toggle command palette"
         "Open or close the command palette." { };
     PaletteOpen = "palette.open" [Layout] "Open command palette"
-        "Open the palette, optionally with a query."
-        { query: Option<String> };
+        "Open the palette, optionally with a query and a starting mode."
+        { query: Option<String>, mode: Option<PaletteMode> };
     PaletteClose = "palette.close" [Layout] "Close command palette"
         "Close the palette." { };
     InterfaceFocusNext = "interface.focus-next" [Layout] "Focus next interface element"

@@ -442,3 +442,11 @@ fn copy_on_select_takes_all_four_values_and_legacy_bools() {
     let r = user("version 1\nselection {\n    copy-on-select \"always\"\n}\n");
     assert!(!r.is_valid());
 }
+
+/// T-07 §2: the echo bypass window defaults to 30 ms (PERFORMANCE-04). The renderer reads
+/// this key through `Config::millis`, so the schema default is the value that takes effect.
+#[test]
+fn echo_window_default_is_the_spec_30_ms() {
+    let cfg = apoth_config::Config::defaults();
+    assert_eq!(cfg.millis("render.echo-window"), 30);
+}

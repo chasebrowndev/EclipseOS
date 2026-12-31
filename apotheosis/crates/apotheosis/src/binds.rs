@@ -213,6 +213,21 @@ pub(crate) const COPY_MODE_EMACS: &[TableBind] = &[
     ("Escape", &["copy-mode.exit"]),
 ];
 
+/// The table `copy-mode.enter` pushes: the default `copy-mode` (vi) table, unless a copy-mode
+/// table is already active because the user pushed it (`key-table.push copy-mode-emacs`).
+/// Pushing vi over it would let vi meanings answer the chords the emacs table shares with
+/// it (ctrl+b, ctrl+f, ctrl+v), so the pushed table keeps answering. `None` when nothing
+/// needs pushing.
+pub(crate) fn copy_enter_table(km: &Keymap, st: &KeyState) -> Option<usize> {
+    let user = km
+        .table_index("copy-mode-emacs")
+        .is_some_and(|i| st.is_active(i));
+    if user {
+        return None;
+    }
+    km.table_index("copy-mode")
+}
+
 /// Built-in key tables (name, rows).
 pub(crate) const BUILTIN_TABLES: &[(&str, &[TableBind])] = &[
     ("copy-mode", COPY_MODE_VI),
@@ -593,6 +608,11 @@ impl KeyState {
 
     pub(crate) fn clear(&mut self) {
         self.reset();
+    }
+
+    /// Is `table` anywhere in the stack?
+    pub(crate) fn is_active(&self, table: usize) -> bool {
+        self.stack.iter().any(|a| a.table == table)
     }
 
     /// Names of the active tables, bottom first (for the test dump).
@@ -1097,6 +1117,19 @@ mod tests {
         }
         let t = Action::parse("tab.new").unwrap();
         assert_eq!(km.binding_of(&t).as_deref(), Some("ctrl+shift+t"));
+    }
+
+    #[test]
+    fn copy_enter_keeps_a_user_pushed_emacs_table_on_top() {
+        let km = Keymap::from_config(&apoth_config::Config::defaults());
+        let vi = km.table_index("copy-mode").expect("copy-mode table");
+        let emacs = km.table_index("copy-mode-emacs").expect("emacs table");
+        let mut st = KeyState::default();
+        assert_eq!(copy_enter_table(&km, &st), Some(vi), "vi by default");
+        st.push(emacs, false, None, Instant::now());
+        assert_eq!(copy_enter_table(&km, &st), None, "emacs already answers");
+        st.remove(emacs);
+        assert_eq!(copy_enter_table(&km, &st), Some(vi));
     }
 
     #[test]
