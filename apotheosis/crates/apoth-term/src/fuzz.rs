@@ -355,6 +355,7 @@ pub fn fuzz_media_apc(data: &[u8]) {
     let mut t = gfx_term(0);
     let cut = data.first().map_or(1, |&b| usize::from(b) + 1);
     let mut open: Vec<u64> = Vec::new();
+    let mut errored: Vec<u64> = Vec::new();
     let mut n = 0u64;
     for c in stream.chunks(cut) {
         t.feed(c, now);
@@ -378,6 +379,7 @@ pub fn fuzz_media_apc(data: &[u8]) {
                         // An error ends the placement with no Close request: the term drops
                         // its place, and the host drops its own slot on Error (mediahost.rs).
                         open.retain(|&k| k != key);
+                        errored.push(key);
                     } else {
                         let ready = MediaEvent::Ready {
                             width: 2,
@@ -391,11 +393,18 @@ pub fn fuzz_media_apc(data: &[u8]) {
                         t.media_event(key, MediaEvent::Frame(img), now);
                     }
                 }
+                // Requests queued in the same batch as the open precede the error.
                 MediaRequest::Control { key, .. } => {
-                    assert!(open.contains(&key), "control for an unknown key")
+                    assert!(
+                        open.contains(&key) || errored.contains(&key),
+                        "control for an unknown key"
+                    )
                 }
                 MediaRequest::Close { key } => {
-                    assert!(open.contains(&key), "close for an unknown key");
+                    assert!(
+                        open.contains(&key) || errored.contains(&key),
+                        "close for an unknown key"
+                    );
                     open.retain(|&k| k != key);
                 }
             }
