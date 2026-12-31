@@ -149,6 +149,7 @@ impl Daemon {
         self.drives.unsubscribe(peer);
         self.cancel_peer_search(peer);
         self.cancel_peer_thumbs(peer);
+        self.cancel_peer_preview(peer);
     }
 
     /// Uncached: stream the first batch as a partial snapshot, complete with

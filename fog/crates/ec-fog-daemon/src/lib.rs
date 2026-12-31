@@ -18,6 +18,7 @@ pub mod meta;
 pub mod open;
 pub mod ops;
 pub mod places;
+pub mod preview;
 mod search;
 pub mod sort;
 pub mod thumb;
@@ -64,6 +65,8 @@ pub struct Daemon {
     /// Thumbnail decodes, and each client's one batch (see [`thumb`]).
     thumbs: thumb::Pool,
     thumb_batches: Mutex<HashMap<u64, thumb::Active>>,
+    /// Each client's one Quick Look preview, keyed by peer id (see [`preview`]).
+    previews: Mutex<HashMap<u64, preview::Active>>,
     /// Removable drives over udisks2 (see [`udisks`]).
     drives: udisks::Drives,
 }
@@ -87,8 +90,13 @@ impl Daemon {
             hub: watch::Hub::default(),
             sorts: Mutex::default(),
             searches: Mutex::default(),
-            thumbs: thumb::Pool::new(thumb::Store::disabled(), thumb::auto_workers()),
+            thumbs: thumb::Pool::new(
+                thumb::Store::disabled(),
+                preview::Store::disabled(),
+                thumb::auto_workers(),
+            ),
             thumb_batches: Mutex::default(),
+            previews: Mutex::default(),
             drives: udisks::Drives::disabled(),
         }
     }
@@ -102,7 +110,15 @@ impl Daemon {
     /// Thumbnails go to the cache at `store` (see [`thumb::Store`]). The
     /// default is no cache: every thumbnail request is refused.
     pub fn with_thumbnails(mut self, store: thumb::Store) -> Self {
-        self.thumbs = thumb::Pool::new(store, self.thumbs.limit());
+        self.thumbs = thumb::Pool::new(store, self.thumbs.previews().clone(), self.thumbs.limit());
+        self
+    }
+
+    /// Quick Look renders go to the private cache at `store` (see
+    /// [`preview::Store`]). The default is no cache: image previews are
+    /// refused.
+    pub fn with_previews(mut self, store: preview::Store) -> Self {
+        self.thumbs = thumb::Pool::new(self.thumbs.store().clone(), store, self.thumbs.limit());
         self
     }
 
@@ -143,6 +159,7 @@ impl Daemon {
         Self::new(Box::new(LocalBackend), Cache::default())
             .with_jobs(Jobs::from_env())
             .with_thumbnails(thumb::Store::from_env())
+            .with_previews(preview::Store::from_env())
             .with_drives(udisks::Drives::system())
     }
 
@@ -185,6 +202,10 @@ impl Daemon {
                 self.request_thumbnails(peer, id, size, paths)
             }
             Request::CancelThumbnails { id } => self.cancel_thumbnails(peer.id, id),
+            Request::Preview { id, path, max_edge } => {
+                self.request_preview(peer, id, path, max_edge)
+            }
+            Request::CancelPreview { id } => self.cancel_preview(peer.id, id),
             Request::SubscribeDrives => {
                 self.drives.subscribe(peer.id, peer.tx.clone());
                 send(&peer.tx, &drives_reply(self));
@@ -217,9 +238,13 @@ impl Daemon {
             Request::Places => out(Reply::PlacesList(places::current())),
             Request::SetSort { dir, sort } => self.set_sort(dir, sort, None, out),
             Request::FsInfo { path } => out(fs_info(path)),
+            Request::Preview { id, path, max_edge } => {
+                out(preview::inline(self.thumbs.previews(), id, path, max_edge))
+            }
             Request::Unsubscribe { .. }
             | Request::CancelSearch { .. }
-            | Request::CancelThumbnails { .. } => {}
+            | Request::CancelThumbnails { .. }
+            | Request::CancelPreview { .. } => {}
             Request::Thumbnails { id, size, paths } => {
                 if paths.len() > ec_fog_proto::MAX_THUMBNAILS {
                     out(Reply::Error {
@@ -461,7 +486,41 @@ async fn client(stream: UnixStream, daemon: Arc<Daemon>) {
             Ok(Some(req)) => {
                 let d = daemon.clone();
                 let peer = peer.clone();
-                tokio::task::spawn_blocking(move || d.dispatch(&peer, req));
+                // Requests that supersede or cancel one another take effect
+                // in the order sent; the rest run concurrently.
+                match req {
+                    Request::Search {
+                        id,
+                        root,
+                        query,
+                        show_hidden,
+                    } => {
+                        let cancel = d.register_search(Some(peer.id), id);
+                        tokio::task::spawn_blocking(move || {
+                            let mut sink = |r| deliver(&peer.tx, &r);
+                            d.search_registered(
+                                Some(peer.id),
+                                cancel,
+                                id,
+                                root,
+                                query,
+                                show_hidden,
+                                &mut sink,
+                            );
+                        });
+                    }
+                    req @ (Request::CancelSearch { .. }
+                    | Request::Thumbnails { .. }
+                    | Request::CancelThumbnails { .. }
+                    | Request::Preview { .. }
+                    | Request::CancelPreview { .. }) => {
+                        // Each only records and queues, so waiting is short.
+                        let _ = tokio::task::spawn_blocking(move || d.dispatch(&peer, req)).await;
+                    }
+                    req => {
+                        tokio::task::spawn_blocking(move || d.dispatch(&peer, req));
+                    }
+                }
             }
             Ok(None) => break,
             Err(e) => {

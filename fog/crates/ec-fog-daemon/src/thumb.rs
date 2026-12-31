@@ -23,6 +23,7 @@ use ec_fog_proto::{Reply, ThumbFailure, ThumbSize, MAX_THUMBNAILS};
 use rustix::io::Errno;
 use tokio::sync::mpsc;
 
+use crate::preview;
 use crate::watch::Peer;
 use crate::{deliver, Daemon};
 
@@ -58,9 +59,16 @@ struct Job {
     path: Vec<u8>,
 }
 
+/// One unit of pool work: a thumbnail, or a Quick Look preview, which shares
+/// the workers (and their bound) with thumbnails.
+enum Task {
+    Thumb(Job),
+    Preview(preview::Job),
+}
+
 #[derive(Default)]
 struct Queue {
-    jobs: VecDeque<Job>,
+    jobs: VecDeque<Task>,
     /// Live worker threads.
     workers: usize,
     /// Most worker threads that may run.
@@ -70,6 +78,7 @@ struct Queue {
 
 struct Shared {
     store: Store,
+    previews: preview::Store,
     q: Mutex<Queue>,
     ready: Condvar,
 }
@@ -85,10 +94,11 @@ fn lock(q: &Mutex<Queue>) -> MutexGuard<'_, Queue> {
 }
 
 impl Pool {
-    pub fn new(store: Store, limit: usize) -> Self {
+    pub fn new(store: Store, previews: preview::Store, limit: usize) -> Self {
         Self {
             shared: Arc::new(Shared {
                 store,
+                previews,
                 q: Mutex::new(Queue {
                     limit: limit.max(1),
                     ..Queue::default()
@@ -100,6 +110,11 @@ impl Pool {
 
     pub fn store(&self) -> &Store {
         &self.shared.store
+    }
+
+    /// The private preview cache the pool's Quick Look work writes to.
+    pub fn previews(&self) -> &preview::Store {
+        &self.shared.previews
     }
 
     pub fn limit(&self) -> usize {
@@ -117,10 +132,21 @@ impl Pool {
 
     fn submit(&self, batch: &Arc<Batch>, paths: Vec<Vec<u8>>) {
         let mut q = lock(&self.shared.q);
-        q.jobs.extend(paths.into_iter().map(|path| Job {
-            batch: batch.clone(),
-            path,
+        q.jobs.extend(paths.into_iter().map(|path| {
+            Task::Thumb(Job {
+                batch: batch.clone(),
+                path,
+            })
         }));
+        top_up(&mut q, &self.shared);
+        self.shared.ready.notify_all();
+    }
+
+    /// Queue a Quick Look preview ahead of any queued thumbnails: Space should
+    /// not wait behind a scroll's batch.
+    pub(crate) fn submit_preview(&self, job: preview::Job) {
+        let mut q = lock(&self.shared.q);
+        q.jobs.push_front(Task::Preview(job));
         top_up(&mut q, &self.shared);
         self.shared.ready.notify_all();
     }
@@ -166,7 +192,10 @@ fn worker(shared: Arc<Shared>) {
                 q = shared.ready.wait(q).unwrap_or_else(PoisonError::into_inner);
             }
         };
-        run(job, &shared.store);
+        match job {
+            Task::Thumb(job) => run(job, &shared.store),
+            Task::Preview(job) => preview::run(job, &shared.previews),
+        }
     }
 }
 
@@ -746,7 +775,7 @@ mod tests {
 
     #[test]
     fn pool_limit_is_applied_and_at_least_one() {
-        let pool = Pool::new(Store::disabled(), 0);
+        let pool = Pool::new(Store::disabled(), preview::Store::disabled(), 0);
         assert_eq!(pool.limit(), 1);
         pool.set_limit(3);
         assert_eq!(pool.limit(), 3);

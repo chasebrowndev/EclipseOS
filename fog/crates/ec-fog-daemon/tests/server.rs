@@ -10,12 +10,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use ec_fog_daemon::preview;
 use ec_fog_daemon::thumb::Store;
 use ec_fog_daemon::udisks::Drives;
 use ec_fog_daemon::{bind, serve, sort, Cache, Daemon, Dirs, Jobs, LocalBackend, BATCH};
 use ec_fog_proto::{
     apply_diff, read_frame, write_frame, ConflictPolicy, DriveFailure, DriveOp, Entry, JobSpec,
-    JobStatus, Kind, Reply, Request, Sort, SortKey, ThumbFailure, ThumbSize,
+    JobStatus, Kind, PreviewContent, PreviewFailure, Reply, Request, Sort, SortKey, ThumbFailure,
+    ThumbSize,
 };
 use tokio::net::UnixStream;
 
@@ -84,6 +86,32 @@ async fn start_with(thumbs: impl FnOnce(&Path) -> Option<PathBuf>) -> Harness {
             Daemon::new(Box::new(LocalBackend), Cache::default())
                 .with_jobs(jobs)
                 .with_thumbnails(store),
+        ),
+    ));
+    let stream = UnixStream::connect(&sock).await.unwrap();
+    Harness {
+        sock,
+        _dir: dir,
+        stream,
+    }
+}
+
+/// [`start`], with Quick Look renders cached under the test's own directory
+/// (see [`preview::Store`]); thumbnails are refused.
+async fn start_previews() -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("run/fog/fogd.sock");
+    let listener = bind(&sock).unwrap();
+    let jobs = Jobs::new(&Dirs {
+        data_home: dir.path().join("data"),
+        state_home: dir.path().join("state"),
+    });
+    tokio::spawn(serve(
+        listener,
+        Arc::new(
+            Daemon::new(Box::new(LocalBackend), Cache::default())
+                .with_jobs(jobs)
+                .with_previews(preview::Store::at(dir.path().join("previews"))),
         ),
     ));
     let stream = UnixStream::connect(&sock).await.unwrap();
@@ -1009,4 +1037,153 @@ async fn drives_listing_reads_the_live_bus_read_only() {
         );
         eprintln!("live bus: {op:?} on unlisted id -> {reason:?}");
     }
+}
+
+/// The one reply for preview `id`; other replies are skipped.
+async fn preview_reply(h: &mut Harness, id: u64) -> Reply {
+    loop {
+        let r = h.recv().await;
+        let got = match &r {
+            Reply::Preview { id: i, .. } | Reply::PreviewFailed { id: i, .. } => *i,
+            _ => continue,
+        };
+        if got == id {
+            return r;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn previews_over_the_socket() {
+    let mut h = start_previews().await;
+    let d = tempfile::tempdir().unwrap();
+    let pic = d.path().join("photo.png");
+    image::RgbaImage::from_pixel(4000, 3000, image::Rgba([1, 2, 3, 255]))
+        .save_with_format(&pic, image::ImageFormat::Png)
+        .unwrap();
+    h.send(Request::Preview {
+        id: 1,
+        path: raw(&pic),
+        max_edge: 512,
+    })
+    .await;
+    let Reply::Preview {
+        id: 1,
+        path,
+        content:
+            PreviewContent::Image {
+                cached,
+                width,
+                height,
+            },
+        ..
+    } = preview_reply(&mut h, 1).await
+    else {
+        panic!("expected an image preview");
+    };
+    assert_eq!(path, raw(&pic));
+    assert_eq!((width, height), (4000, 3000));
+    let cp = Path::new(std::ffi::OsStr::from_bytes(&cached));
+    assert!(cp.starts_with(h._dir.path().join("previews")), "{cp:?}");
+    assert_eq!(image::open(cp).unwrap().width(), 512);
+
+    let txt = d.path().join("notes.txt");
+    fs::write(&txt, "first\nsecond\n").unwrap();
+    h.send(Request::Preview {
+        id: 2,
+        path: raw(&txt),
+        max_edge: 512,
+    })
+    .await;
+    assert!(matches!(
+        preview_reply(&mut h, 2).await,
+        Reply::Preview {
+            size: 13,
+            content: PreviewContent::Text { ref text, truncated: false },
+            ..
+        } if text == "first\nsecond\n"
+    ));
+
+    h.send(Request::Preview {
+        id: 3,
+        path: raw(d.path()),
+        max_edge: 512,
+    })
+    .await;
+    assert!(matches!(
+        preview_reply(&mut h, 3).await,
+        Reply::Preview {
+            // photo.png and notes.txt; the FIFO comes later.
+            content: PreviewContent::Directory {
+                items: 2,
+                truncated: false
+            },
+            ..
+        }
+    ));
+
+    let fifo = d.path().join("pipe");
+    let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    h.send(Request::Preview {
+        id: 4,
+        path: raw(&fifo),
+        max_edge: 512,
+    })
+    .await;
+    assert!(matches!(
+        preview_reply(&mut h, 4).await,
+        Reply::Preview {
+            content: PreviewContent::Other { kind: Kind::Other },
+            ..
+        }
+    ));
+
+    h.send(Request::Preview {
+        id: 5,
+        path: raw(&d.path().join("missing")),
+        max_edge: 512,
+    })
+    .await;
+    assert!(matches!(
+        preview_reply(&mut h, 5).await,
+        Reply::PreviewFailed {
+            reason: PreviewFailure::Io { errno },
+            ..
+        } if errno == libc::ENOENT
+    ));
+    h.quiet().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_preview_answers_the_running_one() {
+    let mut h = start_previews().await;
+    let d = tempfile::tempdir().unwrap();
+    let pic = d.path().join("photo.png");
+    image::RgbaImage::from_pixel(2000, 2000, image::Rgba([1, 2, 3, 255]))
+        .save_with_format(&pic, image::ImageFormat::Png)
+        .unwrap();
+    h.send(Request::Preview {
+        id: 10,
+        path: raw(&pic),
+        max_edge: 256,
+    })
+    .await;
+    h.send(Request::CancelPreview { id: 99 }).await;
+    h.send(Request::CancelPreview { id: 10 }).await;
+    // Cancelled or finished first: either way exactly one answer for id 10.
+    let r = preview_reply(&mut h, 10).await;
+    assert!(
+        matches!(
+            r,
+            Reply::Preview { id: 10, .. }
+                | Reply::PreviewFailed {
+                    id: 10,
+                    reason: PreviewFailure::Cancelled,
+                    ..
+                }
+        ),
+        "{r:?}"
+    );
+    h.quiet().await;
 }
