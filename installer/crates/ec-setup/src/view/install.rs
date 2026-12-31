@@ -57,7 +57,7 @@ pub fn liveness(elapsed: u32, quiet: u32) -> String {
     }
 }
 
-/// The one-time Secure Boot step (ADR 0139), after Done. The first start shows
+/// The one-time Secure Boot step (ADR 0144), after Done. The first start shows
 /// shim's key screen before EclipseOS does; saying so here, with the code to
 /// type there, is what stops it reading as a fault. The code is big because it
 /// is read off this screen and typed into another, and it is not accented: the

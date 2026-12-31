@@ -38,7 +38,7 @@ pub enum Tool {
     Efibootmgr,
     Sync,
     Findmnt,
-    /// ADR 0139: writes the machine's Secure Boot key into the target.
+    /// ADR 0144: writes the machine's Secure Boot key into the target.
     SbKeygen,
     Cryptsetup,
 }

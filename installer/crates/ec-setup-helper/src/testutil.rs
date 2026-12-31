@@ -202,7 +202,7 @@ pub fn runner() -> FakeRunner {
     FakeRunner::new(|c| match c.tool {
         Tool::Lsblk => Ok(LSBLK.as_bytes().to_vec()),
         Tool::Gpg => Ok(format!("fpr:::::::::{}:\n", "AB".repeat(20)).into_bytes()),
-        // ADR 0139: what the target's tools print. The enrollment code is made
+        // ADR 0144: what the target's tools print. The enrollment code is made
         // up; `modinfo -F signer` names the machine key.
         Tool::ArchChroot if has_arg(c, "eclipseos-sb-enroll") => Ok(b"abcd2345\n".to_vec()),
         Tool::ArchChroot if has_arg(c, "modinfo") => Ok(b"EclipseOS Secure Boot (test)\n".to_vec()),

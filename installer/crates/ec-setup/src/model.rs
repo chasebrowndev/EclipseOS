@@ -293,7 +293,7 @@ pub struct Install {
     pub elapsed: u32,
     /// Whole seconds since the helper last reported anything.
     pub quiet: u32,
-    /// What shim's MokManager asks for on the first boot (ADR 0139); sent with
+    /// What shim's MokManager asks for on the first boot (ADR 0144); sent with
     /// the closing line and shown on the Done screen.
     pub enroll_code: Option<String>,
 }

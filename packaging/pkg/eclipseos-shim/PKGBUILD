@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Maintainer: chase <chase.brown.dev@gmail.com>
 #
-# The Microsoft-signed shim EclipseOS boots through (ADR 0139). Repackages
+# The Microsoft-signed shim EclipseOS boots through (ADR 0144). Repackages
 # Fedora's shim-x64 release so the repo signs it and nothing is fetched at
 # install time. This is the packaging file's licence; shim is BSD-2-Clause.
 #

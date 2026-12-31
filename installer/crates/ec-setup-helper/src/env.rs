@@ -30,7 +30,7 @@ pub struct Paths {
     pub pkg_list: PathBuf,
     pub packaging_key: PathBuf,
     pub live_pacman_conf: PathBuf,
-    /// The medium's `eclipseos-sb-keygen` (ADR 0139). Looked for in preflight so
+    /// The medium's `eclipseos-sb-keygen` (ADR 0144). Looked for in preflight so
     /// a medium without it is refused before the disk is touched, not after the
     /// target is partitioned.
     pub sb_keygen: PathBuf,

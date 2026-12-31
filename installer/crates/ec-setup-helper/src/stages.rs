@@ -366,7 +366,7 @@ pub fn nvidia_module_paths(modules_dir: &std::path::Path) -> Vec<String> {
     out
 }
 
-/// ADR 0139: the module must carry a signature from the machine key. DKMS
+/// ADR 0144: the module must carry a signature from the machine key. DKMS
 /// signs it during pacstrap when the key exists first (`secureboot_key`); an
 /// unsigned module loads today but not under any kernel that enforces module
 /// signatures, so refuse now rather than after the first lockdown.
@@ -392,7 +392,7 @@ fn chroot(env: &Env) -> Cmd {
     Cmd::new(Tool::ArchChroot).arg(&env.paths.target)
 }
 
-// ---- Secure Boot (ADR 0139) ---------------------------------------------------
+// ---- Secure Boot (ADR 0144) ---------------------------------------------------
 
 /// Where the machine's signing key is seen from on the installed system.
 const SB_KEYPATH: &str = "/var/lib/eclipseos/secureboot";
@@ -1007,7 +1007,7 @@ fn boot_look(env: &Env) {
 
 pub fn bootloader(env: &Env, l: &Layout, ucode: Option<Ucode>, nvidia: bool) -> Result<()> {
     let t = &env.paths.target;
-    // Under Secure Boot (ADR 0139) the removable fallback path holds shim, which
+    // Under Secure Boot (ADR 0144) the removable fallback path holds shim, which
     // loads Limine signed with this machine's key from beside it. Writing both is
     // eclipseos-sb-seal's job, below, once the config exists; copying the stub
     // here, or keeping the old pacman hook that does, would overwrite shim.

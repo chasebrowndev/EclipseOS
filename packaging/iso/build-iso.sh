@@ -82,7 +82,7 @@ rm -f /var/cache/pacman/pkg/eclipseos-*.pkg.tar.zst{,.sig}
 
 echo "==> mkarchiso"
 rm -rf "$WORK"
-# ADR 0139: the UEFI boot files are Fedora's shim, GRUB and kernel, which a
+# ADR 0144: the UEFI boot files are Fedora's shim, GRUB and kernel, which a
 # Microsoft-signed shim trusts, so the medium boots with Secure Boot on and no
 # key enrolled. mkarchiso builds its own GRUB with grub-mkstandalone; put a
 # stand-in first on PATH that lays down the signed chain instead.

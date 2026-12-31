@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# ADR 0139: create this machine's Secure Boot signing key. One key signs the
+# ADR 0144: create this machine's Secure Boot signing key. One key signs the
 # Limine stub, the kernels and the DKMS modules (NVIDIA). It lives only here,
 # root-only; nothing in the repo or on the medium holds a private key.
 #
@@ -61,7 +61,7 @@ chmod 0644 "$KEYDIR/mok.crt" "$KEYDIR/mok.cer"
 dkms_dir="$DKMS_DIR"
 install -d -m 0755 "$dkms_dir"
 cat >"$dkms_dir/eclipseos-secureboot.conf" <<DKMS
-# eclipseos-sb-keygen (ADR 0139)
+# eclipseos-sb-keygen (ADR 0144)
 mok_signing_key="$KEYPATH/mok.key"
 mok_certificate="$KEYPATH/mok.crt"
 DKMS

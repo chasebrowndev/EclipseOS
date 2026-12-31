@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # Stand-in for grub-mkstandalone while mkarchiso builds the UEFI boot files
-# (ADR 0139). build-iso.sh puts this first on PATH; mkarchiso's `uefi.grub`
+# (ADR 0144). build-iso.sh puts this first on PATH; mkarchiso's `uefi.grub`
 # bootmode then calls it exactly as it would call the real one:
 #
 #   grub-mkstandalone -O x86_64-efi ... -o <isofs>/EFI/BOOT/BOOTx64.EFI boot/grub/grub.cfg=<embed.cfg>
@@ -52,7 +52,7 @@ install -Dm0644 "$live/grubx64.efi" "$dir/grubx64.efi"
 vol_file="$(sed -n "s/.*--file '\([^']*\)'.*/\1/p" "$embed" | head -n1)"
 [[ -n "$vol_file" ]] || { echo "grub-mkstandalone shim: no volume marker in $embed" >&2; exit 1; }
 cat >"$dir/grub.cfg" <<CFG
-# Written by packaging/iso/tools/grub-mkstandalone (ADR 0139).
+# Written by packaging/iso/tools/grub-mkstandalone (ADR 0144).
 if search --no-floppy --set=root --file '$vol_file'; then
     configfile (\$root)/boot/grub/grub.cfg
 else

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# ADR 0139: make the ESP bootable under Secure Boot. Idempotent, run after
+# ADR 0144: make the ESP bootable under Secure Boot. Idempotent, run after
 # anything that changes a file Limine loads (mkinitcpio post hook, pacman hooks).
 #
 # The chain is firmware -> shim (Microsoft-signed) -> Limine (signed with this
@@ -30,7 +30,7 @@ die() { say "$*"; exit 1; }
 # written limine.conf. Nothing to seal yet is not an error.
 [[ -f "$ESP/limine.conf" ]] || { say "no $ESP/limine.conf yet; nothing to seal"; exit 0; }
 
-for t in sbsign sbverify limine b2sum flock objcopy objdump; do
+for t in sbsign sbverify limine b2sum flock objcopy objdump cmp; do
   command -v "$t" >/dev/null || die "$t is missing"
 done
 [[ -f "$STUB" ]] || die "no Limine stub at $STUB"

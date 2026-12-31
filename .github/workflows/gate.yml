@@ -470,9 +470,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: tools
-        run: pacman -Syu --noconfirm --needed git sbsigntools limine binutils openssl util-linux coreutils
+        run: pacman -Syu --noconfirm --needed git sbsigntools limine binutils openssl util-linux coreutils diffutils python
       - uses: actions/checkout@v4
-      # ADR 0139: key generation and the seal step (signing, per-file hashes,
+      # ADR 0144: key generation and the seal step (signing, per-file hashes,
       # the enrolled config hash, SBAT, fail-closed paths) on a fake ESP.
       # Rootless. The QEMU/OVMF end-to-end run is packaging/test/secureboot-ovmf.sh,
       # which needs the built packages and is run by hand.

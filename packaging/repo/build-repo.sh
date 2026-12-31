@@ -97,7 +97,7 @@ echo "==> signing key $KEY_ID"
 
 # --- repackaged and script-only packages --------------------------------------
 # Not part of the split build: they repackage an upstream release (paru, ADR
-# 0138; Fedora's shim, kernel and GRUB, ADR 0139) or ship scripts from this
+# 0138; Fedora's shim, kernel and GRUB, ADR 0144) or ship scripts from this
 # tree, so they need no checkout and no version stamping.
 extra_pkgs=(paru eclipseos-shim eclipseos-secureboot eclipseos-live-boot)
 for p in "${extra_pkgs[@]}"; do

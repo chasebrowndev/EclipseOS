@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Maintainer: chase <chase.brown.dev@gmail.com>
 #
-# Secure Boot for an installed EclipseOS (ADR 0139): per-machine key, the seal
+# Secure Boot for an installed EclipseOS (ADR 0144): per-machine key, the seal
 # step that signs Limine and hashes what it loads, and the hooks that keep it
 # true across updates. Inert until eclipseos-sb-keygen has made a key.
 

@@ -143,7 +143,7 @@ mount --mkdir "$ESP" /mnt/boot
 # --- base system -------------------------------------------------------------
 # The live medium's own package list, minus the archiso-only pieces. Installing
 # exactly what booted is the point: what you just tried is what you get.
-# --- Secure Boot key (ADR 0139) -----------------------------------------------
+# --- Secure Boot key (ADR 0144) -----------------------------------------------
 # Before pacstrap, not after: the NVIDIA module is built by DKMS during
 # pacstrap, and DKMS signs it only if the key is already there to sign with.
 say "creating this machine's Secure Boot signing key"
@@ -411,11 +411,11 @@ CHROOT
 # not GRUB, whose generated config is a script nobody reads and whose failures
 # are correspondingly hard to read. Limine's UEFI install is two files: the
 # stub at the removable fallback path, which needs no NVRAM entry to be found,
-# and a config that says exactly what it does. Under Secure Boot (ADR 0139)
+# and a config that says exactly what it does. Under Secure Boot (ADR 0144)
 # that path holds shim, which loads Limine from beside it.
 say "installing Limine"
 # The stub itself is not copied to the ESP: BOOTX64.EFI there is Microsoft-signed
-# shim (ADR 0139), which loads Limine signed with this machine's key. That is
+# shim (ADR 0144), which loads Limine signed with this machine's key. That is
 # eclipseos-sb-seal's job, below, once limine.conf exists.
 
 # The ESP is mounted at /boot, so the kernel and initramfs sit at the root of

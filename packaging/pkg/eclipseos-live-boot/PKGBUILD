@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Maintainer: chase <chase.brown.dev@gmail.com>
 #
-# What the install medium boots under Secure Boot with no enrollment (ADR 0139).
+# What the install medium boots under Secure Boot with no enrollment (ADR 0144).
 # shim trusts Fedora's CA, so Fedora's signed GRUB and kernel load without a
 # prompt; our initramfs and squashfs are not verified by Secure Boot and stay
 # ours. The medium therefore runs a Fedora kernel; the *installed* system runs

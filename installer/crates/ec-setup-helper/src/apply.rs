@@ -257,7 +257,7 @@ struct Run<'a, 'b> {
     req: &'a Request,
     rep: Reporter<'b>,
     mounted: bool,
-    /// What MokManager will ask for on the first boot (ADR 0139); set by the
+    /// What MokManager will ask for on the first boot (ADR 0144); set by the
     /// Bootloader stage and sent with the closing line.
     enroll_code: Option<String>,
     /// The root may be an open LUKS mapper that must be closed at the end.
@@ -626,7 +626,7 @@ mod tests {
     fn preflight_failures_touch_nothing() {
         refuses(|_, p| fs::remove_dir_all(&p.repo).unwrap(), Stage::Preflight);
         refuses(|_, p| fs::remove_file(&p.pkg_list).unwrap(), Stage::Preflight);
-        // ADR 0139: a medium without the keygen is refused before the disk changes.
+        // ADR 0144: a medium without the keygen is refused before the disk changes.
         refuses(|_, p| fs::remove_file(&p.sb_keygen).unwrap(), Stage::Preflight);
         refuses(
             |_, p| fs::write(&p.pkg_list, "base\n$(reboot)\n").unwrap(),

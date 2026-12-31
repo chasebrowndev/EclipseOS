@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# ADR 0139: queue this machine's key for enrollment. shim's MokManager picks it
+# ADR 0144: queue this machine's key for enrollment. shim's MokManager picks it
 # up on the next boot, asks for the password printed here, and enrolls it. That
 # is the one screen the user sees.
 #

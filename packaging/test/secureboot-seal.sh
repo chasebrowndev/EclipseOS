@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Rootless tests for ADR 0139's seal step: eclipseos-sb-keygen and
+# Rootless tests for ADR 0144's seal step: eclipseos-sb-keygen and
 # eclipseos-sb-seal against a fake ESP in a temp dir. Needs sbsigntools,
 # limine, binutils and openssl (the Arch `gate` container installs them); on a
 # machine without them it says so and exits 0 rather than pretending to pass.
@@ -15,7 +15,7 @@ sb="$here/../secureboot"
 # SB_REQUIRE=1 (the gate sets it) turns "cannot run here" into a failure, so a
 # missing tool cannot make the job pass by testing nothing.
 skip() { echo "SKIP: $1"; [ -z "${SB_REQUIRE:-}" ] || { echo "FAIL: SB_REQUIRE is set"; exit 1; }; exit 0; }
-for t in sbsign sbverify sbattach limine b2sum objcopy objdump openssl flock; do
+for t in sbsign sbverify sbattach limine b2sum objcopy objdump openssl flock cmp python3; do
   command -v "$t" >/dev/null || skip "$t not installed"
 done
 [ -f /usr/share/limine/BOOTX64.EFI ] || skip "no Limine stub"

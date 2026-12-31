@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# ADR 0139 end to end, in QEMU with OVMF's Secure Boot firmware. Not part of the
+# ADR 0144 end to end, in QEMU with OVMF's Secure Boot firmware. Not part of the
 # gate (it needs the built shim and live-boot packages and a few minutes); run it
 # after touching anything under packaging/secureboot, packaging/iso/tools or the
 # two PKGBUILDs. It uses only the firmware's own Secure Boot logic, so it proves
