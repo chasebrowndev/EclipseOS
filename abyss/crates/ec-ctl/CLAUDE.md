@@ -13,3 +13,9 @@ gate lives in `abyss` (`abyss/crates/ec-abyss-wire/src/gate.rs`), never here.
 - SPDX `AGPL-3.0-only` on every file (it is a system tool, not an SDK).
 - It must stay thin: no state, no caching, no retries that could mask a
   compositor that is wedged.
+- Every verb and flag has a row in `src/table.rs`: help, `help --json`,
+  [`docs/EC-CTL.md`](../../../docs/EC-CTL.md) and dispatch all come from it, and
+  a flag a row does not list is refused. After editing it:
+  `UPDATE_EC_CTL_DOC=1 cargo test -p ec-ctl`.
+- `config set` values are typed from the compositor's schema
+  (`src/prepare.rs`), never guessed from the word.

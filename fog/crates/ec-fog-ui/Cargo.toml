@@ -13,13 +13,17 @@ name = "ec-fog-ui"
 path = "src/main.rs"
 
 [dependencies]
-ec-theme = { path = "../../../abyss/crates/ec-theme" }
-ec-style-tokens = { path = "../../../abyss/crates/ec-style-tokens" }
+# The desktop's design system: the palette, fonts, glass panes and the
+# compositor's live theme (ADR 0084). Fog draws with it, as ec-settings does.
+ec-ui = { path = "../../../shell/crates/ec-ui" }
 ec-fog-proto.workspace = true
 ec-fog-config.workspace = true
 ec-fog-widgets.workspace = true
 iced.workspace = true
 jiff.workspace = true
+# Thumbnail PNGs are decoded on a thread of their own (thumbs.rs). The
+# daemon already builds this crate; only the PNG decoder is used.
+image = { version = "0.25", default-features = false, features = ["png"] }
 # Picker mode (ADR 0100): dup2 of /dev/null onto stdout once the result
 # descriptor is set aside. Already in the tree via ec-fog-daemon.
 libc.workspace = true
