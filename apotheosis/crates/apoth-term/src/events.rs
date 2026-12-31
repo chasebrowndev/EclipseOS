@@ -172,7 +172,7 @@ pub struct Dropped {
 pub struct EventSlot {
     /// New title pending.
     pub title: Option<String>,
-    /// New working directory (OSC 7 URI) pending.
+    /// New working directory pending: an OSC 7 `file://` URI, or an absolute path from OSC 9;9.
     pub cwd: Option<String>,
     /// Latest progress.
     pub progress: Option<Progress>,

@@ -101,7 +101,9 @@ use crate::security::{self, Answer, Class, Decision, Policy};
 use crate::settings::{
     ComposeSource, ErrorPos, Settings, Startup, error_positions, load_input, resolve_shell,
 };
-use crate::ui::{Overlay, PALETTE_ID, STRIP_ID, bar_inset_px, bars_for, pane_widget, tab_widget};
+use crate::ui::{
+    Overlay, PALETTE_ID, STRIP_ID, bar_inset_px, bars_for, header_widget, pane_widget, tab_widget,
+};
 use crate::view::{Copied, CopyTarget, NavMsg, Preedit, ScrollBy, ViewCmd, ViewSettings};
 use crate::workers::Pool;
 use apoth_config::fs::RealFs;
@@ -318,6 +320,8 @@ enum Spot {
     Strip,
     /// Over a pane's grid.
     Pane(PaneKey),
+    /// A stack's header line of pane `n` (MUX-17).
+    StackHeader(PaneKey),
     /// A button of the overlay bar or the rule sheet.
     BarButton(usize),
     /// The bar or sheet itself, on no button; and the window around a modal sheet.
@@ -398,6 +402,8 @@ pub(crate) struct App {
     /// The current window geometry and the shown tab's panes.
     geo: Option<WinLayout>,
     placed: Vec<PanePx>,
+    /// A tab held by the left button on the strip: the pointer moves it (UI-08).
+    tab_drag: Option<TabId>,
     resize_timer: Option<RegistrationToken>,
     /// The pane that last had focus (focus in/out reports follow it).
     focus_pane: Option<PaneKey>,
@@ -612,6 +618,7 @@ pub(crate) fn run(
         cell: (1, 1),
         geo: None,
         placed: Vec::new(),
+        tab_drag: None,
         resize_timer: None,
         focus_pane: None,
         win_focused: false,
@@ -1220,7 +1227,7 @@ impl App {
     fn dims_of(&self, id: PaneKey) -> Option<(usize, usize)> {
         let tid = self.session.tab_of(id)?;
         let tab = self.session.tab(tid)?;
-        layout::all_dims(tab, self.cell)
+        layout::all_dims(tab, self.cell, self.titles_on())
             .into_iter()
             .find(|p| p.0 == id)
             .map(|p| p.1)
@@ -1644,15 +1651,16 @@ impl App {
             return;
         };
         let active = w.active;
+        let titles = self.titles_on();
         let mut wanted: Vec<(PaneKey, (usize, usize))> = Vec::new();
         let mut shown = Vec::new();
         for &tid in &w.tabs {
             let Some(tab) = self.session.tab(tid) else {
                 continue;
             };
-            wanted.extend(layout::all_dims(tab, self.cell));
+            wanted.extend(layout::all_dims(tab, self.cell, titles));
             if Some(tid) == active {
-                shown = layout::panes(&tab.layout(), tab.size(), geo.origin, self.cell);
+                shown = layout::panes(&tab.layout(), tab.size(), geo.origin, self.cell, titles);
                 shown.extend(layout::floats(tab, geo.origin, self.cell));
             }
         }
@@ -1814,6 +1822,114 @@ impl App {
         })
     }
 
+    /// UI-08: the held tab takes the slot under the pointer's x (`tabs::reorder_target`).
+    fn drag_tab(&mut self, tid: TabId, x: f64) {
+        let Some(strip) = self.geo.and_then(|g| g.strip) else {
+            return;
+        };
+        let Some(pt) = self.ui_point(x, 0.0) else {
+            return;
+        };
+        let tabs = self.tab_specs();
+        let l = apoth_ui::tabs::layout(strip, STRIP_ID, &tabs);
+        let Some(to) = l.reorder_target(pt.x) else {
+            return;
+        };
+        let Some(w) = self.session.window(self.mux_win) else {
+            return;
+        };
+        if w.tabs.get(to) == Some(&tid) {
+            return;
+        }
+        if self.session.move_tab(tid, to).is_ok() {
+            self.relayout();
+        }
+    }
+
+    /// The stack header lines of the shown tab (MUX-17) in interface units.
+    fn stack_headers(&self, geo: &WinLayout) -> Vec<(PaneKey, apoth_ui::Rect)> {
+        let Some(tab) = self.active_tab().and_then(|t| self.session.tab(t)) else {
+            return Vec::new();
+        };
+        let u = geo.ui;
+        layout::headers(&tab.layout(), geo.origin, self.cell)
+            .into_iter()
+            .map(|(id, (x, y, w, h))| {
+                (
+                    id,
+                    apoth_ui::Rect::new(x as f32 / u, y as f32 / u, w as f32 / u, h as f32 / u),
+                )
+            })
+            .collect()
+    }
+
+    /// A pane's label on its header or title row: its pinned or program title, else "shell".
+    fn pane_label(&self, id: PaneKey) -> String {
+        let t = self.shown_title(id);
+        if t.is_empty() {
+            "shell".into()
+        } else {
+            t.to_owned()
+        }
+    }
+
+    /// The broadcast indicators (T-13 §5): the source, and the receivers `send_input` reaches
+    /// (the same rules), or the source alone while its credential state suspends the group.
+    fn broadcast_marks(
+        &self,
+        geo: &WinLayout,
+        src: Option<PaneKey>,
+    ) -> Vec<apoth_ui::pane::PaneMark> {
+        use apoth_ui::pane::{BroadcastMark, PaneMark};
+        let Some(src) = src else {
+            return Vec::new();
+        };
+        if self.extra.broadcast == extra::Broadcast::Off || self.is_remote(src) {
+            return Vec::new();
+        }
+        let rect_of = |id: PaneKey| {
+            self.placed
+                .iter()
+                .find(|p| p.id == id && !self.open_veiled(p.id))
+                .map(|p| layout::frame_rect(p, self.cell, geo.ui, geo.area))
+        };
+        let mut out = Vec::new();
+        let paused = self.passwords.in_credential(src);
+        if let Some(rect) = rect_of(src) {
+            let kind = if paused {
+                BroadcastMark::Paused
+            } else {
+                BroadcastMark::On
+            };
+            out.push(PaneMark {
+                id: pane_widget(src),
+                rect,
+                kind,
+            });
+        }
+        if paused {
+            return out;
+        }
+        for r in self.broadcast_group(src) {
+            if !self.may_receive_input(r) {
+                continue;
+            }
+            if let Some(rect) = rect_of(r) {
+                out.push(PaneMark {
+                    id: pane_widget(r),
+                    rect,
+                    kind: BroadcastMark::On,
+                });
+            }
+        }
+        out
+    }
+
+    /// `panes.frame titles`: tiled panes keep a title row (see `layout::panes`).
+    fn titles_on(&self) -> bool {
+        matches!(self.reloader.config().str("panes.frame"), Some("titles"))
+    }
+
     fn chrome_model(&self, geo: &WinLayout, focus: Option<PaneKey>) -> ChromeModel {
         let c = self.reloader.config();
         let style = match c.str("tabs.style") {
@@ -1845,10 +1961,41 @@ impl App {
                 floating: p.floating,
             })
             .collect();
+        let u = geo.ui;
+        let titles = self
+            .placed
+            .iter()
+            .filter(|p| p.titled && !self.open_veiled(p.id))
+            .map(|p| apoth_ui::pane::PaneTitle {
+                id: pane_widget(p.id),
+                row: apoth_ui::Rect::new(
+                    p.origin.0 as f32 / u,
+                    (p.origin.1 - self.cell.1 as i32) as f32 / u,
+                    (p.dims.1 as u32 * self.cell.0) as f32 / u,
+                    self.cell.1 as f32 / u,
+                ),
+                title: TextRun::program(&self.pane_label(p.id), size::BODY_SMALL),
+                focused: Some(p.id) == focus,
+            })
+            .collect();
+        let headers = self
+            .stack_headers(geo)
+            .into_iter()
+            .map(|(id, rect)| apoth_ui::pane::HeaderSpec {
+                id: header_widget(id),
+                rect,
+                title: TextRun::program(&self.pane_label(id), size::BODY_SMALL),
+                selected: Some(id) == focus,
+            })
+            .collect();
+        let marks = self.broadcast_marks(geo, focus);
         ChromeModel {
             strip: geo.strip.map(|r| (r, self.tab_specs())),
             tab_style: style,
             frames,
+            headers,
+            titles,
+            marks,
             palette: self.palette_spec(geo.area),
             search: self.search_spec(),
             tooltip: self.tooltip_spec(),
@@ -3606,14 +3753,20 @@ impl App {
         if bytes.is_empty() || self.paste.is_some() {
             return;
         }
+        let osc52 = origin == Origin::Selection
+            && self
+                .nav
+                .osc52_tag
+                .is_some_and(|(h, _)| h == nav::content_hash(&bytes));
+        // Rule (e) also covers a shell in the foreground without an OSC 133 mark (T-18 §4).
         let target = paste::Target {
             at_prompt: p.shared.at_prompt.load(Ordering::Acquire),
             bracketed_ok: p.shared.bracketed_ok.load(Ordering::Acquire),
-            osc52: origin == Origin::Selection
+            osc52,
+            shell: osc52
                 && self
-                    .nav
-                    .osc52_tag
-                    .is_some_and(|(h, _)| h == nav::content_hash(&bytes)),
+                    .foreground_name(id)
+                    .is_some_and(|n| paste::is_shell(&n)),
         };
         match paste::needs_confirm_at(&bytes, origin, modes, &self.settings.input.paste, target) {
             None => self.send_paste(id, &bytes),
@@ -4513,6 +4666,13 @@ impl App {
             }
             return Spot::Strip;
         }
+        if let Some((id, _)) = self
+            .stack_headers(&g)
+            .into_iter()
+            .find(|(_, r)| r.contains(pt))
+        {
+            return Spot::StackHeader(id);
+        }
         let (px, py) = (x * self.scale(), y * self.scale());
         // Floats are last (on top): the topmost pane under the pointer wins.
         self.placed
@@ -4552,6 +4712,7 @@ impl App {
             Spot::Tab(i) => tab(i),
             Spot::TabClose(i) => tab(i).map(|t| t.child(0)),
             Spot::NewTab => Some(STRIP_ID.child(u64::MAX)),
+            Spot::StackHeader(id) => Some(header_widget(id)),
             Spot::BarButton(i) => self.bar.as_ref().map(|o| o.spec.id.child(i as u64 + 1)),
             Spot::Search(t) => Some(apoth_ui::searchbar::target_id(SEARCH_ID, t)),
             _ => None,
@@ -4597,6 +4758,9 @@ impl App {
         if let Some(code) = self.bind_held {
             self.bind_moved = true;
             self.mouse_drag(code);
+        }
+        if let Some(tid) = self.tab_drag.filter(|_| self.left_down) {
+            self.drag_tab(tid, x);
         }
         let spot = self.spot(x, y);
         let hover = self.spot_widget(spot);
@@ -4710,16 +4874,46 @@ impl App {
             // Strip controls act on release over the control they went down on.
             let w = self.spot_widget(spot);
             match spot {
+                Spot::StackHeader(id) => {
+                    // A header is a control: it goes down and comes up on the same line
+                    // to expand its member (T-13 §3). Only the left button expands.
+                    let hw = header_widget(id);
+                    if pressed {
+                        if code == BTN_LEFT {
+                            self.ui_state.press(hw);
+                        }
+                        self.send_layout();
+                        return;
+                    }
+                    let was = self.ui_state.release();
+                    if was == Some(hw) && code == BTN_LEFT {
+                        self.focus_pane_at(id);
+                    }
+                    self.send_layout();
+                    return;
+                }
                 Spot::Tab(_) | Spot::TabClose(_) | Spot::NewTab | Spot::Strip => {
                     if pressed {
                         if let Some(id) = w {
                             self.ui_state.press(id);
+                        }
+                        if code == BTN_LEFT
+                            && let Spot::Tab(i) = spot
+                        {
+                            // The tab held by the left button; moving the pointer reorders it.
+                            self.tab_drag = self
+                                .session
+                                .window(self.mux_win)
+                                .and_then(|w| w.tabs.get(i).copied());
                         }
                         self.send_layout();
                         return;
                     }
                     let was = self.ui_state.release();
                     let same = was.is_some() && was == w;
+                    if code == BTN_LEFT {
+                        self.tab_drag = None;
+                    }
                     match spot {
                         Spot::Tab(i) if same && code == BTN_LEFT => {
                             self.focus_tab(TabTarget::Index(i));
@@ -5161,7 +5355,11 @@ impl App {
             }
             MainMsg::Remote(e) => self.on_remote(e),
             MainMsg::Askpass(e) => self.on_askpass(e),
-            MainMsg::Credential(id, on) => self.on_credential(id, on),
+            MainMsg::Credential(id, on) => {
+                self.on_credential(id, on);
+                // The broadcast indicator shows "paused" while the source is in that state.
+                self.send_layout();
+            }
             MainMsg::Prompt(id, a) => self.on_prompt(id, a),
             MainMsg::Abyss(a) => self.on_abyss(a),
             MainMsg::ReducedMotion(r) => self.on_reduced_motion(r),
@@ -5248,7 +5446,7 @@ impl App {
     fn on_events(&mut self, id: PaneKey, mut e: PaneEvents) {
         let uri = e.cwd.clone();
         if let Some(uri) = e.cwd.take() {
-            let path = crate::ctl::osc7::local_path(&uri, &self.hostname);
+            let path = crate::ctl::osc7::reported_path(&uri, &self.hostname);
             if let Some(p) = self.panes.get_mut(&id) {
                 p.cwd = path.clone();
                 let host = uri

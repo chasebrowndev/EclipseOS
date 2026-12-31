@@ -1335,6 +1335,63 @@ mod tests {
     }
 
     #[test]
+    fn catch_all_loses_to_exact_and_ends_a_table_search() {
+        // A user catch_all in root never shadows a default exact bind (CONFIG-05).
+        let mut km = keymap(&[
+            ("ctrl+shift+t", "tab.new", &[]),
+            ("catch_all", "input.send-text MARK", &[]),
+            ("ctrl+catch_all", "palette.toggle", &[]),
+            ("x", "window.new", &[]),
+        ]);
+        let t0 = Instant::now();
+        let mut st = KeyState::default();
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('t'), Some('T'), 20, cs());
+        assert_eq!(fired(&st.press(&km, &e, t0, &none)), Some("tab.new"));
+        // An unbound plain key takes the bare catch_all.
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('q'), Some('Q'), 16, BMods::NONE);
+        assert_eq!(
+            fired(&st.press(&km, &e, t0, &none)),
+            Some("input.send-text")
+        );
+        // A modified unbound key takes the modified catch_all, not the bare one.
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('q'), Some('Q'), 16, BMods::CTRL);
+        assert_eq!(fired(&st.press(&km, &e, t0, &none)), Some("palette.toggle"));
+        // Shift alone is never a catch_all match.
+        let lone = BindEvent {
+            mods: BMods::SHIFT,
+            produced: "",
+            unshifted: "",
+            physical: "ShiftLeft",
+        };
+        assert_eq!(st.press(&km, &lone, t0, &none), Resolved::None);
+        // A key table's catch_all ends the search: the root's `x` is not reached.
+        km.tables.push((
+            "blank".into(),
+            vec![KeyBind {
+                seq: vec![KeyChord::parse("catch_all").unwrap()],
+                actions: vec![Action::parse("input.send-text TABLE").unwrap()],
+                opts: BindOptions::default(),
+            }],
+        ));
+        let mut st = KeyState::default();
+        st.push(0, false, None, t0);
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('x'), None, 45, BMods::NONE);
+        assert_eq!(
+            fired(&st.press(&km, &e, t0, &none)),
+            Some("input.send-text")
+        );
+        // Without the table, the root's exact `x` wins over the root's catch_all.
+        let mut st = KeyState::default();
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('x'), None, 45, BMods::NONE);
+        assert_eq!(fired(&st.press(&km, &e, t0, &none)), Some("window.new"));
+    }
+
+    #[test]
     fn mode_conditions_gate_binds() {
         let km = keymap(&[("shift+Prior", "scroll.page-up", &[("mode", "!alt-screen")])]);
         let mut st = KeyState::default();

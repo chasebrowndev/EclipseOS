@@ -233,6 +233,14 @@ impl PaneShared {
 
     /// Leave a host-side term operation for the io thread; the caller then writes
     /// [`WAKE_TERM_OP`] to the io wake pipe. Bounded: a runaway sender is a few operations.
+    /// Apply `op` on the caller's thread under the term's lock, for a pane whose io thread has
+    /// already ended (its child's EOF): nothing will read the io wake pipe again. True when
+    /// the renderer must be poked (the dirty flag went clean to dirty).
+    pub(crate) fn apply_now(&self, op: TermOp) -> bool {
+        let _ = op.apply(&mut self.lock_io());
+        !self.dirty.swap(true, Ordering::AcqRel)
+    }
+
     pub(crate) fn post_term_op(&self, op: TermOp) {
         let mut q = self
             .term_ops

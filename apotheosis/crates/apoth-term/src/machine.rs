@@ -82,6 +82,8 @@ pub(crate) enum StrMode {
     ResetPalette,
     ResetDyn(u32),
     Cwd,
+    /// OSC 9;9 working-directory report (ConEmu).
+    ConEmuCwd,
     Link,
     Clip,
     Mark,

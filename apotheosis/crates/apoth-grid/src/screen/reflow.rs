@@ -458,6 +458,11 @@ impl Screen {
         cursor: (usize, usize),
         opts: ReflowOpts,
     ) -> Reflowed {
+        // Rows hidden by `scrollback.lines` are not part of the walk: drop them first
+        // (same geometry, nothing trimmed or appended; pins follow the rebuild).
+        if self.head_off > 0 {
+            self.rebuild(self.rows, self.cols, 0, 0, 0);
+        }
         let (or, oc) = (self.rows, self.cols);
         let cy = cursor.0.min(or - 1);
         let cx = cursor.1.min(oc - 1);
