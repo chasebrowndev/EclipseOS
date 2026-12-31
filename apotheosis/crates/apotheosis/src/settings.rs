@@ -65,6 +65,84 @@ fn graphics_config(c: &Config, g: &mut apoth_term::GraphicsConfig) {
     crate::mediahost::configure(c);
 }
 
+/// A named colour scheme (`theme "name"`, or `theme light=… dark=…`, T-10 §7): the colours
+/// each variant paints with. One name gives the same scheme twice.
+#[derive(Clone, Debug)]
+pub(crate) struct NamedScheme {
+    pub(crate) light: TermColors,
+    pub(crate) dark: TermColors,
+}
+
+/// The scheme names `theme` asks for, `(light, dark)`; `None` for `system` or no value.
+fn scheme_names(c: &Config) -> Option<(String, String)> {
+    let t = c.str("theme")?;
+    if t.is_empty() || t == "system" {
+        return None;
+    }
+    match t.strip_prefix("light=") {
+        Some(rest) => {
+            let (light, dark) = rest.split_once(" dark=")?;
+            Some((light.to_owned(), dark.to_owned()))
+        }
+        None => Some((t.to_owned(), t.to_owned())),
+    }
+}
+
+/// `<name>.kdl` in `~/.config/eclipse/apotheosis.d/themes`, else in
+/// `/usr/share/apotheosis/themes` (T-10 §7). A name that is not a plain file stem has no
+/// file, so a scheme name cannot reach outside those directories.
+fn scheme_path(fs: &dyn apoth_config::fs::Fs, home: &Path, name: &str) -> Option<PathBuf> {
+    let plain = !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '));
+    if !plain {
+        return None;
+    }
+    let file = format!("{name}.kdl");
+    [
+        home.join(".config/eclipse/apotheosis.d/themes").join(&file),
+        PathBuf::from("/usr/share/apotheosis/themes").join(&file),
+    ]
+    .into_iter()
+    .find(|p| fs.exists(p))
+}
+
+/// The colours of a scheme file: its `colors` block over the stock scheme of the same
+/// lightness. The file is read as a configuration (the same diagnostics and includes); only
+/// its colour keys are used.
+fn load_scheme(fs: &dyn apoth_config::fs::Fs, home: &Path, path: &Path) -> TermColors {
+    let mut input = default_input(fs, home, None);
+    input.system = None;
+    input.fragments.clear();
+    input.user = Some(path.to_path_buf());
+    input.profile_files.clear();
+    input.active_profiles.clear();
+    input.launch.clear();
+    let r = Reloader::start(fs, &input);
+    let k = ColorKeys::from_config(r.config());
+    let dark = k.bg.is_none_or(rgb_is_dark);
+    let stock = TermColors::stock(dark);
+    TermColors {
+        ansi: k.ansi.unwrap_or(stock.ansi),
+        foreground: k.fg.unwrap_or(stock.foreground),
+        background: k.bg.unwrap_or(stock.background),
+        cursor: k.cursor.unwrap_or(stock.cursor),
+        cursor_text: k.cursor_text.unwrap_or(stock.cursor_text),
+        selection_foreground: k.selection_fg.unwrap_or(stock.selection_foreground),
+        selection_background: k.selection_bg.unwrap_or(stock.selection_background),
+        dark,
+    }
+}
+
+/// True when `c` is a dark colour (the scheme luminance test of `apply_theme`).
+fn rgb_is_dark(c: Rgb) -> bool {
+    ec_theme::Rgba::rgb((u32::from(c.0) << 16) | (u32::from(c.1) << 8) | u32::from(c.2)).luminance()
+        < ec_theme::SCHEME_LUMINANCE
+}
+
 /// Everything the binary reads from the configuration.
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
@@ -102,6 +180,9 @@ pub(crate) struct Settings {
     pub(crate) color_keys: ColorKeys,
     /// `theme` is `system` or unset: on Abyss the compositor's seeds supply the colours.
     pub(crate) theme_system: bool,
+    /// The named scheme `theme` asks for, read from its file (T-10 §7); `None` when the
+    /// file is absent or `theme` is `system`.
+    pub(crate) scheme: Option<NamedScheme>,
     /// Initial grid `(rows, cols)`: `window.rows` / `window.columns` when the schema has
     /// them (it does not yet: spec gap), else 24x80.
     pub(crate) initial_size: (usize, usize),
@@ -593,6 +674,60 @@ fn nonempty(s: Option<&str>) -> Option<String> {
     s.filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
+/// A `font.adjust-*` value (`2px`, `-5%`), or `None` when absent or not an adjustment.
+fn adjustment(c: &Config, path: &str) -> Option<apoth_font::config::Adjustment> {
+    c.str(path)
+        .and_then(|s| apoth_font::config::Adjustment::parse(s).ok())
+}
+
+impl Settings {
+    /// Startup and reload read: the configuration (`from_config`) plus the scheme files it
+    /// names, from the real file system and `$HOME`.
+    pub(crate) fn from_live_config(c: &Config) -> Settings {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        Settings::from_config(c).with_schemes(&RealFs, &home, c)
+    }
+
+    /// Reads the scheme files `theme` names (T-10 §7) and, when there is one, paints with its
+    /// dark variant until Abyss says otherwise. A missing scheme keeps the stock colours and
+    /// is logged without its name.
+    pub(crate) fn with_schemes(
+        mut self,
+        fs: &dyn apoth_config::fs::Fs,
+        home: &Path,
+        c: &Config,
+    ) -> Settings {
+        self.scheme = None;
+        if let Some((light, dark)) = scheme_names(c) {
+            let load = |name: &str| {
+                let path = scheme_path(fs, home, name);
+                if path.is_none() {
+                    tracing::warn!("theme scheme file not found; the stock colours stay");
+                }
+                path.map(|p| load_scheme(fs, home, &p))
+            };
+            let l = load(&light);
+            let d = if dark == light { l } else { load(&dark) };
+            if let (Some(light), Some(dark)) = (l, d) {
+                self.scheme = Some(NamedScheme { light, dark });
+            }
+        }
+        if let Some(t) = self.scheme.as_ref().map(|s| s.dark) {
+            self.apply_theme(&t);
+        }
+        self
+    }
+
+    /// The named scheme for a light or dark system scheme, if `theme` names one that loaded.
+    pub(crate) fn scheme_colors(&self, dark: bool) -> Option<TermColors> {
+        self.scheme
+            .as_ref()
+            .map(|s| if dark { s.dark } else { s.light })
+    }
+}
+
 impl Settings {
     /// Loads layers 1-7 for startup. A file that does not exist is not an error. Bad values
     /// keep their defaults (the tolerant result); first start with a broken file runs on
@@ -609,7 +744,7 @@ impl Settings {
                 "configuration has diagnostics; run `apoth config validate`"
             );
         }
-        let mut settings = Settings::from_config(reloader.config());
+        let mut settings = Settings::from_live_config(reloader.config());
         settings.diagnostics = diagnostics;
         settings.launch = launch.clone();
         Startup {
@@ -645,6 +780,10 @@ impl Settings {
         let syn = c.bool("font.synthetic");
         font.synthetic.bold = syn;
         font.synthetic.italic = syn;
+        // `font.adjust-cell-width` / `-height` (CONFIG-33): applied to the regular face's cell
+        // metrics after the 1 px minimum. The schema validated them; a bad one is absent.
+        font.adjust.cell_width = adjustment(c, "font.adjust-cell-width");
+        font.adjust.cell_height = adjustment(c, "font.adjust-cell-height");
         // `font.map` (FONTS-03): each code-point range to its family. The schema validated
         // the ranges; an entry that still fails to parse is dropped.
         font.map = c
@@ -755,6 +894,7 @@ impl Settings {
             selection: (None, (0, 0, 0)),
             color_keys: ColorKeys::from_config(c),
             theme_system: matches!(c.str("theme"), None | Some("system")),
+            scheme: None,
             sudo_askpass: c.bool("security.sudo-askpass"),
             password_prompt: c.str("security.password-prompt") != Some("off"),
             initial_size: (
@@ -1276,5 +1416,212 @@ mod tests {
         ] {
             assert_eq!(s.font.style(st).features, want);
         }
+    }
+
+    #[test]
+    fn cell_width_override_reaches_the_grid_widths() {
+        // FONTS-07 / CONFIG-34: `font.cell-width-override` forces a code-point range to 2 cells
+        // in the widths every pane measures with.
+        use apoth_config::Value;
+        use apoth_config::model::Origin;
+        let mut c = Config::defaults();
+        assert!(c.set_at(
+            "font.cell-width-override",
+            Value::Map(vec![("U+E000-F8FF".into(), vec!["2".into()])]),
+            Origin::builtin()
+        ));
+        let s = Settings::from_config(&c);
+        assert_eq!(s.term.widths.scalar_width('\u{E0B0}'), 2);
+        assert_eq!(s.term.widths.scalar_width('A'), 1);
+    }
+
+    #[test]
+    fn cell_width_override_moves_the_cursor_in_a_pane() {
+        // CONFIG-34: a printed scalar in an overridden range advances the cursor by 2 cells.
+        let mut c = Config::defaults();
+        assert!(c.set_at(
+            "font.cell-width-override",
+            apoth_config::Value::Map(vec![("U+E000-F8FF".into(), vec!["2".into()])]),
+            apoth_config::model::Origin::builtin()
+        ));
+        let s = Settings::from_config(&c);
+        let mut t = apoth_term::Term::new(s.term.clone());
+        t.feed("\u{E0B0}".as_bytes(), std::time::Instant::now());
+        assert_eq!(t.cursor().x, 2);
+    }
+    #[test]
+    fn cell_width_override_from_the_file_reaches_the_pane() {
+        // CONFIG-34: the KDL form a user writes, read through the startup load path.
+        use apoth_config::fs::MemFs;
+        let fs = MemFs::new().with(
+            "/h/.config/eclipse/apotheosis.kdl",
+            "version 1\nfont {\n    cell-width-override {\n        \"U+E000-F8FF\" 2\n    }\n}\n",
+        );
+        let input = default_input(&fs, Path::new("/h"), None);
+        let reloader = Reloader::start(&fs, &input);
+        assert_eq!(reloader.diagnostics().len(), 0);
+        let s = Settings::from_config(reloader.config());
+        let mut t = apoth_term::Term::new(s.term.clone());
+        t.feed("\u{E0B0}".as_bytes(), std::time::Instant::now());
+        assert_eq!(t.cursor().x, 2);
+    }
+    #[test]
+    fn cell_width_override_survives_chunking_and_runs() {
+        // CONFIG-34 probe: the same override through split reads and mixed runs.
+        let mut c = Config::defaults();
+        assert!(c.set_at(
+            "font.cell-width-override",
+            apoth_config::Value::Map(vec![("U+E000-F8FF".into(), vec!["2".into()])]),
+            apoth_config::model::Origin::builtin()
+        ));
+        let s = Settings::from_config(&c);
+        let now = std::time::Instant::now();
+        let mut t = apoth_term::Term::new(s.term.clone());
+        t.feed(&[0xEE, 0x82], now);
+        t.feed(&[0xB0], now);
+        assert_eq!(t.cursor().x, 2, "split chunk");
+        let mut t = apoth_term::Term::new(s.term.clone());
+        t.feed("abc\u{E0B0}def".as_bytes(), now);
+        assert_eq!(t.cursor().x, 8, "mixed run");
+        let mut t = apoth_term::Term::new(s.term.clone());
+        t.feed("\u{E0B0}\u{E0B0}".as_bytes(), now);
+        assert_eq!(t.cursor().x, 4, "two in a row");
+    }
+    #[test]
+    fn cell_width_override_applies_to_a_running_pane_on_reload() {
+        // CONFIG-34: a pane opened before the key was added takes the new width on reload.
+        let now = std::time::Instant::now();
+        let mut t = apoth_term::Term::new(Settings::from_config(&Config::defaults()).term);
+        let before = Settings::from_config(&Config::defaults());
+        let mut c = Config::defaults();
+        assert!(c.set_at(
+            "font.cell-width-override",
+            apoth_config::Value::Map(vec![("U+E000-F8FF".into(), vec!["2".into()])]),
+            apoth_config::model::Origin::builtin()
+        ));
+        let after = Settings::from_config(&c);
+        t.set_input_config(
+            after.term.widths.clone(),
+            before.term.backspace_bs,
+            false,
+            false,
+        );
+        t.feed("\u{E0B0}".as_bytes(), now);
+        assert_eq!(t.cursor().x, 2);
+    }
+    #[test]
+    fn cell_adjust_reaches_the_regular_face_metrics() {
+        // CONFIG-33: `font.adjust-cell-width` and `font.adjust-cell-height` move the cell size.
+        use apoth_config::Value;
+        use apoth_config::model::Origin;
+        let metrics = |keys: &[(&str, &str)]| {
+            let mut c = Config::defaults();
+            for (k, v) in keys {
+                assert!(c.set_at(k, Value::Str((*v).to_owned()), Origin::builtin()));
+            }
+            let s = Settings::from_config(&c);
+            let mut fs = apoth_font::system::FontSystem::new(
+                apoth_font::discovery::FontIndex::default(),
+                apoth_font::embedded::embedded_fonts(),
+                s.font.clone(),
+            );
+            fs.cell_metrics(16.0).expect("embedded metrics")
+        };
+        let base = metrics(&[]);
+        let wide = metrics(&[("font.adjust-cell-width", "10px")]);
+        assert_eq!(wide.width, base.width + 10);
+        let narrow = metrics(&[("font.adjust-cell-width", "-2")]);
+        assert_eq!(narrow.width, base.width - 2);
+        let pct = metrics(&[("font.adjust-cell-width", "50%")]);
+        assert_eq!(pct.width, (base.width as f32 * 1.5).round() as i32);
+        let tall = metrics(&[("font.adjust-cell-height", "5px")]);
+        assert_eq!(tall.height, base.height + 5);
+        assert_eq!(tall.width, base.width);
+    }
+    #[test]
+    fn named_scheme_file_paints_the_panes() {
+        // CONFIG-21: `theme "blue"` reads `apotheosis.d/themes/blue.kdl`; its colours reach the
+        // term, not the stock background.
+        use apoth_config::Value;
+        use apoth_config::fs::MemFs;
+        use apoth_config::model::Origin;
+        let fs = MemFs::new().with(
+            "/h/.config/eclipse/apotheosis.d/themes/blue.kdl",
+            "version 1\ncolors {\n    background \"#001133\"\n    foreground \"#ddeeff\"\n}\n",
+        );
+        let stock = Settings::from_config(&Config::defaults()).term.bg;
+        let mut c = Config::defaults();
+        assert!(c.set_at("theme", Value::Str("blue".into()), Origin::builtin()));
+        let s = Settings::from_config(&c).with_schemes(&fs, Path::new("/h"), &c);
+        assert_ne!(s.term.bg, stock);
+        assert_eq!(s.term.bg, (0x00, 0x11, 0x33));
+        assert_eq!(s.term.fg, (0xdd, 0xee, 0xff));
+        assert!(s.term.dark);
+        assert!(!s.theme_system);
+        assert_eq!(
+            s.scheme_colors(true).map(|t| t.background),
+            Some((0, 0x11, 0x33))
+        );
+    }
+
+    #[test]
+    fn light_dark_pair_picks_a_variant_by_lightness() {
+        // CONFIG-21: `theme light="pale" dark="blue"` loads both files; the variant follows the
+        // system's lightness, and an unset colour takes the stock scheme of that lightness.
+        use apoth_config::Value;
+        use apoth_config::fs::MemFs;
+        use apoth_config::model::Origin;
+        let fs = MemFs::new()
+            .with(
+                "/h/.config/eclipse/apotheosis.d/themes/pale.kdl",
+                "version 1\ncolors { background \"#f5f5f0\"; foreground \"#202020\" }\n",
+            )
+            .with(
+                "/h/.config/eclipse/apotheosis.d/themes/blue.kdl",
+                "version 1\ncolors { background \"#001133\" }\n",
+            );
+        let mut c = Config::defaults();
+        assert!(c.set_at(
+            "theme",
+            Value::Str("light=pale dark=blue".into()),
+            Origin::builtin()
+        ));
+        let s = Settings::from_config(&c).with_schemes(&fs, Path::new("/h"), &c);
+        let light = s.scheme_colors(false).expect("light variant");
+        let dark = s.scheme_colors(true).expect("dark variant");
+        assert_eq!(light.background, (0xf5, 0xf5, 0xf0));
+        assert_eq!(light.foreground, (0x20, 0x20, 0x20));
+        assert!(!light.dark);
+        assert_eq!(dark.background, (0x00, 0x11, 0x33));
+        assert!(dark.dark);
+        // With no Abyss theme the stock lightness is dark: the dark variant paints.
+        assert_eq!(s.term.bg, (0x00, 0x11, 0x33));
+    }
+
+    #[test]
+    fn missing_or_unsafe_scheme_names_keep_the_stock_colours() {
+        // CONFIG-21: a name with no file, or one that is not a plain file stem, paints stock.
+        use apoth_config::Value;
+        use apoth_config::fs::MemFs;
+        use apoth_config::model::Origin;
+        let fs = MemFs::new().with(
+            "/h/.config/eclipse/apotheosis.d/themes/x.kdl",
+            "version 1\n",
+        );
+        assert!(scheme_path(&fs, Path::new("/h"), "../x").is_none());
+        assert!(scheme_path(&fs, Path::new("/h"), ".hidden").is_none());
+        assert!(scheme_path(&fs, Path::new("/h"), "a/b").is_none());
+        assert_eq!(
+            scheme_path(&fs, Path::new("/h"), "x"),
+            Some(PathBuf::from(
+                "/h/.config/eclipse/apotheosis.d/themes/x.kdl"
+            ))
+        );
+        let mut c = Config::defaults();
+        assert!(c.set_at("theme", Value::Str("nope".into()), Origin::builtin()));
+        let stock = Settings::from_config(&Config::defaults()).term.bg;
+        let s = Settings::from_config(&c).with_schemes(&fs, Path::new("/h"), &c);
+        assert!(s.scheme.is_none());
+        assert_eq!(s.term.bg, stock);
     }
 }

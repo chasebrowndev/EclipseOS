@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use apoth_action::enums::Motion;
+use apoth_action::enums::{BlockTarget, Motion};
 use apoth_grid::{
     Attrs, ExtractOpts, FrameSnapshot, LineScratch, Pin, SelKind, Selection, Side, SnapCell,
     SnapRow, Style, Underline, Wide, WordChars, flags,
@@ -429,9 +429,12 @@ pub(crate) enum ViewCmd {
         row: usize,
         col: usize,
     },
-    /// Scroll to the previous (older) or next prompt.
+    /// Scroll so the `count`-th command block from `target` is at the top (T-14 §4). Previous
+    /// and next count from the viewport; first and last count from the scrollback's ends.
+    /// A count past the last block lands on the furthest one.
     BlockJump {
-        older: bool,
+        target: BlockTarget,
+        count: u32,
     },
     /// Find what an `open.*` action or a right-click opens (T-14 §11): at viewport cell
     /// `(row, col)` the OSC 8 link, URL or path covering it; with no cell the selection.
@@ -1003,7 +1006,7 @@ impl View {
                     at_cell: at.is_some(),
                 });
             }
-            ViewCmd::BlockJump { older } => {
+            ViewCmd::BlockJump { target, count } => {
                 let g = t.grid();
                 let hist = g.history_rows();
                 let total = hist + t.rows();
@@ -1012,12 +1015,14 @@ impl View {
                     g.row_flags_abs(r)
                         .is_some_and(|f| f & flags::PROMPT_START != 0)
                 };
-                let target = if older {
-                    (0..top).rev().find(|&r| prompt(r))
-                } else {
-                    (top + 1..total).find(|&r| prompt(r))
+                let n = usize::try_from(count).unwrap_or(usize::MAX).max(1);
+                let found = match target {
+                    BlockTarget::Prev => (0..top).rev().filter(|&r| prompt(r)).take(n).last(),
+                    BlockTarget::Next => (top + 1..total).filter(|&r| prompt(r)).take(n).last(),
+                    BlockTarget::First => (0..total).filter(|&r| prompt(r)).take(n).last(),
+                    BlockTarget::Last => (0..total).rev().filter(|&r| prompt(r)).take(n).last(),
                 };
-                if let Some(r) = target {
+                if let Some(r) = found {
                     let new = hist.saturating_sub(r.min(hist));
                     if new != self.offset {
                         self.offset = new;
@@ -2147,18 +2152,40 @@ mod tests {
         }
         let mut t = term(4, 20, &text);
         let mut v = View::new();
-        v.apply(&mut t, ViewCmd::BlockJump { older: true });
-        let l = live(&mut t);
-        v.sync(&t, &l, false);
-        assert_eq!(rows_text(&v.composed().rows).lines().next(), Some("$ cmd2"));
-        v.apply(&mut t, ViewCmd::BlockJump { older: true });
-        let l = live(&mut t);
-        v.sync(&t, &l, false);
-        assert_eq!(rows_text(&v.composed().rows).lines().next(), Some("$ cmd1"));
-        v.apply(&mut t, ViewCmd::BlockJump { older: false });
-        let l = live(&mut t);
-        v.sync(&t, &l, false);
-        assert_eq!(rows_text(&v.composed().rows).lines().next(), Some("$ cmd2"));
+        let jump = |v: &mut View, t: &mut Term, target, count| {
+            v.apply(t, ViewCmd::BlockJump { target, count });
+            let l = live(t);
+            v.sync(t, &l, false);
+            rows_text(&v.composed().rows)
+                .lines()
+                .next()
+                .map(str::to_owned)
+        };
+        let prev = |v: &mut View, t: &mut Term| jump(v, t, BlockTarget::Prev, 1);
+        assert_eq!(prev(&mut v, &mut t).as_deref(), Some("$ cmd2"));
+        assert_eq!(prev(&mut v, &mut t).as_deref(), Some("$ cmd1"));
+        assert_eq!(
+            jump(&mut v, &mut t, BlockTarget::Next, 1).as_deref(),
+            Some("$ cmd2")
+        );
+        // first and last address the scrollback's ends; a count is the Nth from that end.
+        assert_eq!(
+            jump(&mut v, &mut t, BlockTarget::First, 1).as_deref(),
+            Some("$ cmd0")
+        );
+        assert_eq!(
+            jump(&mut v, &mut t, BlockTarget::Last, 1).as_deref(),
+            Some("$ cmd2")
+        );
+        assert_eq!(
+            jump(&mut v, &mut t, BlockTarget::Last, 2).as_deref(),
+            Some("$ cmd1")
+        );
+        // A count past the first block lands on the furthest one.
+        assert_eq!(
+            jump(&mut v, &mut t, BlockTarget::Prev, 9).as_deref(),
+            Some("$ cmd0")
+        );
     }
 
     #[test]

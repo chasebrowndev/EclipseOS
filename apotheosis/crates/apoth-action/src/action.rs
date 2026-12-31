@@ -19,7 +19,7 @@ use crate::arg::{ArgType, Bytes, Dur, ParamKind};
 use crate::argv::Argv;
 use crate::class::{Class, ClassContext, Classification, NoContext, OverrideClass, Refusal};
 use crate::enums::{
-    Board, BroadcastMode, CaptureDest, CwdPolicy, Dir, LaunchType, LayoutVerb, Motion,
+    BlockTarget, Board, BroadcastMode, CaptureDest, CwdPolicy, Dir, LaunchType, LayoutVerb, Motion,
     OpenPlacement, Order, Scope, SelectUnit, Signal, Source, SplitDir, Urgency,
 };
 use crate::error::{ErrorKind, ParseError, suggest};
@@ -467,8 +467,8 @@ define_actions! {
 
     // ---- block.* -------------------------------------------------------------------
     BlockJump = "block.jump" [Layout] "Jump to command block"
-        "Jump to the previous or next command block."
-        { direction: Order };
+        "Jump to the previous, next, first or last command block, by count."
+        { direction: BlockTarget, count: Option<u32> };
     BlockSelectOutput = "block.select-output" [Layout] "Select command output"
         "Select the output of the current command block." { };
     BlockCopyOutput = "block.copy-output" [ReadContent, Clipboard] "Copy command output"
@@ -1007,6 +1007,12 @@ impl Action {
             Action::ScrollLineUp { lines } | Action::ScrollLineDown { lines } => {
                 if *lines == Some(0) {
                     return Err(invalid("lines must be at least 1"));
+                }
+                Ok(())
+            }
+            Action::BlockJump { count, .. } => {
+                if *count == Some(0) {
+                    return Err(invalid("count must be at least 1"));
                 }
                 Ok(())
             }

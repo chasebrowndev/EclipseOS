@@ -28,7 +28,7 @@ use super::{App, PaneKey};
 use crate::ctl::caps::{self, Policy, Verdict};
 use crate::ctl::conn::Conn;
 use crate::ctl::peer::{self, Peer, Refused};
-use crate::ctl::target::{self, Target};
+use crate::ctl::target::{self, Pick, Target};
 use crate::ctl::text::{TEXT_BUDGET, pane_text};
 use crate::pane::MainMsg;
 
@@ -460,9 +460,10 @@ impl App {
 
     /// Resolve a request's target to a pane (T-12 §3; `self` by default).
     fn resolve(&self, cid: u64, t: Option<&str>) -> Result<PaneKey, WireError> {
-        let me = self.client(cid).and_then(|c| c.peer.facts.pane);
+        let client = self.client(cid);
+        let me = client.and_then(|c| c.peer.facts.pane);
         let t = target::parse(t.unwrap_or(apoth_proto::DEFAULT_TARGET))
-            .map_err(|m| err(ErrorCode::BadTarget, m))?;
+            .map_err(|m| err(ErrorCode::BadTarget, &m))?;
         let id = match t {
             Target::SelfPane => me.ok_or_else(|| {
                 err(
@@ -474,12 +475,70 @@ impl App {
             Target::Focused => self
                 .focused()
                 .ok_or_else(|| err(ErrorCode::NoTarget, "no pane has focus"))?,
+            Target::Expr(e) => {
+                let agent = client.is_some_and(|c| c.peer.facts.agent);
+                return self.select(&e, me, agent);
+            }
         };
         if self.panes.contains_key(&id) {
             Ok(id)
         } else {
             Err(err(ErrorCode::NoTarget, "no such pane"))
         }
+    }
+
+    /// The one pane a match-language target selects (T-11 §7, T-12 §3). An agent may select
+    /// only by what its redacted `tree` view already shows: it is refused rather than told
+    /// which panes match.
+    fn select(
+        &self,
+        e: &apoth_config::expr::Expr,
+        me: Option<PaneKey>,
+        agent: bool,
+    ) -> Result<PaneKey, WireError> {
+        let mut names = Vec::new();
+        e.fields(&mut names);
+        if agent && !names.iter().all(|n| target::agent_may_read(n)) {
+            return Err(err(
+                ErrorCode::Denied,
+                "this client may only select panes by id, window, tab or focus",
+            ));
+        }
+        let want_process = names.iter().any(|n| n == "process");
+        let snaps: Vec<(PaneKey, crate::rules::Snapshot)> = self
+            .panes
+            .keys()
+            .map(|&id| {
+                let mut s = crate::rules::Snapshot::default();
+                self.pane_fields(id, &mut s);
+                if want_process && let Some(name) = self.foreground_name(id) {
+                    s.text.insert("process".into(), name);
+                }
+                (id, s)
+            })
+            .collect();
+        let panes = snaps.iter().map(|(id, s)| (*id, s, me == Some(*id)));
+        match target::pick(e, panes) {
+            Ok(id) => Ok(id),
+            Err(Pick::None) => Err(err(ErrorCode::NoTarget, "no pane matches the target")),
+            Err(Pick::Many(n)) => Err(err(
+                ErrorCode::BadTarget,
+                &format!("the target matches {n} panes; name one"),
+            )),
+            Err(Pick::Unsupported) => Err(err(
+                ErrorCode::BadTarget,
+                "that relative token is not supported as a target yet",
+            )),
+        }
+    }
+
+    /// The basename of a pane's foreground program, for `process:` targets. The argv is read
+    /// for the name only and never logged.
+    fn foreground_name(&self, id: PaneKey) -> Option<String> {
+        let pg = self.panes.get(&id)?.pty.as_ref()?.foreground_pgid().ok()?;
+        let argv = read_argv(pg)?;
+        let base = std::path::Path::new(argv.first()?).file_name()?;
+        Some(base.to_string_lossy().into_owned())
     }
 
     /// Check every class the request needs against the table.
