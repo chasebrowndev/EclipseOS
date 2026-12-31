@@ -699,16 +699,16 @@ workflows, research, hand-off) is in `docs/internal/apotheosis/`.
 | M18 | Daily-drivable alpha (vttest, one-week dogfood) | unknown | an owner gate; nothing in the tree records it. Blocks M31 |
 | X2 | Style tokens into a pure crate | **done** | `0314276e`; `abyss/crates/ec-style-tokens` |
 | M19–M21 | Theme + glass on Abyss, semantic publishing + `ec-term-pub`, dispatcher/binds/palette | **done** | `c7beda07`, `393a5fd7`; `tests/theme_m19.rs` |
-| M22 | Mux v1: tabs, splits, stacks, presets, layouts | partial | `393a5fd7`; `tests/mux_m22.rs`. Not built: `layout.adjust`/`apply`/`prev`/`save` (`layout.next` is handled), `--layout` (refused at startup) |
+| M22 | Mux v1: tabs, splits, stacks, presets, layouts | partial | `393a5fd7`; `tests/mux_m22.rs`. Not built: what the W6 audit lists under `mux` (below) |
 | M23 | Search, copy mode, hints, hyperlinks, capture | **done** | `85d4c7a6`. Shell-integration marks not verified |
 | M24 | Security pass, consent bar, paste guard | partial | `85d4c7a6`; `src/security.rs`. Not built: the socket consent path (T-11 §1; the bar itself serves links, rules and remote), so a socket request that needs consent is denied; fuzz coverage of every component is not verified |
 | M25 | Graphics 1: kitty static + sixel | **done** | `4d18f90d`; `tests/graphics_m25.rs` |
 | M26 | Settings GUI: scalar pages | **done** | `dccb4e6e` |
 | M27 | Settings GUI: collection editors | partial | `37e960ef`. Binds, profiles and rules editors only; layouts and grants editors are not evidenced |
 | M28 | Profiles, rules, templates, variables, notifications | partial | `048f5b4e`; `tests/rules_m28.rs`. Not built: notifications (`apoth notify`) |
-| M29 | Control socket, CLI, second-launch hand-off | partial | `ed2309d4`; `tests/ctl_m29.rs`. `apoth doctor` added; not built: `apoth notify`, `fonts`, `completions`. Hand-off from the compositor works only with the T-12 §4 `launch` grant (below) |
+| M29 | Control socket, CLI, second-launch hand-off | partial | `ed2309d4`; `tests/ctl_m29.rs`. `apoth doctor` and `apoth notify` added; not built: `fonts`, `completions`. Hand-off from the compositor works only with the T-12 §4 `launch` grant (below) |
 | M30 | Accessibility tree, text model, Orca checklist | partial | `1e5b86a5`; `apoth-a11y/tests`. The Orca checklist is an owner step |
-| M31 | Default terminal switch | not started | no switch commit |
+| M31 | Default terminal switch | partial | Switch in #546 (ADR 0143). Not met: W6 audit not clean (below), Orca checklist owed |
 | M32 | Graphics 2: animation, placements, icat, iTerm2 | **done** | `9fbfa989`; `tests/graphics_m32.rs` |
 | M33 | Floating panes, undo close, session save, quick terminal, R2 glass | partial | `19416557`; `tests/open_m33.rs`. Not evidenced: undo close, session save, quick terminal (`tab.reopen-closed`, `session.*`, `window.toggle-quick-terminal` are unhandled) |
 | M34 | Media tier B: helper, AV1, audio, `apoth play` | **done** | `433b9f6b`, `942c8b0f`; `tests/media_m34.rs` |
@@ -724,16 +724,57 @@ workflows, research, hand-off) is in `docs/internal/apotheosis/`.
 "Done" here means the commit and crate evidence is in the tree, as of 2026-11-18; it is not an owner
 review. Known gaps across milestones:
 
-- **Actions.** 72 of 170 registry actions have no handler in `run_action`
-  (`app.rs`; 98 are listed in `HANDLED`). The palette hides them and the socket answers
-  "not available yet"; none is bound by default. Largest groups: pane/tab/window/workspace/layout (15),
-  font (7; zoom and size reset are handled), media (7), config/session/scrollback (6).
-- **Launch flags.** `--hold` and `--layout` are refused at startup with an error.
+- **Actions.** 32 of 170 registry actions have no handler in `run_action` (8 are R2 media and
+  quick-terminal actions; the 24 R1 ones include bookmark, mark, workspace and `tab.detach`).
 - **Hand-off grant.** A `launch` from the same executable as the running instance, not
   remote and not an interpreter, is granted `spawn` (T-12 §4). Everything else that needs
   consent is denied until the socket consent path (M24) exists.
 
-foot remains the default terminal until M31.
+Apotheosis is the default terminal from #546; `foot` is an optional dependency.
+
+### W6 parity audit (T-24 §5), 2026-12-31
+
+Run against the running terminal on the tree of #543: 386 R1 `must` rows, 200 not proven.
+The audit is **not clean**, so M31 is not met. Fix PRs since then have unit and headless tests
+but the audit has not been re-run, so "fixed" below means fixed in that PR, not re-proven.
+
+| PR | Rows fixed | Rows fixed in part |
+|---|---|---|
+| #550 | VTCORE-07, SHELLINTEGRATION-10, SCROLLBACKSEARCH-22 | — |
+| #554 | UNICODE-03, UNICODE-04, VTCORE-36 | — |
+| #562 | INPUT-01, INPUT-04, INPUT-05, INPUT-06, INPUT-08, INPUT-12, INPUT-24, INPUT-27, INPUT-34, INPUT-35, INPUT-37, INPUT-66, INPUT-72 | INPUT-28 |
+| #563 | RENDERING-02, RENDERING-05, RENDERING-26, RENDERING-32, RENDERING-57, VTCORE-17, GRAPHICS-27, FONTS-03 | FONTS-04 |
+| #564 | CONFIG-21, CONFIG-33 | SHELLINTEGRATION-07, NAVIGATION-14, AUTOMATION-19, AUTOMATION-20 |
+| #565 | CONFIG-02, CONFIG-11, CONFIG-30, CONFIG-41, SCROLLBACKSEARCH-03, SHELLINTEGRATION-01, SHELLINTEGRATION-16, UI-07 | MUX-17 |
+| #566 | SECURITY-04, SECURITY-25, SECURITY-26, SECURITY-31, REMOTE-25, INTEGRATION-43, INTEGRATION-51 | — |
+
+Still open (156, including the part-fixed rows):
+
+| Category | Open rows |
+|---|---|
+| vt-core | VTCORE-42 |
+| unicode | UNICODE-06 |
+| input | INPUT-07, INPUT-09, INPUT-22, INPUT-26, INPUT-28, INPUT-39, INPUT-61, INPUT-62, INPUT-64, INPUT-69, INPUT-77, INPUT-78 |
+| fonts | FONTS-01, FONTS-04, FONTS-05, FONTS-06, FONTS-09, FONTS-10, FONTS-11, FONTS-12, FONTS-16, FONTS-17, FONTS-18, FONTS-20 |
+| rendering | RENDERING-07, RENDERING-14, RENDERING-19, RENDERING-22, RENDERING-30 |
+| performance | PERFORMANCE-01, PERFORMANCE-04, PERFORMANCE-14, PERFORMANCE-21, PERFORMANCE-23, PERFORMANCE-26, PERFORMANCE-29, PERFORMANCE-30, PERFORMANCE-35, PERFORMANCE-76, PERFORMANCE-86 |
+| graphics | GRAPHICS-03, GRAPHICS-08, GRAPHICS-14, GRAPHICS-16 |
+| mux | MUX-02, MUX-04, MUX-11, MUX-12, MUX-13, MUX-14, MUX-15, MUX-17, MUX-22, MUX-24, MUX-28, MUX-30 |
+| scrollback-search | SCROLLBACKSEARCH-11, SCROLLBACKSEARCH-12, SCROLLBACKSEARCH-13, SCROLLBACKSEARCH-17, SCROLLBACKSEARCH-19, SCROLLBACKSEARCH-21, SCROLLBACKSEARCH-23, SCROLLBACKSEARCH-31 |
+| shell-integration | SHELLINTEGRATION-02, SHELLINTEGRATION-03, SHELLINTEGRATION-07, SHELLINTEGRATION-08, SHELLINTEGRATION-13, SHELLINTEGRATION-20 |
+| navigation | NAVIGATION-01, NAVIGATION-02, NAVIGATION-05, NAVIGATION-06, NAVIGATION-07, NAVIGATION-08, NAVIGATION-12, NAVIGATION-14, NAVIGATION-15, NAVIGATION-17, NAVIGATION-18, NAVIGATION-19, NAVIGATION-28, NAVIGATION-29 |
+| config | CONFIG-01, CONFIG-05, CONFIG-09, CONFIG-16, CONFIG-24, CONFIG-25, CONFIG-28, CONFIG-31, CONFIG-32, CONFIG-34 |
+| automation | AUTOMATION-01, AUTOMATION-02, AUTOMATION-07, AUTOMATION-09, AUTOMATION-11, AUTOMATION-13, AUTOMATION-14, AUTOMATION-16, AUTOMATION-19, AUTOMATION-20, AUTOMATION-21, AUTOMATION-31, AUTOMATION-36 |
+| ui | UI-01, UI-05, UI-06, UI-08, UI-12, UI-18, UI-27, UI-46, UI-48 |
+| integration | INTEGRATION-01, INTEGRATION-02, INTEGRATION-07, INTEGRATION-10, INTEGRATION-13, INTEGRATION-15, INTEGRATION-25, INTEGRATION-26, INTEGRATION-33, INTEGRATION-44, INTEGRATION-65, INTEGRATION-67 |
+| security | SECURITY-01, SECURITY-03, SECURITY-23 |
+| accessibility | ACCESSIBILITY-01, ACCESSIBILITY-04, ACCESSIBILITY-06, ACCESSIBILITY-09, ACCESSIBILITY-11, ACCESSIBILITY-16, ACCESSIBILITY-17, ACCESSIBILITY-25, ACCESSIBILITY-28, ACCESSIBILITY-32, ACCESSIBILITY-35 |
+| remote | REMOTE-01, REMOTE-02, REMOTE-03, REMOTE-05, REMOTE-06, REMOTE-24 |
+| packaging | PACKAGING-01, PACKAGING-08, PACKAGING-09, PACKAGING-10, PACKAGING-33, PACKAGING-36 |
+
+Owner decisions the audit raised: `keybind` `catch_all` precedence (CONFIG-05), `copy-on-select` type
+(INPUT-39), whether OSC 9;9 sets the cwd (SHELLINTEGRATION-13), and whether a profile may loosen a
+local security class (the spec allows it; #566 only tightens).
 
 ## Distribution — Tier 6
 
