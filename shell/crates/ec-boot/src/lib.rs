@@ -13,6 +13,7 @@ use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// The choice, as the helper's stdin and `boot.conf` spell it.
 pub const CONF: &str = "etc/eclipse/boot.conf";
@@ -20,6 +21,8 @@ pub const CONF: &str = "etc/eclipse/boot.conf";
 pub const HELPER: &str = "/usr/lib/eclipse/ec-boot-apply";
 /// The helper reads at most this much stdin.
 pub const MAX_INPUT: u64 = 256;
+
+const SEAL: &str = "usr/bin/eclipseos-sb-seal";
 
 /// Where archinstall and the installers put `limine.conf`, relative to the root.
 pub const LIMINE_CONFS: [&str; 4] = [
@@ -323,20 +326,46 @@ fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Error> {
     fs::rename(&tmp, path).map_err(|e| io("rename", e))
 }
 
+/// Under Secure Boot (ADR 0144) Limine carries a hash of its config and refuses
+/// to boot after an unsealed edit. A no-op where the seal tool is not installed.
+fn seal(root: &Path) -> Result<(), Error> {
+    let tool = root.join(SEAL);
+    if !tool.exists() {
+        return Ok(());
+    }
+    let status = Command::new(&tool)
+        .env_clear()
+        .env("PATH", "/usr/bin")
+        .status()
+        .map_err(|e| io("run seal", e))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::Io(format!("eclipseos-sb-seal: {status}")))
+    }
+}
+
 /// Rewrite every `limine.conf` under `root`, then record the choice. Limine
 /// first: the saved file never claims a state the bootloader is not in.
 pub fn apply(root: &Path, cfg: &BootConfig) -> Result<(), Error> {
-    let mut found = false;
+    let mut old = Vec::new();
     for rel in LIMINE_CONFS {
         let p = root.join(rel);
         let Ok(text) = fs::read_to_string(&p) else {
             continue;
         };
-        found = true;
         replace(&p, rewrite(&text, cfg).as_bytes(), 0o755)?;
+        old.push((p, text));
     }
-    if !found {
+    if old.is_empty() {
         return Err(Error::NoLimine);
+    }
+    if let Err(e) = seal(root) {
+        // The signed Limine still matches the old text, so put that back.
+        for (p, text) in &old {
+            replace(p, text.as_bytes(), 0o755)?;
+        }
+        return Err(e);
     }
     let conf = root.join(CONF);
     if let Some(dir) = conf.parent() {
@@ -457,5 +486,20 @@ mod tests {
             .starts_with("timeout: 5\n"));
         assert_eq!(BootConfig::read(&d.join("nowhere")), BootConfig::default());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_seal_puts_the_old_config_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("ec-boot-seal-{}", std::process::id()));
+        fs::create_dir_all(d.join("boot")).unwrap();
+        fs::create_dir_all(d.join("usr/bin")).unwrap();
+        fs::write(d.join("boot/limine.conf"), CONF_IN).unwrap();
+        fs::write(d.join(SEAL), "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(d.join(SEAL), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(apply(&d, &BootConfig::default()).is_err());
+        assert_eq!(fs::read_to_string(d.join("boot/limine.conf")).unwrap(), CONF_IN);
+        assert!(!d.join(CONF).exists());
+        fs::remove_dir_all(&d).unwrap();
     }
 }

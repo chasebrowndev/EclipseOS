@@ -121,6 +121,11 @@ pub struct Progress {
     pub msg: String,
     /// Set on the first failed stage; the run stops there.
     pub failed: bool,
+    /// The one-time code MokManager asks for on the first boot (ADR 0144), sent
+    /// once, with the final line. It is shown to the user and never logged: the
+    /// helper writes the install log without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enroll_code: Option<String>,
 }
 
 /// A row of the helper's own disk listing (D-07 §4.2).

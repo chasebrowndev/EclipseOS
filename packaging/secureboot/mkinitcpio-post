@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# ADR 0144: every initramfs mkinitcpio writes is a file Limine checks by hash,
+# so a rebuild by any route (pacman hook, DKMS, `mkinitcpio -P` by hand) has to
+# re-seal. Non-zero fails the image build, which is better than a hash that no
+# longer matches and a machine that will not boot.
+exec /usr/bin/eclipseos-sb-seal

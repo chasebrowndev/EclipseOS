@@ -462,6 +462,23 @@ jobs:
       - name: greeter fallback tests
         run: packaging/test/greeter-fallback.sh
 
+  secureboot-seal:
+    name: secure boot seal step
+    runs-on: ubuntu-24.04
+    # Limine and sbsigntools are Arch packages, so this runs in an Arch container.
+    container: archlinux:base
+    timeout-minutes: 10
+    steps:
+      - name: tools
+        run: pacman -Syu --noconfirm --needed git sbsigntools limine binutils openssl util-linux coreutils diffutils python
+      - uses: actions/checkout@v4
+      # ADR 0144: key generation and the seal step (signing, per-file hashes,
+      # the enrolled config hash, SBAT, fail-closed paths) on a fake ESP.
+      # Rootless. The QEMU/OVMF end-to-end run is packaging/test/secureboot-ovmf.sh,
+      # which needs the built packages and is run by hand.
+      - name: seal tests
+        run: SB_REQUIRE=1 packaging/test/secureboot-seal.sh
+
   release-preflight:
     name: release build preflight
     runs-on: ubuntu-24.04

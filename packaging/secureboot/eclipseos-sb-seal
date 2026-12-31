@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# ADR 0144: make the ESP bootable under Secure Boot. Idempotent, run after
+# anything that changes a file Limine loads (mkinitcpio post hook, pacman hooks).
+#
+# The chain is firmware -> shim (Microsoft-signed) -> Limine (signed with this
+# machine's MOK key) -> kernel. Limine does not use the firmware for the last
+# hop: it checks a BLAKE2B hash per file written into limine.conf, and the hash
+# of limine.conf itself is enrolled into the Limine image. So after any change
+# this script must (1) sign the kernels, (2) rewrite the hashes, (3) re-enroll
+# the config hash and (4) sign the stub. A boot with a stale hash panics by
+# design; the install medium boots under Secure Boot and can re-run this from
+# arch-chroot.
+set -euo pipefail
+
+ESP="${EOS_SB_ESP:-/boot}"
+KEYDIR="${EOS_SB_KEYDIR:-/var/lib/eclipseos/secureboot}"
+STUB="${EOS_SB_LIMINE_STUB:-/usr/share/limine/BOOTX64.EFI}"
+SHIMDIR="${EOS_SB_SHIM_DIR:-/usr/share/eclipseos/shim}"
+LOCK="${EOS_SB_LOCK:-/run/eclipseos-sb-seal.lock}"
+
+say() { printf 'eclipseos-sb-seal: %s\n' "$*" >&2; }
+die() { say "$*"; exit 1; }
+
+# A machine that never set Secure Boot up has no key; the hooks are then no-ops.
+[[ -f "$KEYDIR/mok.key" && -f "$KEYDIR/mok.crt" ]] || exit 0
+
+# The installer runs mkinitcpio (and so this, via its post hook) before it has
+# written limine.conf. Nothing to seal yet is not an error.
+[[ -f "$ESP/limine.conf" ]] || { say "no $ESP/limine.conf yet; nothing to seal"; exit 0; }
+
+for t in sbsign sbverify limine b2sum flock objcopy objdump cmp; do
+  command -v "$t" >/dev/null || die "$t is missing"
+done
+[[ -f "$STUB" ]] || die "no Limine stub at $STUB"
+[[ -f "$SHIMDIR/shimx64.efi" && -f "$SHIMDIR/mmx64.efi" ]] || die "no shim in $SHIMDIR (package eclipseos-shim)"
+
+exec 9>"$LOCK"
+flock 9
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+place() { # place SRC DST: copy only when different, via a rename on the same fs
+  local src="$1" dst="$2"
+  cmp -s "$src" "$dst" 2>/dev/null && return 0
+  install -Dm0644 "$src" "$dst.new"
+  mv -f "$dst.new" "$dst"
+}
+
+# 1. shim is the removable-path loader, so no NVRAM entry is needed to find it,
+# and it loads grubx64.efi (Limine here) from the same directory.
+place "$SHIMDIR/shimx64.efi" "$ESP/EFI/BOOT/BOOTX64.EFI"
+place "$SHIMDIR/mmx64.efi" "$ESP/EFI/BOOT/mmx64.efi"
+# fbx64.efi would make shim re-create boot entries and reset; not wanted.
+rm -f "$ESP/EFI/BOOT/fbx64.efi"
+
+# 2. Kernels. Limine verifies them by hash, but a signed kernel is also what
+# lets the firmware-less path (kexec, a future UKI) work, and it costs nothing.
+for k in "$ESP"/vmlinuz-*; do
+  [[ -f "$k" ]] || continue
+  if ! sbverify --cert "$KEYDIR/mok.crt" "$k" >/dev/null 2>&1; then
+    sbsign --key "$KEYDIR/mok.key" --cert "$KEYDIR/mok.crt" --output "$work/k.signed" "$k" >/dev/null
+    install -m0644 "$work/k.signed" "$k.new"
+    mv -f "$k.new" "$k"
+  fi
+done
+
+# 3. Hashes. Strip whatever suffix is there and recompute, so this converges.
+conf_out="$work/limine.conf"
+: >"$conf_out"
+re='^([[:space:]]*(path|module_path):[[:space:]]*)(.*)$'
+while IFS= read -r line || [[ -n "$line" ]]; do
+  if [[ $line =~ $re ]]; then
+    pre="${BASH_REMATCH[1]}"
+    val="${BASH_REMATCH[3]%%#*}"
+    val="${val%"${val##*[![:space:]]}"}"
+    case "$val" in
+      'boot():/'*) f="$ESP/${val#boot():/}" ;;
+      *) die "unsupported path in limine.conf: $val (only boot():/ is sealed)" ;;
+    esac
+    [[ -f "$f" ]] || die "limine.conf names $val but $f does not exist"
+    h="$(b2sum "$f")"
+    printf '%s%s#%s\n' "$pre" "$val" "${h%% *}" >>"$conf_out"
+  else
+    printf '%s\n' "$line" >>"$conf_out"
+  fi
+done <"$ESP/limine.conf"
+
+# 4. shim 16.1 refuses a second stage with no .sbat section ("Security Policy
+# Violation" even when the signature verifies), and Limine ships none. Add one
+# past the end of the image, then enroll the config hash into that copy (the
+# enroll patches a data field in place, so it must come after) and sign it.
+# `limine` is a new component name, so no SbatLevel entry revokes it; bump the
+# generation to 2 here if Limine ever needs revoking.
+lver="$(limine --version | awk '{print $NF; exit}')"
+printf 'sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\nlimine,1,Limine,limine,%s,https://limine-bootloader.org\neclipseos.limine,1,EclipseOS,limine,%s,https://github.com/chasebrowndev/EclipseOS\n' \
+  "$lver" "$lver" >"$work/sbat.csv"
+image_end="0x$(objdump -p "$STUB" | awk '/^SizeOfImage/{print $2; exit}')"
+objcopy --add-section .sbat="$work/sbat.csv" \
+  --set-section-flags .sbat=contents,alloc,load,readonly,data \
+  --change-section-vma .sbat="$image_end" "$STUB" "$work/limine.efi"
+conf_hash="$(b2sum "$conf_out")"
+conf_hash="${conf_hash%% *}"
+limine enroll-config --quiet "$work/limine.efi" "$conf_hash"
+sbsign --key "$KEYDIR/mok.key" --cert "$KEYDIR/mok.crt" --output "$work/limine.signed.efi" "$work/limine.efi" >/dev/null
+
+# 5. Swap config and stub back to back. They only agree as a pair; the window
+# between the two renames is the one place a power cut leaves a mismatch.
+install -m0644 "$conf_out" "$ESP/limine.conf.new"
+install -m0644 "$work/limine.signed.efi" "$ESP/EFI/BOOT/grubx64.efi.new"
+sync -f "$ESP"
+mv -f "$ESP/limine.conf.new" "$ESP/limine.conf"
+mv -f "$ESP/EFI/BOOT/grubx64.efi.new" "$ESP/EFI/BOOT/grubx64.efi"
+sync -f "$ESP"
+say "sealed (config $conf_hash)"
