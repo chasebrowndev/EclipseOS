@@ -263,6 +263,12 @@ pub(crate) struct ChromeModel {
     pub(crate) strip: Option<(Rect, Vec<TabSpec>)>,
     pub(crate) tab_style: TabStyle,
     pub(crate) frames: Vec<apoth_ui::pane::PaneSpec>,
+    /// The stack header lines (MUX-17), interface units.
+    pub(crate) headers: Vec<apoth_ui::pane::HeaderSpec>,
+    /// The title row of each titled tiled pane (`panes.frame titles`).
+    pub(crate) titles: Vec<apoth_ui::pane::PaneTitle>,
+    /// The broadcast indicators of the input group (T-13 §5).
+    pub(crate) marks: Vec<apoth_ui::pane::PaneMark>,
     pub(crate) palette: Option<PaletteSpec>,
     /// The search sheet (T-14 §6).
     pub(crate) search: Option<apoth_ui::searchbar::SearchSpec>,
@@ -435,6 +441,9 @@ impl ChromeModel {
             strip: None,
             tab_style: TabStyle::Floating,
             frames: Vec::new(),
+            headers: Vec::new(),
+            titles: Vec::new(),
+            marks: Vec::new(),
             palette: None,
             search: None,
             tooltip: None,

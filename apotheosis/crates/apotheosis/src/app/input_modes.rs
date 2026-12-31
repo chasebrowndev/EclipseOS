@@ -72,6 +72,7 @@ impl App {
     pub(super) fn set_broadcast(&mut self, mode: BroadcastMode) {
         self.extra.broadcast = group_of(mode);
         tracing::info!(group = ?self.extra.broadcast, "input broadcast set");
+        self.send_layout();
     }
 
     /// `broadcast.toggle`: on for the tab, or off.
@@ -83,10 +84,11 @@ impl App {
         };
         self.extra.broadcast = next;
         tracing::info!(group = ?next, "input broadcast toggled");
+        self.send_layout();
     }
 
     /// The panes of pane `src`'s broadcast group, `src` excluded.
-    fn broadcast_group(&self, src: PaneKey) -> Vec<PaneKey> {
+    pub(super) fn broadcast_group(&self, src: PaneKey) -> Vec<PaneKey> {
         let all: Vec<PaneKey> = match self.extra.broadcast {
             Broadcast::Off => return Vec::new(),
             Broadcast::Tab => self
@@ -130,12 +132,12 @@ impl App {
         }
     }
 
-    fn is_remote(&self, id: PaneKey) -> bool {
+    pub(super) fn is_remote(&self, id: PaneKey) -> bool {
         self.panes.get(&id).is_some_and(|p| p.remote.is_some())
     }
 
     /// Receiver check for the broadcast group (see [`may_receive`]).
-    fn may_receive_input(&self, r: PaneKey) -> bool {
+    pub(super) fn may_receive_input(&self, r: PaneKey) -> bool {
         let alive = self.panes.get(&r).is_some_and(|p| p.exit.is_none());
         may_receive(
             alive,
