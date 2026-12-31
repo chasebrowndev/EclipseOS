@@ -24,6 +24,8 @@
 //! shape, a scale (device px per grid unit) and a fill colour into
 //! premultiplied Argb8888 bytes with an integer hotspot. Callers cache the
 //! result (see [`crate::cursor::Fallback`]), so nothing here runs per frame.
+//! [`render_posed`] draws the in-between frames of the pointer's motion
+//! ([`crate::cursor_anim`]); at [`Pose::REST`] it is [`render`].
 //!
 //! # How it stays sharp
 //!
@@ -52,6 +54,8 @@
 //! `24 * scale` get identical pixels.
 
 use ec_theme::{derive, DARK_SEEDS};
+
+use crate::cursor_anim::{Pose, SPIN_STEPS, SQUISH};
 
 /// Rim thickness in device px, at every scale.
 pub const RIM_PX: f32 = 1.0;
@@ -258,45 +262,80 @@ enum Pen {
 fn pen(s: f32, state: Pen, tone: Tone) -> Vec<Item> {
     let n = nib(s);
     match state {
-        Pen::Closed => vec![lit(
-            &[n.tip, n.left, n.notch, n.right],
-            n.tip,
-            along(n.tip, n.axis, 10.0),
-            tone,
-        )],
+        Pen::Closed => vec![closed_nib(&n, tone)],
         Pen::Opened => {
-            // Tip split into two tines a pixel or so apart, slit along the axis.
-            let g = (1.2 * s).max(1.5);
-            let tl = snap_px(along(n.tip, n.perp, -g));
-            let tr = snap_px(along(n.tip, n.perp, g));
-            let slit = snap_px(along(n.tip, n.axis, (8.5 * s).round()));
-            vec![lit(
-                &[tl, n.left, n.notch, n.right, tr, slit],
-                n.tip,
-                along(n.tip, n.axis, 10.0),
-                tone,
-            )]
+            let pts = opened_points(&n, s);
+            vec![lit(&pts, n.tip, along(n.tip, n.axis, 10.0), tone)]
         }
         Pen::Apart | Pen::Touching => {
-            let apart = state == Pen::Apart;
-            let (tip_gap, back_gap) = if apart {
-                ((2.2 * s).round().max(2.0), (0.6 * s).round().max(1.0))
-            } else {
-                (0.0, (1.7 * s).round().max(2.0))
-            };
-            let tl = snap_px(along(n.tip, n.perp, -tip_gap));
-            let tr = snap_px(along(n.tip, n.perp, tip_gap));
-            let nl = snap_px(along(n.notch, n.perp, -back_gap));
-            let nr = snap_px(along(n.notch, n.perp, back_gap));
-            let (tl, tr) = if apart { (tl, tr) } else { (n.tip, n.tip) };
-            let shade = if tone == Tone::Danger {
-                Tone::Danger
-            } else {
-                Tone::Deep
-            };
-            vec![solid(&[tl, n.left, nl], tone), solid(&[tr, nr, n.right], shade)]
+            let [a, b] = tine_points(&n, s, state == Pen::Apart);
+            tines(&a, &b, tone)
         }
     }
+}
+
+fn closed_nib(n: &Nib, tone: Tone) -> Item {
+    lit(
+        &[n.tip, n.left, n.notch, n.right],
+        n.tip,
+        along(n.tip, n.axis, 10.0),
+        tone,
+    )
+}
+
+/// Tip split into two tines a pixel or so apart, slit along the axis.
+fn opened_points(n: &Nib, s: f32) -> [P; 6] {
+    let g = (1.2 * s).max(1.5);
+    let tl = snap_px(along(n.tip, n.perp, -g));
+    let tr = snap_px(along(n.tip, n.perp, g));
+    let slit = snap_px(along(n.tip, n.axis, (8.5 * s).round()));
+    [tl, n.left, n.notch, n.right, tr, slit]
+}
+
+/// The left and right tines, split apart or touching at the tip.
+fn tine_points(n: &Nib, s: f32, apart: bool) -> [[P; 3]; 2] {
+    let (tip_gap, back_gap) = if apart {
+        ((2.2 * s).round().max(2.0), (0.6 * s).round().max(1.0))
+    } else {
+        (0.0, (1.7 * s).round().max(2.0))
+    };
+    let tl = snap_px(along(n.tip, n.perp, -tip_gap));
+    let tr = snap_px(along(n.tip, n.perp, tip_gap));
+    let nl = snap_px(along(n.notch, n.perp, -back_gap));
+    let nr = snap_px(along(n.notch, n.perp, back_gap));
+    let (tl, tr) = if apart { (tl, tr) } else { (n.tip, n.tip) };
+    [[tl, n.left, nl], [tr, nr, n.right]]
+}
+
+fn tines(left: &[P], right: &[P], tone: Tone) -> Vec<Item> {
+    let shade = if tone == Tone::Danger {
+        Tone::Danger
+    } else {
+        Tone::Deep
+    };
+    vec![solid(left, tone), solid(right, shade)]
+}
+
+fn mix(a: P, b: P, t: f32) -> P {
+    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+}
+
+/// The nib with its tip `open` of the way from closed to opened, `0 < open < 1`.
+fn opening(s: f32, open: f32) -> Vec<Item> {
+    let n = nib(s);
+    let to = opened_points(&n, s);
+    let from = [n.tip, n.left, n.notch, n.right, n.tip, n.tip];
+    let pts: [P; 6] = std::array::from_fn(|i| mix(from[i], to[i], open));
+    vec![lit(&pts, n.tip, along(n.tip, n.axis, 10.0), Tone::Accent)]
+}
+
+/// The split nib `shut` of the way from apart to touching, `0 < shut < 1`.
+fn closing(s: f32, shut: f32) -> Vec<Item> {
+    let n = nib(s);
+    let (from, to) = (tine_points(&n, s, true), tine_points(&n, s, false));
+    let [a, b]: [[P; 3]; 2] =
+        std::array::from_fn(|k| std::array::from_fn(|i| mix(from[k][i], to[k][i], shut)));
+    tines(&a, &b, Tone::Accent)
 }
 
 /// A right-pointing arrowhead on the `+x` axis: tip at `(t, 0)`, back edge at
@@ -355,15 +394,26 @@ fn diagonal_arrow(s: f32, mirror: bool, v: &mut Vec<Item>) {
     }
 }
 
-fn items(shape: Shape, s: f32) -> Vec<Item> {
+fn items(shape: Shape, s: f32, pose: Pose) -> Vec<Item> {
     let mut v = Vec::new();
     let w = stroke_px(s);
     let h = w / 2.0;
     let a = anchor(s);
+    // How far back towards the partner shape, `0..=1`.
+    let back = f32::from(pose.tween.min(100)) / 100.0;
+    let between = back > 0.0 && back < 1.0;
     match shape {
+        Shape::Default if between => v = opening(s, back),
+        Shape::Clickable if between => v = opening(s, 1.0 - back),
+        Shape::Grab if between => v = closing(s, back),
+        Shape::Grabbing if between => v = closing(s, 1.0 - back),
+        Shape::Default if back > 0.0 => v = pen(s, Pen::Opened, Tone::Accent),
         Shape::Default => v = pen(s, Pen::Closed, Tone::Accent),
+        Shape::Clickable if back > 0.0 => v = pen(s, Pen::Closed, Tone::Accent),
         Shape::Clickable => v = pen(s, Pen::Opened, Tone::Accent),
+        Shape::Grab if back > 0.0 => v = pen(s, Pen::Touching, Tone::Accent),
         Shape::Grab => v = pen(s, Pen::Apart, Tone::Accent),
+        Shape::Grabbing if back > 0.0 => v = pen(s, Pen::Apart, Tone::Accent),
         Shape::Grabbing => v = pen(s, Pen::Touching, Tone::Accent),
         Shape::NotAllowed => v = pen(s, Pen::Opened, Tone::Danger),
         Shape::Beam => {
@@ -389,7 +439,9 @@ fn items(shape: Shape, s: f32) -> Vec<Item> {
                 } else {
                     (8.5 * s).round()
                 };
-                let pts = [(l, 0.0), (b, -b), (0.0, 0.0), (b, b)].map(|p| add(rot90(p, k), (a, a)));
+                let turn = f32::from(pose.spin % SPIN_STEPS) / f32::from(SPIN_STEPS);
+                let pts = [(l, 0.0), (b, -b), (0.0, 0.0), (b, b)]
+                    .map(|p| add(rotate(rot90(p, k), turn * std::f32::consts::PI), (a, a)));
                 v.push(lit(&pts, pts[0], pts[2], Tone::Accent));
             }
         }
@@ -403,7 +455,44 @@ fn items(shape: Shape, s: f32) -> Vec<Item> {
             }
         }
     }
+    if pose.press != 0 {
+        squish(
+            &mut v,
+            origin(shape, s),
+            1.0 - SQUISH * f32::from(pose.press) / 100.0,
+        );
+    }
     v
+}
+
+fn rotate(p: P, angle: f32) -> P {
+    if angle == 0.0 {
+        return p;
+    }
+    let (sn, c) = angle.sin_cos();
+    (p.0 * c - p.1 * sn, p.0 * sn + p.1 * c)
+}
+
+/// The point of the art that stays put under the hot pixel.
+fn origin(shape: Shape, s: f32) -> P {
+    match shape {
+        Shape::Default | Shape::Clickable | Shape::Grab | Shape::Grabbing | Shape::NotAllowed => (0.5, 0.5),
+        Shape::ResizeNwse | Shape::ResizeNesw => (0.0, 0.0),
+        _ => (anchor(s), anchor(s)),
+    }
+}
+
+/// Scale the whole glyph by `k` about `o`.
+fn squish(items: &mut [Item], o: P, k: f32) {
+    let f = |p: P| (o.0 + (p.0 - o.0) * k, o.1 + (p.1 - o.1) * k);
+    for item in items {
+        for p in &mut item.pts {
+            *p = f(*p);
+        }
+        if let Some((a, _)) = &mut item.split {
+            *a = f(*a);
+        }
+    }
 }
 
 /// Colours, straight sRGB `0..=1`.
@@ -527,7 +616,17 @@ fn colour(item: &Item, x: f32, y: f32, look: &Look) -> [f32; 3] {
 /// hotspot is the pixel holding the grid origin: the nib's tip for the arrow
 /// family, the centre for every other shape.
 pub fn render_with(shape: Shape, s: f32, look: &Look) -> Image {
-    let src = items(shape, s);
+    rasterise(&items(shape, s, Pose::REST), look)
+}
+
+/// [`render`] for one frame of the pointer's motion. The hotspot stays on the
+/// same point of the art in every pose; `pose.shake` is the caller's to apply.
+pub fn render_posed(shape: Shape, s: f32, fill_rgb: u32, pose: Pose) -> Image {
+    let look = Look::from_fill(fill_rgb);
+    rasterise(&items(shape, s, pose), &look)
+}
+
+fn rasterise(src: &[Item], look: &Look) -> Image {
     let ink = lin3(look.ink);
     let boxes: Vec<(f32, f32, f32, f32)> = src
         .iter()
@@ -1046,5 +1145,123 @@ mod tests {
         assert_eq!(unit_px_for_nominal(NOMINAL_1X), UNIT_PX_AT_1X);
         assert_eq!(nominal_for_scale(24, 1.898_438), 46);
         assert_eq!(nominal_for_scale(32, 2.0), 64);
+    }
+
+    fn posed(shape: Shape, scale: f32, pose: Pose) -> Image {
+        render_posed(shape, unit_px(scale), GOLD, pose)
+    }
+
+    fn same(a: &Image, b: &Image) -> bool {
+        (a.width, a.height, a.hot) == (b.width, b.height, b.hot) && a.bgra == b.bgra
+    }
+
+    #[test]
+    fn a_resting_pose_is_the_static_pointer() {
+        for scale in SCALES {
+            for shape in Shape::ALL {
+                let rest = render(shape, unit_px(scale), GOLD);
+                assert!(same(&posed(shape, scale, Pose::REST), &rest), "{shape:?} {scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_tween_is_the_partner_shape() {
+        use Shape::*;
+        for scale in SCALES {
+            for (a, b) in [(Default, Clickable), (Grab, Grabbing)] {
+                for (shape, partner) in [(a, b), (b, a)] {
+                    let back = posed(
+                        shape,
+                        scale,
+                        Pose {
+                            tween: 100,
+                            ..Pose::REST
+                        },
+                    );
+                    assert!(
+                        same(&back, &render(partner, unit_px(scale), GOLD)),
+                        "{shape:?} {scale}"
+                    );
+                    let mid = posed(
+                        shape,
+                        scale,
+                        Pose {
+                            tween: 55,
+                            ..Pose::REST
+                        },
+                    );
+                    assert!(!same(&mid, &back), "{shape:?} {scale}");
+                    assert!(
+                        !same(&mid, &render(shape, unit_px(scale), GOLD)),
+                        "{shape:?} {scale}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_pose_fits_the_cursor_plane_and_keeps_its_hotspot() {
+        for scale in SCALES {
+            for shape in Shape::ALL {
+                for press in [100, 60, -15, -50] {
+                    for tween in [0, 30, 80] {
+                        let img = posed(
+                            shape,
+                            scale,
+                            Pose {
+                                press,
+                                tween,
+                                ..Pose::REST
+                            },
+                        );
+                        assert!(img.width <= 64 && img.height <= 64, "{shape:?} {scale}");
+                        assert!(img.hot.0 < img.width && img.hot.1 < img.height);
+                    }
+                }
+            }
+            // The tip stays solid under the pointer through a press.
+            for press in [100, 60, -15, -50] {
+                let img = posed(Shape::Default, scale, Pose { press, ..Pose::REST });
+                assert!(alpha(&img, img.hot.0, img.hot.1) > 128, "{scale} {press}");
+            }
+            // The star turns about the hot pixel.
+            for spin in 0..SPIN_STEPS {
+                let img = posed(Shape::Busy, scale, Pose { spin, ..Pose::REST });
+                assert!(img.width <= 64 && img.height <= 64, "{scale} {spin}");
+                let (x0, y0, x1, y1) = extent(&img);
+                assert!(
+                    (x0 + x1 - 1).abs() <= 2 && (y0 + y1 - 1).abs() <= 2,
+                    "{scale} {spin}"
+                );
+                assert!(alpha(&img, img.hot.0, img.hot.1) > 128, "{scale} {spin}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_shrinks_and_a_spin_turns() {
+        let full = |img: &Image| {
+            let (x0, y0, x1, y1) = extent(img);
+            (x1 - x0, y1 - y0)
+        };
+        let scale = 1.898_438;
+        let rest = full(&posed(Shape::Default, scale, Pose::REST));
+        let down = full(&posed(
+            Shape::Default,
+            scale,
+            Pose {
+                press: 100,
+                ..Pose::REST
+            },
+        ));
+        assert!(down.1 < rest.1 && down.0 <= rest.0, "{down:?} vs {rest:?}");
+        let mut seen: Vec<Vec<u8>> = (0..SPIN_STEPS)
+            .map(|spin| posed(Shape::Busy, scale, Pose { spin, ..Pose::REST }).bgra)
+            .collect();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), usize::from(SPIN_STEPS), "every spin frame differs");
     }
 }
