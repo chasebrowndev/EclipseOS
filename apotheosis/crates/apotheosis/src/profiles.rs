@@ -121,11 +121,11 @@ pub(crate) fn spawn_of(cfg: &Config, name: &str) -> Option<Spawn> {
     Some(s)
 }
 
-/// The `security` entries of profile `name` and of the profiles it inherits (SECURITY-31).
-/// Every block counts, since an entry can only tighten. The walk stops at an unknown name or
-/// a cycle.
+/// The `security` entries of profile `name` and of the profiles it inherits (SECURITY-31),
+/// parents first so that a child's entry comes last and wins. The walk stops at an unknown
+/// name or a cycle.
 pub(crate) fn security_of(cfg: &Config, name: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
+    let mut blocks = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     let mut cur = Some(name);
     while let Some(n) = cur {
@@ -135,11 +135,11 @@ pub(crate) fn security_of(cfg: &Config, name: &str) -> Vec<(String, String)> {
         let Some(p) = cfg.profiles.iter().find(|p| p.value.name == n) else {
             break;
         };
-        out.extend(p.value.security.iter().cloned());
+        blocks.push(&p.value.security);
         seen.push(n);
         cur = p.value.inherits.as_deref();
     }
-    out
+    blocks.into_iter().rev().flatten().cloned().collect()
 }
 
 /// True for keys an automatic switch may apply (`appearance` override class).
@@ -242,6 +242,10 @@ profile "work" { inherits "base"; security { title-set "deny"; } }
             "an unknown profile adds nothing"
         );
         assert_eq!(work.len(), 2, "each block counted once");
+        assert_eq!(
+            work[0].0, "window-ops-report",
+            "the parent's entry comes first"
+        );
     }
 
     fn cfg(text: &str) -> Config {

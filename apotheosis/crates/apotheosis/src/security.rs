@@ -154,8 +154,8 @@ impl Policy {
         p
     }
 
-    /// A profile's or domain's `security { <class> allow|ask|deny }` block over this policy
-    /// (SECURITY-31). An entry only ever tightens: each side takes the stricter of the
+    /// The `security` block of a profile the user did not choose (set over the control
+    /// socket, by a rule, or switched automatically) over this policy. An entry only ever tightens: each side takes the stricter of the
     /// existing decision and the entry's (the remote side takes the entry's local value when
     /// no remote one is given, as `from_entries` does). An unknown class is ignored (the
     /// loader reports it); a decision that is not allow, ask or deny pins its class to deny.
@@ -166,6 +166,22 @@ impl Policy {
             let d = Decision::parse(v).unwrap_or(Decision::Deny);
             let i = p.idx(c);
             p.rows[i].0 = p.rows[i].0.max(d);
+            p.rows[i].1 = p.rows[i].1.max(d);
+        }
+        p
+    }
+
+    /// A profile the user chose, over this policy for a pane it runs in (SECURITY-31): each
+    /// entry replaces the local column and may loosen it. The remote column is what a pane
+    /// that is remote only by process detection uses, so it can only tighten (T-18 §3).
+    /// Later entries win. A decision that is not allow, ask or deny pins its class to deny.
+    pub(crate) fn overridden_by(&self, entries: &[(String, String)]) -> Policy {
+        let mut p = self.clone();
+        for (k, v) in entries {
+            let Some(c) = Class::parse(k) else { continue };
+            let d = Decision::parse(v).unwrap_or(Decision::Deny);
+            let i = p.idx(c);
+            p.rows[i].0 = d;
             p.rows[i].1 = p.rows[i].1.max(d);
         }
         p
@@ -434,6 +450,25 @@ mod tests {
         assert_eq!(p.decide(Class::TitleSet, true), Decision::Deny);
         // The table it was given is unchanged.
         assert_eq!(base.decide(Class::TitleSet, false), Decision::Allow);
+    }
+
+    #[test]
+    fn a_chosen_profile_loosens_the_local_column_only() {
+        let base = Policy::default();
+        let e = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let p = base.overridden_by(&[e("clipboard-read", "allow")]);
+        assert_eq!(p.decide(Class::ClipboardRead, false), Decision::Allow);
+        assert_eq!(
+            p.decide(Class::ClipboardRead, true),
+            Decision::Deny,
+            "a pane detected as remote is never loosened"
+        );
+        // Later entries win; a bad one denies both sides.
+        let p = base.overridden_by(&[e("title-set", "deny"), e("title-set", "allow")]);
+        assert_eq!(p.decide(Class::TitleSet, false), Decision::Allow);
+        let p = base.overridden_by(&[e("title-set", "maybe")]);
+        assert_eq!(p.decide(Class::TitleSet, false), Decision::Deny);
+        assert_eq!(p.decide(Class::TitleSet, true), Decision::Deny);
     }
 
     #[test]

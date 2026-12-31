@@ -1031,7 +1031,7 @@ impl App {
                 if self.focused() != Some(target) {
                     self.reveal(target);
                 }
-                self.dispatch(vec![other], 0);
+                self.dispatch_as(false, vec![other]);
             }
         }
     }

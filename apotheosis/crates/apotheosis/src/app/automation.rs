@@ -53,6 +53,8 @@ pub(super) struct Auto {
     /// Automatic profile per pane, and the explicit one a pane was started with.
     switches: HashMap<PaneKey, Switch>,
     explicit: HashMap<PaneKey, String>,
+    /// Panes whose explicit profile the user chose; only those may loosen the policy.
+    chosen: std::collections::HashSet<PaneKey>,
 }
 
 /// `$XDG_STATE_HOME/apotheosis/rule-consent` (else `~/.local/state/…`).
@@ -236,7 +238,7 @@ impl App {
                     self.refresh_bar();
                     continue;
                 }
-                self.dispatch(actions, 0);
+                self.dispatch_as(false, actions);
             }
         }
         self.auto.draining = false;
@@ -286,7 +288,7 @@ impl App {
             self.save_consent();
         }
         if a != Confirm::Disable {
-            self.dispatch(p.actions, 0);
+            self.dispatch_as(false, p.actions);
         }
     }
 
@@ -466,6 +468,7 @@ impl App {
         self.auto.hosts.remove(&id);
         self.auto.switches.remove(&id);
         self.auto.explicit.remove(&id);
+        self.auto.chosen.remove(&id);
         self.auto.gate.forget(id);
     }
 
@@ -479,7 +482,34 @@ impl App {
     /// A pane started with an explicit profile (`profile=`, `--profile`).
     pub(super) fn set_explicit_profile(&mut self, id: PaneKey, name: &str) {
         self.auto.explicit.insert(id, name.to_string());
+        if self.by_user {
+            self.auto.chosen.insert(id);
+        } else {
+            self.auto.chosen.remove(&id);
+        }
         self.refresh_pane_words(id);
+    }
+
+    /// The profile the user chose for a pane (a bind or the palette, else `--profile` or
+    /// `profile.default`), and every other profile in force on it.
+    pub(super) fn security_profiles(&self, id: PaneKey) -> (Option<&str>, Vec<&str>) {
+        let explicit = self.auto.explicit.get(&id).map(String::as_str);
+        let chosen = match explicit {
+            Some(p) => self.auto.chosen.contains(&id).then_some(p),
+            None => crate::settings::launch_profile()
+                .or_else(|| self.reloader.config().str("profile.default")),
+        };
+        let switched = self
+            .auto
+            .switches
+            .get(&id)
+            .and_then(|s| s.current.as_deref());
+        let others = [explicit, switched]
+            .into_iter()
+            .flatten()
+            .filter(|p| Some(*p) != chosen)
+            .collect();
+        (chosen, others)
     }
 
     /// Shell, cwd and env of `profile` for a new pane; `Err` names an unknown profile.

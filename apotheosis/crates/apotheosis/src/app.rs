@@ -479,6 +479,8 @@ pub(crate) struct App {
     nav: Nav,
     // ---- rules, variables, notifications, profiles (T-11 §5-§9, T-17 §6)
     auto: automation::Auto,
+    /// Whether the action now running came from the user's own input.
+    by_user: bool,
     // ---- media windows (`apoth icat --ext`, T-16 §1.1)
     media: media::Media,
     // ---- "Open with" (T-14 §11)
@@ -654,6 +656,7 @@ pub(crate) fn run(
         a11y: a11y::A11yState::default(),
         nav: Nav::default(),
         auto: automation::Auto::default(),
+        by_user: false,
         media: media::Media::default(),
         open: open::OpenState::default(),
     };
@@ -2532,7 +2535,7 @@ impl App {
                 // The press was a bind's (or the interface's): the release is taken too.
                 let c = self.consumed.swap_remove(i);
                 if let Some(a) = c.on_release {
-                    self.dispatch(a, 0);
+                    self.dispatch_user(a);
                 }
                 return;
             }
@@ -2628,7 +2631,7 @@ impl App {
         {
             // A bind's key repeats the bind (when it asks to), never the program.
             if let Some(a) = c.on_repeat.clone() {
-                self.dispatch(a, 0);
+                self.dispatch_user(a);
             }
             return;
         }
@@ -2686,7 +2689,7 @@ impl App {
                             on_release: release.then(|| actions.clone()),
                         });
                         if !release {
-                            self.dispatch(actions, 0);
+                            self.dispatch_user(actions);
                         }
                         return;
                     }
@@ -2898,7 +2901,7 @@ impl App {
         match pick {
             Pick::Run(a) => {
                 self.close_palette();
-                self.dispatch(vec![a], 0);
+                self.dispatch_user(vec![a]);
             }
             Pick::Fill(q) => {
                 if let Some(p) = self.palette.as_mut() {
@@ -2922,6 +2925,19 @@ impl App {
     }
 
     // ------------------------------------------------------------------ actions
+
+    /// Actions that came from the user's own input: a bind, a mouse bind or the palette.
+    fn dispatch_user(&mut self, actions: Vec<Action>) {
+        self.dispatch_as(true, actions);
+    }
+
+    /// `dispatch` with the origin recorded: a profile named by an action the user did not
+    /// take can only tighten the pane's policy.
+    fn dispatch_as(&mut self, by_user: bool, actions: Vec<Action>) {
+        let was = std::mem::replace(&mut self.by_user, by_user);
+        self.dispatch(actions, 0);
+        self.by_user = was;
+    }
 
     /// Run bound (or palette, or macro) actions in order (T-11 §2). Action ids are logged at
     /// debug level when not available yet; arguments never are (they can carry user text).
@@ -4004,15 +4020,13 @@ impl App {
     fn on_osc52_write(&mut self, id: PaneKey, sets: Vec<apoth_term::ClipboardSet>) {
         let remote = self.pane_remote(id);
         let Some(seat) = self.seat else { return };
+        let policy = self.pane_policy(id);
         for c in sets {
             let primary = c.selection.contains(['p', 's']);
             let d = if primary {
-                self.settings.nav.policy.decide_primary(false, remote)
+                policy.decide_primary(false, remote)
             } else {
-                self.settings
-                    .nav
-                    .policy
-                    .decide(Class::ClipboardWrite, remote)
+                policy.decide(Class::ClipboardWrite, remote)
             };
             if d != Decision::Allow || (primary && !self.settings.input.primary) {
                 tracing::debug!(
@@ -4046,13 +4060,11 @@ impl App {
     fn on_osc52_read(&mut self, id: PaneKey, sel: String) {
         let remote = self.pane_remote(id);
         let primary = sel.contains(['p', 's']);
+        let policy = self.pane_policy(id);
         let d = if primary {
-            self.settings.nav.policy.decide_primary(true, remote)
+            policy.decide_primary(true, remote)
         } else {
-            self.settings
-                .nav
-                .policy
-                .decide(Class::ClipboardRead, remote)
+            policy.decide(Class::ClipboardRead, remote)
         };
         match d {
             Decision::Deny => tracing::debug!(class = Class::ClipboardRead.id(), remote, "denied"),
@@ -4101,15 +4113,24 @@ impl App {
         w
     }
 
-    /// The sequence policy of pane `id`: the global table, tightened by the `security` block
-    /// of the profile in force for the pane (SECURITY-31). An unknown profile adds nothing.
+    /// The sequence policy of pane `id` (SECURITY-31): the global table, overridden by the
+    /// `security` block of the profile the user chose, then tightened by any other profile in
+    /// force. An unknown profile adds nothing.
     fn pane_policy(&self, id: PaneKey) -> Policy {
-        let base = &self.settings.nav.policy;
-        let Some(name) = self.pane_profile(id) else {
-            return base.clone();
+        let cfg = self.reloader.config();
+        let (chosen, others) = self.security_profiles(id);
+        let mut policy = match chosen {
+            Some(name) => self
+                .settings
+                .nav
+                .policy
+                .overridden_by(&profiles::security_of(cfg, name)),
+            None => self.settings.nav.policy.clone(),
         };
-        let entries = profiles::security_of(self.reloader.config(), name);
-        base.tightened_by(&entries)
+        for name in others {
+            policy = policy.tightened_by(&profiles::security_of(cfg, name));
+        }
+        policy
     }
 
     /// The two deny words of pane `id`: (local foreground, remote foreground).
@@ -4795,7 +4816,7 @@ impl App {
         for &on in crate::pointer::bind_phases(pressed, count, moved) {
             let found = binds::mouse_lookup(&self.keymap, mods, button, on).map(<[Action]>::to_vec);
             if let Some(actions) = found {
-                self.dispatch(actions, 0);
+                self.dispatch_user(actions);
                 return true;
             }
         }
@@ -4812,7 +4833,7 @@ impl App {
             binds::mouse_lookup(&self.keymap, mods, button, apoth_action::key::MouseOn::Drag)
                 .map(<[Action]>::to_vec);
         if let Some(actions) = found {
-            self.dispatch(actions, 0);
+            self.dispatch_user(actions);
         }
     }
 
@@ -4887,7 +4908,7 @@ impl App {
             return false;
         };
         let actions = actions.to_vec();
-        self.dispatch(actions, 0);
+        self.dispatch_user(actions);
         true
     }
 
