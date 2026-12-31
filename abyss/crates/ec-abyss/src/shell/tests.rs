@@ -462,6 +462,28 @@ mod initial_commit_placement {
         );
     }
 
+    #[test]
+    fn a_prompt_floats_at_its_pinned_size_from_the_initial_commit() {
+        let mut h = harness();
+        let mut c = Client::connect(&mut h);
+        let (n, tile) = neighbour(&mut h, &mut c);
+
+        let t = c.create_toplevel(&mut h);
+        t.toplevel.set_app_id("ec-secret-prompt".into());
+        t.toplevel.set_min_size(320, 240);
+        t.toplevel.set_max_size(320, 240);
+        c.commit(&mut h, &t.surface);
+        let window = window_of(&h, &t).expect("placed at the initial commit");
+        assert!(floats(&h, &window), "never tiled");
+        assert_eq!(c.configured_sizes(&t.toplevel).last(), Some(&(320, 240)));
+
+        let sizes = c.configured_sizes(&n.toplevel);
+        assert!(
+            sizes.iter().all(|&s| s == tile),
+            "the neighbour was resized: {sizes:?}"
+        );
+    }
+
     /// A floating window that sizes itself to its content pins min == max on
     /// every change (the secret prompt). The commit that changes the hints is
     /// answered with a configure at the new size, on the first try, keeping
