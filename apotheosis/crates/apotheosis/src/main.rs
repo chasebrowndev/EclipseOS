@@ -55,7 +55,7 @@ Usage: apotheosis [OPTIONS] [-e COMMAND [ARGS...]]
 Options:
   -e COMMAND [ARGS...]   run COMMAND instead of the shell (consumes the rest)
   -o KEY=VALUE           override a config key for this run (repeatable)
-  --cwd DIR              start in DIR
+  --cwd DIR              start in DIR (also --working-directory, -D; a local file:// URI)
   --title TITLE          title of the first tab
   --app-id ID            Wayland app id (on Abyss it must start with org.eclipseos.Apotheosis)
   --class ID             alias of --app-id
@@ -118,7 +118,9 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
                 r.command = Some(rest);
             }
             "--app-id" | "--class" => r.app_id = Some(val("--app-id")?),
-            "--cwd" => r.cwd = Some(val("--cwd")?),
+            "--cwd" | "--working-directory" | "-D" => {
+                r.cwd = Some(cwd_arg(val("--cwd")?)?);
+            }
             "--title" => r.title = Some(val("--title")?),
             "--profile" => r.profile = Some(val("--profile")?),
             "--layout" => r.layout = Some(val("--layout")?),
@@ -160,6 +162,16 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
     Ok(Cli::Run(r))
 }
 
+/// A `--cwd` value: a plain path as written, or a `file://` URI naming this host (SHELLINTEGRATION-13).
+fn cwd_arg(v: String) -> Result<String, String> {
+    if v.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:")) {
+        return ctl::osc7::local_path(&v, &ctl::osc7::hostname())
+            .map(|p| p.to_string_lossy().into_owned())
+            .ok_or_else(|| "--working-directory takes a local file:// URI".to_string());
+    }
+    Ok(v)
+}
+
 /// `--cwd`, made absolute against ours.
 fn absolute(p: &str) -> std::path::PathBuf {
     let path = std::path::Path::new(p);
@@ -188,6 +200,7 @@ fn launch_request(r: &Run) -> apoth_proto::params::Launch {
         layout: r.layout.clone(),
         hold: r.hold,
         wait: r.wait,
+        target: None,
     }
 }
 
@@ -401,6 +414,36 @@ mod tests {
 
     fn p(a: &[&str]) -> Result<Cli, String> {
         parse_args(a.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn working_directory_takes_paths_and_local_file_uris() {
+        for flag in ["--cwd", "--working-directory", "-D"] {
+            assert_eq!(
+                p(&[flag, "/tmp"]),
+                Ok(Cli::Run(Run {
+                    cwd: Some("/tmp".into()),
+                    ..Run::default()
+                })),
+                "{flag}"
+            );
+        }
+        assert_eq!(
+            p(&["--working-directory", "file:///tmp/a%20b"]),
+            Ok(Cli::Run(Run {
+                cwd: Some("/tmp/a b".into()),
+                ..Run::default()
+            }))
+        );
+        assert_eq!(
+            p(&["-D", "file://localhost/tmp"]),
+            Ok(Cli::Run(Run {
+                cwd: Some("/tmp".into()),
+                ..Run::default()
+            }))
+        );
+        assert!(p(&["-D", "file://elsewhere.invalid/tmp"]).is_err());
+        assert!(p(&["-D", "file:///a%zz"]).is_err());
     }
 
     #[test]

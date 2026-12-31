@@ -34,8 +34,9 @@
 //! has no tracing dependency.
 
 use crate::chrome::{ChromeList, ChromePass};
-use crate::gpu::block_on;
-use crate::gpu::{AdapterReport, Gpu, GpuOptions, RenderError, new_instance};
+use crate::gpu::{
+    AdapterReport, Gpu, GpuOptions, RenderError, block_on, new_instance, surface_error,
+};
 use crate::reference::Image;
 use crate::renderer::{DrawStats, FrameInput, Renderer};
 use crate::surface::{
@@ -345,6 +346,12 @@ impl fmt::Debug for SurfacePresenter {
     }
 }
 
+/// A failed `create_surface`: no Vulkan adapter at all means the driver is missing (T-09 §7).
+fn surface_failed(instance: &wgpu::Instance, detail: &str) -> RenderError {
+    let none = block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN)).is_empty();
+    surface_error(none, detail)
+}
+
 impl SurfacePresenter {
     /// Creates the surface on `target`, picks the adapter, opens the device and configures
     /// the swapchain: `Mailbox` if offered else `Fifo`, premultiplied alpha if offered, one
@@ -362,7 +369,7 @@ impl SurfacePresenter {
         let instance = new_instance();
         let surface = instance
             .create_surface(Arc::clone(&target))
-            .map_err(|e| RenderError::Surface(format!("{e:?}")))?;
+            .map_err(|e| surface_failed(&instance, &format!("{e:?}")))?;
         let gpu = Gpu::from_instance(instance, &opts.gpu, Some(&surface))?;
         Self::build(gpu, target, surface, size, opts)
     }
@@ -382,7 +389,7 @@ impl SurfacePresenter {
         let surface = gpu
             .instance
             .create_surface(Arc::clone(&target))
-            .map_err(|e| RenderError::Surface(format!("{e:?}")))?;
+            .map_err(|e| surface_failed(&gpu.instance, &format!("{e:?}")))?;
         Self::build(gpu.clone(), target, surface, size, opts)
     }
 

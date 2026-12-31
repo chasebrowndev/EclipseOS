@@ -183,6 +183,17 @@ fn reply_queue_is_bounded_and_counts_drops() {
 }
 
 #[test]
+fn resize_with_a_new_cell_reports_once_with_the_new_size() {
+    // REMOTE-24: one in-band report per resize, carrying the new size and cell.
+    let mut t = term(3, 10);
+    feed(&mut t, "\x1b[?2048h");
+    t.replies().take_all();
+    assert_eq!(t.resize_with_cell(38, 58, (9, 18)), (38, 58));
+    let r = String::from_utf8(t.replies().take_all()).unwrap();
+    assert_eq!(r, "\x1b[48;38;58;684;522t");
+}
+
+#[test]
 fn no_reply_echoes_attacker_bytes() {
     let mut t = term(3, 20);
     feed(&mut t, "\x1bP$qEVIL\x1b\\\x1bP+q4556494c\x1b\\\x1b[?9999$p");

@@ -58,7 +58,8 @@ pub const USER_VAR_VALUE_MAX: usize = 1024;
 pub use apoth_image;
 pub use config::{CursorStyle, Rgb, TermConfig, deny};
 pub use events::{
-    ClipboardSet, CommandEvent, EventSlot, Mark, Notification, Progress, ReplyQueue, UserVar,
+    ClipboardSet, CommandEvent, EventSlot, Mark, Notification, Occasion, Progress, ReplyQueue,
+    UserVar,
 };
 pub use graphics::{GraphicsConfig, ImageDraw, PlacementInfo};
 pub use media::{
@@ -170,7 +171,7 @@ impl Term {
         self.m.now = Some(now);
         let before = self.m.sync.is_some();
         self.m.expire_sync(now);
-        self.m.gfx.expire(now);
+        self.m.expire_gfx(now);
         self.wake(before && self.m.sync.is_none())
     }
 
@@ -372,6 +373,19 @@ impl Term {
         self.m.resize(rows, cols)
     }
 
+    /// Resize to `rows` x `cols` with a new physical cell size `cell_px`. Mode 2048 gets one
+    /// report, carrying the new size and cell (REMOTE-24); [`Term::set_cell_px`] followed by
+    /// [`Term::resize`] would report the old size first.
+    pub fn resize_with_cell(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        cell_px: (u32, u32),
+    ) -> (usize, usize) {
+        self.m.cfg.cell_px = cell_px;
+        self.m.resize(rows, cols)
+    }
+
     /// New physical cell size; reports mode 2048 when set, even if rows/cols are unchanged.
     pub fn set_cell_px(&mut self, w: u32, h: u32) {
         self.m.cfg.cell_px = (w, h);
@@ -458,6 +472,12 @@ impl Term {
     /// Host-side `scrollback.clear`: the effect of `CSI 3 J`.
     pub fn clear_scrollback(&mut self) -> Wake {
         self.m.clear_scrollback();
+        self.wake(true)
+    }
+
+    /// Host-side `graphics.delete`: one image of the active screen by id, or all of them.
+    pub fn graphics_delete(&mut self, id: Option<u32>) -> Wake {
+        self.m.graphics_delete(id);
         self.wake(true)
     }
 
@@ -558,6 +578,11 @@ impl Term {
     /// Install the denied sequence classes ([`deny`] bits, T-18 §3). Called between feeds.
     pub fn set_deny(&mut self, bits: u32) {
         self.m.cfg.deny = bits;
+    }
+
+    /// The `TERM` the child was started with; XTGETTCAP answers `TN` with it (T-19 §4).
+    pub fn set_term_name(&mut self, name: &str) {
+        name.clone_into(&mut self.m.cfg.term_name);
     }
 
     /// Denied sequence classes now in force.

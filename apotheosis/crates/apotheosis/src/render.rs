@@ -16,7 +16,7 @@ use apoth_font::config::Style;
 use apoth_font::system::FontSystem;
 use apoth_grid::{Damage, FrameSnapshot};
 use apoth_render::chrome::{ChromeList, ChromePass};
-use apoth_render::colour::{Palette, Rgb, TextBlending};
+use apoth_render::colour::{MinContrast, Palette, Rgb, TextBlending};
 use apoth_render::cursor::{self, CursorScene, CursorShape, CursorState};
 use apoth_render::gpu::{GpuOptions, RenderError};
 use apoth_render::image::ImageQuad;
@@ -24,7 +24,7 @@ use apoth_render::presenter::{PresentOutcome, Presenter, SurfaceOptions, Surface
 use apoth_render::renderer::{FrameInput, PaneDraw, Renderer, RendererConfig};
 use apoth_render::scene::{BuildCtx, GridScene, Highlight, SceneConfig};
 use apoth_render::sched::{Pacing, Poll, SchedConfig, Scheduler};
-use apoth_render::surface::{AlphaKind, AlphaRequest, FaultAction, fault_action};
+use apoth_render::surface::{AlphaKind, AlphaRequest, FaultAction, PowerPreference, fault_action};
 use apoth_term::{CursorInfo, ImageDraw};
 use apoth_ui::frame::TabStyle;
 use apoth_ui::motion::{Fader, MotionMode};
@@ -84,8 +84,13 @@ pub(crate) struct RenderSettings {
     pub(crate) padding: (u32, u32),
     pub(crate) opacity: f32,
     pub(crate) blending: TextBlending,
+    /// `colors.minimum-contrast` and its built-in-glyph switch (T-20 §6).
+    pub(crate) min_contrast: MinContrast,
+    pub(crate) min_contrast_builtin: bool,
     pub(crate) bold_bright: bool,
     pub(crate) allow_software: bool,
+    /// `render.power-preference`.
+    pub(crate) power: PowerPreference,
     pub(crate) echo_window: Duration,
     pub(crate) sync_timeout: Duration,
     pub(crate) cursor_shape: CursorShape,
@@ -133,8 +138,11 @@ impl RenderSettings {
             padding: s.padding,
             opacity: crate::settings::effective_opacity(s.opacity, &s.glass, blur),
             blending: s.blending,
+            min_contrast: s.min_contrast,
+            min_contrast_builtin: s.min_contrast_builtin,
             bold_bright: s.bold_bright,
             allow_software: s.allow_software,
+            power: s.power,
             echo_window: s.echo_window,
             sync_timeout: s.sync_timeout,
             cursor_shape: s.cursor_shape,
@@ -255,6 +263,12 @@ pub(crate) struct ChromeModel {
     pub(crate) strip: Option<(Rect, Vec<TabSpec>)>,
     pub(crate) tab_style: TabStyle,
     pub(crate) frames: Vec<apoth_ui::pane::PaneSpec>,
+    /// The stack header lines (MUX-17), interface units.
+    pub(crate) headers: Vec<apoth_ui::pane::HeaderSpec>,
+    /// The title row of each titled tiled pane (`panes.frame titles`).
+    pub(crate) titles: Vec<apoth_ui::pane::PaneTitle>,
+    /// The broadcast indicators of the input group (T-13 §5).
+    pub(crate) marks: Vec<apoth_ui::pane::PaneMark>,
     pub(crate) palette: Option<PaletteSpec>,
     /// The search sheet (T-14 §6).
     pub(crate) search: Option<apoth_ui::searchbar::SearchSpec>,
@@ -427,6 +441,9 @@ impl ChromeModel {
             strip: None,
             tab_style: TabStyle::Floating,
             frames: Vec::new(),
+            headers: Vec::new(),
+            titles: Vec::new(),
+            marks: Vec::new(),
             palette: None,
             search: None,
             tooltip: None,
@@ -577,6 +594,7 @@ fn build_stack(
             allow_software: rs.allow_software,
             compositor_hint: None,
             timestamps: crate::stats::requested(),
+            power: rs.power,
         },
         alpha: rs.alpha,
     };
@@ -724,6 +742,9 @@ impl PaneR {
         let mut t = self.v.shared.lock();
         let d = t.grid_mut().snapshot_dirty(&mut self.snap);
         self.source = self.view.sync(&mut t, &self.snap, d != Damage::None);
+        self.v
+            .shared
+            .set_shown_selection(self.view.selection_span());
         let def = &self.v.defaults;
         for i in 0..=255u8 {
             let mut c = t.palette(i);
@@ -1111,7 +1132,8 @@ fn run(a: RenderArgs) {
     let mut scene_cfg = SceneConfig {
         bold_bright: rs.bold_bright,
         bg_alpha: rs.opacity,
-        ..SceneConfig::default()
+        min_contrast: rs.min_contrast,
+        min_contrast_builtin: rs.min_contrast_builtin,
     };
     let (mut seen_key, mut was_hold, mut seen_focus) = (0u64, false, false);
     let mut recovery = Recovery::default();
@@ -1585,6 +1607,8 @@ fn run(a: RenderArgs) {
                 }
                 scene_cfg.bold_bright = new.bold_bright;
                 scene_cfg.bg_alpha = new.opacity;
+                scene_cfg.min_contrast = new.min_contrast;
+                scene_cfg.min_contrast_builtin = new.min_contrast_builtin;
                 rs = new;
                 chrome_dirty = true;
                 // Colours, opacity and glyph tables all feed the cached rows: rebuild them.

@@ -43,6 +43,16 @@ pub(crate) struct Target {
     pub(crate) bracketed_ok: bool,
     /// The content is what an OSC 52 write last put on the clipboard.
     pub(crate) osc52: bool,
+    /// The pane's foreground process is a shell (T-18 §4 (e)).
+    pub(crate) shell: bool,
+}
+
+/// Program names that count as a shell for rule (e): a login shell's `-` prefix is ignored.
+pub(crate) fn is_shell(argv0_base: &str) -> bool {
+    const SHELLS: &[&str] = &[
+        "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "ash", "csh", "tcsh", "nu", "elvish",
+    ];
+    SHELLS.contains(&argv0_base.trim_start_matches('-'))
 }
 
 /// Bytes and lines of a paste, for the confirm bar.
@@ -95,7 +105,7 @@ pub(crate) fn needs_confirm_at(
     s: &PasteSettings,
     t: Target,
 ) -> Option<Reason> {
-    let program = t.osc52 && t.at_prompt;
+    let program = t.osc52 && (t.at_prompt || t.shell);
     match s.guard {
         Guard::Never => return program.then_some(Reason::Program),
         Guard::Always => return Some(Reason::Always),
@@ -192,12 +202,13 @@ mod tests {
         let in_force = Target {
             at_prompt: true,
             bracketed_ok: true,
-            osc52: false,
+            ..Target::default()
         };
         let osc52 = Target {
             at_prompt: true,
             bracketed_ok: true,
             osc52: true,
+            ..Target::default()
         };
         let sel = Origin::Selection;
         type Row<'a> = (
@@ -229,6 +240,11 @@ mod tests {
             (b"ls", sel, bracketed(), &never, osc52, Some(Reason::Program)),
             // (e) OSC 52 content not at a prompt.
             (b"ls", sel, bracketed(), &never, Target { at_prompt: false, ..osc52 }, None),
+            // (e) OSC 52 content with a shell in the foreground but no OSC 133 mark.
+            (b"ls", sel, plain(), &never, Target { at_prompt: false, shell: true, ..osc52 }, Some(Reason::Program)),
+            (b"ls", sel, plain(), &auto, Target { at_prompt: false, shell: true, ..osc52 }, Some(Reason::Program)),
+            // A shell in the foreground does not make other content a program paste.
+            (b"ls", sel, bracketed(), &never, Target { osc52: false, shell: true, ..Target::default() }, None),
             // `never` asks nothing else.
             (b"a\nb", sel, plain(), &never, prompt, None),
         ];
@@ -238,6 +254,16 @@ mod tests {
                 *want,
                 "row {i}"
             );
+        }
+    }
+
+    #[test]
+    fn shell_names_for_rule_e() {
+        for n in ["sh", "bash", "zsh", "fish", "-zsh", "dash"] {
+            assert!(is_shell(n), "{n}");
+        }
+        for n in ["vim", "python3", "shellcheck", "", "ssh"] {
+            assert!(!is_shell(n), "{n}");
         }
     }
 

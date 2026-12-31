@@ -127,6 +127,15 @@ crate::string_enum! {
 }
 
 crate::string_enum! {
+    /// The palette mode `palette.open` starts in (T-14 §9). The other modes of the spec
+    /// (workspaces, layouts, profiles, hints-history) are not implemented yet.
+    PaletteMode {
+        Actions = "actions",
+        Tabs = "tabs",
+    }
+}
+
+crate::string_enum! {
     /// Signals `pane.signal-child` may send.
     Signal {
         Hup = "hup",

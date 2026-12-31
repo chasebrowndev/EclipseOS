@@ -213,6 +213,21 @@ pub(crate) const COPY_MODE_EMACS: &[TableBind] = &[
     ("Escape", &["copy-mode.exit"]),
 ];
 
+/// The table `copy-mode.enter` pushes: the default `copy-mode` (vi) table, unless a copy-mode
+/// table is already active because the user pushed it (`key-table.push copy-mode-emacs`).
+/// Pushing vi over it would let vi meanings answer the chords the emacs table shares with
+/// it (ctrl+b, ctrl+f, ctrl+v), so the pushed table keeps answering. `None` when nothing
+/// needs pushing.
+pub(crate) fn copy_enter_table(km: &Keymap, st: &KeyState) -> Option<usize> {
+    let user = km
+        .table_index("copy-mode-emacs")
+        .is_some_and(|i| st.is_active(i));
+    if user {
+        return None;
+    }
+    km.table_index("copy-mode")
+}
+
 /// Built-in key tables (name, rows).
 pub(crate) const BUILTIN_TABLES: &[(&str, &[TableBind])] = &[
     ("copy-mode", COPY_MODE_VI),
@@ -346,6 +361,9 @@ fn decl_bind(d: &apoth_config::model::BindDecl) -> Option<KeyBind> {
     }
     if d.performable {
         props.push(("performable", "true"));
+    }
+    if d.unconsumed {
+        props.push(("unconsumed", "true"));
     }
     if let Some(m) = &d.mode {
         props.push(("mode", m.as_str()));
@@ -520,6 +538,8 @@ pub(crate) enum Resolved {
         repeat: bool,
         release: bool,
         performable: bool,
+        /// The key also reaches the program (INPUT-28).
+        unconsumed: bool,
     },
 }
 
@@ -588,6 +608,11 @@ impl KeyState {
 
     pub(crate) fn clear(&mut self) {
         self.reset();
+    }
+
+    /// Is `table` anywhere in the stack?
+    pub(crate) fn is_active(&self, table: usize) -> bool {
+        self.stack.iter().any(|a| a.table == table)
     }
 
     /// Names of the active tables, bottom first (for the test dump).
@@ -714,6 +739,7 @@ impl KeyState {
             repeat: b.opts.repeat,
             release: b.opts.release,
             performable: b.opts.performable,
+            unconsumed: b.opts.unconsumed,
         }
     }
 }
@@ -1094,6 +1120,19 @@ mod tests {
     }
 
     #[test]
+    fn copy_enter_keeps_a_user_pushed_emacs_table_on_top() {
+        let km = Keymap::from_config(&apoth_config::Config::defaults());
+        let vi = km.table_index("copy-mode").expect("copy-mode table");
+        let emacs = km.table_index("copy-mode-emacs").expect("emacs table");
+        let mut st = KeyState::default();
+        assert_eq!(copy_enter_table(&km, &st), Some(vi), "vi by default");
+        st.push(emacs, false, None, Instant::now());
+        assert_eq!(copy_enter_table(&km, &st), None, "emacs already answers");
+        st.remove(emacs);
+        assert_eq!(copy_enter_table(&km, &st), Some(vi));
+    }
+
+    #[test]
     fn builtin_tables_compile_and_resolve_shifted_symbols() {
         for (name, rows) in BUILTIN_TABLES {
             assert_eq!(builtin_table(rows).len(), rows.len(), "table {name}");
@@ -1296,6 +1335,63 @@ mod tests {
     }
 
     #[test]
+    fn catch_all_loses_to_exact_and_ends_a_table_search() {
+        // A user catch_all in root never shadows a default exact bind (CONFIG-05).
+        let mut km = keymap(&[
+            ("ctrl+shift+t", "tab.new", &[]),
+            ("catch_all", "input.send-text MARK", &[]),
+            ("ctrl+catch_all", "palette.toggle", &[]),
+            ("x", "window.new", &[]),
+        ]);
+        let t0 = Instant::now();
+        let mut st = KeyState::default();
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('t'), Some('T'), 20, cs());
+        assert_eq!(fired(&st.press(&km, &e, t0, &none)), Some("tab.new"));
+        // An unbound plain key takes the bare catch_all.
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('q'), Some('Q'), 16, BMods::NONE);
+        assert_eq!(
+            fired(&st.press(&km, &e, t0, &none)),
+            Some("input.send-text")
+        );
+        // A modified unbound key takes the modified catch_all, not the bare one.
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('q'), Some('Q'), 16, BMods::CTRL);
+        assert_eq!(fired(&st.press(&km, &e, t0, &none)), Some("palette.toggle"));
+        // Shift alone is never a catch_all match.
+        let lone = BindEvent {
+            mods: BMods::SHIFT,
+            produced: "",
+            unshifted: "",
+            physical: "ShiftLeft",
+        };
+        assert_eq!(st.press(&km, &lone, t0, &none), Resolved::None);
+        // A key table's catch_all ends the search: the root's `x` is not reached.
+        km.tables.push((
+            "blank".into(),
+            vec![KeyBind {
+                seq: vec![KeyChord::parse("catch_all").unwrap()],
+                actions: vec![Action::parse("input.send-text TABLE").unwrap()],
+                opts: BindOptions::default(),
+            }],
+        ));
+        let mut st = KeyState::default();
+        st.push(0, false, None, t0);
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('x'), None, 45, BMods::NONE);
+        assert_eq!(
+            fired(&st.press(&km, &e, t0, &none)),
+            Some("input.send-text")
+        );
+        // Without the table, the root's exact `x` wins over the root's catch_all.
+        let mut st = KeyState::default();
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('x'), None, 45, BMods::NONE);
+        assert_eq!(fired(&st.press(&km, &e, t0, &none)), Some("window.new"));
+    }
+
+    #[test]
     fn mode_conditions_gate_binds() {
         let km = keymap(&[("shift+Prior", "scroll.page-up", &[("mode", "!alt-screen")])]);
         let mut st = KeyState::default();
@@ -1397,5 +1493,19 @@ mod tests {
             r.diagnostics
         );
         r.config
+    }
+
+    #[test]
+    fn unconsumed_reaches_the_resolved_bind() {
+        // INPUT-28: the flag travels from the bind to the resolved press; the app then
+        // forwards the key as well.
+        let km = keymap(&[("ctrl+k", "scroll.top", &[("unconsumed", "true")])]);
+        let mut st = KeyState::default();
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('k'), Some('K'), 37, BMods::CTRL);
+        match st.press(&km, &e, Instant::now(), &none) {
+            Resolved::Fire { unconsumed, .. } => assert!(unconsumed),
+            r => panic!("{r:?}"),
+        }
     }
 }

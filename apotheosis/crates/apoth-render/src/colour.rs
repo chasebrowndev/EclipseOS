@@ -186,6 +186,25 @@ pub fn blend_coverage(mode: TextBlending, fg: Rgb, bg: Rgb, cov: f32) -> Rgb {
     }
 }
 
+/// Glyph coverage over a translucent cell (RENDERING-19). The mode's coverage correction is
+/// judged against the cell's own colour `bg` (unpremultiplied); the colour is then composited
+/// by plain premultiplied source-over, because the framebuffer blends in encoded space. So
+/// `LinearCorrected` changes the coverage and `Native` and `Linear` keep it. This is the CPU
+/// mirror of the glyph shader's translucent branch.
+#[must_use]
+pub fn translucent_coverage(mode: TextBlending, fg: Rgb, bg: Rgb, cov: f32) -> f32 {
+    let cov = cov.clamp(0.0, 1.0);
+    if mode != TextBlending::LinearCorrected {
+        return cov;
+    }
+    let d = luminance(bg) - luminance(fg);
+    if d.abs() < CORRECTION_EPSILON {
+        cov
+    } else {
+        (cov + cov * (1.0 - cov) * d * CORRECTION_GAIN).clamp(0.0, 1.0)
+    }
+}
+
 /// `colors.minimum-contrast`.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum MinContrast {
@@ -346,6 +365,32 @@ mod tests {
         assert!(
             cor.0 < lin.0,
             "dark text must get heavier: {cor:?} vs {lin:?}"
+        );
+    }
+
+    #[test]
+    fn translucent_cells_honour_the_mode() {
+        // RENDERING-19: over a translucent cell only the corrected mode changes the coverage;
+        // dark text on a light cell gets heavier, as it does on an opaque one.
+        let (f, b) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+        assert_eq!(translucent_coverage(TextBlending::Native, f, b, 0.5), 0.5);
+        assert_eq!(translucent_coverage(TextBlending::Linear, f, b, 0.5), 0.5);
+        let cor = translucent_coverage(TextBlending::LinearCorrected, f, b, 0.5);
+        assert!(cor > 0.5, "dark on light must get heavier: {cor}");
+        // Equal luminance: nothing to correct.
+        let g = Rgb(128, 128, 128);
+        assert_eq!(
+            translucent_coverage(TextBlending::LinearCorrected, g, g, 0.5),
+            0.5
+        );
+        // Endpoints stay put.
+        assert_eq!(
+            translucent_coverage(TextBlending::LinearCorrected, f, b, 0.0),
+            0.0
+        );
+        assert_eq!(
+            translucent_coverage(TextBlending::LinearCorrected, f, b, 1.0),
+            1.0
         );
     }
 }

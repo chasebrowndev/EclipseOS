@@ -82,6 +82,8 @@ pub(crate) enum StrMode {
     ResetPalette,
     ResetDyn(u32),
     Cwd,
+    /// OSC 9;9 working-directory report (ConEmu).
+    ConEmuCwd,
     Link,
     Clip,
     Mark,
@@ -104,6 +106,8 @@ pub(crate) enum StrMode {
 
 pub(crate) struct Machine {
     pub cfg: TermConfig,
+    /// OSC 99 notifications still waiting for their last chunk (`d=1`), by `i=`.
+    pub notify99: Vec<crate::osc::Pending99>,
     pub panes: [Pane; 2],
     pub cur: usize,
     pub rows: usize,
@@ -273,6 +277,7 @@ impl Machine {
             kitty: KittyState::default(),
             replies: ReplyQueue::default(),
             events: EventSlot::default(),
+            notify99: Vec::new(),
             user_vars: std::collections::BTreeMap::new(),
             palette: Box::new(color::default_palette(&cfg.ansi)),
             fg: cfg.fg,

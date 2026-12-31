@@ -49,6 +49,8 @@ pub(crate) enum TermOp {
     Exited(ExitStatus),
     /// `scrollback.reflow`, live: whether the next column resize re-wraps the primary screen.
     SetReflow(bool),
+    /// `graphics.delete`: one inline image by id, or every image of the active screen.
+    GraphicsDelete(Option<u32>),
 }
 
 /// The banner a kept pane shows once its process has ended (`panes.remain-on-exit`). It is
@@ -68,6 +70,7 @@ impl TermOp {
             TermOp::Reset => t.reset_wake(),
             TermOp::ClearScreen => t.clear_screen(),
             TermOp::ClearScrollback => t.clear_scrollback(),
+            TermOp::GraphicsDelete(id) => t.graphics_delete(id),
             TermOp::Exited(st) => t.feed(exit_banner(st).as_bytes(), Instant::now()),
             TermOp::SetReflow(on) => {
                 t.set_reflow(on);
@@ -87,6 +90,9 @@ pub(crate) struct ResizeReq {
     pub(crate) cols: usize,
     pub(crate) cell: (u32, u32),
 }
+
+/// A selection's first and last viewport cells, `(row, col)`, inclusive.
+pub(crate) type ShownSpan = ((usize, usize), (usize, usize));
 
 /// State shared by main, the io thread and the render thread.
 ///
@@ -108,6 +114,9 @@ pub(crate) struct PaneShared {
     /// The media placements of the frame render last drew, with that frame's top row
     /// (absolute): main hit-tests a press against them at press time (T-08 §4).
     media_shown: Mutex<(usize, Vec<apoth_term::MediaPlacement>)>,
+    /// Render: the selection it just drew, as the first and last viewport cells (row, col),
+    /// inclusive. Read by the accessibility snapshot, which never takes the term lock.
+    shown_selection: Mutex<Option<ShownSpan>>,
     /// Lock-free mode mirror: main encodes keys from this and never locks `term`.
     pub(crate) mirror: Arc<InputMirror>,
     /// Set by io on output; cleared by render when it wakes (edge-triggered wake).
@@ -148,6 +157,7 @@ impl PaneShared {
             media_clicks: Mutex::new(Vec::new()),
             term_ops: Mutex::new(Vec::new()),
             media_shown: Mutex::new((0, Vec::new())),
+            shown_selection: Mutex::new(None),
             mirror,
             dirty: AtomicBool::new(false),
             hold: AtomicBool::new(false),
@@ -233,6 +243,14 @@ impl PaneShared {
 
     /// Leave a host-side term operation for the io thread; the caller then writes
     /// [`WAKE_TERM_OP`] to the io wake pipe. Bounded: a runaway sender is a few operations.
+    /// Apply `op` on the caller's thread under the term's lock, for a pane whose io thread has
+    /// already ended (its child's EOF): nothing will read the io wake pipe again. True when
+    /// the renderer must be poked (the dirty flag went clean to dirty).
+    pub(crate) fn apply_now(&self, op: TermOp) -> bool {
+        let _ = op.apply(&mut self.lock_io());
+        !self.dirty.swap(true, Ordering::AcqRel)
+    }
+
     pub(crate) fn post_term_op(&self, op: TermOp) {
         let mut q = self
             .term_ops
@@ -250,6 +268,22 @@ impl PaneShared {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         )
+    }
+
+    /// Render: the selection the frame drew (`None` when there is none).
+    pub(crate) fn set_shown_selection(&self, span: Option<ShownSpan>) {
+        *self
+            .shown_selection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = span;
+    }
+
+    /// The selection last drawn, in viewport cells (see [`PaneShared::set_shown_selection`]).
+    pub(crate) fn shown_selection(&self) -> Option<ShownSpan> {
+        *self
+            .shown_selection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Render: the media placements it just drew, `top` being the frame's first row.
@@ -639,11 +673,16 @@ fn io_main(a: IoArgs, poke: Arc<OwnedFd>) {
                 break;
             }
             if let Some(r) = shared.take_resize() {
-                let dims = {
-                    let mut t = shared.lock_io();
-                    t.set_cell_px(r.cell.0, r.cell.1);
-                    t.resize(r.rows, r.cols)
-                };
+                // One step: the new size and cell go in together, so the mode 2048 report
+                // carries the new size, and its bytes reach the child now (REMOTE-24).
+                let mut dims = (0, 0);
+                st = io.step(|t| {
+                    dims = t.resize_with_cell(r.rows, r.cols, r.cell);
+                    apoth_term::Wake {
+                        dirty: true,
+                        ..apoth_term::Wake::default()
+                    }
+                });
                 let _ = to_main.send(MainMsg::Resized(id, dims));
                 if !shared.dirty.swap(true, Ordering::AcqRel) {
                     let _ = to_render.send(RenderMsg::Poke);

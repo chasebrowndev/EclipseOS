@@ -225,6 +225,41 @@ fn private_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
+/// Run `program args` in `cwd` with the terminal's environment less the activation variables,
+/// output discarded, and `stdin` (when given) written to its stdin by a thread of its own, so a
+/// child that never reads cannot hold the caller. The child is reaped on that thread. Exec'd as
+/// given: no shell (AUTOMATION-08).
+fn run_command(program: &str, args: &[String], cwd: Option<&Path>, stdin: Option<String>) {
+    let mut c = std::process::Command::new(program);
+    c.args(args)
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_remove("XDG_ACTIVATION_TOKEN")
+        .env_remove("DESKTOP_STARTUP_ID");
+    if let Some(d) = cwd {
+        c.current_dir(d);
+    }
+    match c.spawn() {
+        Ok(mut child) => {
+            let feed = stdin.map(|text| (child.stdin.take(), text));
+            let _ = std::thread::Builder::new()
+                .name("apoth-pipe".into())
+                .spawn(move || {
+                    if let Some((Some(mut pipe), text)) = feed {
+                        let _ = pipe.write_all(text.as_bytes());
+                    }
+                    let _ = child.wait();
+                });
+        }
+        Err(e) => tracing::warn!(error = %e.kind(), "command did not start"),
+    }
+}
+
 impl App {
     /// Read the text of `source` from the focused pane; main runs `sink` on it later.
     pub(super) fn take_text(&mut self, source: TextSource, sink: TextSink) {
@@ -265,37 +300,7 @@ impl App {
             return;
         };
         let args: Vec<String> = argv[1..].to_vec();
-        let job = move || {
-            let mut c = std::process::Command::new(&program);
-            c.args(&args)
-                .stdin(if stdin.is_some() {
-                    Stdio::piped()
-                } else {
-                    Stdio::null()
-                })
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .env_remove("XDG_ACTIVATION_TOKEN")
-                .env_remove("DESKTOP_STARTUP_ID");
-            if let Some(d) = &cwd {
-                c.current_dir(d);
-            }
-            match c.spawn() {
-                Ok(mut child) => {
-                    let feed = stdin.map(|text| (child.stdin.take(), text));
-                    let _ =
-                        std::thread::Builder::new()
-                            .name("apoth-pipe".into())
-                            .spawn(move || {
-                                if let Some((Some(mut pipe), text)) = feed {
-                                    let _ = pipe.write_all(text.as_bytes());
-                                }
-                                let _ = child.wait();
-                            });
-                }
-                Err(e) => tracing::warn!(error = %e.kind(), "command did not start"),
-            }
-        };
+        let job = move || run_command(&program, &args, cwd.as_deref(), stdin);
         if self.workers.submit(Box::new(job)).is_err() {
             tracing::warn!("worker queue full: command dropped");
         }
@@ -584,6 +589,32 @@ mod tests {
         assert_eq!(parse_env_argv("   "), None);
         assert_eq!(parse_env_argv("sh -c 'x'"), None);
         assert_eq!(parse_env_argv("a\\b"), None);
+    }
+
+    #[test]
+    fn a_pipe_delivers_its_text_on_the_command_stdin() {
+        // AUTOMATION-08 pipeline: the text reaches a real child's stdin, and the path reaches
+        // it as one positional argument, never re-split or interpolated.
+        let dir = std::env::temp_dir().join(format!("apoth-pipe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("out with spaces");
+        let args = vec![
+            "-c".to_owned(),
+            "cat > \"$1\"".to_owned(),
+            "sh".to_owned(),
+            out.to_string_lossy().into_owned(),
+        ];
+        let text = "first line\nsecond line\n";
+        run_command("sh", &args, Some(dir.as_path()), Some(text.to_owned()));
+        let deadline = Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            if std::fs::read_to_string(&out).is_ok_and(|s| s == text) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the command never got the text");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

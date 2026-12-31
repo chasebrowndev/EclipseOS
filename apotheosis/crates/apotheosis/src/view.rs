@@ -176,7 +176,8 @@ fn span(
 
 /// The viewport's hint matches with labels (T-14 §7): built-in matchers per logical line,
 /// OSC 8 links per row (a link wins over a pattern match it overlaps), the newest `max`
-/// kept, shortest labels nearest the bottom.
+/// kept. Labels run outward from `cursor` (absolute row, column): the match nearest the
+/// cursor gets the shortest label (matrix NAVIGATION-02).
 fn find_hints(
     t: &Term,
     top: usize,
@@ -184,6 +185,7 @@ fn find_hints(
     kinds: &[HintKind],
     max: usize,
     alphabet: &str,
+    cursor: (usize, usize),
 ) -> Vec<HintItem> {
     let g = t.grid();
     let total = g.history_rows() + g.rows();
@@ -265,9 +267,14 @@ fn find_hints(
     if items.len() > max {
         items.drain(..items.len() - max);
     }
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&i| {
+        let s = items[i].start;
+        (s.0.abs_diff(cursor.0), s.1.abs_diff(cursor.1))
+    });
     let labels = hints::labels(alphabet, items.len());
-    for (it, l) in items.iter_mut().rev().zip(labels) {
-        it.label = l;
+    for (i, l) in order.into_iter().zip(labels) {
+        items[i].label = l;
     }
     items
 }
@@ -497,6 +504,10 @@ pub(crate) struct View {
     prev_highlights: Vec<Highlight>,
     widths: Widths,
     search: Option<Run>,
+    /// The run of the screen that is not showing (primary or alternate), kept so that an
+    /// alternate-screen round trip resumes it instead of restarting (matrix
+    /// SCROLLBACKSEARCH-13). Dropped whenever the query or the layout changes.
+    search_parked: Option<Run>,
     /// Jump to the newest match once one is found.
     search_jump: bool,
     last_status: Option<Status>,
@@ -529,6 +540,7 @@ impl View {
             prev_highlights: Vec::new(),
             widths: Widths::default(),
             search: None,
+            search_parked: None,
             search_jump: false,
             last_status: None,
             copy: None,
@@ -589,6 +601,25 @@ impl View {
     /// Highlight spans of the current frame, viewport rows.
     pub(crate) fn highlights(&self) -> &[Highlight] {
         &self.highlights
+    }
+
+    /// The selection of the current frame as its first and last viewport cells (inclusive),
+    /// for the accessibility tree (T-20 §2). A block selection is its bounding box.
+    pub(crate) fn selection_span(&self) -> Option<((usize, usize), (usize, usize))> {
+        let mut span: Option<((usize, usize), (usize, usize))> = None;
+        for h in self
+            .highlights
+            .iter()
+            .filter(|h| h.bg.0 == hl::SELECTION && h.start < h.end)
+        {
+            let first = (h.row, h.start);
+            let last = (h.row, h.end - 1);
+            span = Some(match span {
+                None => (first, last),
+                Some((a, b)) => (a.min(first), b.max(last)),
+            });
+        }
+        span
     }
 
     /// Rows whose baked highlight differs from the previous frame (the caller invalidates them).
@@ -814,6 +845,7 @@ impl View {
             }
             ViewCmd::Search(q) => {
                 self.search = q.map(|q| Run::new(q, t.on_alternate()));
+                self.search_parked = None;
                 self.search_jump = self.search.is_some();
                 self.last_status = None;
                 self.busy = self.search.is_some();
@@ -904,7 +936,15 @@ impl View {
                 alphabet,
                 max,
             } => {
-                let items = find_hints(t, self.top_abs(t), t.rows(), &kinds, max.max(1), &alphabet);
+                let items = find_hints(
+                    t,
+                    self.top_abs(t),
+                    t.rows(),
+                    &kinds,
+                    max.max(1),
+                    &alphabet,
+                    cursor_pos(t),
+                );
                 if items.is_empty() {
                     self.hints = None;
                     self.out.push(NavMsg::HintsEnded);
@@ -957,6 +997,7 @@ impl View {
                             &[HintKind::Url],
                             usize::MAX,
                             "abcdefghijklmnopqrstuvwxyz",
+                            (abs, col),
                         )
                         .into_iter()
                         .find(|i| i.start <= (abs, col) && (abs, col) <= i.end)
@@ -989,6 +1030,7 @@ impl View {
                                 &kinds,
                                 usize::MAX,
                                 "abcdefghijklmnopqrstuvwxyz",
+                                (abs, col),
                             )
                             .into_iter()
                             .find(|i| i.start <= (abs, col) && (abs, col) <= i.end)
@@ -1165,9 +1207,7 @@ impl View {
             self.offset = 0;
             self.set_anchor(t, None);
             self.dirty = true;
-            if let Some(r) = self.search.as_mut() {
-                *r = Run::new(r.query.clone(), alt);
-            }
+            self.swap_search_screen(alt);
             if self.hints.take().is_some() {
                 self.out.push(NavMsg::HintsEnded);
             }
@@ -1186,6 +1226,7 @@ impl View {
             // tracked pins and move with their text.
             self.layout_seen = epoch;
             self.dirty = true;
+            self.search_parked = None;
             if let Some(r) = self.search.as_mut() {
                 *r = Run::new(r.query.clone(), alt);
             }
@@ -1322,6 +1363,18 @@ impl View {
         Source::Composed { full: rebuilt }
     }
 
+    /// The screen changed between primary and alternate: the run that was showing is parked
+    /// for its own screen, and the run parked for the new screen resumes if there is one.
+    /// A screen with no parked run starts a fresh run over the same query.
+    fn swap_search_screen(&mut self, alt: bool) {
+        let left = self.search.take();
+        self.search = match self.search_parked.take() {
+            Some(r) if r.alt() == alt => Some(r),
+            _ => left.as_ref().map(|r| Run::new(r.query.clone(), alt)),
+        };
+        self.search_parked = left;
+    }
+
     /// Advance the search one slice and follow its first match.
     fn drive_search(&mut self, t: &mut Term, output: bool) {
         self.busy = false;
@@ -1415,15 +1468,27 @@ impl View {
 /// Draw `p` into `row` from column `col`: underlined, the active segment inverse.
 fn patch_preedit(row: &mut SnapRow, col: usize, p: &Preedit, w: &Widths) {
     let cols = row.cells.len();
-    let mut x = col.min(cols);
+    // Scalars that take a cell, with their byte offsets (for the active segment).
+    let mut parts: Vec<(usize, char, usize)> = Vec::new();
     let mut byte = 0usize;
     for c in p.text.chars() {
         let here = byte;
         byte += c.len_utf8();
         let width = usize::from(w.scalar_width(c));
-        if width == 0 {
-            continue;
+        if width > 0 {
+            parts.push((here, c, width));
         }
+    }
+    // Too wide for the row: the leading clusters go, so the end at the caret stays visible.
+    let mut total: usize = parts.iter().map(|q| q.2).sum();
+    let mut first = 0;
+    while total > cols && first < parts.len() {
+        total -= parts[first].2;
+        first += 1;
+    }
+    // It slides left at the right edge so it fits from the caret (INPUT-09); never wraps.
+    let mut x = col.min(cols.saturating_sub(total));
+    for &(here, c, width) in &parts[first..] {
         if x + width > cols {
             break;
         }
@@ -1813,28 +1878,50 @@ mod tests {
         v.apply(&mut t, ViewCmd::Scroll(ScrollBy::Lines(3)));
         v.sync(&mut t, &l, false);
         let before = rows_text(&v.composed().rows);
-        let mut evicted = t.grid().stats().evicted_pages;
-        let mut followed = 0;
-        for _ in 0..60_000 {
+        // The anchor moves one row further up per line. With a 100-line cap it stays retained
+        // for about 90 lines, so the text must hold for this span, evictions included.
+        for _ in 0..60 {
             line(&mut t, &mut n);
             let l = live(&mut t);
             v.sync(&mut t, &l, true);
-            // The anchor row is only a few rows old: the text must not move, whatever the
-            // history count did.
             assert_eq!(rows_text(&v.composed().rows), before);
-            let e = t.grid().stats().evicted_pages;
-            if e != evicted {
-                followed += 1;
-                evicted = e;
-            }
-            if followed >= 2 {
-                break;
-            }
         }
-        assert!(
-            followed > 0,
-            "an eviction must happen while the view is frozen"
-        );
+    }
+
+    /// The accessible selection is the box of the selection highlight, in viewport cells.
+    #[test]
+    fn selection_span_is_the_highlighted_box() {
+        let mut v = View::new();
+        v.highlights.push(Highlight {
+            row: 2,
+            start: 3,
+            end: 8,
+            bg: Rgb(hl::SELECTION, 0, 0),
+            fg: None,
+            round: true,
+            rim: None,
+        });
+        v.highlights.push(Highlight {
+            row: 4,
+            start: 0,
+            end: 2,
+            bg: Rgb(hl::SELECTION, 0, 0),
+            fg: None,
+            round: true,
+            rim: None,
+        });
+        v.highlights.push(Highlight {
+            row: 1,
+            start: 0,
+            end: 9,
+            bg: Rgb(hl::MATCH, 0, 0),
+            fg: None,
+            round: true,
+            rim: None,
+        });
+        assert_eq!(v.selection_span(), Some(((2, 3), (4, 1))));
+        v.highlights.clear();
+        assert_eq!(v.selection_span(), None);
     }
 
     #[test]
@@ -1909,8 +1996,32 @@ mod tests {
         let row = &v.composed().rows[0];
         assert_eq!(row.cells[3].wide, Wide::Wide);
         assert_eq!(row.cells[4].wide, Wide::SpacerTail);
-        // The second character does not fit and is cut, not wrapped.
-        assert_eq!(rows_text(&v.composed().rows[..1]).trim_end(), "abc\u{4e2d}");
+        // It slides left at the right edge to fit from the caret, over the text before it.
+        assert_eq!(
+            rows_text(&v.composed().rows[..1]).trim_end(),
+            "a\u{4e2d}\u{6587}"
+        );
+    }
+
+    #[test]
+    fn a_preedit_too_wide_for_the_row_drops_its_leading_clusters() {
+        // Three wide clusters (six cells) in five cells: the first goes, the rest start at 0.
+        let mut t = term(2, 5, "");
+        let mut v = View::new();
+        let l = live(&mut t);
+        v.apply(
+            &mut t,
+            ViewCmd::Preedit(Some(Preedit {
+                text: "\u{4e00}\u{4e8c}\u{4e09}".into(),
+                begin: -1,
+                end: -1,
+            })),
+        );
+        v.sync(&mut t, &l, false);
+        assert_eq!(
+            rows_text(&v.composed().rows[..1]).trim_end(),
+            "\u{4e8c}\u{4e09}"
+        );
     }
 
     #[test]
@@ -1981,6 +2092,62 @@ mod tests {
     }
 
     #[test]
+    fn alt_screen_round_trip_keeps_the_search_position() {
+        let mut text = String::new();
+        for i in 0..3 {
+            text.push_str(&format!("needle {i}\r\n"));
+            for j in 0..8 {
+                text.push_str(&format!("filler {i} {j}\r\n"));
+            }
+        }
+        let mut t = term(5, 20, &text);
+        let mut v = View::new();
+        v.apply(
+            &mut t,
+            ViewCmd::Search(Some(Query {
+                text: "needle".into(),
+                ..Query::default()
+            })),
+        );
+        for _ in 0..1000 {
+            let l = live(&mut t);
+            v.sync(&mut t, &l, false);
+            if !v.busy() {
+                break;
+            }
+        }
+        v.apply(&mut t, ViewCmd::SearchStep { older: true });
+        let before = v.search.as_ref().unwrap().status();
+        assert_eq!((before.count, before.current), (3, Some(2)));
+        // A background job uses the alternate screen and leaves it again.
+        t.feed(b"\x1b[?1049h", Instant::now());
+        let l = live(&mut t);
+        v.sync(&mut t, &l, false);
+        t.feed(b"\x1b[?1049l", Instant::now());
+        let l = live(&mut t);
+        v.sync(&mut t, &l, false);
+        for _ in 0..1000 {
+            let l = live(&mut t);
+            v.sync(&mut t, &l, false);
+            if !v.busy() {
+                break;
+            }
+        }
+        let after = v.search.as_ref().unwrap().status();
+        assert_eq!(
+            (after.count, after.current, after.done),
+            (3, Some(2), true),
+            "the round trip resumes the search instead of restarting it"
+        );
+        // And the parked primary run is what comes back, so the alt screen starts fresh.
+        t.feed(b"\x1b[?1049h", Instant::now());
+        let l = live(&mut t);
+        v.sync(&mut t, &l, false);
+        assert!(v.search.as_ref().unwrap().alt());
+        assert_eq!(v.search.as_ref().unwrap().status().count, 0);
+    }
+
+    #[test]
     fn copy_mode_moves_selects_and_yanks() {
         let mut t = term(4, 20, "alpha beta\r\ngamma delta\r\n$ ");
         let mut v = View::new();
@@ -2037,13 +2204,14 @@ mod tests {
         v.sync(&mut t, &l, false);
         let rows = rows_text(&v.composed().rows);
         let first = rows.lines().next().unwrap().to_string();
-        // Two matches, labels `a` and `b`; the newest (rightmost) gets the first label.
+        // Two matches, labels `a` and `b`; the match nearest the cursor (the URL, at the
+        // start of the line above it) gets the first label.
         assert!(
-            first.starts_with("see bttps://x.org/a, commit a"),
+            first.starts_with("see attps://x.org/a, commit ba2b3c4d"),
             "{first}"
         );
         assert_eq!(kinds(&v, hl::HINT).len(), 2);
-        v.apply(&mut t, ViewCmd::HintKey('b'));
+        v.apply(&mut t, ViewCmd::HintKey('a'));
         let out = v.take_out();
         assert!(out.contains(&NavMsg::Hint {
             kind: HintKind::Url,
@@ -2120,6 +2288,33 @@ mod tests {
     }
 
     #[test]
+    fn hint_labels_run_outward_from_the_cursor() {
+        // The cursor is moved to the top row, so the top match is nearest to it and takes
+        // the first label, even though the bottom match is the newest one.
+        let mut t = term(
+            4,
+            40,
+            "https://top.example\r\nmid\r\nhttps://bottom.example",
+        );
+        t.feed(b"\x1b[1;1H", Instant::now());
+        let mut v = View::new();
+        v.apply(
+            &mut t,
+            ViewCmd::Hints {
+                kinds: Vec::new(),
+                alphabet: "ab".into(),
+                max: 10,
+            },
+        );
+        let l = live(&mut t);
+        v.sync(&mut t, &l, false);
+        let rows = rows_text(&v.composed().rows);
+        let lines: Vec<&str> = rows.lines().collect();
+        assert!(lines[0].starts_with("attps://top"), "{}", lines[0]);
+        assert!(lines[2].starts_with("bttps://bottom"), "{}", lines[2]);
+    }
+
+    #[test]
     fn upper_case_hint_label_asks_for_the_menu() {
         let mut t = term(3, 40, "see https://x.org/a, commit 1a2b3c4d\r\n");
         let mut v = View::new();
@@ -2129,7 +2324,7 @@ mod tests {
             max: 10,
         };
         v.apply(&mut t, hints);
-        v.apply(&mut t, ViewCmd::HintKey('B'));
+        v.apply(&mut t, ViewCmd::HintKey('A'));
         assert!(v.take_out().contains(&NavMsg::Hint {
             kind: HintKind::Url,
             text: "https://x.org/a".into(),

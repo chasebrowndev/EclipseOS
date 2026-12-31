@@ -150,8 +150,27 @@ mod tests {
         assert!(matches!(parse("title:vim*"), Ok(Target::Expr(_))));
         assert!(matches!(parse("state:active"), Ok(Target::Expr(_))));
         assert!(matches!(parse("not focused"), Ok(Target::Expr(_))));
+        assert!(matches!(parse("focused"), Ok(Target::Expr(_))));
         assert!(parse("id:x").is_err());
         assert!(parse("title:").is_err());
+    }
+
+    #[test]
+    fn bare_words_numbers_and_booleans_select_one_pane() {
+        let mut a = snap("vim main.rs", &["active", "focused"]);
+        a.text.insert("pid".into(), "4242".into());
+        let mut b = snap("zsh", &["running"]);
+        b.text.insert("pid".into(), "5150".into());
+        let both = [(1, &a, true), (2, &b, false)];
+        let pick_of = |src: &str| pick(&Expr::parse(src).unwrap(), both);
+        // REMOTE-01 / AUTOMATION-19: the bare word and the `state:` form name the same pane.
+        assert_eq!(pick_of("focused"), Ok(1));
+        assert_eq!(pick_of("state:focused"), Ok(1));
+        assert_eq!(pick_of("pid:>5000"), Ok(2));
+        assert_eq!(pick_of("pid:4242 or pid:5150"), Err(Pick::Many(2)));
+        assert_eq!(pick_of("not focused and running"), Ok(2));
+        assert_eq!(pick_of("focused and title:zsh"), Err(Pick::None));
+        assert_eq!(pick_of("title:*"), Err(Pick::Many(2)));
     }
 
     #[test]

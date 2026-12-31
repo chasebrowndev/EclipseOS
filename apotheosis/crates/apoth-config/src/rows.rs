@@ -41,6 +41,8 @@ const OFFSCREEN: &[&str] = &["pause", "stop"];
 const SHM_TX: &[&str] = &["local-only", "off"];
 const BLENDING: &[&str] = &["linear-corrected", "linear", "native"];
 const POWER: &[&str] = &["auto", "low", "high"];
+const HINTING: &[&str] = &["none", "light", "full"];
+const COPY_ON_SELECT: &[&str] = &["none", "primary", "clipboard", "both"];
 const GUARD: &[&str] = &["auto", "always", "never"];
 const PASTE_NL: &[&str] = &["as-is", "cr", "confirm"];
 const A11Y: &[&str] = &["auto", "on", "off"];
@@ -100,6 +102,7 @@ rows! {
     ("font.ligatures", Ty::Enum(LIGATURES), Dv::Str("always"), Pane, true, Live, Appearance, "Ligature mode: always, only away from the cursor, or never."; "Ligatures", &["ligature","calt"]),
     ("font.synthetic", Ty::Bool, Dv::Bool(true), Pane, true, Live, Appearance, "Synthesise bold and italic when the family lacks them."; "Synthetic styles", &[]),
     ("font.thicken", Ty::Bool, Dv::Bool(false), Pane, true, Live, Appearance, "Embolden glyph rasterisation slightly."; "Thicken glyphs", &[]),
+    ("font.hinting", Ty::Enum(HINTING), Dv::Str("light"), Pane, true, Live, Appearance, "Glyph hinting: none, light or full."; "Hinting", &[]),
     ("font.symbol-fallback", Ty::Bool, Dv::Bool(true), Pane, true, Live, Appearance, "Fall back to a symbols font for private-use codepoints."; "Symbols fallback", &[]),
     ("font.zoom-step", Ty::float(0.1, 8.0), Dv::Float(1.0), Window, false, Live, Behaviour, "Points added or removed by font.size actions."; "Zoom step", &[]),
     ("font.adjust-cell-width", Ty::Adjust, Dv::Str("0px"), Pane, true, Live, Appearance, "Cell width adjustment with an explicit unit: 2px or -5%."; "Adjust cell width", &["metrics"]),
@@ -215,7 +218,7 @@ rows! {
     ("keyboard.ime", Ty::Bool, Dv::Bool(true), Window, false, Live, Behaviour, "Enable input methods."; "Input method", &[]),
     ("keyboard.xkb-backend", Ty::Enum(XKB_BACKEND), Dv::Str("kbvm"), Global, false, Restart, Behaviour, "Keymap backend."; "XKB backend", &[]),
     ("keyboard.backspace", Ty::Enum(BACKSPACE), Dv::Str("del"), Pane, true, Live, Behaviour, "Byte sent by Backspace."; "Backspace sends", &[]),
-    ("selection.copy-on-select", Ty::Bool, Dv::Bool(false), Window, true, Live, Behaviour, "Copy to the primary selection when selecting."; "Copy on select", &[]),
+    ("selection.copy-on-select", Ty::Enum(COPY_ON_SELECT), Dv::Str("primary"), Window, true, Live, Behaviour, "Copy the selection on release: none, primary, clipboard or both."; "Copy on select", &[]),
     ("selection.clear-on-copy", Ty::Bool, Dv::Bool(false), Window, true, Live, Behaviour, "Clear the selection after copying."; "Clear on copy", &[]),
     ("selection.clear-on-typing", Ty::Bool, Dv::Bool(true), Window, true, Live, Behaviour, "Clear the selection when typing."; "Clear on typing", &[]),
     ("selection.trim-trailing-spaces", Ty::Bool, Dv::Bool(true), Window, true, Live, Behaviour, "Trim trailing spaces from copied lines."; "Trim trailing spaces", &[]),
@@ -272,11 +275,11 @@ rows! {
     ("media.shm-transmission", Ty::Enum(SHM_TX), Dv::Str("local-only"), Pane, true, Live, Behaviour, "Shared-memory transmission."; "Shared-memory transmission", &[]),
     ("render.allow-software", Ty::Bool, Dv::Bool(false), Global, false, Restart, Behaviour, "Accept a software adapter when no GPU is found."; "Allow software rendering", &[]),
     ("render.sync-timeout", Ty::dur(0, 10000), Dv::Int(1000), Global, false, Live, Behaviour, "Longest synchronized-output hold."; "Sync timeout", &[]),
-    ("render.echo-window", Ty::dur(0, 100), Dv::Int(10), Global, false, Live, Behaviour, "Output within this of a keypress is drawn inline."; "Echo window", &[]),
+    ("render.echo-window", Ty::dur(0, 100), Dv::Int(30), Global, false, Live, Behaviour, "Output within this of a keypress is drawn inline."; "Echo window", &[]),
     ("render.text-blending", Ty::Enum(BLENDING), Dv::Str("linear-corrected"), Global, false, Live, Appearance, "Glyph alpha blending."; "Text blending", &[]),
     ("render.low-latency", Ty::Bool, Dv::Bool(false), Global, false, Live, Behaviour, "Favour latency over throughput."; "Low latency", &[]),
     ("render.max-fps", Ty::int(0, 1000), Dv::Int(0), Global, false, Live, Behaviour, "Frame cap; 0 follows the display."; "Frame cap", &[]),
-    ("render.power-preference", Ty::Enum(POWER), Dv::Str("auto"), Global, false, Live, Behaviour, "GPU selection preference."; "GPU preference", &[]),
+    ("render.power-preference", Ty::Enum(POWER), Dv::Str("auto"), Global, false, Restart, Behaviour, "GPU selection preference, applied when the GPU device is created."; "GPU preference", &[]),
     ("security.remote-keys", Ty::Bool, Dv::Bool(false), Pane, true, Live, Security, "Deliver key-stream events to socket clients in remote panes."; "Remote key stream", &[]),
     ("security.password-prompt", Ty::Enum(AUTO_OFF), Dv::Str("auto"), Global, false, Live, Security, "On Eclipse, open the system password prompt by itself when the focused pane's program you just ran reads a password (echo off, line mode); the answer is typed into the pane. off keeps typing in the terminal."; "Password prompt", &["password","sudo","secret","prompt"]),
     ("security.sudo-askpass", Ty::Bool, Dv::Bool(false), Global, false, Live, Security, "Ask for sudo passwords through the terminal's password prompt (sudo -A in interactive shells); applies to panes started afterwards."; "sudo password prompt", &["sudo","askpass","password"]),

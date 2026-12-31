@@ -358,7 +358,9 @@ fn stale_transfers_expire() {
     assert_eq!(a.pending_len(), 1);
     // the continuation after 10 s+ finds nothing pending and is a stray command
     let ev = a.push(&apc("i=1,m=0", "AAAA"), 10_001);
-    assert_eq!(a.stale_dropped(), 1);
+    // GRAPHICS-03: the one chunk the timeout found is complete as sent, not dropped.
+    assert_eq!(a.stale_dropped(), 0);
+    assert!(a.take_ready().is_some());
     assert!(!matches!(ev, Event::Pending));
 }
 
@@ -534,4 +536,57 @@ fn pending_transfers_are_charged_and_capped() {
     a.expire(1_000_000);
     assert_eq!(a.pending_len(), 0);
     assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn stale_single_chunk_is_accepted_as_complete() {
+    // GRAPHICS-03: mpv sends one chunk with m=1 and never the closing m=0. After the 10 s
+    // stale timeout the transfer is complete as sent.
+    let mut a = Assembler::new(Limits::default());
+    let pixels: Vec<u8> = (0..12).collect(); // 2x2 RGB: no base64 padding in one chunk
+    assert!(matches!(
+        a.push(&apc("a=T,f=24,s=2,v=2,i=9,m=1", &b64(&pixels)), 0),
+        Event::Pending
+    ));
+    a.expire(10_000);
+    assert!(a.take_ready().is_none(), "not stale yet");
+    assert_eq!(a.pending_len(), 1);
+    a.expire(10_001);
+    assert_eq!(a.pending_len(), 0);
+    let t = a.take_ready().expect("accepted");
+    assert_eq!(t.payload, pixels);
+    assert_eq!(t.header.ids.id, 9);
+    assert!(a.take_ready().is_none());
+    // A late closing chunk carries no data: it cannot produce a second image.
+    if let Event::Transfer(t) = a.push(&apc("m=0", ""), 10_002) {
+        assert!(t.payload.is_empty());
+    }
+}
+
+#[test]
+fn stale_multi_chunk_transfer_is_still_dropped() {
+    let mut a = Assembler::new(Limits::default());
+    let full = b64(&(0..12).collect::<Vec<u8>>());
+    let (c1, c2) = full.split_at(8);
+    assert!(matches!(
+        a.push(&apc("a=T,f=24,s=2,v=2,i=9,m=1", c1), 0),
+        Event::Pending
+    ));
+    assert!(matches!(a.push(&apc("m=1", c2), 1), Event::Pending));
+    a.expire(10_002);
+    assert!(a.take_ready().is_none());
+    assert_eq!(a.pending_len(), 0);
+    assert_eq!(a.stale_dropped(), 1);
+}
+
+#[test]
+fn abort_clears_an_accepted_transfer_that_was_not_taken() {
+    let mut a = Assembler::new(Limits::default());
+    assert!(matches!(
+        a.push(&apc("a=T,f=24,s=1,v=1,i=9,m=1", &b64(&[1, 2, 3])), 0),
+        Event::Pending
+    ));
+    a.expire(10_001);
+    a.abort();
+    assert!(a.take_ready().is_none());
 }

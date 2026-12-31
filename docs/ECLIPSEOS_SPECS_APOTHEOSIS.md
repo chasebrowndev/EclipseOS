@@ -557,6 +557,11 @@ eviction, compression) updates tracked pins; a pin whose row is evicted becomes
 - Two limits, whichever hits first: `scrollback.bytes` (default 64 MiB logical per pane)
   and `scrollback.lines` (default unlimited). Eviction drops whole head pages, and is
   block-atomic where a T-14 block boundary is within one page of the cut.
+  `scrollback.lines` is exact: retained history never exceeds it, and scroll-to-top shows
+  the oldest retained line. Storage still evicts whole pages, so the excess over the limit
+  is hidden at the start of the head page (no copy, no per-line allocation) and the pins on
+  hidden rows become garbage; the page is freed once it is wholly history. `scrollback.bytes`
+  evicts whole pages only.
 - **Cold-page compression**: complete history pages outside the viewport are LZ4-block
   compressed on a worker, bounded to 4 pages per batch; decompression is transparent on
   access. A batch is armed only by an event (a page leaving the viewport or completing)
@@ -687,8 +692,10 @@ the decisions and deviations.
 - OSC 9;4 progress (INTEGRATION-24): `OSC 9 ; 4 ; state ; value ST`, state 0–4, value
   0–100 clamped, emitted as event `progress` (T-08 §4, T-17). An OSC 9 payload whose first
   field is a decimal number 1–12 (a ConEmu sub-command) is never shown as notification
-  text: `4` is progress; the others are consumed silently. Notification text is OSC 9
-  with any other payload.
+  text: `4` is progress; `9` is the working-directory report `9;9;<path>` (INTEGRATION-25: an
+  absolute path, one pair of surrounding double quotes removed, no percent
+  decoding, last OSC 7 or 9;9 report wins); the others are consumed silently. Notification
+  text is OSC 9 with any other payload.
 - XTWINOPS: only 14/16/18/19 (size reports), 22/23 (title stack), 20/21 (title reports,
   always empty). All window-manipulating ops are ignored. Replies:
 
