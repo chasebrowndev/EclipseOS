@@ -18,6 +18,17 @@ single-file `abyss.kdl` into the two.
 
 KDL v2: booleans are `#true` and `#false`, never bare `true`.
 
+From a shell or an agent, use `ec-ctl` ([EC-CTL.md](EC-CTL.md)); the value is
+typed by the setting's type, so `true`, not `#true`:
+
+```sh
+ec-ctl set KEY=VALUE [KEY=VALUE...]     # several pairs are one atomic write
+ec-ctl set KEY='["a","b"]'              # a list of strings; '[]' empties it
+ec-ctl config add KEY ITEM...           # also: config remove KEY ITEM...
+ec-ctl unset KEY...                     # back to the default
+ec-ctl config list --json               # also: config describe KEY --json
+```
+
 Add-ons are not configured here (ADR 0066). An installed add-on package's
 manifest in `/usr/share/eclipse/addons/` turns on hooks; no key in either file
 can. `get_config` reports them on every reply as `addons: [{"id", "name",

@@ -28,7 +28,7 @@ abyss/          compositor + system daemons (AGPL; protocol crates Apache-2.0)
   crates/ec-config-schema/    schema types shared with Apotheosis (Ty, Key, Meta, Value)
   crates/ec-style-tokens/     non-colour STYLE.md tokens (radii, spacing, sizes)
   crates/ec-theme/            seed colours → derived palette, contrast checks (ADR 0084)
-  crates/ec-ipc/ ec-ctl/      control-socket client and CLI
+  crates/ec-ipc/ ec-ctl/      control-socket client and CLI (commands: docs/EC-CTL.md)
   crates/ec-protocols/        eclipse_agent_v1 XML + bindings (Apache-2.0)
   crates/ec-policyd/ ec-policy-eval/   policy daemon + shared evaluator [TCB]
   crates/ec-agentd/           agent gateway; sandbox.rs [TCB]
@@ -54,6 +54,9 @@ browser/        firefox-glass extension (no Cargo.toml)
 packaging/      session, units, PKGBUILD, repo, ISO, /etc defaults (no Cargo.toml)
 docs/           specs, this file, STATUS, KNOWNBUGS, CONFIG, STYLE, design/, decisions/ (ADRs)
 ```
+
+Every `ec-ctl` command, with how to read and write settings from a script or an
+agent, is in [EC-CTL.md](EC-CTL.md).
 
 ## Licensing split (F-05 §3, ADR 0005)
 
