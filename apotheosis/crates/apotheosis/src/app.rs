@@ -426,6 +426,8 @@ pub(crate) struct App {
     bar: Option<Overlay>,
     /// The user dismissed the bar for the current set of errors / keys.
     bar_dismissed: bool,
+    /// Why the last `launch` action refused to start; the socket's `action.run` reports it.
+    launch_refusal: Option<(apoth_proto::ErrorCode, String)>,
     /// Interface-only status per pane/tab (OSC 9;4 progress, bell badges, the visual bell).
     status: Status,
     /// The overlay control a pointer press went down on (acts on release over it).
@@ -628,6 +630,7 @@ pub(crate) fn run(
         restart_keys: Vec::new(),
         bar: None,
         bar_dismissed: false,
+        launch_refusal: None,
         status: Status::default(),
         overlay_down: None,
         blur: None,
@@ -2367,6 +2370,10 @@ impl App {
     fn focus_tab(&mut self, t: TabTarget) {
         if self.session.focus_tab(self.mux_win, t).is_ok() {
             self.relayout();
+            // A focus change is one of the edges the foreground is sampled on (T-14 §3).
+            if let Some(id) = self.focused() {
+                self.sample_foreground(id);
+            }
         }
     }
 
@@ -2381,6 +2388,7 @@ impl App {
             && tab.focus(id).is_ok()
         {
             self.relayout();
+            self.sample_foreground(id);
         }
     }
 

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use apoth_action::Argv;
 use apoth_action::enums::{CwdPolicy, LaunchType, Source, SplitDir};
+use apoth_proto::ErrorCode;
 
 use super::App;
 use super::extra::MAX_PIN_TITLE;
@@ -123,6 +124,28 @@ pub(crate) fn unsupported(r: &LaunchReq, t: Takes) -> Option<&'static str> {
     None
 }
 
+/// Why `r` cannot start, from its arguments alone (no app state): an unbuilt type, an option
+/// the type does not take, or a malformed environment entry. The socket reports it; a bind
+/// only logs it. `None` when the launch may proceed to the checks that need the app.
+pub(crate) fn refusal(r: &LaunchReq) -> Option<(ErrorCode, String)> {
+    let Some(t) = takes(r.kind) else {
+        return Some((
+            ErrorCode::Unsupported,
+            format!("launch {} is not built yet", r.kind.as_str()),
+        ));
+    };
+    if let Some(what) = unsupported(r, t) {
+        return Some((
+            ErrorCode::Unsupported,
+            format!("launch {} does not take {what}", r.kind.as_str()),
+        ));
+    }
+    if env_pairs(&r.env).is_none() {
+        return Some((ErrorCode::BadRequest, "bad environment entry".to_owned()));
+    }
+    None
+}
+
 /// `KEY=VALUE` entries as pairs, minus the reserved names. `None` when an entry has no `=`,
 /// an empty or non-identifier name. Returns the pairs and how many reserved names were
 /// dropped.
@@ -147,19 +170,14 @@ pub(crate) fn env_pairs(entries: &[String]) -> Option<(Vec<(String, String)>, us
 }
 
 impl App {
-    /// Run a `launch` action. Refusals log the reason only and start nothing.
+    /// Run a `launch` action. A refusal starts nothing and is recorded for the caller (the
+    /// socket answers `action.run` with it; a bind only logs it).
     pub(super) fn launch_action(&mut self, r: LaunchReq) {
+        self.launch_refusal = None;
         let kind = r.kind;
-        let Some(t) = takes(kind) else {
-            tracing::info!(kind = kind.as_str(), "launch refused: not built yet");
-            return;
-        };
-        if let Some(what) = unsupported(&r, t) {
-            tracing::info!(
-                kind = kind.as_str(),
-                what,
-                "launch refused: option not taken"
-            );
+        if let Some((code, why)) = refusal(&r) {
+            tracing::info!(kind = kind.as_str(), "launch refused: arguments");
+            self.launch_refusal = Some((code, why));
             return;
         }
         let env = match env_pairs(&r.env) {
@@ -169,19 +187,14 @@ impl App {
                 }
                 pairs
             }
-            None => {
-                tracing::info!(
-                    kind = kind.as_str(),
-                    "launch refused: bad environment entry"
-                );
-                return;
-            }
+            None => return,
         };
         let Some(cwd) = self.launch_cwd(r.cwd, r.workdir.as_deref()) else {
             tracing::info!(
                 kind = kind.as_str(),
                 "launch refused: bad working directory"
             );
+            self.launch_refusal = Some((ErrorCode::BadRequest, "bad working directory".to_owned()));
             return;
         };
         let argv = match r.argv.as_ref() {
@@ -189,6 +202,7 @@ impl App {
                 Some(v) => Some(v),
                 None => {
                     tracing::info!(kind = kind.as_str(), "launch refused: bad argv");
+                    self.launch_refusal = Some((ErrorCode::BadRequest, "bad argv".to_owned()));
                     return;
                 }
             },
@@ -276,6 +290,34 @@ mod tests {
     #[test]
     fn clipboard_writers_are_not_built() {
         assert!(takes(LaunchType::Clipboard).is_none());
+    }
+
+    #[test]
+    fn refusals_are_named_for_the_caller() {
+        // AUTOMATION-09: each of these replied `ok` over action.run and changed nothing. Each
+        // now names what was refused.
+        let clip = refusal(&req(LaunchType::Clipboard)).unwrap();
+        assert_eq!(clip.0, ErrorCode::Unsupported);
+        assert!(clip.1.contains("clipboard"), "{}", clip.1);
+        let mut r = req(LaunchType::Split);
+        r.bias = Some(30);
+        let why = refusal(&r).unwrap();
+        assert_eq!(why.0, ErrorCode::Unsupported);
+        assert!(why.1.contains("bias"), "{}", why.1);
+        let mut r = req(LaunchType::Window);
+        r.env = vec!["A=1".into()];
+        assert!(refusal(&r).unwrap().1.contains("env"));
+        let mut r = req(LaunchType::Tab);
+        r.stdin = Some(Source::Visible);
+        assert!(refusal(&r).unwrap().1.contains("stdin"));
+        let mut r = req(LaunchType::Tab);
+        r.env = vec!["NOEQUALS".into()];
+        assert_eq!(refusal(&r).unwrap().0, ErrorCode::BadRequest);
+        // A plain tab, and a split with a location, are accepted.
+        assert!(refusal(&req(LaunchType::Tab)).is_none());
+        let mut r = req(LaunchType::Split);
+        r.location = Some(SplitDir::Down);
+        assert!(refusal(&r).is_none());
     }
 
     #[test]

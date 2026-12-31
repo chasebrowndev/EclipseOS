@@ -43,7 +43,7 @@ fn main() {
         Some("remote") => remote::run(&args[1..]),
         Some("askpass") => askpass::run(&args[1..]),
         Some("-h" | "--help" | "help") => {
-            let _ = std::io::Write::write_all(&mut std::io::stdout(), ctl::HELP.as_bytes());
+            let _ = std::io::Write::write_all(&mut std::io::stdout(), ctl::help_text().as_bytes());
             0
         }
         Some(_) => socket(&args),

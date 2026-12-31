@@ -182,7 +182,7 @@ fn golden_every_request_kind() {
         }),
     );
     golden(
-        r#"{"id":26,"method":"launch","params":{"argv":["htop"],"cwd":"/tmp","env":{"A":"b"},"activation_token":"tok","overrides":{"font.size":"12"},"title":"t","app_id":"x.y","profile":"p","layout":"l","hold":true,"wait":true}}"#,
+        r#"{"id":26,"method":"launch","params":{"argv":["htop"],"cwd":"/tmp","env":{"A":"b"},"activation_token":"tok","overrides":{"font.size":"12"},"title":"t","app_id":"x.y","profile":"p","layout":"l","hold":true,"wait":true,"target":"title:vim*"}}"#,
         Params::Launch(Box::new(Launch {
             argv: vec!["htop".into()],
             cwd: Some("/tmp".into()),
@@ -195,6 +195,7 @@ fn golden_every_request_kind() {
             layout: Some("l".into()),
             hold: true,
             wait: true,
+            target: Some("title:vim*".into()),
         })),
     );
     golden(

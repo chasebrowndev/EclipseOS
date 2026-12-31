@@ -534,7 +534,7 @@ impl App {
 
     /// The basename of a pane's foreground program, for `process:` targets. The argv is read
     /// for the name only and never logged.
-    fn foreground_name(&self, id: PaneKey) -> Option<String> {
+    pub(super) fn foreground_name(&self, id: PaneKey) -> Option<String> {
         let pg = self.panes.get(&id)?.pty.as_ref()?.foreground_pgid().ok()?;
         let argv = read_argv(pg)?;
         let base = std::path::Path::new(argv.first()?).file_name()?;
@@ -756,7 +756,12 @@ impl App {
                         "that action is not available yet",
                     ));
                 }
+                // A launch the app refuses is an error to the caller, never a silent `ok`.
+                self.launch_refusal = None;
                 self.run_targeted(a, target.unwrap_or_default());
+                if let Some((code, why)) = self.launch_refusal.take() {
+                    return Err(err(code, &why));
+                }
                 Ok(Some(serde_json::Value::Null))
             }
             Params::InputSendKeys(p) => {
@@ -889,6 +894,12 @@ impl App {
         rid: u64,
         l: Launch,
     ) -> Result<Option<serde_json::Value>, WireError> {
+        // `--match` (T-11 §7) is resolved like any target, so a target that selects no pane
+        // (or several) refuses the launch instead of being ignored. This build has one window,
+        // so the tab opens in it.
+        if let Some(t) = l.target.as_deref() {
+            self.resolve(cid, Some(t))?;
+        }
         if !l.overrides.is_empty() || l.app_id.is_some() {
             return Err(err(
                 ErrorCode::Unsupported,

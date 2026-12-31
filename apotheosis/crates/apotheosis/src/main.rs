@@ -188,6 +188,7 @@ fn launch_request(r: &Run) -> apoth_proto::params::Launch {
         layout: r.layout.clone(),
         hold: r.hold,
         wait: r.wait,
+        target: None,
     }
 }
 
