@@ -112,9 +112,16 @@ pub(crate) struct PaneShared {
     pub(crate) focused: AtomicBool,
     /// Nanoseconds (process clock) of the last local key press; 0 = never.
     pub(crate) last_key_ns: AtomicU64,
-    /// The sequence policy's deny word (`apoth_term::deny`), stored by main; io installs it
-    /// before each feed (T-18 §3: a denied class has no effect and no reply).
+    /// The sequence policy's deny word for a local foreground (`apoth_term::deny`), stored by
+    /// main; io installs it before each feed (T-18 §3: a denied class has no effect and no
+    /// reply).
     pub(crate) deny: AtomicU32,
+    /// The deny word for a remote foreground (T-18 §10: the remote column). io picks it per
+    /// feed when its own detection says the pane is remote; main stores both (`set_deny`).
+    pub(crate) deny_remote: AtomicU32,
+    /// io's last detection: the foreground is remote (T-18 §10). Main reads it so that a
+    /// decision never trusts a local answer that io has already contradicted.
+    pub(crate) remote: AtomicBool,
     /// The term is at an OSC 133 prompt (T-18 §4 paste rules (a) and (e)); stored by io.
     pub(crate) at_prompt: AtomicBool,
     /// Mode 2004 is set and a prompt mark followed it (T-18 §4 "in force"); stored by io.
@@ -141,10 +148,18 @@ impl PaneShared {
             focused: AtomicBool::new(false),
             last_key_ns: AtomicU64::new(0),
             deny: AtomicU32::new(0),
+            deny_remote: AtomicU32::new(0),
+            remote: AtomicBool::new(false),
             at_prompt: AtomicBool::new(false),
             bracketed_ok: AtomicBool::new(false),
             running: AtomicBool::new(false),
         }
+    }
+
+    /// Install the sequence policy's two deny words (local foreground, remote foreground).
+    pub(crate) fn set_deny(&self, local: u32, remote: u32) {
+        self.deny_remote.store(remote, Ordering::Release);
+        self.deny.store(local, Ordering::Release);
     }
 
     /// The taker's lock (render): announces itself so the io thread yields to it.
@@ -485,7 +500,26 @@ struct Io<'a> {
     watch: std::cell::RefCell<Vec<(u64, OwnedFd)>>,
     /// The pane's media players.
     media: std::cell::RefCell<crate::mediahost::MediaHost>,
+    /// A local PTY's io: its foreground decides which deny word applies. A session-daemon
+    /// pane's io keeps the word the server sent (its foreground is not visible here).
+    local: bool,
+    /// Remote detection state (T-18 §10), see [`Io::detect_remote`].
+    detect: std::cell::Cell<Detect>,
 }
+
+/// io's remote-detection state: the last foreground group walked and its verdict.
+#[derive(Clone, Copy, Debug, Default)]
+struct Detect {
+    walked: bool,
+    fg: i32,
+    last: Option<Instant>,
+    remote: bool,
+}
+
+/// Output quiet for this long is an output-idle edge (T-18 §10): the next output walks the
+/// foreground again even if its process group did not change (an `ssh` started inside the
+/// shell's own group).
+const REMOTE_IDLE: Duration = Duration::from_millis(250);
 
 fn io_main(a: IoArgs, poke: Arc<OwnedFd>) {
     let IoArgs {
@@ -500,7 +534,10 @@ fn io_main(a: IoArgs, poke: Arc<OwnedFd>) {
         remote,
     } = a;
     let (done_tx, done_rx) = mpsc::channel();
+    let local = remote.is_none();
     let io = Io {
+        local,
+        detect: std::cell::Cell::new(Detect::default()),
         id,
         shared: &shared,
         to_main: &to_main,
@@ -709,6 +746,37 @@ fn io_main(a: IoArgs, poke: Arc<OwnedFd>) {
     let _ = to_main.send(MainMsg::Eof(id));
 }
 
+impl Io<'_> {
+    /// Is the pane's foreground remote (T-18 §10)? The process tree of the foreground group
+    /// is walked when the group changed, when no walk has happened yet, or at an output-idle
+    /// edge. No foreground group at all counts as remote: every test only tightens.
+    fn detect_remote(&self, now: Instant) -> bool {
+        let mut d = self.detect.get();
+        let idle = d
+            .last
+            .is_none_or(|t| now.saturating_duration_since(t) >= REMOTE_IDLE);
+        d.last = Some(now);
+        let remote = match rustix::termios::tcgetpgrp(self.master) {
+            Ok(fg) => {
+                let fg = fg.as_raw_nonzero().get();
+                if !d.walked || fg != d.fg || idle {
+                    d.remote = apoth_pty::is_remote(&apoth_pty::ProcFs, fg, &[]);
+                    d.walked = true;
+                    d.fg = fg;
+                }
+                d.remote
+            }
+            Err(_) => {
+                d.walked = false;
+                true
+            }
+        };
+        d.remote = remote;
+        self.detect.set(d);
+        remote
+    }
+}
+
 /// The second look after output goes idle.
 const CREDENTIAL_RECHECK: Duration = Duration::from_millis(50);
 
@@ -805,7 +873,16 @@ impl Io<'_> {
         let media;
         let (wake, st) = {
             let mut t = shared.lock_io();
-            let deny = shared.deny.load(Ordering::Acquire);
+            // T-18 §10: the remote column applies while io sees a remote foreground.
+            let remote = self.local && self.detect_remote(Instant::now());
+            if self.local {
+                shared.remote.store(remote, Ordering::Release);
+            }
+            let deny = if remote {
+                shared.deny_remote.load(Ordering::Acquire)
+            } else {
+                shared.deny.load(Ordering::Acquire)
+            };
             if t.deny_bits() != deny {
                 t.set_deny(deny);
             }

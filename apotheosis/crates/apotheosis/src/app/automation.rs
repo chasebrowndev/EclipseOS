@@ -479,6 +479,7 @@ impl App {
     /// A pane started with an explicit profile (`profile=`, `--profile`).
     pub(super) fn set_explicit_profile(&mut self, id: PaneKey, name: &str) {
         self.auto.explicit.insert(id, name.to_string());
+        self.refresh_pane_words(id);
     }
 
     /// Shell, cwd and env of `profile` for a new pane; `Err` names an unknown profile.
@@ -522,6 +523,7 @@ impl App {
         let sw = self.auto.switches.entry(id).or_default();
         let now = |k: &str| cfg.get(k).cloned().unwrap_or(apoth_config::Value::Null);
         let set = sw.retarget(cfg, next.as_deref(), &now);
+        self.refresh_pane_words(id);
         if !set.is_empty() {
             tracing::debug!(pane = id, keys = set.len(), "profile switched");
             // HOOK(T-11 §6): appearance keys apply per pane once render takes per-pane

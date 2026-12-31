@@ -16,16 +16,28 @@
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use apoth_mux::{LayoutSpec, MAX_INPUT_BYTES, parse_layouts, write_layouts};
 
-use super::App;
+use super::{App, Pane};
+use crate::layout;
 use crate::pane::PaneKey;
 
 /// Longest layout name: a file name, so a plain token.
 pub(super) const MAX_LAYOUT_NAME: usize = 64;
 /// The name `session.save` and `session.restore` use without one.
 pub(super) const SESSION_NAME: &str = "session";
+/// What a suspended pane shows (T-13 §6). It names no command: the command line is user data.
+const SUSPENDED_BANNER: &[u8] = b"\r\n[not run yet: press Enter to run this pane's command]\r\n";
+
+/// Does a pane start suspended (its command waiting for Enter)? A session restore suspends
+/// every pane that has a command; a `start-suspended` pane is suspended in any case. Nothing
+/// makes a pane run at once that the file or the restore would hold back (fail closed).
+pub(crate) fn suspends(restore: bool, flagged: bool, has_argv: bool) -> bool {
+    flagged || (restore && has_argv)
+}
 
 /// Is `name` a layout name that is also a safe file name?
 pub(crate) fn valid_name(name: &str) -> bool {
@@ -52,6 +64,26 @@ pub(crate) fn layouts_dir() -> Option<PathBuf> {
         return Some(dir.join("layouts"));
     }
     Some(eclipse.join("layouts"))
+}
+
+/// The directory of session files (T-18 §9, SECURITY-26): `$XDG_STATE_HOME/apotheosis/sessions`,
+/// else `~/.local/state/apotheosis/sessions`. A relative `XDG_STATE_HOME` is ignored, as the
+/// XDG base directory rules say. Session files are not layouts: they live here, not in the
+/// config directory.
+pub(crate) fn sessions_dir() -> Option<PathBuf> {
+    sessions_under(
+        std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+/// [`sessions_dir`] from the two variables' values (pure).
+fn sessions_under(state: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    let base = match state.filter(|p| p.is_absolute()) {
+        Some(s) => s,
+        None => home?.join(".local/state"),
+    };
+    Some(base.join("apotheosis").join("sessions"))
 }
 
 /// The layout called `name` in `dir`. Errors are fixed phrases, never file content.
@@ -117,10 +149,11 @@ impl App {
         load(name).ok().map(|l| l.has_command())
     }
 
-    /// `layout.apply {name}` from the user's directory. The first pane made, if any.
+    /// `layout.apply {name}` from the user's directory. The first pane made, if any. Its
+    /// commands run at once (a `start-suspended` pane excepted).
     pub(super) fn apply_named(&mut self, name: &str) -> Option<PaneKey> {
         match load(name) {
-            Ok(spec) => self.apply_spec(&spec),
+            Ok(spec) => self.apply_spec(&spec, false),
             Err(why) => {
                 tracing::info!(why, "layout.apply not run");
                 None
@@ -128,25 +161,51 @@ impl App {
         }
     }
 
+    /// `session.restore {name}`: like `layout.apply`, but every pane with a command starts
+    /// suspended (T-21 §2, SECURITY-25): nothing runs until the user presses Enter in it.
+    pub(super) fn restore_named(&mut self, name: &str) -> Option<PaneKey> {
+        match sessions_dir()
+            .ok_or("no home directory")
+            .and_then(|d| load_from(&d, name))
+        {
+            Ok(spec) => self.apply_spec(&spec, true),
+            Err(why) => {
+                tracing::info!(why, "session.restore not run");
+                None
+            }
+        }
+    }
+
     /// `layout.save {name}`: the live tabs of this window, as a layout file.
     pub(super) fn save_named(&self, name: &str) {
-        let Ok(dir) = layouts_dir().ok_or("no home directory") else {
-            tracing::info!("layout.save not run: no home directory");
+        self.save_in(layouts_dir(), name, "layout.save");
+    }
+
+    /// `session.save {name}`: the same capture, written to the session directory (SECURITY-26).
+    pub(super) fn save_session(&self, name: &str) {
+        self.save_in(sessions_dir(), name, "session.save");
+    }
+
+    fn save_in(&self, dir: Option<PathBuf>, name: &str, action: &str) {
+        let Some(dir) = dir else {
+            tracing::info!(action, "not run: no home directory");
             return;
         };
         let Ok(spec) = self.session.capture_layout(self.mux_win, name) else {
-            tracing::info!("layout.save not run: no window");
+            tracing::info!(action, "not run: no window");
             return;
         };
         match save_to(&dir, name, &spec) {
-            Ok(()) => tracing::info!(tabs = spec.tabs.len(), "layout saved"),
-            Err(why) => tracing::info!(why, "layout.save not run"),
+            Ok(()) => tracing::info!(action, tabs = spec.tabs.len(), "saved"),
+            Err(why) => tracing::info!(action, why, "not run"),
         }
     }
 
     /// Create a layout's tabs in this window and start their panes. The first pane of the
     /// first tab is returned (`None` when the layout could not be applied; nothing is made).
-    pub(super) fn apply_spec(&mut self, spec: &LayoutSpec) -> Option<PaneKey> {
+    /// `restore` marks a session restore: a pane with a command is suspended whatever its
+    /// file says. A pane with `start-suspended` is suspended in every case.
+    pub(super) fn apply_spec(&mut self, spec: &LayoutSpec, restore: bool) -> Option<PaneKey> {
         let tabs = match self.session.apply_layout(self.mux_win, spec, |_, _| ()) {
             Ok(t) => t,
             Err(e) => {
@@ -172,13 +231,19 @@ impl App {
                 .as_deref()
                 .map(PathBuf::from)
                 .or_else(|| self.inherited_cwd());
+            let suspend = suspends(restore, ps.suspended, !ps.argv.is_empty());
             let Some((argv, cwd, env)) = self.with_profile(ps.profile.as_deref(), argv, cwd) else {
                 let _ = self.session.close_pane(pid);
                 continue;
             };
-            self.finish_new_pane(pid, argv, cwd, env);
+            // Recorded before the spawn: the pane's deny words follow its profile from the start.
             if let Some(p) = ps.profile.as_deref() {
                 self.set_explicit_profile(pid, p);
+            }
+            if suspend {
+                self.suspend_new_pane(pid, argv, cwd, env);
+            } else {
+                self.finish_new_pane(pid, argv, cwd, env);
             }
             if self.panes.contains_key(&pid) {
                 first.get_or_insert(pid);
@@ -198,7 +263,7 @@ impl App {
         hold: bool,
     ) {
         self.extra.launch_hold = hold;
-        let first = load(name).ok().and_then(|s| self.apply_spec(&s));
+        let first = load(name).ok().and_then(|s| self.apply_spec(&s, false));
         self.extra.launch_hold = false;
         match first {
             Some(f) => {
@@ -213,6 +278,72 @@ impl App {
                     }
                     Err(why) => tracing::warn!(%why, "cannot start a pane"),
                 }
+            }
+        }
+    }
+
+    /// The session has pane `id`, which must not run its command yet: it is shown with a
+    /// banner and starts when the user presses Enter in it (`suspended_key`, `run_suspended`).
+    fn suspend_new_pane(
+        &mut self,
+        id: PaneKey,
+        argv: Option<Vec<String>>,
+        cwd: Option<PathBuf>,
+        env: Vec<(String, String)>,
+    ) {
+        let (_, buffer) = self.handle.surface_size(self.win).unwrap_or_default();
+        let geo = layout::window(&self.metrics(buffer));
+        let _ = self.session.resize_window(self.mux_win, geo.size);
+        let dims = self.dims_of(id).unwrap_or((1, 1));
+        self.extra
+            .note_spawn(id, argv.as_deref(), cwd.as_ref(), &env);
+        if let Some(e) = self.extra.panes.get_mut(&id) {
+            e.suspended = true;
+        }
+        let (shared, defaults) = self.new_pane_term(id, dims);
+        let _ = shared.lock_io().feed(SUSPENDED_BANNER, Instant::now());
+        // No io thread will announce the banner: the renderer redraws when it sees the flag.
+        shared.dirty.store(true, Ordering::Release);
+        self.panes
+            .insert(id, Pane::without_process(shared, defaults, dims));
+        self.send_view_settings(id);
+        tracing::info!(pane = id, "pane suspended; its command waits for Enter");
+        self.relayout();
+    }
+
+    /// A key typed into pane `id` while its command is suspended. Enter starts the command;
+    /// every other key is discarded (it must not reach a PTY that has no child). True when
+    /// the key was taken here.
+    pub(super) fn suspended_key(&mut self, id: PaneKey, pressed: bool, bytes: &[u8]) -> bool {
+        if !self.extra.suspended(id) {
+            return false;
+        }
+        if pressed && super::hold::is_enter(bytes) {
+            self.run_suspended(id);
+        }
+        true
+    }
+
+    /// Start pane `id`'s suspended command now, with the argv, cwd and environment it was
+    /// given. A failed start takes the pane out, as any failed spawn does.
+    pub(super) fn run_suspended(&mut self, id: PaneKey) {
+        let Some(e) = self.extra.panes.get_mut(&id) else {
+            return;
+        };
+        if !std::mem::replace(&mut e.suspended, false) {
+            return;
+        }
+        let (argv, cwd, env) = (e.argv.clone(), e.cwd.clone(), e.env.clone());
+        let dims = self.dims_of(id).unwrap_or((1, 1));
+        match self.spawn_pane(id, dims, argv, cwd, env) {
+            Ok(p) => {
+                self.panes.insert(id, p);
+                self.send_view_settings(id);
+                tracing::info!(pane = id, "suspended command run");
+            }
+            Err(why) => {
+                tracing::warn!(pane = id, %why, "cannot run the suspended command");
+                self.retire(id);
             }
         }
     }
@@ -303,6 +434,36 @@ mod tests {
             "a file names its layouts, not its own"
         );
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn restore_and_the_flag_suspend_and_nothing_else_does() {
+        // SECURITY-25: a restored command never runs before Enter.
+        assert!(suspends(true, false, true));
+        assert!(suspends(false, true, true));
+        assert!(suspends(false, true, false));
+        assert!(suspends(true, true, true));
+        // A restored pane without a command is the profile's shell: it starts.
+        assert!(!suspends(true, false, false));
+        // A layout.apply pane with no flag runs at once.
+        assert!(!suspends(false, false, true));
+        assert!(!suspends(false, false, false));
+    }
+
+    #[test]
+    fn session_files_live_under_the_state_home() {
+        // SECURITY-26 / T-18 §9: `$XDG_STATE_HOME/apotheosis/`, never the config directory.
+        let s = sessions_under(Some("/st".into()), Some("/h".into())).unwrap();
+        assert_eq!(s, Path::new("/st/apotheosis/sessions"));
+        let relative = sessions_under(Some("rel".into()), Some("/h".into())).unwrap();
+        assert_eq!(relative, Path::new("/h/.local/state/apotheosis/sessions"));
+        let unset = sessions_under(None, Some("/h".into())).unwrap();
+        assert_eq!(unset, Path::new("/h/.local/state/apotheosis/sessions"));
+        assert!(
+            sessions_under(None, None).is_none(),
+            "no home, no directory"
+        );
+        assert!(!s.starts_with("/h/.config"));
     }
 
     #[test]

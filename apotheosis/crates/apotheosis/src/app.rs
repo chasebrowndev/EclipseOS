@@ -90,13 +90,14 @@ use crate::pane::{
 };
 use crate::paste::{self, Origin};
 use crate::pointer::Geometry;
+use crate::profiles;
 use crate::reload::{DEBOUNCE, POLL_PERIOD, WatchMode, Watcher};
 use crate::render::{
     ChromeModel, PaneView, RenderArgs, RenderSettings, RenderUpdate, TermDefaults, WindowLayout,
     pad_px,
 };
 use crate::search::{Case, Query};
-use crate::security::{self, Answer, Class, Decision};
+use crate::security::{self, Answer, Class, Decision, Policy};
 use crate::settings::{
     ComposeSource, ErrorPos, Settings, Startup, error_positions, load_input, resolve_shell,
 };
@@ -242,6 +243,36 @@ struct Pane {
     eof: bool,
     /// A session-daemon pane (T-21 §3): no local PTY; input and sizes go to the server.
     remote: Option<RemotePane>,
+}
+
+impl Pane {
+    /// A pane whose process has not started (a suspended command, T-13 §6): its term and
+    /// no PTY or io thread. Input and resizes find no PTY and do nothing.
+    fn without_process(
+        shared: Arc<PaneShared>,
+        defaults: TermDefaults,
+        dims: (usize, usize),
+    ) -> Pane {
+        Pane {
+            shared,
+            defaults,
+            pty: None,
+            io: None,
+            dims,
+            pending: None,
+            inflight: None,
+            pollout: None,
+            grace: None,
+            origin: (0, 0),
+            title: String::new(),
+            cwd: None,
+            cwd_host: None,
+            cwd_remote: None,
+            exit: None,
+            eof: false,
+            remote: None,
+        }
+    }
 }
 
 /// A pane the session daemon runs.
@@ -1095,6 +1126,7 @@ impl App {
             cwd: None,
             argv: Vec::new(),
             profile: None,
+            suspended: false,
         };
         let (wid, _, id) = self.session.new_window(geo.size, None, spec, ());
         self.mux_win = wid;
@@ -1182,6 +1214,32 @@ impl App {
 
     /// Start a pane's shell (or `argv`) on a PTY with its io thread. `cwd` falls back to
     /// `shell.cwd`. Nothing here is logged but sizes: argv and cwd are user data.
+    /// The term and shared state of a pane of `(rows, cols)` before any process runs (the
+    /// term's defaults are the ones the pane's renderer reads).
+    fn new_pane_term(
+        &self,
+        id: PaneKey,
+        (rows, cols): (usize, usize),
+    ) -> (Arc<PaneShared>, TermDefaults) {
+        let mut tc = self.settings.term.clone();
+        tc.rows = rows;
+        tc.cols = cols;
+        tc.cell_px = self.cell;
+        let term = Term::new(tc);
+        let defaults = TermDefaults {
+            fg: term.colors().0,
+            bg: term.colors().1,
+            cursor: term.colors().2,
+            ansi: std::array::from_fn(|i| term.palette(i as u8)),
+        };
+        let shared = Arc::new(PaneShared::new(term));
+        // The sequence policy's two deny words for this pane (T-18 §3, §10); io picks one per
+        // feed and main re-checks remote panes before every clipboard decision.
+        let (local, remote) = self.pane_deny_words(id);
+        shared.set_deny(local, remote);
+        (shared, defaults)
+    }
+
     fn spawn_pane(
         &mut self,
         id: PaneKey,
@@ -1200,21 +1258,7 @@ impl App {
             return self.spawn_remote(id, (rows, cols), argv, cwd);
         }
         let cell = self.cell;
-        let mut tc = self.settings.term.clone();
-        tc.rows = rows;
-        tc.cols = cols;
-        tc.cell_px = cell;
-        let term = Term::new(tc);
-        let defaults = TermDefaults {
-            fg: term.colors().0,
-            bg: term.colors().1,
-            cursor: term.colors().2,
-            ansi: std::array::from_fn(|i| term.palette(i as u8)),
-        };
-        let shared = Arc::new(PaneShared::new(term));
-        // The sequence policy's deny word, local column (T-18 §3); main re-checks remote
-        // panes itself before every clipboard decision.
-        shared.deny.store(self.deny_word(), Ordering::Release);
+        let (shared, defaults) = self.new_pane_term(id, (rows, cols));
 
         let size = PtySize::from_cells(rows as u16, cols as u16, cell.0, cell.1);
         let (argv, login) = match argv {
@@ -2681,6 +2725,9 @@ impl App {
             p.shared.last_key_ns.store(now_ns(), Ordering::Release);
             self.typed();
         }
+        if self.suspended_key(focus, pressed, &buf[..n]) {
+            return;
+        }
         if self.dead_pane_key(focus, pressed, &buf[..n]) || self.discards_input(focus) {
             return;
         }
@@ -3940,9 +3987,15 @@ impl App {
     /// Remote test (T-18 §10, process detection): a pane without a live PTY counts as
     /// remote (tighten only).
     fn pane_remote(&self, id: PaneKey) -> bool {
-        self.panes
-            .get(&id)
-            .and_then(|p| p.pty.as_ref())
+        let Some(p) = self.panes.get(&id) else {
+            return true;
+        };
+        // io's own detection (it runs before every feed) is a second opinion; either says remote.
+        if p.shared.remote.load(Ordering::Acquire) {
+            return true;
+        }
+        p.pty
+            .as_ref()
             .is_none_or(|pty| pty.foreground_is_remote(&[]))
     }
 
@@ -4034,7 +4087,13 @@ impl App {
 
     /// The pane deny word: the policy's local column plus `graphics.file-transmission = off`.
     fn deny_word(&self) -> u32 {
-        let mut w = self.settings.nav.policy.deny_word(false);
+        self.deny_word_of(&self.settings.nav.policy, false)
+    }
+
+    /// `policy`'s deny word for a local (`remote` false) or remote foreground, with
+    /// `graphics.file-transmission = off` applied on top.
+    fn deny_word_of(&self, policy: &Policy, remote: bool) -> u32 {
+        let mut w = policy.deny_word(remote);
         if !self.settings.graphics_file {
             w |= apoth_term::deny::GRAPHICS_FILE;
             w &= !apoth_term::deny::GRAPHICS_FILE_ASK;
@@ -4042,12 +4101,44 @@ impl App {
         w
     }
 
+    /// The sequence policy of pane `id`: the global table, tightened by the `security` block
+    /// of the profile in force for the pane (SECURITY-31). An unknown profile adds nothing.
+    fn pane_policy(&self, id: PaneKey) -> Policy {
+        let base = &self.settings.nav.policy;
+        let Some(name) = self.pane_profile(id) else {
+            return base.clone();
+        };
+        let entries = profiles::security_of(self.reloader.config(), name);
+        base.tightened_by(&entries)
+    }
+
+    /// The two deny words of pane `id`: (local foreground, remote foreground).
+    pub(super) fn pane_deny_words(&self, id: PaneKey) -> (u32, u32) {
+        let policy = self.pane_policy(id);
+        (
+            self.deny_word_of(&policy, false),
+            self.deny_word_of(&policy, true),
+        )
+    }
+
+    /// Install pane `id`'s deny words again (its profile or the policy changed). A session
+    /// daemon's pane keeps the server's word.
+    pub(super) fn refresh_pane_words(&self, id: PaneKey) {
+        let (local, remote) = self.pane_deny_words(id);
+        if let Some(p) = self.panes.get(&id)
+            && p.remote.is_none()
+        {
+            p.shared.set_deny(local, remote);
+        }
+    }
+
     /// A kitty transmission asks to read a file (T-15 §5, T-18 §3 `graphics-file`): the
     /// pane's output waits for the answer, so every path answers (a dropped question is a
     /// deny). Nothing about the file is logged.
     fn on_graphics_file(&mut self, id: PaneKey, token: u64) {
         let remote = self.pane_remote(id);
-        let allow = match self.settings.nav.policy.decide(Class::GraphicsFile, remote) {
+        // The pane's own policy (a profile may tighten the class, SECURITY-31), never the table.
+        let allow = match self.pane_policy(id).decide(Class::GraphicsFile, remote) {
             Decision::Allow => true,
             Decision::Deny => false,
             Decision::Ask => match self
@@ -5517,15 +5608,10 @@ impl App {
             self.send_render_update(f.font);
         }
         let ids: Vec<PaneKey> = self.panes.keys().copied().collect();
-        let deny = self.deny_word();
         for id in ids {
             self.send_view_settings(id);
             // A session-daemon pane keeps the server's word (it rode in the snapshot).
-            if let Some(p) = self.panes.get(&id)
-                && p.remote.is_none()
-            {
-                p.shared.deny.store(deny, Ordering::Release);
-            }
+            self.refresh_pane_words(id);
         }
         if f.title {
             let title = self.window_title_now();

@@ -121,6 +121,27 @@ pub(crate) fn spawn_of(cfg: &Config, name: &str) -> Option<Spawn> {
     Some(s)
 }
 
+/// The `security` entries of profile `name` and of the profiles it inherits (SECURITY-31).
+/// Every block counts, since an entry can only tighten. The walk stops at an unknown name or
+/// a cycle.
+pub(crate) fn security_of(cfg: &Config, name: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    let mut cur = Some(name);
+    while let Some(n) = cur {
+        if seen.contains(&n) {
+            break;
+        }
+        let Some(p) = cfg.profiles.iter().find(|p| p.value.name == n) else {
+            break;
+        };
+        out.extend(p.value.security.iter().cloned());
+        seen.push(n);
+        cur = p.value.inherits.as_deref();
+    }
+    out
+}
+
 /// True for keys an automatic switch may apply (`appearance` override class).
 pub(crate) fn auto_key(path: &str) -> bool {
     apoth_config::schema::key(path).is_some_and(|k| k.class == OverrideClass::Appearance)
@@ -203,6 +224,25 @@ mod tests {
     use super::*;
     use apoth_config::fs::MemFs;
     use apoth_config::load::{LoadInput, load};
+
+    #[test]
+    fn security_blocks_follow_the_inheritance_chain() {
+        let c = cfg(r#"
+profile "base" { security { window-ops-report "deny"; } }
+profile "work" { inherits "base"; security { title-set "deny"; } }
+"#);
+        let work = security_of(&c, "work");
+        assert!(work.contains(&("title-set".into(), "deny".into())));
+        assert!(
+            work.contains(&("window-ops-report".into(), "deny".into())),
+            "the parent's block applies to the child"
+        );
+        assert!(
+            security_of(&c, "nope").is_empty(),
+            "an unknown profile adds nothing"
+        );
+        assert_eq!(work.len(), 2, "each block counted once");
+    }
 
     fn cfg(text: &str) -> Config {
         let fs = MemFs::new().with("/c/a.kdl", &format!("version 1\n{text}"));

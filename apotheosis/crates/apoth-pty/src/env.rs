@@ -29,6 +29,11 @@ const SCRUB_EXACT: &[&str] = &[
     "TERMINAL_NAME",
     "TERMINAL_VERSION_STRING",
     "TERMINAL_VERSION_STABLE",
+    // Multiplexer markers: the child is not inside this terminal's tmux or screen pane.
+    "TMUX",
+    "TMUX_PANE",
+    "STY",
+    "MLTERM",
 ];
 
 /// Name prefixes removed (other terminals' families, and stale ours).
@@ -43,6 +48,9 @@ const SCRUB_PREFIX: &[&str] = &[
     "TERMINATOR_",
     "WARP_",
     "FOOT_",
+    "CONTOUR_",
+    "XTERM_",
+    "GNOME_TERMINAL_",
     "APOTHEOSIS_",
 ];
 
@@ -183,6 +191,49 @@ mod tests {
         assert_eq!(out[&os("APOTHEOSIS_PANE")], os("7"));
         assert_eq!(out[&os("PATH")], os("/usr/bin"));
         assert_eq!(out[&os("HOME")], os("/home/u"));
+    }
+
+    #[test]
+    fn scrubs_the_other_terminal_families_and_multiplexer_markers() {
+        // INTEGRATION-51: the variables a child of a running terminal still saw.
+        let base = [
+            ("CONTOUR_PROFILE", "default"),
+            ("XTERM_VERSION", "393"),
+            ("XTERM_SHELL", "/bin/zsh"),
+            ("MLTERM", "3.9"),
+            ("GNOME_TERMINAL_SCREEN", "/org/gnome/Terminal/screen/1"),
+            ("GNOME_TERMINAL_SERVICE", ":1.42"),
+            ("TMUX", "/tmp/tmux-1000/default,1,0"),
+            ("TMUX_PANE", "%3"),
+            ("STY", "1234.pts-0.host"),
+            // Names that only look similar stay.
+            ("XTERMINAL_KEEP", "1"),
+            ("MLTERMINAL_KEEP", "1"),
+            ("PATH", "/usr/bin"),
+        ]
+        .map(|(k, v)| (os(k), os(v)));
+        let spec = EnvSpec {
+            term: "xterm-apotheosis",
+            version: "1.2.3",
+            extra: vec![],
+        };
+        let out: BTreeMap<_, _> = build_env(base, &spec).into_iter().collect();
+        for gone in [
+            "CONTOUR_PROFILE",
+            "XTERM_VERSION",
+            "XTERM_SHELL",
+            "MLTERM",
+            "GNOME_TERMINAL_SCREEN",
+            "GNOME_TERMINAL_SERVICE",
+            "TMUX",
+            "TMUX_PANE",
+            "STY",
+        ] {
+            assert!(!out.contains_key(&os(gone)), "{gone} leaked");
+        }
+        assert!(out.contains_key(&os("XTERMINAL_KEEP")));
+        assert!(out.contains_key(&os("MLTERMINAL_KEEP")));
+        assert_eq!(out[&os("PATH")], os("/usr/bin"));
     }
 
     #[test]

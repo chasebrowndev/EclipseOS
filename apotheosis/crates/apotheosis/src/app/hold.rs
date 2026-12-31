@@ -29,7 +29,7 @@ pub(super) fn keeps(mode: &str, forced: bool, st: ExitStatus) -> bool {
 }
 
 /// Bytes of Enter as the key encoder sends them.
-fn is_enter(bytes: &[u8]) -> bool {
+pub(super) fn is_enter(bytes: &[u8]) -> bool {
     bytes == b"\r"
 }
 
