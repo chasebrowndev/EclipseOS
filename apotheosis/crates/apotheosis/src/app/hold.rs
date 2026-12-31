@@ -15,7 +15,7 @@
 use apoth_pty::{CloseTimings, ExitStatus};
 
 use super::App;
-use crate::pane::{PaneKey, TermOp, WAKE_STOP, WAKE_TERM_OP};
+use crate::pane::{PaneKey, TermOp, WAKE_STOP};
 
 /// The `panes.remain-on-exit` decision for a process that ended with `st` (pure). `forced`
 /// is the launch's `--hold`, which is `always` for its panes.
@@ -29,7 +29,7 @@ pub(super) fn keeps(mode: &str, forced: bool, st: ExitStatus) -> bool {
 }
 
 /// Bytes of Enter as the key encoder sends them.
-fn is_enter(bytes: &[u8]) -> bool {
+pub(super) fn is_enter(bytes: &[u8]) -> bool {
     bytes == b"\r"
 }
 
@@ -65,9 +65,11 @@ impl App {
         if std::mem::replace(&mut e.banner, true) {
             return;
         }
-        p.shared.post_term_op(TermOp::Exited(st));
-        if let Some(io) = &p.io {
-            let _ = rustix::io::write(&io.wake, &[WAKE_TERM_OP]);
+        // `maybe_finish` runs once the io thread has read the child's EOF and ended, so no
+        // io thread is left to apply a queued op (the old wake went nowhere). Feed it here.
+        let poke = p.shared.apply_now(TermOp::Exited(st));
+        if poke {
+            self.poke();
         }
         tracing::info!(pane = id, "pane kept after its process ended");
     }

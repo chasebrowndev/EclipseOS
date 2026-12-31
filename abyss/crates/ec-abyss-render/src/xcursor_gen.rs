@@ -30,7 +30,8 @@ use std::{
 
 use crate::{
     cursor::fill_for,
-    nib::{render, unit_px_for_nominal, Image, Shape},
+    cursor_anim::{Pose, SPIN_STEPS, SPIN_STEP_MS},
+    nib::{render_posed, unit_px_for_nominal, Image, Shape},
 };
 
 /// Nominal xcursor sizes written, px: every integer from 16 to 72 and every
@@ -75,8 +76,12 @@ pub const FILES: &[(&str, Shape, &[&str])] = &[
     ("grab", Shape::Grab, &["openhand"]),
     ("grabbing", Shape::Grabbing, &["closedhand", "dnd-none"]),
     ("move", Shape::Move, &["fleur", "all-scroll"]),
-    ("wait", Shape::Busy, &["watch"]),
-    ("progress", Shape::Busy, &["left_ptr_watch", "half-busy"]),
+    // One file for both: an animated cursor is the largest thing written.
+    (
+        "wait",
+        Shape::Busy,
+        &["watch", "progress", "left_ptr_watch", "half-busy"],
+    ),
     (
         "not-allowed",
         Shape::NotAllowed,
@@ -146,7 +151,18 @@ pub const FILES: &[(&str, Shape, &[&str])] = &[
 /// One image of a cursor file.
 pub struct Frame {
     pub nominal: u32,
+    /// Milliseconds this image shows before the next of its size; 0 if static.
+    pub delay: u32,
     pub image: Image,
+}
+
+/// The images of one size: one, or a turn of the busy star (half a turn, which
+/// looks like a whole one). The first is the resting pointer.
+fn steps(shape: Shape) -> (u8, u32) {
+    match shape {
+        Shape::Busy => (SPIN_STEPS, SPIN_STEP_MS),
+        _ => (1, 0),
+    }
 }
 
 /// Every size of `shape` in `accent` (`0xRRGGBB`, before the legibility floor).
@@ -154,11 +170,15 @@ pub struct Frame {
 /// draws at output scale `n / 24`.
 pub fn frames(shape: Shape, accent: u32) -> Vec<Frame> {
     let fill = fill_rgb(accent);
+    let (count, delay) = steps(shape);
     sizes()
         .into_iter()
-        .map(|n| Frame {
-            nominal: n,
-            image: render(shape, unit_px_for_nominal(n), fill),
+        .flat_map(|n| {
+            (0..count).map(move |spin| Frame {
+                nominal: n,
+                delay,
+                image: render_posed(shape, unit_px_for_nominal(n), fill, Pose { spin, ..Pose::REST }),
+            })
         })
         .collect()
 }
@@ -202,7 +222,7 @@ pub fn encode(frames: &[Frame]) -> Vec<u8> {
         put(&mut out, i.height);
         put(&mut out, i.hot.0);
         put(&mut out, i.hot.1);
-        put(&mut out, 0); // delay: static
+        put(&mut out, f.delay);
         out.extend_from_slice(&i.bgra);
     }
     out
@@ -220,7 +240,7 @@ const MARKER: &str = ".accent";
 /// Bump when the pixels or the set of sizes change for the same accent (the
 /// rasteriser, the art, [`sizes`]), so `sync_theme` rewrites a generation an
 /// older build left on disk instead of trusting its accent alone.
-const ART_REVISION: u32 = 3;
+const ART_REVISION: u32 = 4;
 
 fn marker_text(accent: u32) -> String {
     format!("{:06x} v{ART_REVISION}", accent & 0xff_ffff)
@@ -322,6 +342,7 @@ fn publish(dir: &Path, gen_name: &str, nonce: &str, old: Option<PathBuf>) -> io:
 mod tests {
     use super::*;
     use crate::cursor_theme::{xcursor_names, Env, Theme};
+    use crate::nib::render;
     use smithay::input::pointer::CursorIcon;
 
     fn tmp(tag: &str) -> PathBuf {
@@ -546,7 +567,7 @@ mod tests {
         assert_ne!(fs::read_link(dir.join("cursors")).unwrap(), target);
         assert_eq!(
             fs::read_to_string(dir.join("cursors/.accent")).unwrap().trim(),
-            "4da3ff v3"
+            "4da3ff v4"
         );
         let _ = fs::remove_dir_all(&dir);
     }
@@ -630,6 +651,27 @@ mod tests {
             "sb_v_double_arrow",
         ] {
             assert!(have(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn busy_is_animated_with_delays_and_everything_else_is_static() {
+        for shape in Shape::ALL {
+            let f = frames(shape, 0xf2c33c);
+            let per_size = f.iter().filter(|f| f.nominal == 24).count();
+            if shape == Shape::Busy {
+                assert_eq!(per_size, usize::from(SPIN_STEPS));
+                assert!(f.iter().all(|f| f.delay == SPIN_STEP_MS));
+                let turn = u32::from(SPIN_STEPS) * 2 * SPIN_STEP_MS;
+                assert!((1000..=1200).contains(&turn), "{turn} ms a turn");
+                let b = encode(&f);
+                assert!(b.len() < 8 << 20, "{} bytes", b.len());
+                let pos = u32_at(&b, 16 + 8) as usize;
+                assert_eq!(u32_at(&b, pos + 32), SPIN_STEP_MS);
+            } else {
+                assert_eq!(per_size, 1, "{shape:?}");
+                assert!(f.iter().all(|f| f.delay == 0), "{shape:?}");
+            }
         }
     }
 }

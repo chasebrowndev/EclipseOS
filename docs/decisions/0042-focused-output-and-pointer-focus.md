@@ -105,3 +105,15 @@ New emit sites, beyond `focus_window`:
 
 Adding fields to an event is compatible — a bar that does not read them keeps
 the original behaviour.
+
+## Amendment (2026-12-30) — a folded bar leaves the screen
+
+The fold rules above are unchanged. What a fold looks like is not: by default
+(`bar.fold-style "slide"`) a folded bar moves wholly past its screen edge by
+layer-shell margin and reserves no exclusive zone, instead of shrinking to a
+thin strip. No hover zone is needed, since both fold inputs (the focused output
+and idleness) end with pointer motion. The sheet keeps its size and its
+widgets, so nothing is torn down or rebuilt. `bar.fold-style "strip"` keeps the
+old look. `bar.fold-curve "spring"` (the default) overshoots on the way in by
+`bar.fold-bounce`; the exclusive zone never overshoots, so tiled windows do not
+wobble. A bar hidden under fullscreen folds by the same motion.

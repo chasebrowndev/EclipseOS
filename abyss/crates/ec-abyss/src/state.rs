@@ -175,6 +175,8 @@ pub struct AbyssState {
 
     /// What the focused client last asked the pointer to look like (COMP-02 §2).
     pub cursor_status: smithay::input::pointer::CursorImageStatus,
+    /// The built-in pointer's motion (COMP-02 §2, `input::cursor_anim`).
+    pub cursor_anim: crate::render::cursor_anim::CursorAnim,
     /// Parsed configuration (COMP-13). Never fails to load; falls back to defaults.
     pub config: crate::config::Config,
     /// Every output, each with its own workspace set (COMP-03).
@@ -723,6 +725,7 @@ impl AbyssState {
             strip_drag: None,
             retile_hold: crate::shell::RetileHold::None,
             cursor_status: smithay::input::pointer::CursorImageStatus::default_named(),
+            cursor_anim: Default::default(),
             config,
             #[cfg(feature = "drm")]
             drm: None,

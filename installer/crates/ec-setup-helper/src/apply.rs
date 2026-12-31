@@ -57,11 +57,23 @@ fn open_log(p: &Paths) -> Option<fs::File> {
 
 impl Reporter<'_> {
     fn line(&mut self, stage: Stage, pct: u8, msg: &str, failed: bool) {
-        let p = Progress {
+        self.emit(stage, pct, msg, failed, None);
+    }
+
+    /// The closing line, carrying the Secure Boot enrollment code for the Done
+    /// screen. The code goes to the UI on stdout and is left out of the log,
+    /// which is kept on the installed system.
+    fn line_with_code(&mut self, stage: Stage, pct: u8, msg: &str, code: Option<&str>) {
+        self.emit(stage, pct, msg, false, code);
+    }
+
+    fn emit(&mut self, stage: Stage, pct: u8, msg: &str, failed: bool, code: Option<&str>) {
+        let mut p = Progress {
             stage,
             pct,
             msg: msg.to_owned(),
             failed,
+            enroll_code: code.map(str::to_owned),
         };
         // A closed stdout must not stop an install that is already under way.
         if let Ok(mut s) = serde_json::to_string(&p) {
@@ -69,10 +81,13 @@ impl Reporter<'_> {
             let _ = self.out.write_all(s.as_bytes());
             let _ = self.out.flush();
             if let Some(f) = &mut self.log {
-                let ts = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
-                let _ = writeln!(f, "{ts} {}", s.trim_end());
+                p.enroll_code = None;
+                if let Ok(logged) = serde_json::to_string(&p) {
+                    let ts = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    let _ = writeln!(f, "{ts} {logged}");
+                }
             }
         }
     }
@@ -90,6 +105,9 @@ pub fn preflight(env: &Env, v: &Validated, plan: &Plan) -> Result<Prepared> {
     }
     if !p.live_pacman_conf.is_file() {
         return Err(Error::Refused("medium has no pacman.conf"));
+    }
+    if !p.sb_keygen.is_file() {
+        return Err(Error::Refused("medium has no Secure Boot tooling"));
     }
     let md = fs::metadata(&p.pkg_list).map_err(io("read package list"))?;
     if !md.is_file() || md.len() > MAX_PKG_LIST_BYTES {
@@ -239,6 +257,9 @@ struct Run<'a, 'b> {
     req: &'a Request,
     rep: Reporter<'b>,
     mounted: bool,
+    /// What MokManager will ask for on the first boot (ADR 0144); set by the
+    /// Bootloader stage and sent with the closing line.
+    enroll_code: Option<String>,
     /// The root may be an open LUKS mapper that must be closed at the end.
     crypt: bool,
 }
@@ -319,18 +340,23 @@ impl Run<'_, '_> {
             Ok(l)
         })?;
         self.stage(Stage::Pacstrap, 30, "installing packages", |s| {
+            // First: DKMS signs the NVIDIA module during pacstrap, with this key.
+            stages::secureboot_key(env, &req.plan.hostname)?;
             stages::pacstrap(env, &prep, &mut |m| s.rep.line(Stage::Pacstrap, 30, m, false))?;
             if prep.nvidia {
                 stages::verify_nvidia(env)?;
+                stages::verify_nvidia_signed(env)?;
             }
             Ok(())
         })?;
         self.stage(Stage::Configure, 75, "configuring the system", |_| {
             stages::configure(env, &req.plan, prep.nvidia, prep.nvidia_pm, prep.multilib)
         })?;
-        self.stage(Stage::Bootloader, 85, "installing the bootloader", |_| {
-            stages::bootloader(env, &layout, prep.ucode, prep.nvidia)
+        let code = self.stage(Stage::Bootloader, 85, "installing the bootloader", |_| {
+            stages::bootloader(env, &layout, prep.ucode, prep.nvidia)?;
+            stages::enroll_secureboot(env)
         })?;
+        self.enroll_code = Some(code);
         self.stage(Stage::User, 90, "creating the user", |_| stages::user(env, req))?;
         let outcome = self.stage(Stage::Seed, 94, "carrying over settings", |_| {
             seed::run(env, &req.plan.username)
@@ -370,6 +396,7 @@ pub fn apply(env: &Env, req: &Request, out: &mut dyn Write) -> bool {
             log: open_log(&env.paths),
         },
         mounted: false,
+        enroll_code: None,
         crypt: false,
     };
     let ok = run.go().is_ok();
@@ -391,7 +418,8 @@ pub fn apply(env: &Env, req: &Request, out: &mut dyn Write) -> bool {
         return false;
     }
     if ok {
-        run.rep.line(Stage::Done, 100, "done", false);
+        let code = run.enroll_code.take();
+        run.rep.line_with_code(Stage::Done, 100, "done", code.as_deref());
     }
     ok
 }
@@ -425,6 +453,8 @@ mod tests {
                 Tool::Lsblk => Ok(LSBLK.as_bytes().to_vec()),
                 Tool::Gpg => Ok(keyfpr.clone().into_bytes()),
                 Tool::Blkid => Ok(b"1234-ABCD\n".to_vec()),
+                Tool::ArchChroot if has("eclipseos-sb-enroll") => Ok(b"abcd2345\n".to_vec()),
+                Tool::ArchChroot if has("modinfo") => Ok(b"EclipseOS Secure Boot (test)\n".to_vec()),
                 Tool::Genfstab => Ok(b"# fstab\nUUID=1 / ext4 rw 0 1\n".to_vec()),
                 Tool::Mount if has("--mkdir") => {
                     fs::create_dir_all(target.join("boot")).unwrap();
@@ -596,6 +626,8 @@ mod tests {
     fn preflight_failures_touch_nothing() {
         refuses(|_, p| fs::remove_dir_all(&p.repo).unwrap(), Stage::Preflight);
         refuses(|_, p| fs::remove_file(&p.pkg_list).unwrap(), Stage::Preflight);
+        // ADR 0144: a medium without the keygen is refused before the disk changes.
+        refuses(|_, p| fs::remove_file(&p.sb_keygen).unwrap(), Stage::Preflight);
         refuses(
             |_, p| fs::write(&p.pkg_list, "base\n$(reboot)\n").unwrap(),
             Stage::Preflight,
@@ -878,8 +910,6 @@ mod tests {
             "etc/pacman.conf",
             "etc/sudoers.d/wheel",
             "boot/limine.conf",
-            "boot/EFI/BOOT/BOOTX64.EFI",
-            "etc/pacman.d/hooks/95-limine-esp.hook",
             "etc/vconsole.conf",
             "etc/systemd/zram-generator.conf",
             "var/log/eclipseos-install/install.log",
@@ -946,6 +976,118 @@ mod tests {
             }
             out
         })
+    }
+
+    /// Position of the first command with this tool whose arguments hold `arg`.
+    fn first(calls: &[(Tool, Vec<String>)], tool: Tool, arg: &str) -> usize {
+        calls
+            .iter()
+            .position(|(t, a)| *t == tool && a.iter().any(|x| x == arg))
+            .unwrap_or_else(|| panic!("no {tool:?} call with {arg}"))
+    }
+
+    #[test]
+    fn secure_boot_key_precedes_pacstrap_and_the_boot_chain_is_sealed() {
+        let (_t, p) = live();
+        let target = p.target.clone();
+        let log_path = p.install_log.clone();
+        let r = machine_runner(&p);
+        let mut out = Vec::new();
+        assert!(apply(&env(p, &r, &AllowConfirm, None), &req(), &mut out));
+        let calls = r.calls();
+
+        // The key first: DKMS signs the NVIDIA module during pacstrap.
+        let keygen = calls.iter().position(|(t, _)| *t == Tool::SbKeygen).unwrap();
+        let strap = calls.iter().position(|(t, _)| *t == Tool::Pacstrap).unwrap();
+        assert!(keygen < strap);
+        let args = &calls[keygen].1;
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--keypath", "/var/lib/eclipseos/secureboot"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--hostname" && w[1] == req().plan.hostname));
+
+        // Sealed after the initramfs exists and the config is written, then
+        // enrolled; the helper never copies the stub or keeps the hook that
+        // would overwrite shim.
+        let initramfs = first(&calls, Tool::ArchChroot, "mkinitcpio");
+        let seal = first(&calls, Tool::ArchChroot, "eclipseos-sb-seal");
+        let enroll = first(&calls, Tool::ArchChroot, "eclipseos-sb-enroll");
+        assert!(strap < initramfs && initramfs < seal && seal < enroll);
+        assert!(target.join("boot/limine.conf").is_file());
+        assert!(!target.join("boot/EFI/BOOT/BOOTX64.EFI").exists());
+        assert!(!target.join("etc/pacman.d/hooks/95-limine-esp.hook").exists());
+
+        // The code reaches the UI on the closing line and never the log that is
+        // kept on the installed system.
+        let last = progress(&out).pop().unwrap();
+        assert_eq!(
+            (last.stage, last.enroll_code.as_deref()),
+            (Stage::Done, Some("abcd2345"))
+        );
+        assert!(progress(&out)
+            .iter()
+            .rev()
+            .skip(1)
+            .all(|l| l.enroll_code.is_none()));
+        let log = fs::read_to_string(log_path).unwrap();
+        assert!(
+            !log.contains("abcd2345") && log.contains("\"stage\":\"done\""),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_malformed_enrollment_code_fails_the_bootloader_stage() {
+        for bad in ["", "short", "ABCD2345", "abcd234!", "abcd23456"] {
+            let (_t, p) = live();
+            let inner = machine_runner(&p);
+            let r = FakeRunner::new(move |c| {
+                if c.tool == Tool::ArchChroot && c.args.iter().any(|a| a == "eclipseos-sb-enroll") {
+                    return Ok(format!("{bad}\n").into_bytes());
+                }
+                inner.capture(c)
+            });
+            let mut out = Vec::new();
+            assert!(
+                !apply(&env(p, &r, &AllowConfirm, None), &req(), &mut out),
+                "{bad:?}"
+            );
+            let last = progress(&out).pop().unwrap();
+            assert_eq!((last.stage, last.failed), (Stage::Bootloader, true), "{bad:?}");
+            assert!(last.enroll_code.is_none());
+        }
+    }
+
+    #[test]
+    fn an_unsigned_nvidia_module_is_refused_after_pacstrap() {
+        let (_t, p) = live();
+        add_turing(&p);
+        let k = p.target.join("usr/lib/modules/6.1-arch1-1");
+        let inner = machine_runner(&p);
+        let r = FakeRunner::new(move |c| {
+            if c.tool == Tool::Pacstrap {
+                fs::create_dir_all(k.join("updates/dkms")).unwrap();
+                fs::write(k.join("vmlinuz"), b"k").unwrap();
+                fs::write(k.join("updates/dkms/nvidia.ko.zst"), b"m").unwrap();
+            }
+            // modinfo names no signer: the module was built without the key.
+            if c.tool == Tool::ArchChroot && c.args.iter().any(|a| a == "modinfo") {
+                return Ok(Vec::new());
+            }
+            inner.capture(c)
+        });
+        let mut out = Vec::new();
+        assert!(!apply(&env(p, &r, &AllowConfirm, None), &req(), &mut out));
+        let last = progress(&out).pop().unwrap();
+        assert_eq!((last.stage, last.failed), (Stage::Pacstrap, true));
+        assert!(last.msg.contains("signed"), "{}", last.msg);
+        // Nothing past pacstrap ran: no initramfs, no sealing, no enrollment.
+        assert!(r
+            .calls()
+            .iter()
+            .all(|(_, a)| !a.iter().any(|x| x == "mkinitcpio" || x == "eclipseos-sb-seal")));
     }
 
     #[test]

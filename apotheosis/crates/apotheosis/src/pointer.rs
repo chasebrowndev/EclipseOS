@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use apoth_action::key::MouseOn;
 use apoth_grid::{SelKind, Side};
 use apoth_input::{Mods, MouseButton};
 
@@ -123,6 +124,58 @@ impl ClickTracker {
     }
 }
 
+/// How close, in physical pixels, two presses of one multi-click are.
+const CLICK_SLOP_PX: f64 = 4.0;
+
+/// Click counting for mouse binds (INPUT-34), in physical pixels since a bind need not hit a
+/// cell: a press is one more click of the same button within the interval and
+/// [`CLICK_SLOP_PX`] of the last press, up to three.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct BindClicks {
+    last: Option<(Instant, u32, (f64, f64), u8)>,
+}
+
+impl BindClicks {
+    /// Register a press of `button` (its evdev code) at `at`; the click count it makes.
+    pub(crate) fn press(
+        &mut self,
+        now: Instant,
+        button: u32,
+        at: (f64, f64),
+        interval: Duration,
+    ) -> u8 {
+        let count = match self.last {
+            Some((t, b, (x, y), n))
+                if b == button
+                    && now.saturating_duration_since(t) <= interval
+                    && (x - at.0).abs() <= CLICK_SLOP_PX
+                    && (y - at.1).abs() <= CLICK_SLOP_PX
+                    && n < 3 =>
+            {
+                n + 1
+            }
+            _ => 1,
+        };
+        self.last = Some((now, button, at, count));
+        count
+    }
+}
+
+/// The mouse-bind phases a button event reaches, in the order they are tried (INPUT-34). A
+/// press is `double` or `triple` on the second or third press of a multi-click, then `press`.
+/// A release is `click` when the press did not move, then `release`; a moved press releases
+/// alone. `count` is ignored for a release.
+pub(crate) fn bind_phases(pressed: bool, count: u8, moved: bool) -> &'static [MouseOn] {
+    use MouseOn::*;
+    match (pressed, count, moved) {
+        (true, 2, _) => &[Double, Press],
+        (true, 3, _) => &[Triple, Press],
+        (true, _, _) => &[Press],
+        (false, _, false) => &[Click, Release],
+        (false, _, true) => &[Release],
+    }
+}
+
 /// Which selection a press starts: the geometry from the click count and the modifiers.
 /// `triple_line` is `selection.triple-click line` (else the shell-integration output zone).
 pub(crate) fn kind_for(count: u8, mods: Mods, triple_line: bool) -> SelKind {
@@ -194,6 +247,50 @@ mod tests {
         };
         let h = g.hit(50.0, 50.0);
         assert_eq!((h.col, h.row), (0, 0));
+    }
+
+    #[test]
+    fn bind_clicks_count_per_button_within_interval_and_slop() {
+        let mut c = BindClicks::default();
+        let t0 = Instant::now();
+        let iv = Duration::from_millis(400);
+        assert_eq!(c.press(t0, 0x111, (100.0, 50.0), iv), 1);
+        assert_eq!(
+            c.press(t0 + Duration::from_millis(100), 0x111, (102.0, 51.0), iv),
+            2
+        );
+        assert_eq!(
+            c.press(t0 + Duration::from_millis(200), 0x111, (101.0, 50.0), iv),
+            3
+        );
+        assert_eq!(
+            c.press(t0 + Duration::from_millis(300), 0x111, (101.0, 50.0), iv),
+            1,
+            "a fourth starts over"
+        );
+        // Another button, a far press or a late one starts over too.
+        assert_eq!(
+            c.press(t0 + Duration::from_millis(400), 0x110, (101.0, 50.0), iv),
+            1
+        );
+        assert_eq!(
+            c.press(t0 + Duration::from_millis(500), 0x110, (140.0, 50.0), iv),
+            1
+        );
+        assert_eq!(
+            c.press(t0 + Duration::from_millis(1000), 0x110, (140.0, 50.0), iv),
+            1
+        );
+    }
+
+    #[test]
+    fn bind_phases_follow_the_gesture() {
+        use MouseOn::*;
+        assert_eq!(bind_phases(true, 1, false), &[Press]);
+        assert_eq!(bind_phases(true, 2, false), &[Double, Press]);
+        assert_eq!(bind_phases(true, 3, false), &[Triple, Press]);
+        assert_eq!(bind_phases(false, 1, false), &[Click, Release]);
+        assert_eq!(bind_phases(false, 1, true), &[Release]);
     }
 
     #[test]

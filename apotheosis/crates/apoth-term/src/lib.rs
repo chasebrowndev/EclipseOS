@@ -58,7 +58,8 @@ pub const USER_VAR_VALUE_MAX: usize = 1024;
 pub use apoth_image;
 pub use config::{CursorStyle, Rgb, TermConfig, deny};
 pub use events::{
-    ClipboardSet, CommandEvent, EventSlot, Mark, Notification, Progress, ReplyQueue, UserVar,
+    ClipboardSet, CommandEvent, EventSlot, Mark, Notification, Occasion, Progress, ReplyQueue,
+    UserVar,
 };
 pub use graphics::{GraphicsConfig, ImageDraw, PlacementInfo};
 pub use media::{
@@ -170,7 +171,7 @@ impl Term {
         self.m.now = Some(now);
         let before = self.m.sync.is_some();
         self.m.expire_sync(now);
-        self.m.gfx.expire(now);
+        self.m.expire_gfx(now);
         self.wake(before && self.m.sync.is_none())
     }
 
@@ -356,8 +357,32 @@ impl Term {
         self.m.sync.is_some()
     }
 
+    /// Bumped on every size change. Positions a view took before a change (search hits, hint
+    /// labels) are stale once it moves.
+    pub fn layout_epoch(&self) -> u64 {
+        self.m.layout
+    }
+
+    /// `scrollback.reflow`, live: applies to the next resize.
+    pub fn set_reflow(&mut self, on: bool) {
+        self.m.cfg.reflow = on;
+    }
+
     /// Resize; returns the (clamped) size now in force.
     pub fn resize(&mut self, rows: usize, cols: usize) -> (usize, usize) {
+        self.m.resize(rows, cols)
+    }
+
+    /// Resize to `rows` x `cols` with a new physical cell size `cell_px`. Mode 2048 gets one
+    /// report, carrying the new size and cell (REMOTE-24); [`Term::set_cell_px`] followed by
+    /// [`Term::resize`] would report the old size first.
+    pub fn resize_with_cell(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        cell_px: (u32, u32),
+    ) -> (usize, usize) {
+        self.m.cfg.cell_px = cell_px;
         self.m.resize(rows, cols)
     }
 
@@ -376,6 +401,62 @@ impl Term {
         self.m.mirror = mirror;
     }
 
+    /// Apply a reloaded `unicode.*`, `font.cell-width-override`, `keyboard.backspace`,
+    /// `keyboard.alt-sends-escape` and `mouse.alternate-scroll-mode`. New widths affect text
+    /// printed from now on. A changed key sets its mode now (1036, 1007); a program's own
+    /// DECSET still wins until the next change or RIS.
+    pub fn set_input_config(
+        &mut self,
+        widths: apoth_unicode::Widths,
+        backspace_bs: bool,
+        alt_sends_escape: bool,
+        alt_scroll: bool,
+    ) {
+        let m = &mut self.m;
+        m.cfg.widths = widths;
+        if m.cfg.backspace_bs != backspace_bs {
+            m.cfg.backspace_bs = backspace_bs;
+            m.set_mode(false, 67, backspace_bs);
+            m.publish();
+        }
+        if m.cfg.alt_sends_escape != alt_sends_escape {
+            m.cfg.alt_sends_escape = alt_sends_escape;
+            m.set_mode(false, 1036, alt_sends_escape);
+            m.publish();
+        }
+        if m.cfg.alt_scroll != alt_scroll {
+            m.cfg.alt_scroll = alt_scroll;
+            m.set_mode(false, 1007, alt_scroll);
+            m.publish();
+        }
+    }
+
+    /// Live `graphics.kitty`, `graphics.sixel` and `graphics.iterm2` for a running pane
+    /// (GRAPHICS-27). The gates read the config at use, so the next APC, sixel or OSC 1337
+    /// obeys the new value and DA1 reports it. Stored images are kept.
+    pub fn set_graphics_toggles(&mut self, kitty: bool, sixel: bool, iterm2: bool) {
+        let g = &mut self.m.cfg.graphics;
+        g.kitty = kitty;
+        g.sixel = sixel;
+        g.iterm2 = iterm2;
+    }
+
+    /// Live `shell-integration.enabled` for a running pane (SHELLINTEGRATION-01). Off: OSC 7 and
+    /// OSC 133/633 are ignored from the next sequence on; blocks already recorded are kept.
+    pub fn set_shell_integration(&mut self, on: bool) {
+        self.m.cfg.shell_integration = on;
+    }
+
+    /// Live `scrollback.lines` and `scrollback.bytes` for a running pane (SCROLLBACKSEARCH-03).
+    /// Both screens take them now: history over a new bound is evicted at once, and later output
+    /// obeys it. The stored config keeps them for a screen made later.
+    pub fn set_scrollback_limits(&mut self, limits: apoth_grid::Limits) {
+        self.m.cfg.scrollback = limits;
+        for p in &mut self.m.panes {
+            p.grid.set_limits(limits);
+        }
+    }
+
     /// Full reset (RIS).
     pub fn reset(&mut self) {
         self.m.ris();
@@ -391,6 +472,12 @@ impl Term {
     /// Host-side `scrollback.clear`: the effect of `CSI 3 J`.
     pub fn clear_scrollback(&mut self) -> Wake {
         self.m.clear_scrollback();
+        self.wake(true)
+    }
+
+    /// Host-side `graphics.delete`: one image of the active screen by id, or all of them.
+    pub fn graphics_delete(&mut self, id: Option<u32>) -> Wake {
+        self.m.graphics_delete(id);
         self.wake(true)
     }
 
@@ -493,6 +580,11 @@ impl Term {
         self.m.cfg.deny = bits;
     }
 
+    /// The `TERM` the child was started with; XTGETTCAP answers `TN` with it (T-19 §4).
+    pub fn set_term_name(&mut self, name: &str) {
+        name.clone_into(&mut self.m.cfg.term_name);
+    }
+
     /// Denied sequence classes now in force.
     pub fn deny_bits(&self) -> u32 {
         self.m.cfg.deny
@@ -542,7 +634,7 @@ impl Term {
         m.cfg.cursor_color = cursor;
         m.cfg.ansi = ansi;
         m.cfg.dark = dark;
-        m.events.colors_changed = true;
+        m.colors_moved();
         if flipped && m.mode_on(false, 2031) {
             let v = if dark { 1 } else { 2 };
             m.reply_str(format!("\x1b[?997;{v}n"));
@@ -624,4 +716,121 @@ pub fn abs_row_text(g: &Screen, abs: usize) -> Option<String> {
         }
     }
     Some(s)
+}
+
+#[cfg(test)]
+mod input_config_tests {
+    use super::*;
+
+    /// SCROLLBACKSEARCH-03: a live `scrollback.lines` change reaches a running pane's history.
+    /// Eviction is by whole pages (T-02 §4), so the history falls to about one page rather than
+    /// to the exact line count; the test feeds enough output for several pages.
+    #[test]
+    fn a_live_scrollback_limit_applies_to_the_running_screen() {
+        let now = Instant::now();
+        let mut t = Term::new(TermConfig {
+            rows: 5,
+            cols: 20,
+            ..TermConfig::default()
+        });
+        let mut text = Vec::new();
+        for i in 0..20_000 {
+            text.extend_from_slice(format!("line {i}\r\n").as_bytes());
+        }
+        t.feed(&text, now);
+        let before = t.grid().history_rows();
+        assert!(before > 10_000, "history before the change: {before}");
+        t.set_scrollback_limits(apoth_grid::Limits {
+            bytes: 64 << 20,
+            lines: Some(10),
+        });
+        let after = t.grid().history_rows();
+        assert!(
+            after < before / 2,
+            "the new bound evicts at once: {before} -> {after}"
+        );
+        t.feed(&text, now);
+        assert!(
+            t.grid().history_rows() < before / 2,
+            "later output obeys the bound too"
+        );
+        // The limit is part of the stored config: a screen made later (a history clear) takes it.
+        assert_eq!(t.m.cfg.scrollback.lines, Some(10));
+    }
+
+    /// CONFIG-31: `set_graphics_toggles` reaches a running pane both ways: DA1 names sixel only
+    /// while it is on, and a kitty APC is answered only while kitty graphics are on.
+    #[test]
+    fn live_graphics_toggles_change_da1_and_kitty_both_ways() {
+        let now = Instant::now();
+        let mut t = Term::new(TermConfig::default());
+        let da1 = |t: &mut Term| {
+            t.feed(b"\x1b[c", now);
+            String::from_utf8(t.replies().take_all()).unwrap()
+        };
+        assert_eq!(da1(&mut t), "\x1b[?62;4;22c");
+        t.set_graphics_toggles(true, false, true);
+        assert_eq!(da1(&mut t), "\x1b[?62;22c", "sixel off");
+        t.set_graphics_toggles(true, true, true);
+        assert_eq!(da1(&mut t), "\x1b[?62;4;22c", "sixel back on");
+        // A kitty query (`a=q`, 1x1 RGB, no data) is answered with OK only while kitty is on.
+        let query = b"\x1b_Gi=31,s=1,v=1,a=q,f=24;AAAA\x1b\\";
+        t.set_graphics_toggles(false, true, true);
+        t.feed(query, now);
+        assert!(
+            t.replies().take_all().is_empty(),
+            "kitty off answers nothing"
+        );
+        t.set_graphics_toggles(true, true, true);
+        t.feed(query, now);
+        let r = String::from_utf8(t.replies().take_all()).unwrap();
+        assert!(r.contains("OK"), "kitty back on: {r:?}");
+    }
+
+    #[test]
+    fn backspace_bs_starts_set_survives_reset_and_reloads() {
+        let mut t = Term::new(TermConfig {
+            backspace_bs: true,
+            ..TermConfig::default()
+        });
+        let mirror = Arc::new(InputMirror::default());
+        t.set_input_mirror(mirror.clone());
+        let bs = |m: &InputMirror| m.load().raw().0 & apoth_input::modes::bit::DECBKM != 0;
+        assert!(bs(&mirror));
+        t.reset();
+        assert!(bs(&mirror), "RIS returns to the configured key");
+        t.set_input_config(apoth_unicode::Widths::default(), false, true, true);
+        assert!(!bs(&mirror));
+    }
+
+    #[test]
+    fn alt_sends_escape_and_alt_scroll_start_from_config() {
+        use apoth_input::modes::bit;
+        let mut t = Term::new(TermConfig {
+            alt_sends_escape: false,
+            alt_scroll: false,
+            ..TermConfig::default()
+        });
+        let mirror = Arc::new(InputMirror::default());
+        t.set_input_mirror(mirror.clone());
+        let raw = |m: &InputMirror| m.load().raw().0;
+        let on = |m: &InputMirror, b: u64| raw(m) & b != 0;
+        assert!(!on(&mirror, bit::ALT_ESC), "keyboard.alt-sends-escape off");
+        assert!(
+            !on(&mirror, bit::ALT_SCROLL_1007),
+            "mouse.alternate-scroll-mode off"
+        );
+        // A program still owns the modes: DECSET 1036 and 1007 turn them on.
+        t.feed(b"\x1b[?1036h\x1b[?1007h", crate::clock::Instant::now());
+        assert!(on(&mirror, bit::ALT_ESC) && on(&mirror, bit::ALT_SCROLL_1007));
+        t.reset();
+        assert!(
+            !on(&mirror, bit::ALT_ESC) && !on(&mirror, bit::ALT_SCROLL_1007),
+            "RIS returns to the configured defaults"
+        );
+        t.set_input_config(apoth_unicode::Widths::default(), false, true, true);
+        assert!(on(&mirror, bit::ALT_ESC) && on(&mirror, bit::ALT_SCROLL_1007));
+        t.set_input_config(apoth_unicode::Widths::default(), false, false, false);
+        assert!(!on(&mirror, bit::ALT_ESC) && !on(&mirror, bit::ALT_SCROLL_1007));
+    }
 }

@@ -16,7 +16,7 @@ use apoth_font::config::Style;
 use apoth_font::system::FontSystem;
 use apoth_grid::{Damage, FrameSnapshot};
 use apoth_render::chrome::{ChromeList, ChromePass};
-use apoth_render::colour::{Palette, Rgb, TextBlending};
+use apoth_render::colour::{MinContrast, Palette, Rgb, TextBlending};
 use apoth_render::cursor::{self, CursorScene, CursorShape, CursorState};
 use apoth_render::gpu::{GpuOptions, RenderError};
 use apoth_render::image::ImageQuad;
@@ -24,7 +24,7 @@ use apoth_render::presenter::{PresentOutcome, Presenter, SurfaceOptions, Surface
 use apoth_render::renderer::{FrameInput, PaneDraw, Renderer, RendererConfig};
 use apoth_render::scene::{BuildCtx, GridScene, Highlight, SceneConfig};
 use apoth_render::sched::{Pacing, Poll, SchedConfig, Scheduler};
-use apoth_render::surface::{AlphaKind, AlphaRequest, FaultAction, fault_action};
+use apoth_render::surface::{AlphaKind, AlphaRequest, FaultAction, PowerPreference, fault_action};
 use apoth_term::{CursorInfo, ImageDraw};
 use apoth_ui::frame::TabStyle;
 use apoth_ui::motion::{Fader, MotionMode};
@@ -84,8 +84,13 @@ pub(crate) struct RenderSettings {
     pub(crate) padding: (u32, u32),
     pub(crate) opacity: f32,
     pub(crate) blending: TextBlending,
+    /// `colors.minimum-contrast` and its built-in-glyph switch (T-20 §6).
+    pub(crate) min_contrast: MinContrast,
+    pub(crate) min_contrast_builtin: bool,
     pub(crate) bold_bright: bool,
     pub(crate) allow_software: bool,
+    /// `render.power-preference`.
+    pub(crate) power: PowerPreference,
     pub(crate) echo_window: Duration,
     pub(crate) sync_timeout: Duration,
     pub(crate) cursor_shape: CursorShape,
@@ -133,8 +138,11 @@ impl RenderSettings {
             padding: s.padding,
             opacity: crate::settings::effective_opacity(s.opacity, &s.glass, blur),
             blending: s.blending,
+            min_contrast: s.min_contrast,
+            min_contrast_builtin: s.min_contrast_builtin,
             bold_bright: s.bold_bright,
             allow_software: s.allow_software,
+            power: s.power,
             echo_window: s.echo_window,
             sync_timeout: s.sync_timeout,
             cursor_shape: s.cursor_shape,
@@ -255,6 +263,12 @@ pub(crate) struct ChromeModel {
     pub(crate) strip: Option<(Rect, Vec<TabSpec>)>,
     pub(crate) tab_style: TabStyle,
     pub(crate) frames: Vec<apoth_ui::pane::PaneSpec>,
+    /// The stack header lines (MUX-17), interface units.
+    pub(crate) headers: Vec<apoth_ui::pane::HeaderSpec>,
+    /// The title row of each titled tiled pane (`panes.frame titles`).
+    pub(crate) titles: Vec<apoth_ui::pane::PaneTitle>,
+    /// The broadcast indicators of the input group (T-13 §5).
+    pub(crate) marks: Vec<apoth_ui::pane::PaneMark>,
     pub(crate) palette: Option<PaletteSpec>,
     /// The search sheet (T-14 §6).
     pub(crate) search: Option<apoth_ui::searchbar::SearchSpec>,
@@ -427,6 +441,9 @@ impl ChromeModel {
             strip: None,
             tab_style: TabStyle::Floating,
             frames: Vec::new(),
+            headers: Vec::new(),
+            titles: Vec::new(),
+            marks: Vec::new(),
             palette: None,
             search: None,
             tooltip: None,
@@ -577,6 +594,7 @@ fn build_stack(
             allow_software: rs.allow_software,
             compositor_hint: None,
             timestamps: crate::stats::requested(),
+            power: rs.power,
         },
         alpha: rs.alpha,
     };
@@ -603,11 +621,21 @@ fn build_stack(
     })
 }
 
+/// Whether the window's frame is held by mode 2026 (VTCORE-17). The window is one frame, so
+/// a hold in any pane counts, focused or not; `(focused, shared)` per pane.
+fn window_hold<'a>(panes: impl IntoIterator<Item = (bool, &'a PaneShared)>) -> bool {
+    panes
+        .into_iter()
+        .any(|(_, s)| s.hold.load(Ordering::Acquire))
+}
+
+/// The term's cursor shape code (`CursorStyle::shape`: 0 block, 1 underline, 2 bar) to the
+/// drawn shape. Any other code is not a shape the term can hold; `default` covers it.
 fn shape_of(code: u8, default: CursorShape) -> CursorShape {
     match code {
-        1 | 2 => CursorShape::Block,
-        3 | 4 => CursorShape::Underline,
-        5 | 6 => CursorShape::Beam,
+        0 => CursorShape::Block,
+        1 => CursorShape::Underline,
+        2 => CursorShape::Beam,
         _ => default,
     }
 }
@@ -713,7 +741,10 @@ impl PaneR {
     fn snapshot(&mut self, rs: &RenderSettings) {
         let mut t = self.v.shared.lock();
         let d = t.grid_mut().snapshot_dirty(&mut self.snap);
-        self.source = self.view.sync(&t, &self.snap, d != Damage::None);
+        self.source = self.view.sync(&mut t, &self.snap, d != Damage::None);
+        self.v
+            .shared
+            .set_shown_selection(self.view.selection_span());
         let def = &self.v.defaults;
         for i in 0..=255u8 {
             let mut c = t.palette(i);
@@ -1101,7 +1132,8 @@ fn run(a: RenderArgs) {
     let mut scene_cfg = SceneConfig {
         bold_bright: rs.bold_bright,
         bg_alpha: rs.opacity,
-        ..SceneConfig::default()
+        min_contrast: rs.min_contrast,
+        min_contrast_builtin: rs.min_contrast_builtin,
     };
     let (mut seen_key, mut was_hold, mut seen_focus) = (0u64, false, false);
     let mut recovery = Recovery::default();
@@ -1179,27 +1211,27 @@ fn run(a: RenderArgs) {
             // A configure waits for its ack: draw a frame at the new size to carry it.
             sched.damage(now);
         }
-        // Typing latency and the mode 2026 hold follow the focused pane; output in any pane
-        // damages the frame.
+        // Typing latency and focus follow the focused pane; output in any pane damages the
+        // frame. The window is one frame, so a mode 2026 hold in any pane holds it.
         if let Some(f) = panes.iter().find(|p| p.v.focused) {
             let k = f.v.shared.last_key_ns.load(Ordering::Acquire);
             if k != seen_key {
                 seen_key = k;
                 sched.note_key(k);
             }
-            let h = f.v.shared.hold.load(Ordering::Acquire);
-            if h != was_hold {
-                was_hold = h;
-                if h {
-                    sched.sync_begin(now);
-                } else {
-                    sched.sync_end(now);
-                }
-            }
             let fo = f.v.shared.focused.load(Ordering::Acquire);
             if fo != seen_focus {
                 seen_focus = fo;
                 sched.damage(now);
+            }
+        }
+        let h = window_hold(panes.iter().map(|p| (p.v.focused, &*p.v.shared)));
+        if h != was_hold {
+            was_hold = h;
+            if h {
+                sched.sync_begin(now);
+            } else {
+                sched.sync_end(now);
             }
         }
         for p in &panes {
@@ -1575,6 +1607,8 @@ fn run(a: RenderArgs) {
                 }
                 scene_cfg.bold_bright = new.bold_bright;
                 scene_cfg.bg_alpha = new.opacity;
+                scene_cfg.min_contrast = new.min_contrast;
+                scene_cfg.min_contrast_builtin = new.min_contrast_builtin;
                 rs = new;
                 chrome_dirty = true;
                 // Colours, opacity and glyph tables all feed the cached rows: rebuild them.
@@ -1789,9 +1823,50 @@ mod tests {
 
     #[test]
     fn decscusr_codes_map_to_shapes() {
-        assert_eq!(shape_of(2, CursorShape::Beam), CursorShape::Block);
-        assert_eq!(shape_of(4, CursorShape::Block), CursorShape::Underline);
-        assert_eq!(shape_of(6, CursorShape::Block), CursorShape::Beam);
-        assert_eq!(shape_of(0, CursorShape::Beam), CursorShape::Beam);
+        // The term stores 0 block, 1 underline, 2 bar; anything else is the profile default.
+        assert_eq!(shape_of(0, CursorShape::Beam), CursorShape::Block);
+        assert_eq!(shape_of(1, CursorShape::Block), CursorShape::Underline);
+        assert_eq!(shape_of(2, CursorShape::Block), CursorShape::Beam);
+        assert_eq!(shape_of(3, CursorShape::Beam), CursorShape::Beam);
+    }
+
+    #[test]
+    fn sync_hold_of_an_unfocused_pane_holds_the_window() {
+        // VTCORE-17: a pane that is not focused still holds the frame under mode 2026.
+        let a = PaneShared::new(apoth_term::Term::new(apoth_term::TermConfig::default()));
+        let b = PaneShared::new(apoth_term::Term::new(apoth_term::TermConfig::default()));
+        assert!(!window_hold([(true, &a), (false, &b)]));
+        b.hold.store(true, Ordering::Release);
+        assert!(
+            window_hold([(true, &a), (false, &b)]),
+            "unfocused hold counts"
+        );
+        a.hold.store(true, Ordering::Release);
+        assert!(window_hold([(true, &a), (false, &b)]));
+        b.hold.store(false, Ordering::Release);
+        a.hold.store(false, Ordering::Release);
+        assert!(!window_hold([(true, &a), (false, &b)]));
+    }
+
+    #[test]
+    fn decscusr_from_the_program_reaches_the_drawn_shape() {
+        // RENDERING-26: CSI Ps SP q must draw the shape it asked for, through the term.
+        let now = std::time::Instant::now();
+        for (ps, want) in [
+            (1, CursorShape::Block),
+            (2, CursorShape::Block),
+            (3, CursorShape::Underline),
+            (4, CursorShape::Underline),
+            (5, CursorShape::Beam),
+            (6, CursorShape::Beam),
+        ] {
+            let mut t = apoth_term::Term::new(apoth_term::TermConfig::default());
+            t.feed(format!("\x1b[{ps} q").as_bytes(), now);
+            assert_eq!(
+                shape_of(t.cursor().style.shape, CursorShape::Beam),
+                want,
+                "DECSCUSR {ps}"
+            );
+        }
     }
 }

@@ -240,18 +240,14 @@ impl Terminal {
 
     /// Re-read the layers, leaving what is being typed alone.
     pub(crate) fn read(&mut self) {
-        let fs = RealFs;
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-        let input = default_input(&fs, &home, xdg.as_deref());
-        let result = load(&fs, &input, None);
+        let (user, result) = load_layers();
         self.errors = result.error_count();
         self.first_error = result
             .diagnostics
             .iter()
             .find(|d| d.is_error())
             .map(|d| d.render());
-        self.user_main = input.user.unwrap_or_default();
+        self.user_main = user;
         self.cfg = Some(result.config);
         self.lists.refresh(&self.user_main);
         self.open.refresh(&self.user_main);
@@ -289,6 +285,16 @@ impl Terminal {
     fn filtering(&self) -> bool {
         self.changed_only || !self.filter.trim().is_empty()
     }
+}
+
+/// The user's `apotheosis.kdl` and the layered config as it loads now.
+pub fn load_layers() -> (PathBuf, apoth_config::load::LoadResult) {
+    let fs = RealFs;
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let input = default_input(&fs, &home, xdg.as_deref());
+    let result = load(&fs, &input, None);
+    (input.user.unwrap_or_default(), result)
 }
 
 /// Is the key's winning value from somewhere other than the built-in default?

@@ -98,6 +98,18 @@ TARGET is self (the default inside a pane), focused, or id:N.
 Exit codes: 0 ok, 1 error, 2 usage, 3 denied, 4 no instance.
 ";
 
+/// `apoth --help`: the fixed commands, then every action id from the registry (T-11 §1: the
+/// CLI help reads the registry, so a new action is listed without editing this text).
+pub(crate) fn help_text() -> String {
+    use std::fmt::Write as _;
+    let mut s = String::from(HELP);
+    s.push_str("\nActions (apoth do '<action>'):\n");
+    for i in apoth_action::REGISTRY {
+        let _ = writeln!(s, "  {:<28} {}", i.id, i.title);
+    }
+    s
+}
+
 /// Global options.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Opts {
@@ -242,6 +254,8 @@ pub(crate) fn plan(cmd: &str, args: &[String], o: &mut Opts) -> Result<Plan, Str
                     _ => return Err(format!("launch: unexpected {a:?}")),
                 }
             }
+            // `--match` (T-11 §7): the instance resolves it and refuses a launch it cannot place.
+            l.target = o.target.clone();
             if l.cwd.is_none() {
                 l.cwd = std::env::current_dir()
                     .ok()
@@ -1342,6 +1356,46 @@ mod tests {
         assert!(l.wait);
         assert_eq!(l.argv, ["make"]);
         assert_eq!(p.show, Show::Launch { wait: true });
+    }
+
+    #[test]
+    fn launch_carries_its_match_target() {
+        let args = s(&["launch", "--match", "title:vim*", "--", "true"]);
+        let mut o = Opts::default();
+        let p = plan(&args[0], &args[1..], &mut o).unwrap();
+        let Params::Launch(l) = &p.requests[0] else {
+            panic!("not a launch");
+        };
+        assert_eq!(l.target.as_deref(), Some("title:vim*"));
+        // A global --match reaches the launch the same way.
+        let args = s(&["launch", "--", "true"]);
+        let mut o = Opts {
+            target: Some("focused".into()),
+            ..Opts::default()
+        };
+        let p = plan(&args[0], &args[1..], &mut o).unwrap();
+        let Params::Launch(l) = &p.requests[0] else {
+            panic!("not a launch");
+        };
+        assert_eq!(l.target.as_deref(), Some("focused"));
+        // Without one, the request says nothing about a target.
+        let args = s(&["launch", "--", "true"]);
+        let p = plan(&args[0], &args[1..], &mut Opts::default()).unwrap();
+        let Params::Launch(l) = &p.requests[0] else {
+            panic!("not a launch");
+        };
+        assert_eq!(l.target, None);
+    }
+
+    #[test]
+    fn help_lists_every_registry_action() {
+        // AUTOMATION-01 / UI-05: the help names the registry ids, not a hand-written subset.
+        let h = help_text();
+        assert!(h.starts_with(HELP));
+        for i in apoth_action::REGISTRY {
+            assert!(h.contains(i.id), "{}", i.id);
+        }
+        assert!(h.contains("pane.split"));
     }
 
     #[test]

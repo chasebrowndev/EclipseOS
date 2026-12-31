@@ -272,6 +272,9 @@ fn write_pane(out: &mut String, p: &PaneNode, ind: usize) {
     if p.focus {
         out.push_str(" focus=#true");
     }
+    if p.spec.suspended {
+        out.push_str(" start-suspended=#true");
+    }
     if p.spec.argv.is_empty() {
         out.push('\n');
     } else {
@@ -686,6 +689,7 @@ fn pane_from(n: &KNode) -> Result<PaneNode, LayoutError> {
             cwd: prop_str(n, "cwd")?,
             argv,
             profile: prop_str(n, "profile")?,
+            suspended: prop_bool(n, "start-suspended", false)?,
         },
         focus: prop_bool(n, "focus", false)?,
     })
@@ -1016,6 +1020,7 @@ mod tests {
                 cwd: cwd.map(str::to_owned),
                 argv: argv.iter().map(|s| (*s).to_owned()).collect(),
                 profile: None,
+                suspended: false,
             },
             focus,
         }
@@ -1086,6 +1091,33 @@ layout "two" { tab { pane } }
         assert!(p.focus && p.spec.argv == ["ls"] && p.spec.profile.as_deref() == Some("p"));
         assert!(v[0].has_command());
         assert!(!v[1].has_command());
+    }
+
+    #[test]
+    fn start_suspended_is_read_written_and_checked() {
+        let src =
+            r#"layout "dev" { tab "t" { pane start-suspended=#true { argv "sh" "-c" "x" } } }"#;
+        let l = parse_layouts(src).unwrap().remove(0);
+        let Some(NodeSpec::Pane(p)) = &l.tabs[0].root else {
+            panic!("the tab holds one pane");
+        };
+        assert!(p.spec.suspended, "start-suspended #true is read");
+        assert!(!p.spec.argv.is_empty());
+        let text = write_layouts(std::slice::from_ref(&l));
+        assert!(text.contains("start-suspended=#true"), "and written back");
+        let back = parse_layouts(&text).unwrap().remove(0);
+        assert_eq!(back, l);
+        let plain = parse_layouts("layout \"p\" { tab { pane { argv \"x\" } } }")
+            .unwrap()
+            .remove(0);
+        let Some(NodeSpec::Pane(q)) = &plain.tabs[0].root else {
+            panic!("the tab holds one pane");
+        };
+        assert!(!q.spec.suspended, "a pane without the flag runs at once");
+        assert!(
+            parse_layouts("layout \"p\" { tab { pane start-suspended=\"yes\" } }").is_err(),
+            "a value that is not a boolean is an error, never a run"
+        );
     }
 
     #[test]

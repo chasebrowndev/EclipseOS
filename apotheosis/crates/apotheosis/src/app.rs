@@ -32,7 +32,7 @@ use apoth_mux::{
     WindowId as MuxWin,
 };
 use apoth_pty::{
-    CloseTimings, Enqueue, EnvSpec, ExitStatus, Pty, PtySize, SpawnConfig, build_env, choose_term,
+    CloseTimings, Enqueue, EnvSpec, ExitStatus, Pty, PtySize, SpawnConfig, build_env, resolve_term,
     terminfo_dirs,
 };
 use apoth_term::Term;
@@ -91,15 +91,20 @@ use crate::pane::{
 };
 use crate::paste::{self, Origin};
 use crate::pointer::Geometry;
+use crate::profiles;
 use crate::reload::{DEBOUNCE, POLL_PERIOD, WatchMode, Watcher};
 use crate::render::{
     ChromeModel, PaneView, RenderArgs, RenderSettings, RenderUpdate, TermDefaults, WindowLayout,
     pad_px,
 };
 use crate::search::{Case, Query};
-use crate::security::{self, Answer, Class, Decision};
-use crate::settings::{ErrorPos, Settings, Startup, error_positions, load_input, resolve_shell};
-use crate::ui::{Overlay, PALETTE_ID, STRIP_ID, bar_inset_px, bars_for, pane_widget, tab_widget};
+use crate::security::{self, Answer, Class, Decision, Policy};
+use crate::settings::{
+    ComposeSource, ErrorPos, Settings, Startup, error_positions, load_input, resolve_shell,
+};
+use crate::ui::{
+    Overlay, PALETTE_ID, STRIP_ID, bar_inset_px, bars_for, header_widget, pane_widget, tab_widget,
+};
 use crate::view::{Copied, CopyTarget, NavMsg, Preedit, ScrollBy, ViewCmd, ViewSettings};
 use crate::workers::Pool;
 use apoth_config::fs::RealFs;
@@ -243,6 +248,36 @@ struct Pane {
     remote: Option<RemotePane>,
 }
 
+impl Pane {
+    /// A pane whose process has not started (a suspended command, T-13 §6): its term and
+    /// no PTY or io thread. Input and resizes find no PTY and do nothing.
+    fn without_process(
+        shared: Arc<PaneShared>,
+        defaults: TermDefaults,
+        dims: (usize, usize),
+    ) -> Pane {
+        Pane {
+            shared,
+            defaults,
+            pty: None,
+            io: None,
+            dims,
+            pending: None,
+            inflight: None,
+            pollout: None,
+            grace: None,
+            origin: (0, 0),
+            title: String::new(),
+            cwd: None,
+            cwd_host: None,
+            cwd_remote: None,
+            exit: None,
+            eof: false,
+            remote: None,
+        }
+    }
+}
+
 /// A pane the session daemon runs.
 #[derive(Default)]
 struct RemotePane {
@@ -286,6 +321,8 @@ enum Spot {
     Strip,
     /// Over a pane's grid.
     Pane(PaneKey),
+    /// A stack's header line of pane `n` (MUX-17).
+    StackHeader(PaneKey),
     /// A button of the overlay bar or the rule sheet.
     BarButton(usize),
     /// The bar or sheet itself, on no button; and the window around a modal sheet.
@@ -327,6 +364,13 @@ pub(crate) struct App {
     win: WindowId,
     to_main: calloop::channel::Sender<MainMsg>,
     kb: KbvmBackend,
+    /// The generation of the Compose source in force; a rebuild for an older one is dropped.
+    compose_gen: u64,
+    /// Click counting for mouse binds (INPUT-34), the button of a bound press still held, and
+    /// whether the pointer moved while it was.
+    bind_clicks: crate::pointer::BindClicks,
+    bind_held: Option<u32>,
+    bind_moved: bool,
     startup: Option<ConfigureEvent>,
     exit_code: i32,
     app_id: String,
@@ -359,6 +403,8 @@ pub(crate) struct App {
     /// The current window geometry and the shown tab's panes.
     geo: Option<WinLayout>,
     placed: Vec<PanePx>,
+    /// A tab held by the left button on the strip: the pointer moves it (UI-08).
+    tab_drag: Option<TabId>,
     resize_timer: Option<RegistrationToken>,
     /// The pane that last had focus (focus in/out reports follow it).
     focus_pane: Option<PaneKey>,
@@ -387,6 +433,8 @@ pub(crate) struct App {
     bar: Option<Overlay>,
     /// The user dismissed the bar for the current set of errors / keys.
     bar_dismissed: bool,
+    /// Why the last `launch` action refused to start; the socket's `action.run` reports it.
+    launch_refusal: Option<(apoth_proto::ErrorCode, String)>,
     /// Interface-only status per pane/tab (OSC 9;4 progress, bell badges, the visual bell).
     status: Status,
     /// The overlay control a pointer press went down on (acts on release over it).
@@ -427,6 +475,8 @@ pub(crate) struct App {
     paste: Option<PendingPaste>,
     /// text-input-v3 is enabled on the seat.
     ime_on: bool,
+    /// The window has the keyboard focus (text-input-v3 `enter`, not yet `leave`).
+    ime_focus: bool,
     /// The focused pane's cursor cell (row, col), kept whether or not the text input is on.
     cursor_cell: (usize, usize),
     /// The autoscroll timer; present only while a drag is held past an edge.
@@ -440,6 +490,8 @@ pub(crate) struct App {
     nav: Nav,
     // ---- rules, variables, notifications, profiles (T-11 §5-§9, T-17 §6)
     auto: automation::Auto,
+    /// Whether the action now running came from the user's own input.
+    by_user: bool,
     // ---- media windows (`apoth icat --ext`, T-16 §1.1)
     media: media::Media,
     /// The foot import offer (T-24 §5), while it is pending.
@@ -511,16 +563,7 @@ pub(crate) fn run(
     .map_err(|e| e.error.to_string())?;
     // Dead keys need the Compose table; it is read off the main thread (INPUT-72) and
     // installed when it arrives. Until then keys take their plain meaning.
-    let compose_tx = tx.clone();
-    if let Err(e) = std::thread::Builder::new()
-        .name("apoth-compose".into())
-        .spawn(move || {
-            let table = apoth_input::compose::table_from_environment();
-            let _ = compose_tx.send(MainMsg::Compose(table));
-        })
-    {
-        tracing::warn!(error = %e.kind(), "compose table not loaded");
-    }
+    spawn_compose(&tx, 0, &settings.compose);
     // A view of the session daemon: the first pane is the server's first, unless a command
     // was given (then it runs as a new server pane and the others open as tabs).
     let (remote, adopt) = match attach {
@@ -553,6 +596,10 @@ pub(crate) fn run(
         win,
         to_main: tx,
         kb: KbvmBackend::new(),
+        compose_gen: 0,
+        bind_clicks: crate::pointer::BindClicks::default(),
+        bind_held: None,
+        bind_moved: false,
         startup: None,
         exit_code: 0,
         app_id,
@@ -574,6 +621,7 @@ pub(crate) fn run(
         cell: (1, 1),
         geo: None,
         placed: Vec::new(),
+        tab_drag: None,
         resize_timer: None,
         focus_pane: None,
         win_focused: false,
@@ -594,6 +642,7 @@ pub(crate) fn run(
         restart_keys: Vec::new(),
         bar: None,
         bar_dismissed: false,
+        launch_refusal: None,
         status: Status::default(),
         overlay_down: None,
         blur: None,
@@ -615,6 +664,7 @@ pub(crate) fn run(
         drop_ids: Vec::new(),
         paste: None,
         ime_on: false,
+        ime_focus: false,
         cursor_cell: (0, 0),
         autoscroll: None,
         ctl: None,
@@ -622,6 +672,7 @@ pub(crate) fn run(
         a11y: a11y::A11yState::default(),
         nav: Nav::default(),
         auto: automation::Auto::default(),
+        by_user: false,
         media: media::Media::default(),
         open: open::OpenState::default(),
         migrate: migrate::Migrate::default(),
@@ -634,6 +685,7 @@ pub(crate) fn run(
         tracing::warn!(binds = app.keymap.dropped, "some binds were not understood");
     }
     app.start_watch(&files);
+    app.start_reload_signal();
     let mut errors = errors;
     errors.extend(error_positions(&app.recompile_rules()));
     app.seed_consent(automation::load_consent());
@@ -876,6 +928,137 @@ const HANDLED: &[&str] = &[
     "window.toggle-maximize",
 ];
 
+/// Registry ids `run_action` does not run yet, each with its reason (AUTOMATION-16 asks for a
+/// recorded reason per absent action). A test holds every registry id to one of the two lists.
+#[cfg(test)]
+const UNHANDLED: &[(&str, &str)] = &[
+    (
+        "bookmark.add",
+        "the spec makes bookmarks tracked pins (T-02 §2) and names no verbs",
+    ),
+    (
+        "bookmark.jump",
+        "the spec makes bookmarks tracked pins (T-02 §2) and names no verbs",
+    ),
+    (
+        "bookmark.remove",
+        "the spec makes bookmarks tracked pins (T-02 §2) and names no verbs",
+    ),
+    (
+        "coprocess.run",
+        "T-11 §1 gives its class only; no behaviour is specified",
+    ),
+    (
+        "debug.toggle-inspector",
+        "needs an inspector surface (frontend work)",
+    ),
+    (
+        "debug.toggle-key-overlay",
+        "needs a key-debug overlay (frontend work); key events never leave the process",
+    ),
+    (
+        "font.clear-caches",
+        "needs a glyph and atlas drop on the render thread (T-07, graphics area)",
+    ),
+    (
+        "graphics.delete",
+        "T-15 §4 specifies eviction, not a user delete; needs image-store and render changes",
+    ),
+    (
+        "graphics.hide",
+        "T-15 §4 specifies eviction, not a user hide; needs image-store and render changes",
+    ),
+    (
+        "graphics.save",
+        "needs an image-store save path (T-15, graphics area)",
+    ),
+    (
+        "interface.focus-next",
+        "T-08 §5 cycles focus over the tab strip and bars; needs the glass focus model",
+    ),
+    (
+        "interface.focus-prev",
+        "T-08 §5 cycles focus over the tab strip and bars; needs the glass focus model",
+    ),
+    ("interface.toggle-status-bar", "the spec has no status bar"),
+    (
+        "mark.clear",
+        "T-11 §1 names the family; user marks are not specified (T-14 §1 marks are OSC 133)",
+    ),
+    (
+        "mark.jump",
+        "T-11 §1 names the family; user marks are not specified (T-14 §1 marks are OSC 133)",
+    ),
+    (
+        "mark.set",
+        "T-11 §1 names the family; user marks are not specified (T-14 §1 marks are OSC 133)",
+    ),
+    (
+        "media.delete",
+        "playback control is media Tier B (T-16 §1), not shipped",
+    ),
+    (
+        "media.hide",
+        "playback control is media Tier B (T-16 §1), not shipped",
+    ),
+    (
+        "media.mute",
+        "playback control is media Tier B (T-16 §1), not shipped",
+    ),
+    (
+        "media.rate",
+        "playback control is media Tier B (T-16 §1), not shipped",
+    ),
+    (
+        "media.save",
+        "playback control is media Tier B (T-16 §1), not shipped",
+    ),
+    (
+        "media.seek",
+        "playback control is media Tier B (T-16 §1), not shipped",
+    ),
+    (
+        "media.volume",
+        "playback control is media Tier B (T-16 §1), not shipped",
+    ),
+    (
+        "tab.detach",
+        "T-13 §4 needs a second window in one process; a process holds one mux window (ADR 0120)",
+    ),
+    (
+        "theme.toggle-variant",
+        "the spec has no variant toggle; T-10 §7 gives only the light/dark pair",
+    ),
+    (
+        "var.get",
+        "the spec gives no reply for an action; action.run replies null (T-12 §2)",
+    ),
+    (
+        "window.toggle-decorations",
+        "T-08 §3 has window.decorations, not a toggle; needs xdg-decoration changes (T-09)",
+    ),
+    (
+        "window.toggle-quick-terminal",
+        "the quick terminal is R2 (T-08 §4)",
+    ),
+    (
+        "workspace.move-window",
+        "T-13 §4 needs several windows per process; a process holds one mux window (ADR 0120)",
+    ),
+    (
+        "workspace.next",
+        "T-13 §4 needs several windows per process; a process holds one mux window (ADR 0120)",
+    ),
+    (
+        "workspace.prev",
+        "T-13 §4 needs several windows per process; a process holds one mux window (ADR 0120)",
+    ),
+    (
+        "workspace.switch",
+        "T-13 §4 needs several windows per process; a process holds one mux window (ADR 0120)",
+    ),
+];
+
 /// Does the dispatcher handle action `id` yet?
 pub(crate) fn handles(id: &str) -> bool {
     HANDLED.binary_search(&id).is_ok()
@@ -948,12 +1131,32 @@ fn mode_holds(
     }
 }
 
+/// Whether text-input-v3 should be on: the window has focus and `keyboard.ime` allows it.
+fn ime_wanted(focus: bool, enabled: bool) -> bool {
+    focus && enabled
+}
+
 /// `performable=#true` binds pass the key through when the action would do nothing: scrolling
 /// has nothing to do on the alternate screen (it has no scrollback).
-fn performable(actions: &[Action], modes: InputModes) -> bool {
+/// The mouse button of an evdev button code, as the bind grammar names it (INPUT-34).
+fn bind_button(code: u32) -> Option<apoth_action::key::MouseButton> {
+    use apoth_action::key::MouseButton as B;
+    Some(match code {
+        0x110 => B::Left,
+        0x111 => B::Right,
+        0x112 => B::Middle,
+        0x113 => B::Back,
+        0x114 => B::Forward,
+        _ => return None,
+    })
+}
+
+fn performable(actions: &[Action], modes: InputModes, selected: bool) -> bool {
     actions.iter().any(|a| {
-        let scroll = a.id().starts_with("scroll.");
-        !scroll || !modes.has(bit::ALT_SCREEN)
+        let id = a.id();
+        let scroll_applies = !id.starts_with("scroll.") || !modes.has(bit::ALT_SCREEN);
+        let copy_applies = id != "selection.copy" || selected;
+        scroll_applies && copy_applies
     })
 }
 
@@ -1037,12 +1240,24 @@ impl App {
         self.session.window(self.mux_win)?.active
     }
 
+    /// The opaque region follows the window's effective alpha (RENDERING-57): an alpha of 1.0
+    /// is opaque, anything less leaves the region empty so the compositor blends it.
+    fn sync_opaque(&self) {
+        let alpha = crate::settings::effective_opacity(
+            self.settings.opacity,
+            &self.settings.glass,
+            self.blur,
+        );
+        self.handle.set_opaque(self.win, alpha >= 1.0);
+    }
+
     fn start_window(&mut self, c: &ConfigureEvent) -> Result<(), String> {
         // T-08 §3: one blur box over the window geometry; apoth-wl keeps it across resizes
         // and blur-path changes, and drops it on the tint path.
         self.handle
             .set_blur(self.win, Some(apoth_wl::BlurRequest::WindowGeometry));
         self.blur = self.handle.blur_path(self.win);
+        self.sync_opaque();
         let scale = self.scale();
         let (fonts, metrics, auto_family) = build_fonts(&self.settings, scale)?;
         self.auto_family = auto_family;
@@ -1068,6 +1283,7 @@ impl App {
             cwd: None,
             argv: Vec::new(),
             profile: None,
+            suspended: false,
         };
         let (wid, _, id) = self.session.new_window(geo.size, None, spec, ());
         self.mux_win = wid;
@@ -1147,7 +1363,7 @@ impl App {
     fn dims_of(&self, id: PaneKey) -> Option<(usize, usize)> {
         let tid = self.session.tab_of(id)?;
         let tab = self.session.tab(tid)?;
-        layout::all_dims(tab, self.cell)
+        layout::all_dims(tab, self.cell, self.titles_on())
             .into_iter()
             .find(|p| p.0 == id)
             .map(|p| p.1)
@@ -1155,6 +1371,32 @@ impl App {
 
     /// Start a pane's shell (or `argv`) on a PTY with its io thread. `cwd` falls back to
     /// `shell.cwd`. Nothing here is logged but sizes: argv and cwd are user data.
+    /// The term and shared state of a pane of `(rows, cols)` before any process runs (the
+    /// term's defaults are the ones the pane's renderer reads).
+    fn new_pane_term(
+        &self,
+        id: PaneKey,
+        (rows, cols): (usize, usize),
+    ) -> (Arc<PaneShared>, TermDefaults) {
+        let mut tc = self.settings.term.clone();
+        tc.rows = rows;
+        tc.cols = cols;
+        tc.cell_px = self.cell;
+        let term = Term::new(tc);
+        let defaults = TermDefaults {
+            fg: term.colors().0,
+            bg: term.colors().1,
+            cursor: term.colors().2,
+            ansi: std::array::from_fn(|i| term.palette(i as u8)),
+        };
+        let shared = Arc::new(PaneShared::new(term));
+        // The sequence policy's two deny words for this pane (T-18 §3, §10); io picks one per
+        // feed and main re-checks remote panes before every clipboard decision.
+        let (local, remote) = self.pane_deny_words(id);
+        shared.set_deny(local, remote);
+        (shared, defaults)
+    }
+
     fn spawn_pane(
         &mut self,
         id: PaneKey,
@@ -1173,21 +1415,7 @@ impl App {
             return self.spawn_remote(id, (rows, cols), argv, cwd);
         }
         let cell = self.cell;
-        let mut tc = self.settings.term.clone();
-        tc.rows = rows;
-        tc.cols = cols;
-        tc.cell_px = cell;
-        let term = Term::new(tc);
-        let defaults = TermDefaults {
-            fg: term.colors().0,
-            bg: term.colors().1,
-            cursor: term.colors().2,
-            ansi: std::array::from_fn(|i| term.palette(i as u8)),
-        };
-        let shared = Arc::new(PaneShared::new(term));
-        // The sequence policy's deny word, local column (T-18 §3); main re-checks remote
-        // panes itself before every clipboard decision.
-        shared.deny.store(self.deny_word(), Ordering::Release);
+        let (shared, defaults) = self.new_pane_term(id, (rows, cols));
 
         let size = PtySize::from_cells(rows as u16, cols as u16, cell.0, cell.1);
         let (argv, login) = match argv {
@@ -1200,11 +1428,12 @@ impl App {
                 (v, self.settings.shell.login)
             }
         };
-        let term_name = if self.settings.term_name == "xterm-apotheosis" {
-            choose_term(false, &terminfo_dirs(&|k| std::env::var_os(k))).to_owned()
-        } else {
-            self.settings.term_name.clone()
-        };
+        let term_name = resolve_term(
+            &self.settings.term_name,
+            &terminfo_dirs(&|k| std::env::var_os(k)),
+        );
+        // TN in XTGETTCAP answers the TERM this child really got (T-19 §4).
+        shared.lock().set_term_name(&term_name);
         let mut extra: Vec<(OsString, OsString)> = vec![
             (
                 "APOTHEOSIS_VERSION".into(),
@@ -1558,15 +1787,16 @@ impl App {
             return;
         };
         let active = w.active;
+        let titles = self.titles_on();
         let mut wanted: Vec<(PaneKey, (usize, usize))> = Vec::new();
         let mut shown = Vec::new();
         for &tid in &w.tabs {
             let Some(tab) = self.session.tab(tid) else {
                 continue;
             };
-            wanted.extend(layout::all_dims(tab, self.cell));
+            wanted.extend(layout::all_dims(tab, self.cell, titles));
             if Some(tid) == active {
-                shown = layout::panes(&tab.layout(), tab.size(), geo.origin, self.cell);
+                shown = layout::panes(&tab.layout(), tab.size(), geo.origin, self.cell, titles);
                 shown.extend(layout::floats(tab, geo.origin, self.cell));
             }
         }
@@ -1728,6 +1958,114 @@ impl App {
         })
     }
 
+    /// UI-08: the held tab takes the slot under the pointer's x (`tabs::reorder_target`).
+    fn drag_tab(&mut self, tid: TabId, x: f64) {
+        let Some(strip) = self.geo.and_then(|g| g.strip) else {
+            return;
+        };
+        let Some(pt) = self.ui_point(x, 0.0) else {
+            return;
+        };
+        let tabs = self.tab_specs();
+        let l = apoth_ui::tabs::layout(strip, STRIP_ID, &tabs);
+        let Some(to) = l.reorder_target(pt.x) else {
+            return;
+        };
+        let Some(w) = self.session.window(self.mux_win) else {
+            return;
+        };
+        if w.tabs.get(to) == Some(&tid) {
+            return;
+        }
+        if self.session.move_tab(tid, to).is_ok() {
+            self.relayout();
+        }
+    }
+
+    /// The stack header lines of the shown tab (MUX-17) in interface units.
+    fn stack_headers(&self, geo: &WinLayout) -> Vec<(PaneKey, apoth_ui::Rect)> {
+        let Some(tab) = self.active_tab().and_then(|t| self.session.tab(t)) else {
+            return Vec::new();
+        };
+        let u = geo.ui;
+        layout::headers(&tab.layout(), geo.origin, self.cell)
+            .into_iter()
+            .map(|(id, (x, y, w, h))| {
+                (
+                    id,
+                    apoth_ui::Rect::new(x as f32 / u, y as f32 / u, w as f32 / u, h as f32 / u),
+                )
+            })
+            .collect()
+    }
+
+    /// A pane's label on its header or title row: its pinned or program title, else "shell".
+    fn pane_label(&self, id: PaneKey) -> String {
+        let t = self.shown_title(id);
+        if t.is_empty() {
+            "shell".into()
+        } else {
+            t.to_owned()
+        }
+    }
+
+    /// The broadcast indicators (T-13 §5): the source, and the receivers `send_input` reaches
+    /// (the same rules), or the source alone while its credential state suspends the group.
+    fn broadcast_marks(
+        &self,
+        geo: &WinLayout,
+        src: Option<PaneKey>,
+    ) -> Vec<apoth_ui::pane::PaneMark> {
+        use apoth_ui::pane::{BroadcastMark, PaneMark};
+        let Some(src) = src else {
+            return Vec::new();
+        };
+        if self.extra.broadcast == extra::Broadcast::Off || self.is_remote(src) {
+            return Vec::new();
+        }
+        let rect_of = |id: PaneKey| {
+            self.placed
+                .iter()
+                .find(|p| p.id == id && !self.open_veiled(p.id))
+                .map(|p| layout::frame_rect(p, self.cell, geo.ui, geo.area))
+        };
+        let mut out = Vec::new();
+        let paused = self.passwords.in_credential(src);
+        if let Some(rect) = rect_of(src) {
+            let kind = if paused {
+                BroadcastMark::Paused
+            } else {
+                BroadcastMark::On
+            };
+            out.push(PaneMark {
+                id: pane_widget(src),
+                rect,
+                kind,
+            });
+        }
+        if paused {
+            return out;
+        }
+        for r in self.broadcast_group(src) {
+            if !self.may_receive_input(r) {
+                continue;
+            }
+            if let Some(rect) = rect_of(r) {
+                out.push(PaneMark {
+                    id: pane_widget(r),
+                    rect,
+                    kind: BroadcastMark::On,
+                });
+            }
+        }
+        out
+    }
+
+    /// `panes.frame titles`: tiled panes keep a title row (see `layout::panes`).
+    fn titles_on(&self) -> bool {
+        matches!(self.reloader.config().str("panes.frame"), Some("titles"))
+    }
+
     fn chrome_model(&self, geo: &WinLayout, focus: Option<PaneKey>) -> ChromeModel {
         let c = self.reloader.config();
         let style = match c.str("tabs.style") {
@@ -1759,10 +2097,41 @@ impl App {
                 floating: p.floating,
             })
             .collect();
+        let u = geo.ui;
+        let titles = self
+            .placed
+            .iter()
+            .filter(|p| p.titled && !self.open_veiled(p.id))
+            .map(|p| apoth_ui::pane::PaneTitle {
+                id: pane_widget(p.id),
+                row: apoth_ui::Rect::new(
+                    p.origin.0 as f32 / u,
+                    (p.origin.1 - self.cell.1 as i32) as f32 / u,
+                    (p.dims.1 as u32 * self.cell.0) as f32 / u,
+                    self.cell.1 as f32 / u,
+                ),
+                title: TextRun::program(&self.pane_label(p.id), size::BODY_SMALL),
+                focused: Some(p.id) == focus,
+            })
+            .collect();
+        let headers = self
+            .stack_headers(geo)
+            .into_iter()
+            .map(|(id, rect)| apoth_ui::pane::HeaderSpec {
+                id: header_widget(id),
+                rect,
+                title: TextRun::program(&self.pane_label(id), size::BODY_SMALL),
+                selected: Some(id) == focus,
+            })
+            .collect();
+        let marks = self.broadcast_marks(geo, focus);
         ChromeModel {
             strip: geo.strip.map(|r| (r, self.tab_specs())),
             tab_style: style,
             frames,
+            headers,
+            titles,
+            marks,
             palette: self.palette_spec(geo.area),
             search: self.search_spec(),
             tooltip: self.tooltip_spec(),
@@ -2293,6 +2662,10 @@ impl App {
     fn focus_tab(&mut self, t: TabTarget) {
         if self.session.focus_tab(self.mux_win, t).is_ok() {
             self.relayout();
+            // A focus change is one of the edges the foreground is sampled on (T-14 §3).
+            if let Some(id) = self.focused() {
+                self.sample_foreground(id);
+            }
         }
     }
 
@@ -2307,6 +2680,7 @@ impl App {
             && tab.focus(id).is_ok()
         {
             self.relayout();
+            self.sample_foreground(id);
         }
     }
 
@@ -2334,6 +2708,7 @@ impl App {
             WlEvent::CapabilitiesChanged => self.poke(),
             WlEvent::BlurPathChanged { path, .. } => {
                 self.blur = Some(path);
+                self.sync_opaque();
                 self.send_render_update(false);
             }
             WlEvent::CloseRequested(_) => self.begin_close(),
@@ -2460,7 +2835,7 @@ impl App {
                 // The press was a bind's (or the interface's): the release is taken too.
                 let c = self.consumed.swap_remove(i);
                 if let Some(a) = c.on_release {
-                    self.dispatch(a, 0);
+                    self.dispatch_user(a);
                 }
                 return;
             }
@@ -2565,7 +2940,7 @@ impl App {
         {
             // A bind's key repeats the bind (when it asks to), never the program.
             if let Some(a) = c.on_repeat.clone() {
-                self.dispatch(a, 0);
+                self.dispatch_user(a);
             }
             return;
         }
@@ -2573,10 +2948,9 @@ impl App {
             self.consumed.push(Consumed::plain(key));
             return;
         }
-        let Some(p) = self.panes.get(&focus) else {
+        let Some(modes) = self.panes.get(&focus).map(|p| p.shared.mirror.load()) else {
             return;
         };
-        let modes = p.shared.mirror.load();
         if pressed
             && !repeat
             && let Some(bm) = binds::bind_mods(self.held)
@@ -2599,10 +2973,15 @@ impl App {
             } else {
                 r
             };
+            // A sequence that broke on this key replays its buffered presses first (INPUT-27).
+            for k in self.keys.take_replay() {
+                self.key_to_pane(focus, modes, k, KeyKind::Press);
+            }
             match r {
                 Resolved::None => {}
                 Resolved::Prefix => {
                     self.consumed.push(Consumed::plain(key));
+                    self.keys.buffer(look);
                     self.write_mux_dump();
                     return;
                 }
@@ -2611,17 +2990,24 @@ impl App {
                     repeat: rep,
                     release,
                     performable: perf,
+                    unconsumed,
                 } => {
-                    if !perf || performable(&actions, modes) {
-                        self.consumed.push(Consumed {
-                            key,
-                            on_repeat: (rep && !release).then(|| actions.clone()),
-                            on_release: release.then(|| actions.clone()),
-                        });
-                        if !release {
-                            self.dispatch(actions, 0);
+                    if !perf || performable(&actions, modes, sel) {
+                        if unconsumed && !release {
+                            // `unconsumed` (INPUT-28): the action runs and the press still
+                            // reaches the program, so it is not recorded as consumed.
+                            self.dispatch_user(actions);
+                        } else {
+                            self.consumed.push(Consumed {
+                                key,
+                                on_repeat: (rep && !release).then(|| actions.clone()),
+                                on_release: release.then(|| actions.clone()),
+                            });
+                            if !release {
+                                self.dispatch_user(actions);
+                            }
+                            return;
                         }
-                        return;
                     }
                 }
             }
@@ -2640,21 +3026,30 @@ impl App {
         } else {
             KeyKind::Press
         };
+        self.key_to_pane(focus, modes, look, kind);
+    }
+
+    /// Encode `look` for pane `focus` and write it to the pane. A press resets a scrolled view
+    /// and the selection (`typed`). A kept pane's Enter re-runs it; a read-only pane takes no
+    /// input (T-13 §4, T-05 §3); a password prompt holds the key (T-22 §3).
+    fn key_to_pane(&mut self, focus: PaneKey, modes: InputModes, look: KeyLookup, kind: KeyKind) {
+        let pressed = kind != KeyKind::Release;
         let ev = look.event(kind);
         let mut buf = [0u8; 64];
         let n = encode_key(&ev, modes, &mut buf);
         if n == 0 {
             return;
         }
-        if pressed {
+        if pressed && let Some(p) = self.panes.get(&focus) {
             p.shared.last_key_ns.store(now_ns(), Ordering::Release);
             self.typed();
         }
-        // A kept pane's Enter re-runs it; a read-only pane takes no input (T-13 §4, T-05 §3).
+        if self.suspended_key(focus, pressed, &buf[..n]) {
+            return;
+        }
         if self.dead_pane_key(focus, pressed, &buf[..n]) || self.discards_input(focus) {
             return;
         }
-        // A password prompt is mapping for this pane: the key is its (T-22 §3).
         if self.hold_key(focus, &buf[..n]) {
             return;
         }
@@ -2692,6 +3087,7 @@ impl App {
         let i = &self.settings.input;
         let cmd = ViewCmd::Settings(ViewSettings {
             word_extra: i.word_extra.clone(),
+            word_forward: i.word_forward.clone(),
             trim_trailing: i.trim_trailing,
         });
         self.view_of(id, cmd);
@@ -2716,8 +3112,8 @@ impl App {
         self.geo.map_or(1, |g| apoth_ui::palette::max_rows(g.area))
     }
 
-    fn open_palette(&mut self, query: &str) {
-        let mut p = Palette::new(pal::Mode::Actions, query);
+    fn open_palette(&mut self, query: &str, mode: pal::Mode) {
+        let mut p = Palette::new(mode, query);
         p.refresh(&self.keymap, &self.palette_tabs());
         self.palette = Some(p);
         self.ui_state = UiState::default();
@@ -2821,7 +3217,7 @@ impl App {
         match pick {
             Pick::Run(a) => {
                 self.close_palette();
-                self.dispatch(vec![a], 0);
+                self.dispatch_user(vec![a]);
             }
             Pick::Fill(q) => {
                 if let Some(p) = self.palette.as_mut() {
@@ -2845,6 +3241,19 @@ impl App {
     }
 
     // ------------------------------------------------------------------ actions
+
+    /// Actions that came from the user's own input: a bind, a mouse bind or the palette.
+    fn dispatch_user(&mut self, actions: Vec<Action>) {
+        self.dispatch_as(true, actions);
+    }
+
+    /// `dispatch` with the origin recorded: a profile named by an action the user did not
+    /// take can only tighten the pane's policy.
+    fn dispatch_as(&mut self, by_user: bool, actions: Vec<Action>) {
+        let was = std::mem::replace(&mut self.by_user, by_user);
+        self.dispatch(actions, 0);
+        self.by_user = was;
+    }
 
     /// Run bound (or palette, or macro) actions in order (T-11 §2). Action ids are logged at
     /// debug level when not available yet; arguments never are (they can carry user text).
@@ -2944,10 +3353,16 @@ impl App {
                 if self.palette.is_some() {
                     self.close_palette();
                 } else {
-                    self.open_palette("");
+                    self.open_palette("", pal::Mode::Actions);
                 }
             }
-            A::PaletteOpen { query } => self.open_palette(query.as_deref().unwrap_or("")),
+            A::PaletteOpen { query, mode } => self.open_palette(
+                query.as_deref().unwrap_or(""),
+                match mode {
+                    None | Some(apoth_action::enums::PaletteMode::Actions) => pal::Mode::Actions,
+                    Some(apoth_action::enums::PaletteMode::Tabs) => pal::Mode::Tabs,
+                },
+            ),
             A::PaletteClose {} => self.close_palette(),
             A::PaneSplit {
                 direction,
@@ -3187,10 +3602,11 @@ impl App {
                     self.view_of(id, ViewCmd::HintsCancel);
                 }
             }
-            A::BlockJump { direction } => {
+            A::BlockJump { direction, count } => {
                 self.scrolled = true;
                 self.view(ViewCmd::BlockJump {
-                    older: direction == apoth_action::enums::Order::Prev,
+                    target: direction,
+                    count: count.unwrap_or(1),
                 });
             }
             A::Open { target, argv } => {
@@ -3278,6 +3694,9 @@ impl App {
             A::MediaTogglePlay {} => self.media_key(crate::pane::MediaWant::Toggle),
             A::MediaPlay {} => self.media_key(crate::pane::MediaWant::Play),
             A::MediaPause {} => self.media_key(crate::pane::MediaWant::Pause),
+            A::GraphicsDelete { id } => {
+                self.term_op(focus, crate::pane::TermOp::GraphicsDelete(id));
+            }
             other => match self.run_more(other) {
                 None => {}
                 Some(other) => {
@@ -3482,14 +3901,20 @@ impl App {
         if bytes.is_empty() || self.paste.is_some() {
             return;
         }
+        let osc52 = origin == Origin::Selection
+            && self
+                .nav
+                .osc52_tag
+                .is_some_and(|(h, _)| h == nav::content_hash(&bytes));
+        // Rule (e) also covers a shell in the foreground without an OSC 133 mark (T-18 §4).
         let target = paste::Target {
             at_prompt: p.shared.at_prompt.load(Ordering::Acquire),
             bracketed_ok: p.shared.bracketed_ok.load(Ordering::Acquire),
-            osc52: origin == Origin::Selection
+            osc52,
+            shell: osc52
                 && self
-                    .nav
-                    .osc52_tag
-                    .is_some_and(|(h, _)| h == nav::content_hash(&bytes)),
+                    .foreground_name(id)
+                    .is_some_and(|n| paste::is_shell(&n)),
         };
         match paste::needs_confirm_at(&bytes, origin, modes, &self.settings.input.paste, target) {
             None => self.send_paste(id, &bytes),
@@ -3684,7 +4109,7 @@ impl App {
             return;
         }
         self.nav.copy = Some(pane);
-        if let Some(i) = self.keymap.table_index("copy-mode") {
+        if let Some(i) = crate::binds::copy_enter_table(&self.keymap, &self.keys) {
             self.keys.push(i, false, None, Instant::now());
         }
         self.scrolled = true;
@@ -3909,9 +4334,15 @@ impl App {
     /// Remote test (T-18 §10, process detection): a pane without a live PTY counts as
     /// remote (tighten only).
     fn pane_remote(&self, id: PaneKey) -> bool {
-        self.panes
-            .get(&id)
-            .and_then(|p| p.pty.as_ref())
+        let Some(p) = self.panes.get(&id) else {
+            return true;
+        };
+        // io's own detection (it runs before every feed) is a second opinion; either says remote.
+        if p.shared.remote.load(Ordering::Acquire) {
+            return true;
+        }
+        p.pty
+            .as_ref()
             .is_none_or(|pty| pty.foreground_is_remote(&[]))
     }
 
@@ -3920,15 +4351,13 @@ impl App {
     fn on_osc52_write(&mut self, id: PaneKey, sets: Vec<apoth_term::ClipboardSet>) {
         let remote = self.pane_remote(id);
         let Some(seat) = self.seat else { return };
+        let policy = self.pane_policy(id);
         for c in sets {
             let primary = c.selection.contains(['p', 's']);
             let d = if primary {
-                self.settings.nav.policy.decide_primary(false, remote)
+                policy.decide_primary(false, remote)
             } else {
-                self.settings
-                    .nav
-                    .policy
-                    .decide(Class::ClipboardWrite, remote)
+                policy.decide(Class::ClipboardWrite, remote)
             };
             if d != Decision::Allow || (primary && !self.settings.input.primary) {
                 tracing::debug!(
@@ -3962,13 +4391,11 @@ impl App {
     fn on_osc52_read(&mut self, id: PaneKey, sel: String) {
         let remote = self.pane_remote(id);
         let primary = sel.contains(['p', 's']);
+        let policy = self.pane_policy(id);
         let d = if primary {
-            self.settings.nav.policy.decide_primary(true, remote)
+            policy.decide_primary(true, remote)
         } else {
-            self.settings
-                .nav
-                .policy
-                .decide(Class::ClipboardRead, remote)
+            policy.decide(Class::ClipboardRead, remote)
         };
         match d {
             Decision::Deny => tracing::debug!(class = Class::ClipboardRead.id(), remote, "denied"),
@@ -4003,7 +4430,13 @@ impl App {
 
     /// The pane deny word: the policy's local column plus `graphics.file-transmission = off`.
     fn deny_word(&self) -> u32 {
-        let mut w = self.settings.nav.policy.deny_word(false);
+        self.deny_word_of(&self.settings.nav.policy, false)
+    }
+
+    /// `policy`'s deny word for a local (`remote` false) or remote foreground, with
+    /// `graphics.file-transmission = off` applied on top.
+    fn deny_word_of(&self, policy: &Policy, remote: bool) -> u32 {
+        let mut w = policy.deny_word(remote);
         if !self.settings.graphics_file {
             w |= apoth_term::deny::GRAPHICS_FILE;
             w &= !apoth_term::deny::GRAPHICS_FILE_ASK;
@@ -4011,12 +4444,53 @@ impl App {
         w
     }
 
+    /// The sequence policy of pane `id` (SECURITY-31): the global table, overridden by the
+    /// `security` block of the profile the user chose, then tightened by any other profile in
+    /// force. An unknown profile adds nothing.
+    fn pane_policy(&self, id: PaneKey) -> Policy {
+        let cfg = self.reloader.config();
+        let (chosen, others) = self.security_profiles(id);
+        let mut policy = match chosen {
+            Some(name) => self
+                .settings
+                .nav
+                .policy
+                .overridden_by(&profiles::security_of(cfg, name)),
+            None => self.settings.nav.policy.clone(),
+        };
+        for name in others {
+            policy = policy.tightened_by(&profiles::security_of(cfg, name));
+        }
+        policy
+    }
+
+    /// The two deny words of pane `id`: (local foreground, remote foreground).
+    pub(super) fn pane_deny_words(&self, id: PaneKey) -> (u32, u32) {
+        let policy = self.pane_policy(id);
+        (
+            self.deny_word_of(&policy, false),
+            self.deny_word_of(&policy, true),
+        )
+    }
+
+    /// Install pane `id`'s deny words again (its profile or the policy changed). A session
+    /// daemon's pane keeps the server's word.
+    pub(super) fn refresh_pane_words(&self, id: PaneKey) {
+        let (local, remote) = self.pane_deny_words(id);
+        if let Some(p) = self.panes.get(&id)
+            && p.remote.is_none()
+        {
+            p.shared.set_deny(local, remote);
+        }
+    }
+
     /// A kitty transmission asks to read a file (T-15 §5, T-18 §3 `graphics-file`): the
     /// pane's output waits for the answer, so every path answers (a dropped question is a
     /// deny). Nothing about the file is logged.
     fn on_graphics_file(&mut self, id: PaneKey, token: u64) {
         let remote = self.pane_remote(id);
-        let allow = match self.settings.nav.policy.decide(Class::GraphicsFile, remote) {
+        // The pane's own policy (a profile may tighten the class, SECURITY-31), never the table.
+        let allow = match self.pane_policy(id).decide(Class::GraphicsFile, remote) {
             Decision::Allow => true,
             Decision::Deny => false,
             Decision::Ask => match self
@@ -4342,6 +4816,13 @@ impl App {
             }
             return Spot::Strip;
         }
+        if let Some((id, _)) = self
+            .stack_headers(&g)
+            .into_iter()
+            .find(|(_, r)| r.contains(pt))
+        {
+            return Spot::StackHeader(id);
+        }
         let (px, py) = (x * self.scale(), y * self.scale());
         // Floats are last (on top): the topmost pane under the pointer wins.
         self.placed
@@ -4381,6 +4862,7 @@ impl App {
             Spot::Tab(i) => tab(i),
             Spot::TabClose(i) => tab(i).map(|t| t.child(0)),
             Spot::NewTab => Some(STRIP_ID.child(u64::MAX)),
+            Spot::StackHeader(id) => Some(header_widget(id)),
             Spot::BarButton(i) => self.bar.as_ref().map(|o| o.spec.id.child(i as u64 + 1)),
             Spot::Search(t) => Some(apoth_ui::searchbar::target_id(SEARCH_ID, t)),
             _ => None,
@@ -4423,6 +4905,13 @@ impl App {
 
     fn on_pointer_motion(&mut self, x: f64, y: f64) {
         self.pointer = Some((x, y));
+        if let Some(code) = self.bind_held {
+            self.bind_moved = true;
+            self.mouse_drag(code);
+        }
+        if let Some(tid) = self.tab_drag.filter(|_| self.left_down) {
+            self.drag_tab(tid, x);
+        }
         let spot = self.spot(x, y);
         let hover = self.spot_widget(spot);
         self.set_hover(hover);
@@ -4535,16 +5024,46 @@ impl App {
             // Strip controls act on release over the control they went down on.
             let w = self.spot_widget(spot);
             match spot {
+                Spot::StackHeader(id) => {
+                    // A header is a control: it goes down and comes up on the same line
+                    // to expand its member (T-13 §3). Only the left button expands.
+                    let hw = header_widget(id);
+                    if pressed {
+                        if code == BTN_LEFT {
+                            self.ui_state.press(hw);
+                        }
+                        self.send_layout();
+                        return;
+                    }
+                    let was = self.ui_state.release();
+                    if was == Some(hw) && code == BTN_LEFT {
+                        self.focus_pane_at(id);
+                    }
+                    self.send_layout();
+                    return;
+                }
                 Spot::Tab(_) | Spot::TabClose(_) | Spot::NewTab | Spot::Strip => {
                     if pressed {
                         if let Some(id) = w {
                             self.ui_state.press(id);
+                        }
+                        if code == BTN_LEFT
+                            && let Spot::Tab(i) = spot
+                        {
+                            // The tab held by the left button; moving the pointer reorders it.
+                            self.tab_drag = self
+                                .session
+                                .window(self.mux_win)
+                                .and_then(|w| w.tabs.get(i).copied());
                         }
                         self.send_layout();
                         return;
                     }
                     let was = self.ui_state.release();
                     let same = was.is_some() && was == w;
+                    if code == BTN_LEFT {
+                        self.tab_drag = None;
+                    }
                     match spot {
                         Spot::Tab(i) if same && code == BTN_LEFT => {
                             self.focus_tab(TabTarget::Index(i));
@@ -4644,34 +5163,52 @@ impl App {
         self.sync_autoscroll();
     }
 
-    /// Mouse binds (T-11 §3): exact modifiers, press or release. None are bound by default.
+    /// Mouse binds (T-11 §3, INPUT-34): exact modifiers. A press fires `double`/`triple` on a
+    /// multi-click, else `press`; a release fires `click` when the pointer did not move while
+    /// the button was held, else `release`. Only a press that was tracked releases. None are
+    /// bound by default.
     fn mouse_bind(&mut self, code: u32, pressed: bool) -> bool {
-        use apoth_action::key::{MouseButton as B, MouseOn};
-        if self.keymap.mouse.is_empty() {
+        let Some(button) = bind_button(code) else {
             return false;
-        }
-        let button = match code {
-            0x110 => B::Left,
-            0x111 => B::Right,
-            0x112 => B::Middle,
-            0x113 => B::Back,
-            0x114 => B::Forward,
-            _ => return false,
+        };
+        let (count, moved) = if pressed {
+            let at = self.pointer.unwrap_or((0.0, 0.0));
+            let interval = self.settings.input.multi_click;
+            let count = self.bind_clicks.press(Instant::now(), code, at, interval);
+            self.bind_held = Some(code);
+            self.bind_moved = false;
+            (count, false)
+        } else {
+            if self.bind_held.take() != Some(code) {
+                return false;
+            }
+            (1, std::mem::take(&mut self.bind_moved))
         };
         let Some(mods) = binds::bind_mods(self.held) else {
             return false;
         };
-        let on = if pressed {
-            MouseOn::Press
-        } else {
-            MouseOn::Release
+        for &on in crate::pointer::bind_phases(pressed, count, moved) {
+            let found = binds::mouse_lookup(&self.keymap, mods, button, on).map(<[Action]>::to_vec);
+            if let Some(actions) = found {
+                self.dispatch_user(actions);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `drag` mouse binds: fired on each motion while the bound button is held (INPUT-34).
+    /// They do not consume the motion, so selection still follows the pointer.
+    fn mouse_drag(&mut self, code: u32) {
+        let (Some(button), Some(mods)) = (bind_button(code), binds::bind_mods(self.held)) else {
+            return;
         };
-        let Some(actions) = binds::mouse_lookup(&self.keymap, mods, button, on) else {
-            return false;
-        };
-        let actions = actions.to_vec();
-        self.dispatch(actions, 0);
-        true
+        let found =
+            binds::mouse_lookup(&self.keymap, mods, button, apoth_action::key::MouseOn::Drag)
+                .map(<[Action]>::to_vec);
+        if let Some(actions) = found {
+            self.dispatch_user(actions);
+        }
     }
 
     fn on_scroll(&mut self, lines_y: i32, lines_x: i32) {
@@ -4745,27 +5282,40 @@ impl App {
             return false;
         };
         let actions = actions.to_vec();
-        self.dispatch(actions, 0);
+        self.dispatch_user(actions);
         true
     }
 
     // -------------------------------------------------------------------- IME
 
+    /// Enable or disable the seat's text input to match the window's focus and
+    /// `keyboard.ime` (INPUT-09). Only the focused window enables it.
+    fn ime_sync(&mut self) {
+        let want = ime_wanted(self.ime_focus, self.settings.ime);
+        let Some(seat) = self.seat else { return };
+        if want == self.ime_on {
+            return;
+        }
+        if want {
+            // The rectangle first: the seat caches it and sends it with the enable.
+            self.ime_send_rect();
+            self.handle.ime_enable(seat);
+        } else {
+            self.handle.ime_disable(seat);
+            self.view(ViewCmd::Preedit(None));
+        }
+        self.ime_on = want;
+    }
+
     fn on_ime(&mut self, e: ImeEvent) {
         match e {
             ImeEvent::Enter { .. } => {
-                if let Some(seat) = self.seat {
-                    // The rectangle first: the seat caches it and sends it with the enable.
-                    self.ime_send_rect();
-                    self.handle.ime_enable(seat);
-                    self.ime_on = true;
-                }
+                self.ime_focus = true;
+                self.ime_sync();
             }
             ImeEvent::Leave { .. } => {
-                if let Some(seat) = self.seat {
-                    self.handle.ime_disable(seat);
-                }
-                self.ime_on = false;
+                self.ime_focus = false;
+                self.ime_sync();
                 self.view(ViewCmd::Preedit(None));
             }
             ImeEvent::Preedit {
@@ -4948,10 +5498,18 @@ impl App {
                     self.send_unit(id, u);
                 }
             }
-            MainMsg::Compose(t) => self.kb.set_compose(t),
+            MainMsg::Compose(generation, t) => {
+                if generation == self.compose_gen {
+                    self.kb.set_compose(t);
+                }
+            }
             MainMsg::Remote(e) => self.on_remote(e),
             MainMsg::Askpass(e) => self.on_askpass(e),
-            MainMsg::Credential(id, on) => self.on_credential(id, on),
+            MainMsg::Credential(id, on) => {
+                self.on_credential(id, on);
+                // The broadcast indicator shows "paused" while the source is in that state.
+                self.send_layout();
+            }
             MainMsg::Prompt(id, a) => self.on_prompt(id, a),
             MainMsg::Abyss(a) => self.on_abyss(a),
             MainMsg::ReducedMotion(r) => self.on_reduced_motion(r),
@@ -5038,7 +5596,7 @@ impl App {
     fn on_events(&mut self, id: PaneKey, mut e: PaneEvents) {
         let uri = e.cwd.clone();
         if let Some(uri) = e.cwd.take() {
-            let path = crate::ctl::osc7::local_path(&uri, &self.hostname);
+            let path = crate::ctl::osc7::reported_path(&uri, &self.hostname);
             if let Some(p) = self.panes.get_mut(&id) {
                 p.cwd = path.clone();
                 let host = uri
@@ -5102,7 +5660,15 @@ impl App {
         if e.audio_unavailable {
             self.media_muted_notice(id);
         }
+        let vars_changed = !e.vars.is_empty();
         self.auto_pane_events(id, &mut e, uri.as_deref());
+        // The window title template may read a program-set variable, and the title above was
+        // rendered before this batch's variables were stored. Render it again so a SetUserVar
+        // shows at once, with or without an OSC 2 in the same write (UI-07, SHELLINTEGRATION-16).
+        if vars_changed && self.focused() == Some(id) {
+            let title = self.window_title_now();
+            self.handle.set_title(self.win, &title);
+        }
     }
 
     // --------------------------------------------------------------- lifecycle
@@ -5224,6 +5790,31 @@ impl App {
         }
     }
 
+    /// CONFIG-11: SIGUSR1 reloads the configuration (`reload::reload_signal`). Without it the
+    /// signal's default action ends the terminal.
+    fn start_reload_signal(&mut self) {
+        let rd = match crate::reload::reload_signal() {
+            Ok(rd) => rd,
+            Err(e) => {
+                tracing::warn!(errno = e.raw_os_error(), "cannot listen for SIGUSR1");
+                return;
+            }
+        };
+        let registered = self.lh.insert_source(
+            Generic::new(rd, Interest::READ, Mode::Level),
+            |_, rd, app: &mut App| {
+                if crate::reload::drain_reload_signal(rd) {
+                    tracing::info!("config reload requested by SIGUSR1");
+                    app.start_reload();
+                }
+                Ok(PostAction::Continue)
+            },
+        );
+        if let Err(e) = registered {
+            tracing::warn!(why = %e.error, "cannot listen for SIGUSR1");
+        }
+    }
+
     fn start_poll(&mut self) {
         self.watch_mode = WatchMode::Poll;
         let _ = self
@@ -5321,7 +5912,7 @@ impl App {
             );
         }
         if let Outcome::Applied(a) = &outcome {
-            let mut settings = Settings::from_config(self.reloader.config());
+            let mut settings = Settings::from_live_config(self.reloader.config());
             settings.diagnostics = self.reloader.diagnostics().len();
             tracing::info!(
                 keys = a.diff.keys.len(),
@@ -5352,7 +5943,7 @@ impl App {
             None => self.reloader.reset_runtime(key)?,
         };
         if let Some(a) = &change.applied {
-            let mut settings = Settings::from_config(self.reloader.config());
+            let mut settings = Settings::from_live_config(self.reloader.config());
             settings.diagnostics = self.reloader.diagnostics().len();
             tracing::info!(key, keys = a.diff.keys.len(), "runtime override applied");
             self.apply_applied(settings, a);
@@ -5398,25 +5989,52 @@ impl App {
     fn apply_applied(&mut self, settings: Settings, a: &Applied) {
         let f = flags_of(a);
         let old_padding = self.settings.padding;
+        let compose_changed = self.settings.compose != settings.compose;
+        let old_reflow = self.settings.term.reflow;
         self.settings = settings;
+        self.ime_sync();
+        if compose_changed {
+            self.compose_gen += 1;
+            spawn_compose(&self.to_main, self.compose_gen, &self.settings.compose);
+        }
         self.settings.apply_theme(&self.theme_colors());
         self.settings.glass.compositor_dark = self.abyss_theme.map(|t| t.dark);
         self.settings
             .glass
             .system_motion(self.system_reduced_motion);
         self.push_term_colors();
+        self.sync_opaque();
+        let t = &self.settings.term;
+        for pane in self.panes.values() {
+            let mut term = pane.shared.lock();
+            term.set_input_config(
+                t.widths.clone(),
+                t.backspace_bs,
+                t.alt_sends_escape,
+                t.alt_scroll,
+            );
+            let g = &t.graphics;
+            term.set_graphics_toggles(g.kitty, g.sixel, g.iterm2);
+            term.set_scrollback_limits(t.scrollback);
+            term.set_shell_integration(t.shell_integration);
+        }
         if f.render {
             self.send_render_update(f.font);
         }
         let ids: Vec<PaneKey> = self.panes.keys().copied().collect();
-        let deny = self.deny_word();
         for id in ids {
             self.send_view_settings(id);
             // A session-daemon pane keeps the server's word (it rode in the snapshot).
-            if let Some(p) = self.panes.get(&id)
+            self.refresh_pane_words(id);
+            if self.settings.term.reflow != old_reflow
+                && let Some(p) = self.panes.get(&id)
                 && p.remote.is_none()
             {
-                p.shared.deny.store(deny, Ordering::Release);
+                p.shared
+                    .post_term_op(crate::pane::TermOp::SetReflow(self.settings.term.reflow));
+                if let Some(io) = &p.io {
+                    let _ = rustix::io::write(&io.wake, &[crate::pane::WAKE_TERM_OP]);
+                }
             }
         }
         if f.title {
@@ -5436,10 +6054,10 @@ impl App {
             }
         }
         if f.term {
-            // HOOK(apoth-term): the running Term has no config setter yet (scrollback,
-            // OSC 52, default cursor, sync timeout in the io thread); these keys take effect
-            // for the next pane. The render-side sync timeout and echo window are live.
-            tracing::debug!("term-owned keys changed; they apply to new panes");
+            // The running Terms take scrollback and the graphics toggles above, and
+            // `scrollback.reflow` below. OSC 52, the default cursor and the sync timeout in
+            // the io thread still apply to new panes.
+            tracing::debug!("term-owned keys changed; some apply to new panes");
         }
         let mut new_restart = false;
         for (path, class) in &a.deferred {
@@ -5491,8 +6109,16 @@ impl App {
         }
     }
 
-    /// The theme colours in force: Abyss's under `theme "system"`, else the stock scheme.
+    /// The theme colours in force: a named scheme, Abyss's under `theme "system"`, else the
+    /// stock scheme.
     fn theme_colors(&self) -> apoth_eclipse::TermColors {
+        // A named scheme (T-10 §7) paints; a `light=… dark=…` pair follows Abyss's lightness.
+        if let Some(t) = self
+            .settings
+            .scheme_colors(self.abyss_theme.is_none_or(|t| t.dark))
+        {
+            return t;
+        }
         match self.abyss_theme {
             Some(t) if self.settings.theme_system => t,
             _ => apoth_eclipse::TermColors::stock(true),
@@ -5797,6 +6423,34 @@ struct Flags {
     term: bool,
 }
 
+/// Build the Compose table for `src` off the main thread and send it back tagged with `generation`
+/// (INPUT-08, INPUT-72). `Off` sends `None` at once and reads nothing. Nothing is logged: the
+/// file's contents are the user's rules, and its path stays out of the journal.
+fn spawn_compose(
+    to_main: &calloop::channel::Sender<MainMsg>,
+    generation: u64,
+    src: &ComposeSource,
+) {
+    let tx = to_main.clone();
+    let src = src.clone();
+    if src == ComposeSource::Off {
+        let _ = tx.send(MainMsg::Compose(generation, None));
+        return;
+    }
+    if let Err(e) = std::thread::Builder::new()
+        .name("apoth-compose".into())
+        .spawn(move || {
+            let table = match &src {
+                ComposeSource::File(p) => apoth_input::compose::table_from_file(p),
+                _ => apoth_input::compose::table_from_environment(),
+            };
+            let _ = tx.send(MainMsg::Compose(generation, table));
+        })
+    {
+        tracing::warn!(error = %e.kind(), "compose table not loaded");
+    }
+}
+
 fn flags_of(a: &Applied) -> Flags {
     let live = |s: Subsystem| a.keys_in(s).any(|k| k.reload == Reload::Live);
     let window = |f: &dyn Fn(&str) -> bool| {
@@ -5833,6 +6487,37 @@ mod tests {
         let mut new = old.clone();
         assert!(new.set_at(path, v, apoth_config::model::Origin::builtin()));
         apoth_config::reload::plan(apoth_config::diff(&old, &new), Vec::new())
+    }
+
+    #[test]
+    fn text_input_needs_focus_and_keyboard_ime() {
+        // INPUT-09: the seat's text input is on only for the focused window, and never with
+        // `keyboard.ime` off.
+        assert!(ime_wanted(true, true));
+        assert!(!ime_wanted(true, false));
+        assert!(!ime_wanted(false, true));
+        assert!(!ime_wanted(false, false));
+    }
+
+    #[test]
+    fn performable_binds_need_their_action_to_apply() {
+        let parse = |s| Action::parse_script(s).unwrap();
+        let copy = parse("selection.copy");
+        let scroll = parse("scroll.page-up");
+        let plain = InputModes::default();
+        let alt = InputModes::from_raw(bit::ALT_SCREEN, 0);
+        // INPUT-28: copy with no selection is a no-op, so the key passes through.
+        assert!(!performable(&copy, plain, false));
+        assert!(performable(&copy, plain, true));
+        // Scrolling on the alternate screen does nothing, so the key passes through there.
+        assert!(!performable(&scroll, alt, false));
+        assert!(performable(&scroll, plain, false));
+        // Any action of a list that can apply makes the bind consume the key.
+        assert!(performable(
+            &[copy[0].clone(), scroll[0].clone()],
+            alt,
+            true
+        ));
     }
 
     #[test]
@@ -6040,6 +6725,29 @@ xkb_keymap {
             );
         }
         assert!(handles("tab.new") && !handles("workspace.next"));
+    }
+
+    #[test]
+    fn every_registry_id_is_handled_or_has_a_reason() {
+        // AUTOMATION-16: an action absent from the dispatcher needs a recorded reason, and a
+        // reason never outlives the handler it describes.
+        for item in apoth_action::REGISTRY {
+            let listed = UNHANDLED.iter().any(|(id, _)| *id == item.id);
+            assert!(
+                handles(item.id) != listed,
+                "{} must be handled xor listed in UNHANDLED",
+                item.id
+            );
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for (id, why) in UNHANDLED {
+            assert!(!why.is_empty(), "{id} has no reason");
+            assert!(seen.insert(*id), "{id} is listed twice");
+            assert!(
+                apoth_action::REGISTRY.iter().any(|i| i.id == *id),
+                "{id} is not a registry id"
+            );
+        }
     }
 
     #[test]

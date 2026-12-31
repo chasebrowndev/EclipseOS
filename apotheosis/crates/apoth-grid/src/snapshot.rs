@@ -241,9 +241,12 @@ fn fill(page: &Page, slot: usize, cols: usize, out: &mut SnapRow) {
         out.cells.clear();
         out.cells.resize(cols, BLANK_CELL);
     }
+    // A page may be narrower than the screen (reflow keeps history pages at their own width);
+    // the columns it does not have are blank.
     let words = page.row_cell_bytes(slot);
-    debug_assert_eq!(words.len(), cols * 8);
+    debug_assert!(words.len() <= cols * 8);
     let mut memo = None;
+    let mut n = 0;
     for (dst, ch) in out.cells.iter_mut().zip(words.chunks_exact(8)) {
         let mut b = [0u8; 8];
         b.copy_from_slice(ch);
@@ -253,6 +256,10 @@ fn fill(page: &Page, slot: usize, cols: usize, out: &mut SnapRow) {
             &mut out.clusters,
             &mut memo,
         );
+        n += 1;
+    }
+    for dst in out.cells.iter_mut().skip(n) {
+        *dst = BLANK_CELL;
     }
 }
 

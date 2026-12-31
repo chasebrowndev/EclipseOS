@@ -12,8 +12,8 @@ use apoth_a11y::accesskit::{Action as AkAction, ActionRequest};
 use apoth_a11y::ids::{self, Target};
 use apoth_a11y::{
     Adapter, BarButtonModel, BarModel, Builder, ChipModel, MediaModel, MediaState, Notify,
-    PaletteModel, PaneModel, ProgressKind, ProgressModel, Request, RowText, SearchModel, TabModel,
-    TextModel, TooltipModel, WindowModel,
+    PaletteModel, PaneModel, ProgressKind, ProgressModel, Request, RowText, SearchModel,
+    SelectedCells, TabModel, TextModel, TooltipModel, WindowModel,
 };
 use apoth_grid::{SnapRow, WordChars};
 use apoth_mux::TabTarget;
@@ -41,6 +41,8 @@ pub(crate) struct Snap {
     id: PaneKey,
     rows: Vec<RowText>,
     cursor: Option<(usize, usize)>,
+    /// The selection the pane last drew (T-20 §2).
+    selection: Option<SelectedCells>,
     /// The media placements the pane last drew, by viewport row (T-20 §5).
     media: Vec<(usize, apoth_term::MediaPlacement)>,
 }
@@ -248,6 +250,9 @@ impl App {
                         id: *id,
                         rows,
                         cursor: c.visible.then_some((c.y, c.x)),
+                        selection: s
+                            .shown_selection()
+                            .map(|(start, end)| SelectedCells { start, end }),
                         media: s.media_shown_list(),
                     }
                 })
@@ -325,17 +330,14 @@ impl App {
                 let p = self.placed.iter().find(|p| p.id == s.id)?;
                 Some(PaneModel {
                     id: s.id,
-                    label: self
-                        .panes
-                        .get(&s.id)
-                        .map(|x| x.title.clone())
-                        .unwrap_or_default(),
+                    label: pane_label(self.shown_title(s.id)),
                     focused: Some(s.id) == focus,
                     origin: (f64::from(p.origin.0) / scale, f64::from(p.origin.1) / scale),
                     cell,
                     cols: u16::try_from(p.dims.1).unwrap_or(u16::MAX),
                     rows: s.rows,
                     cursor: s.cursor,
+                    selection: s.selection,
                     // No credential signal reaches the terminal yet (reported gap).
                     credential: false,
                     media: media_models(&s.media, p.origin, cell, scale, p.dims),
@@ -578,6 +580,16 @@ impl App {
     }
 }
 
+/// A pane's accessible name: its title, or the tab's fallback name when no title is set
+/// (ACCESSIBILITY-11; the tab reads the same fallback).
+fn pane_label(title: &str) -> String {
+    if title.is_empty() {
+        "shell".to_owned()
+    } else {
+        title.to_owned()
+    }
+}
+
 /// The badges as words for the tab's description (progress has its own node).
 fn badge_words(badges: &[Badge]) -> Vec<String> {
     badges
@@ -663,6 +675,12 @@ mod tests {
             20.0 + 5.0 * 16.0,
             "cut at the grid's last row"
         );
+    }
+
+    #[test]
+    fn panes_are_named_by_their_title_or_the_fallback() {
+        assert_eq!(pane_label("vim"), "vim");
+        assert_eq!(pane_label(""), "shell");
     }
 
     #[test]

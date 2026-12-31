@@ -40,3 +40,10 @@ Easier: prompts match the shell's glass; one blur implementation. Harder: the pr
 
 ## Revisit when
 A client-pixel leak through the blur is found (any measured contrast above the floor), the blur chain changes shape (passes, formats), prompts are drawn under the lock, or the capture rules for trusted UI change.
+
+## Amendment 2026-12-29: tinted cells, heavier tint, motion
+The owner asked for prompts that are unmistakably glass while staying readable.
+
+- "Opaque controls" is replaced: the phrase frame, untrusted block and entry field are panes of their own ground at .55 (`CELL_ALPHA`) over the blur. Rims stay crisp. The blur floor, and so what a client can make legible, is unchanged.
+- The body tint rises from .40 to .64 (dark) and .80 (light), and the adaptive tint (ADR 0092) is fixed at full (`PROMPT_ADAPT`). `text_reads_on_worst_case_glass` holds every text colour to 4:1 on the body and cells from a black to the brightest backdrop.
+- `prompt-open` and `prompt-close` animate the panel. The entrance is capped at the 750 ms arming delay and the exit at 300 ms. An answered prompt releases the seat at once; only its last picture moves. A panel crossing an output edge is blurred over the part that shows, and if the blur fails while it is leaving it is dropped.

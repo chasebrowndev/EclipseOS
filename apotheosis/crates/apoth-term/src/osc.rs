@@ -9,7 +9,7 @@ use apoth_vt::{StrEnd, StrHead, StrKind, StrRoute};
 
 use crate::color;
 use crate::config::deny;
-use crate::events::{ClipboardSet, CommandEvent, Mark, Progress, UserVar};
+use crate::events::{ClipboardSet, CommandEvent, Mark, Notification, Occasion, Progress, UserVar};
 use crate::machine::{Machine, StrMode};
 use crate::sgr;
 use crate::shell;
@@ -22,17 +22,31 @@ const CAP_DECRQSS: u32 = 64;
 /// Hyperlink URI and id limits (T-02 §1.4, T-18 §5).
 const MAX_URI: usize = 2083;
 const MAX_ID: usize = 250;
+/// OSC 99 chunks held at once, and the text kept per title or body.
+const NOTIFY99_PENDING: usize = 4;
+const NOTIFY99_TEXT: usize = 2048;
+
+/// An OSC 99 notification whose chunks are still arriving.
+#[derive(Debug)]
+pub(crate) struct Pending99 {
+    pub(crate) id: Vec<u8>,
+    pub(crate) title: String,
+    pub(crate) body: String,
+}
 
 enum Nine {
     Progress,
+    /// `9;9;<path>`: the working directory (INTEGRATION-25, T-14 §3).
+    Cwd,
     Silent,
     Text,
 }
 
 /// OSC 9 by its first field (T-03 / T-18 §6): everything up to `;`. A decimal 1-12 is a
-/// ConEmu sub-command (`4` is progress, the rest are consumed silently); any other field,
-/// including `4=` or `4:x`, is notification text. The head's selector stops at `=` and `:`
-/// (OSC 1337 needs that), so the byte that ended it is checked here.
+/// ConEmu sub-command (`4` is progress, `9` reports the working directory, the rest are
+/// consumed silently); any other field, including `4=` or `4:x`, is notification text. The
+/// head's selector stops at `=` and `:` (OSC 1337 needs that), so the byte that ended it is
+/// checked here.
 fn classify_nine(head: &StrHead) -> Nine {
     let sel = head.osc_selector();
     let field_ends = matches!(head.osc_selector_end(), 0 | b';');
@@ -45,6 +59,7 @@ fn classify_nine(head: &StrHead) -> Nine {
     }
     match v {
         4 => Nine::Progress,
+        9 => Nine::Cwd,
         1..=12 => Nine::Silent,
         _ => Nine::Text,
     }
@@ -98,6 +113,22 @@ pub(crate) fn b64_decode(s: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The path of an OSC 9;9 report (T-03 §3, INTEGRATION-25): an absolute path with one pair of
+/// surrounding double quotes removed. It is not percent-decoded, and any control character
+/// (NUL included) refuses it. The report is stored as the path itself, so a consumer tells it
+/// from an OSC 7 URI by the leading `/`.
+fn conemu_cwd(raw: &[u8]) -> Option<String> {
+    let raw = match raw {
+        [b'"', inner @ .., b'"'] => inner,
+        other => other,
+    };
+    if raw.first() != Some(&b'/') {
+        return None;
+    }
+    let s = String::from_utf8(raw.to_vec()).ok()?;
+    (!s.chars().any(char::is_control)).then_some(s)
+}
+
 impl Machine {
     pub(crate) fn str_start(&mut self, kind: StrKind, head: &StrHead) -> StrRoute {
         self.sbuf.clear();
@@ -123,6 +154,7 @@ impl Machine {
                     133 | 633 => (StrMode::Mark, CAP_133),
                     9 => match classify_nine(head) {
                         Nine::Progress => (StrMode::Progress, CAP_PROGRESS),
+                        Nine::Cwd => (StrMode::ConEmuCwd, CAP_SMALL),
                         Nine::Silent => return StrRoute::SKIP,
                         Nine::Text => (StrMode::Notify, CAP_NOTIFY),
                     },
@@ -253,7 +285,7 @@ impl Machine {
                         }
                     }
                 }
-                self.events.colors_changed = true;
+                self.colors_moved();
             }
             StrMode::ResetDyn(cmd) => {
                 match cmd - 100 {
@@ -262,15 +294,25 @@ impl Machine {
                     12 => self.cursor_color = self.cfg.cursor_color,
                     _ => return,
                 }
-                self.events.colors_changed = true;
+                self.colors_moved();
             }
             StrMode::Cwd => {
-                if let Ok(s) = String::from_utf8(buf.to_vec())
+                if self.cfg.shell_integration
+                    && let Ok(s) = String::from_utf8(buf.to_vec())
                     && s.starts_with("file://")
                     && !s.chars().any(char::is_control)
                 {
                     self.cwd_uri = Some(s.clone());
                     self.events.cwd = Some(s);
+                }
+            }
+            StrMode::ConEmuCwd => {
+                // The buffer is `9;<path>`. A report that is not an absolute path is ignored.
+                if self.cfg.shell_integration
+                    && let Some(path) = conemu_cwd(buf.strip_prefix(b"9;").unwrap_or_default())
+                {
+                    self.cwd_uri = Some(path.clone());
+                    self.events.cwd = Some(path);
                 }
             }
             StrMode::Link => self.osc_link(buf),
@@ -282,7 +324,7 @@ impl Machine {
             StrMode::Notify => {
                 let t = sanitize(buf);
                 if !t.is_empty() {
-                    self.events.push_notification(9, t);
+                    self.events.push_notification(Notification::plain(9, t));
                 }
             }
             StrMode::Notify777 => {
@@ -297,39 +339,11 @@ impl Machine {
                         _ => body,
                     };
                     if !t.is_empty() {
-                        self.events.push_notification(777, t);
+                        self.events.push_notification(Notification::plain(777, t));
                     }
                 }
             }
-            StrMode::Notify99 => {
-                // `metadata;payload`; title and body payloads each become a notification,
-                // every other payload kind (close, query, alive, icon) is consumed.
-                let mut f = buf.splitn(2, |&b| b == b';');
-                let meta = f.next().unwrap_or_default();
-                let Some(payload) = f.next() else { return };
-                let (mut kind_ok, mut b64) = (true, false);
-                for kv in meta.split(|&b| b == b':') {
-                    match kv {
-                        b"e=1" => b64 = true,
-                        [b'p', b'=', v @ ..] => kind_ok = v == b"title" || v == b"body",
-                        _ => {}
-                    }
-                }
-                if !kind_ok {
-                    return;
-                }
-                let t = if b64 {
-                    match b64_decode(payload) {
-                        Some(d) => sanitize(&d),
-                        None => return,
-                    }
-                } else {
-                    sanitize(payload)
-                };
-                if !t.is_empty() {
-                    self.events.push_notification(99, t);
-                }
-            }
+            StrMode::Notify99 => self.osc_notify99(buf),
             StrMode::Progress => {
                 let s = String::from_utf8_lossy(buf);
                 let mut f = s.split(';');
@@ -357,36 +371,109 @@ impl Machine {
         }
     }
 
-    /// XTGETTCAP (T-19 §4): hex names, one reply each, stop at the first unknown or
-    /// invalid name. Nothing received is echoed except as hex of a table name.
+    /// XTGETTCAP (T-19 §4): answered by the one table `apoth-terminfo` compiles from, so
+    /// advertised and answered capabilities cannot drift (PACKAGING-09). One reply per
+    /// name; processing stops at the first unknown or invalid name.
     fn xtgettcap(&mut self, buf: &[u8]) {
-        for part in buf.split(|&b| b == b';') {
-            let Some(name) = unhex(part) else {
-                self.reply(b"\x1bP0+r\x1b\\".to_vec());
-                return;
-            };
-            let value: Option<Option<&str>> = match name.as_slice() {
-                b"TN" => Some(Some("xterm-256color")),
-                b"Co" | b"colors" => Some(Some("256")),
-                b"RGB" => Some(Some("8/8/8")),
-                b"Tc" => Some(None),
-                _ => None,
-            };
-            let Some(value) = value else {
-                let r = format!("\x1bP0+r{}\x1b\\", hex_upper(&name));
-                self.reply_str(r);
-                return;
-            };
-            let r = match value {
-                Some(v) => format!(
-                    "\x1bP1+r{}={}\x1b\\",
-                    hex_upper(&name),
-                    hex_upper(v.as_bytes())
-                ),
-                None => format!("\x1bP1+r{}\x1b\\", hex_upper(&name)),
-            };
-            self.reply_str(r);
+        let replies = apoth_terminfo::xtgettcap(buf, &self.cfg.term_name);
+        for r in replies {
+            self.reply(r);
         }
+    }
+
+    /// OSC 99 (INTEGRATION-01, -02): `metadata ; payload`. Title and body chunks with the
+    /// same `i=` accumulate until a chunk with `d=0` is not sent (`d=1`, the default); then
+    /// one notification goes out with the occasion (`o=`) and urgency (`u=`) of that last
+    /// chunk. Other payload kinds (close, buttons, query, alive, icon) are consumed.
+    fn osc_notify99(&mut self, buf: &[u8]) {
+        let mut f = buf.splitn(2, |&b| b == b';');
+        let meta = f.next().unwrap_or_default();
+        let Some(payload) = f.next() else { return };
+        let (mut id, mut done, mut kind, mut b64) = (&b""[..], true, &b"title"[..], false);
+        let (mut occasion, mut urgency) = (Occasion::Always, 1u8);
+        for kv in meta.split(|&b| b == b':') {
+            let Some(eq) = kv.iter().position(|&b| b == b'=') else {
+                continue;
+            };
+            let (k, v) = (&kv[..eq], &kv[eq + 1..]);
+            match k {
+                b"i" => id = v,
+                b"d" => done = v != b"0",
+                b"p" => kind = v,
+                b"e" => b64 = v == b"1",
+                b"o" => {
+                    occasion = match v {
+                        b"unfocused" => Occasion::Unfocused,
+                        b"invisible" => Occasion::Invisible,
+                        _ => Occasion::Always,
+                    }
+                }
+                b"u" => {
+                    urgency = if v == b"0" || v == b"2" {
+                        v[0] - b'0'
+                    } else {
+                        1
+                    }
+                }
+                _ => {}
+            }
+        }
+        let title = match kind {
+            b"title" => true,
+            b"body" => false,
+            _ => return,
+        };
+        if id.len() > MAX_ID {
+            return;
+        }
+        let text = if b64 {
+            match b64_decode(payload) {
+                Some(d) => sanitize(&d),
+                None => return,
+            }
+        } else {
+            sanitize(payload)
+        };
+        let slot = match self.notify99.iter().position(|p| p.id == id) {
+            Some(i) => i,
+            None => {
+                if self.notify99.len() >= NOTIFY99_PENDING {
+                    self.notify99.remove(0);
+                }
+                self.notify99.push(Pending99 {
+                    id: id.to_vec(),
+                    title: String::new(),
+                    body: String::new(),
+                });
+                self.notify99.len() - 1
+            }
+        };
+        let p = &mut self.notify99[slot];
+        let field = if title { &mut p.title } else { &mut p.body };
+        if field.len() + text.len() <= NOTIFY99_TEXT {
+            field.push_str(&text);
+        }
+        if !done {
+            return;
+        }
+        let p = self.notify99.remove(slot);
+        if p.title.is_empty() && p.body.is_empty() {
+            return;
+        }
+        // A title-only OSC 99 (no `p=body` chunk) is shown as its text, so the plain
+        // payload form reads as the notification text (T03-OSC99-777 fixtures).
+        let (title, text) = if p.body.is_empty() {
+            (String::new(), p.title)
+        } else {
+            (p.title, p.body)
+        };
+        self.events.push_notification(Notification {
+            source: 99,
+            title,
+            text,
+            occasion,
+            urgency,
+        });
     }
 
     fn osc_palette(&mut self, buf: &[u8], term: &[u8]) {
@@ -405,7 +492,7 @@ impl Machine {
                 self.reply(r);
             } else if let Some(c) = color::parse(spec) {
                 self.palette[i] = c;
-                self.events.colors_changed = true;
+                self.colors_moved();
             }
         }
     }
@@ -432,7 +519,7 @@ impl Machine {
                     11 => self.bg = c,
                     _ => self.cursor_color = c,
                 }
-                self.events.colors_changed = true;
+                self.colors_moved();
             }
         }
     }
@@ -511,6 +598,9 @@ impl Machine {
 
     /// OSC 133 / 633 marks (T-14 §1). `A`-`D` raise a mark event; `L` and `P` do not.
     fn osc_mark(&mut self, buf: &[u8]) {
+        if !self.cfg.shell_integration {
+            return;
+        }
         let Some(&k) = buf.first() else {
             return;
         };
@@ -704,28 +794,6 @@ impl Machine {
             None => self.reply_str("\x1bP0$r\x1b\\".to_string()),
         }
     }
-}
-
-fn hex_upper(b: &[u8]) -> String {
-    use std::fmt::Write;
-    b.iter().fold(String::new(), |mut s, x| {
-        let _ = write!(s, "{x:02X}");
-        s
-    })
-}
-
-/// Hex (either case, even length, non-empty) to bytes.
-fn unhex(h: &[u8]) -> Option<Vec<u8>> {
-    if h.is_empty() || !h.len().is_multiple_of(2) {
-        return None;
-    }
-    h.chunks(2)
-        .map(|p| {
-            let hi = char::from(p[0]).to_digit(16)?;
-            let lo = char::from(p[1]).to_digit(16)?;
-            u8::try_from(hi * 16 + lo).ok()
-        })
-        .collect()
 }
 
 #[cfg(test)]

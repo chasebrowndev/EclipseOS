@@ -68,8 +68,16 @@ pub struct TermConfig {
     pub osc52_write: bool,
     /// Width policy (T-04 §3).
     pub widths: Widths,
+    /// `keyboard.backspace` is `bs`: DECBKM starts set, so Backspace sends 0x08.
+    pub backspace_bs: bool,
+    /// `keyboard.alt-sends-escape`: the power-on and RIS value of mode 1036 (Alt prefixes ESC).
+    pub alt_sends_escape: bool,
+    /// `mouse.alternate-scroll-mode`: the power-on and RIS value of mode 1007 (INPUT-24).
+    pub alt_scroll: bool,
     /// Application SemVer for DA2 and XTVERSION.
     pub version: (u32, u32, u32),
+    /// The `TERM` exported to this pane's child: the `TN` answer of XTGETTCAP (T-19 §4).
+    pub term_name: String,
     /// Images: caps, quotas, which protocols are on (`graphics.*`, T-15). DA1 advertises
     /// sixel (attribute 4) when `graphics.sixel` is on.
     pub graphics: crate::graphics::GraphicsConfig,
@@ -77,6 +85,9 @@ pub struct TermConfig {
     pub cell_px: (u32, u32),
     /// Scrollback limits of the primary screen.
     pub scrollback: Limits,
+    /// `scrollback.reflow`: re-wrap the primary screen's wrapped lines on a column resize
+    /// (T-02 §3). `false` truncates or pads instead.
+    pub reflow: bool,
     /// Title stack depth (spec gap; xterm's 10).
     pub title_stack_max: usize,
     /// Default foreground, background, cursor colour.
@@ -93,6 +104,9 @@ pub struct TermConfig {
     pub cursor: CursorStyle,
     /// Denied sequence classes ([`deny`] bits; 0 = everything allowed).
     pub deny: u32,
+    /// `shell-integration.enabled`: when off, OSC 7 (cwd) and OSC 133/633 (marks, blocks) are
+    /// ignored as if the terminal did not know them (SHELLINTEGRATION-01).
+    pub shell_integration: bool,
 }
 
 impl Default for TermConfig {
@@ -113,10 +127,15 @@ impl Default for TermConfig {
             osc52_max: 1 << 20,
             osc52_write: true,
             widths: Widths::default(),
+            backspace_bs: false,
+            alt_sends_escape: true,
+            alt_scroll: true,
             version,
+            term_name: "xterm-256color".to_owned(),
             graphics: crate::graphics::GraphicsConfig::default(),
             cell_px: (8, 16),
             scrollback: Limits::default(),
+            reflow: true,
             title_stack_max: 10,
             fg: (0xe5, 0xe5, 0xe5),
             bg: (0, 0, 0),
@@ -128,6 +147,7 @@ impl Default for TermConfig {
                 blink: false,
             },
             deny: 0,
+            shell_integration: true,
         }
     }
 }

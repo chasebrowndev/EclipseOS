@@ -41,6 +41,7 @@ pub mod erase;
 pub mod indicator;
 pub mod install;
 pub mod modal;
+mod motion;
 pub mod notice;
 pub mod panel;
 pub mod phrase;
@@ -75,7 +76,13 @@ use smithay::{
     utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform, SERIAL_COUNTER},
 };
 
-use crate::{render::AbyssRenderElement, state::AbyssState};
+use crate::{
+    render::{
+        anim::track::{pivot, Transform as Placing},
+        AbyssRenderElement,
+    },
+    state::AbyssState,
+};
 pub use modal::{Button, Modal, Role};
 
 /// §3.2: a prompt nobody answers fails closed after this long.
@@ -114,6 +121,22 @@ struct Open {
     pressed: Option<usize>,
     /// When it went up; input before `shown + ARM` is ignored.
     shown: Instant,
+    /// The entrance, while it lasts.
+    motion: Option<motion::Motion>,
+}
+
+/// The uploaded panel per renderer and device scale, with the focus it was
+/// drawn with.
+type Art = BTreeMap<(ContextId<GlesTexture>, usize), (usize, TextureBuffer<GlesTexture>)>;
+
+/// An answered prompt on its way out: its last picture and nothing else. It
+/// holds no seat and takes no input.
+#[derive(Debug)]
+struct Leaving {
+    token: u64,
+    layout: modal::Layout,
+    art: Art,
+    motion: motion::Motion,
 }
 
 /// Where the glass panel sits on one output, in output-local physical pixels,
@@ -132,6 +155,8 @@ struct PanelGlass {
     focus: usize,
     /// The buttons, as lens members over the panel.
     buttons: Vec<crate::render::PromptMember>,
+    /// The panel is on its way out: with no blur it is dropped, not redrawn.
+    leaving: bool,
 }
 
 /// Trusted-UI state, owned by `AbyssState`.
@@ -142,7 +167,8 @@ pub struct TrustedUi {
     /// drawn with. Kept across frames so the damage tracker sees the same
     /// element. A texture belongs to one GPU's context, and each GPU draws its
     /// own outputs (ADR 0084), so the renderer is part of the key.
-    art: BTreeMap<(ContextId<GlesTexture>, usize), (usize, TextureBuffer<GlesTexture>)>,
+    art: Art,
+    leaving: Option<Leaving>,
     /// The opaque panel per renderer and device scale: what is drawn when the
     /// glass body cannot be built (ADR 0128). Same key and lifetime as `art`.
     art_solid: BTreeMap<(ContextId<GlesTexture>, usize), (usize, TextureBuffer<GlesTexture>)>,
@@ -197,6 +223,23 @@ impl TrustedUi {
         }
     }
 
+    /// Whether a prompt is still moving, so frames must keep coming.
+    pub(crate) fn animating(&self) -> bool {
+        let entering = self.open.as_ref().and_then(|o| o.motion);
+        self.leaving.is_some() || entering.is_some_and(|m| m.running(Instant::now()))
+    }
+
+    /// Start the answered or withdrawn prompt `o` on its way out.
+    fn leave(&mut self, o: &Open, motion: Option<motion::Motion>) {
+        let art = std::mem::take(&mut self.art);
+        self.leaving = motion.map(|motion| Leaving {
+            token: o.modal.token,
+            layout: o.layout.clone(),
+            art,
+            motion,
+        });
+    }
+
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
@@ -232,12 +275,20 @@ pub fn open(state: &mut AbyssState, modal: modal::Modal) -> bool {
     let token = modal.token;
     let focus = modal.safe();
     let layout = modal::layout(&modal);
+    // Another page of the prompt that just closed changes in place.
+    let same_page = state
+        .trusted_ui
+        .leaving
+        .take()
+        .is_some_and(|l| l.token == token || (panel::owns(state, l.token) && panel::owns(state, token)));
+    let motion = (!same_page).then(|| motion::Motion::new(state, false)).flatten();
     state.trusted_ui.open = Some(Open {
         modal,
         layout,
         focus,
         pressed: None,
         shown: Instant::now(),
+        motion,
     });
     state.trusted_ui.art.clear();
     state.trusted_ui.art_solid.clear();
@@ -368,9 +419,9 @@ fn choose(state: &mut AbyssState, button: usize, timed_out: bool) {
     let Some(o) = state.trusted_ui.open.take() else {
         return;
     };
-    state.trusted_ui.art.clear();
+    let motion = motion::Motion::new(state, true);
+    state.trusted_ui.leave(&o, motion);
     state.trusted_ui.art_solid.clear();
-    state.trusted_ui.dim.clear();
     let Some(b) = o.modal.buttons().get(button) else {
         return;
     };
@@ -459,10 +510,11 @@ fn cancel(state: &mut AbyssState, token: u64) {
     if state.trusted_ui.token() != Some(token) {
         return;
     }
-    state.trusted_ui.open = None;
-    state.trusted_ui.art.clear();
+    let motion = motion::Motion::new(state, true);
+    if let Some(o) = state.trusted_ui.open.take() {
+        state.trusted_ui.leave(&o, motion);
+    }
     state.trusted_ui.art_solid.clear();
-    state.trusted_ui.dim.clear();
     crate::backend::damage_all(state);
     state.refresh_pointer_focus();
     // The other owners schedule only their own queues here.
@@ -511,6 +563,10 @@ pub fn elements(
     output_loc: Point<i32, Logical>,
 ) -> Vec<AbyssRenderElement> {
     ui.glass = None;
+    let now = Instant::now();
+    if locked || ui.leaving.as_ref().is_some_and(|l| !l.motion.running(now)) {
+        ui.leaving = None;
+    }
     if locked {
         return Vec::new();
     }
@@ -529,89 +585,102 @@ pub fn elements(
         output_loc,
         logical,
     ));
-    let Some(o) = ui.open.as_ref() else {
-        return cards;
-    };
     let fractional = output.current_scale().fractional_scale();
     let scale = Scale::from(fractional);
     // Whole device pixels, like the annotation cards: the font is a bitmap.
     let dev = (fractional.round() as usize).max(1);
-
     let key = (renderer.context_id(), dev);
 
-    let mut out = Vec::with_capacity(2);
-    if ui.art.get(&key).map(|(f, _)| *f != o.focus).unwrap_or(true) {
-        // The glass panel: the body ground is left transparent, and
-        // `splice_glass` draws the tinted blur under it (ADR 0128).
-        let raster = modal::rasterize_with(
-            &o.modal,
-            o.focus,
-            dev,
-            ui.phrase.as_ref().map(phrase::Phrase::as_str),
-            colors,
-            true,
-        );
-        match upload(renderer, &raster, dev) {
-            Some(buffer) => {
-                ui.art.insert(key.clone(), (o.focus, buffer));
-            }
-            None => {
-                // No panel means no way to answer; the dim still holds the
-                // seat visibly and the timeout still resolves it.
-                tracing::error!("trusted prompt upload failed");
-                ui.art.remove(&key);
+    if let Some(o) = ui.open.as_ref() {
+        if ui.art.get(&key).map(|(f, _)| *f != o.focus).unwrap_or(true) {
+            // The glass panel: the body ground is left transparent, and
+            // `splice_glass` draws the tinted blur under it (ADR 0128).
+            let raster = modal::rasterize_with(
+                &o.modal,
+                o.focus,
+                dev,
+                ui.phrase.as_ref().map(phrase::Phrase::as_str),
+                ui.colors(),
+                true,
+            );
+            match upload(renderer, &raster, dev) {
+                Some(buffer) => {
+                    ui.art.insert(key.clone(), (o.focus, buffer));
+                }
+                None => {
+                    // No panel means no way to answer; the dim still holds the
+                    // seat visibly and the timeout still resolves it.
+                    tracing::error!("trusted prompt upload failed");
+                    ui.art.remove(&key);
+                }
             }
         }
     }
-    if let Some((_, buffer)) = ui.art.get(&key) {
-        let local = centre(Rectangle::new(output_loc, logical), &o.layout) - output_loc;
-        // The panel's physical rectangle, from the same logical placement the
-        // texture uses, so the blur body and the texture agree to the pixel.
-        let origin: Point<i32, Physical> = local.to_f64().to_physical(scale).to_i32_round();
-        let size = Size::<i32, Physical>::from((
-            (o.layout.w as f64 * fractional).round() as i32,
-            (o.layout.h as f64 * fractional).round() as i32,
-        ));
-        ui.glass = Some(PanelGlass {
-            rect: Rectangle::new(origin, size),
-            radius: (modal::PANEL_R as f64 * fractional) as f32,
-            scale,
-            tint: colors.glass_tint(),
-            light: ui.light,
-            local,
-            key: key.clone(),
-            focus: o.focus,
-            buttons: o
-                .layout
-                .buttons
-                .iter()
-                .map(|&(bx, by, bw, bh)| crate::render::PromptMember {
-                    rect: Rectangle::new(
-                        (
-                            origin.x + (bx as f64 * fractional).round() as i32,
-                            origin.y + (by as f64 * fractional).round() as i32,
-                        )
-                            .into(),
-                        (
-                            (bw as f64 * fractional).round() as i32,
-                            (bh as f64 * fractional).round() as i32,
-                        )
-                            .into(),
-                    ),
-                    radius: (bh as f64 * fractional / 2.0) as f32,
-                })
-                .collect(),
-        });
-        out.push(AbyssRenderElement::Texture(
-            TextureRenderElement::from_texture_buffer(
-                local.to_f64().to_physical(scale),
-                buffer,
-                None,
-                None,
-                None,
-                Kind::Unspecified,
-            ),
-        ));
+
+    let colors = ui.colors();
+    let (layout, art, motion, leaving) = match (ui.open.as_ref(), ui.leaving.as_ref()) {
+        (Some(o), _) => (&o.layout, &ui.art, o.motion, false),
+        (None, Some(l)) => (&l.layout, &l.art, Some(l.motion), true),
+        (None, None) => return cards,
+    };
+
+    let mut out = Vec::with_capacity(2);
+    // Where the panel rests, and where its motion has it this frame.
+    let rest = Rectangle::new(
+        centre(Rectangle::new(output_loc, logical), layout) - output_loc,
+        (layout.w as i32, layout.h as i32).into(),
+    );
+    let (t, dim_in) = motion.map_or((Placing::identity(), 1.0), |m| m.sample(rest, logical, now));
+    let about = pivot(&t, rest);
+    let drawn = t.map(rest, about);
+    if let Some((focus, buffer)) = art.get(&key) {
+        // A lens must lie wholly on the output: a panel crossing an edge is
+        // blurred over the part that shows, so it is never clear glass.
+        let screen = Rectangle::new((0, 0).into(), logical.to_f64().to_physical(scale).to_i32_round());
+        let place = |r: Rectangle<i32, Logical>| -> Option<Rectangle<i32, Physical>> {
+            let r = Rectangle::<i32, Physical>::new(
+                r.loc.to_f64().to_physical(scale).to_i32_round(),
+                r.size.to_f64().to_physical(scale).to_i32_round(),
+            );
+            r.intersection(screen).filter(|r| !r.is_empty())
+        };
+        if let Some(rect) = place(drawn) {
+            ui.glass = Some(PanelGlass {
+                rect,
+                radius: (modal::PANEL_R as f64 * fractional) as f32,
+                scale,
+                tint: colors.glass_tint(),
+                light: ui.light,
+                local: drawn.loc,
+                key: key.clone(),
+                focus: *focus,
+                buttons: layout
+                    .buttons
+                    .iter()
+                    .filter_map(|&(bx, by, bw, bh)| {
+                        let button = Rectangle::new(
+                            rest.loc + Point::from((bx as i32, by as i32)),
+                            (bw as i32, bh as i32).into(),
+                        );
+                        place(t.map(button, about)).map(|rect| crate::render::PromptMember {
+                            rect,
+                            radius: (bh as f64 * fractional / 2.0) as f32,
+                        })
+                    })
+                    .collect(),
+                leaving,
+            });
+            out.push(AbyssRenderElement::Texture(
+                TextureRenderElement::from_texture_buffer(
+                    drawn.loc.to_f64().to_physical(scale),
+                    buffer,
+                    Some(t.alpha),
+                    None,
+                    t.scaled().then_some(drawn.size),
+                    Kind::Unspecified,
+                ),
+            ));
+        }
     }
     let dim = ui
         .dim
@@ -621,7 +690,7 @@ pub fn elements(
         dim,
         Point::from((0, 0)),
         scale,
-        DIM_ALPHA,
+        DIM_ALPHA * dim_in,
         Kind::Unspecified,
     )));
     out.extend(cards);
@@ -688,6 +757,10 @@ pub fn splice_glass(
             for (i, el) in lens.into_iter().enumerate() {
                 elements.insert(panel_at + 1 + i, AbyssRenderElement::Blur(el));
             }
+        }
+        None if g.leaving => {
+            // Nothing to answer any more: drop it rather than show it clear.
+            elements.remove(panel_at);
         }
         None => {
             // Opaque fallback, drawn with the same placement and focus.
@@ -890,6 +963,12 @@ fn dump_trusted_surfaces() {
     };
     let write = |name: &str, m: &modal::Modal, phrase: Option<&str>| {
         raw(name, &modal::rasterize(m, m.safe(), 2, phrase, &modal::DARK));
+        for (scheme, p) in [("", &modal::DARK), ("-light", &modal::LIGHT)] {
+            raw(
+                &format!("{name}{scheme}-glass"),
+                &modal::rasterize_with(m, m.safe(), 2, phrase, p, true),
+            );
+        }
         raw(
             &format!("{name}-light"),
             &modal::rasterize(m, m.safe(), 2, phrase, &modal::LIGHT),

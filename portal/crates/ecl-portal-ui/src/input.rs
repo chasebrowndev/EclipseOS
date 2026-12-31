@@ -24,7 +24,6 @@ pub fn nav_from(key: &Key, mods: Modifiers) -> Option<Nav> {
         Key::Character(c) if !(mods.control() || mods.alt() || mods.logo()) => {
             match c.to_lowercase().as_str() {
                 "a" => Some(Nav::Audio),
-                "r" => Some(Nav::Remember),
                 _ => None,
             }
         }
@@ -68,8 +67,8 @@ mod tests {
         let a = Key::Character("a".into());
         assert_eq!(nav_from(&a, Modifiers::empty()), Some(Nav::Audio));
         assert_eq!(
-            nav_from(&Key::Character("R".into()), Modifiers::SHIFT),
-            Some(Nav::Remember)
+            nav_from(&Key::Character("A".into()), Modifiers::SHIFT),
+            Some(Nav::Audio)
         );
         assert_eq!(nav_from(&a, Modifiers::CTRL), None);
         assert_eq!(nav_from(&a, Modifiers::ALT), None);

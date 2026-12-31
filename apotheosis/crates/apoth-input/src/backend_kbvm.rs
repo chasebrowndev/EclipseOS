@@ -244,7 +244,10 @@ impl KeyboardBackend for KbvmBackend {
         let eff = ModifierMask(self.mods_effective);
 
         let cur = table.lookup(group, eff, kc).with_ctrl_transform(false);
-        let remaining = cur.remaining_mods().0;
+        // Shift stays reported while it is active, even when the key type consumed it: the
+        // CSI u modifier field carries every active Shift and the shifted alternate key needs
+        // it (INPUT-04, INPUT-66). Other consumed modifiers are still removed (INPUT-06).
+        let remaining = cur.remaining_mods().0 | (self.mods_effective & self.mods.shift);
         let repeats = cur.repeats();
         let first = cur.into_iter().next()?;
         let sym = first.keysym();
@@ -458,96 +461,7 @@ mod tests {
 
     /// A self-contained keymap: group 1 us, group 2 de, group 3 ru on the keys the tests
     /// use. Keycodes are xkb codes (evdev + 8). No host files are involved.
-    const KEYMAP: &str = r#"
-xkb_keymap {
-  xkb_keycodes "t" {
-    minimum = 8; maximum = 255;
-    <ESC> = 9; <AE02> = 11; <AE11> = 20; <AE12> = 21;
-    <BKSP> = 22; <TAB> = 23; <AD01> = 24; <AD06> = 29; <AD11> = 34;
-    <RTRN> = 36; <LCTL> = 37; <AC01> = 38; <LFSH> = 50; <AB01> = 52; <AB03> = 54;
-    <SPCE> = 65; <CAPS> = 66; <FK01> = 67; <NMLK> = 77; <KP7> = 79; <LALT> = 64;
-    <LEFT> = 113; <LVL3> = 92; <LWIN> = 133; <HYPR> = 207; <I253> = 253;
-  };
-  xkb_types "t" {
-    virtual_modifiers NumLock, LevelThree;
-    type "ONE_LEVEL" { modifiers = None; map[None] = Level1; };
-    type "TWO_LEVEL" { modifiers = Shift; map[Shift] = Level2; };
-    type "ALPHABETIC" {
-      modifiers = Shift + Lock;
-      map[Shift] = Level2; map[Lock] = Level2;
-    };
-    type "ALT_LEVEL3" {
-      modifiers = Shift + LevelThree;
-      map[Shift] = Level2; map[LevelThree] = Level3; map[Shift + LevelThree] = Level4;
-    };
-    type "KEYPAD" {
-      modifiers = Shift + NumLock;
-      map[None] = Level1; map[Shift] = Level2; map[NumLock] = Level2;
-      map[Shift + NumLock] = Level1;
-    };
-  };
-  xkb_compat "t" {
-    virtual_modifiers NumLock, LevelThree, Alt, Super, Hyper;
-    interpret.useModMapMods = AnyLevel;
-    interpret.repeat = False;
-    interpret Any + AnyOf(all) { action = SetMods(modifiers = modMapMods, clearLocks); };
-    interpret Num_Lock + AnyOf(all) {
-      virtualModifier = NumLock; action = LockMods(modifiers = NumLock);
-    };
-    interpret ISO_Level3_Shift + AnyOf(all) {
-      virtualModifier = LevelThree; action = SetMods(modifiers = LevelThree);
-    };
-    interpret Alt_L + AnyOf(all) { virtualModifier = Alt; action = SetMods(modifiers = modMapMods); };
-    interpret Super_L + AnyOf(all) { virtualModifier = Super; action = SetMods(modifiers = modMapMods); };
-    interpret Hyper_L + AnyOf(all) { virtualModifier = Hyper; action = SetMods(modifiers = modMapMods); };
-  };
-  xkb_symbols "t" {
-    name[Group1] = "us"; name[Group2] = "de"; name[Group3] = "ru";
-    key.repeat = true;
-    key <ESC> { [ Escape ] };
-    key <AE02> { type = "TWO_LEVEL", symbols[Group1] = [ 2, at ], symbols[Group2] = [ 2, quotedbl ] };
-    key <AE11> { type = "TWO_LEVEL", symbols[Group1] = [ minus, underscore ], symbols[Group2] = [ ssharp, question ] };
-    key <AE12> { type = "TWO_LEVEL", symbols[Group1] = [ equal, plus ], symbols[Group2] = [ dead_acute, dead_grave ] };
-    key <BKSP> { [ BackSpace ] };
-    key <TAB> { type = "TWO_LEVEL", symbols[Group1] = [ Tab, ISO_Left_Tab ] };
-    key <AD01> {
-      type[Group1] = "ALPHABETIC", type[Group2] = "ALT_LEVEL3",
-      symbols[Group1] = [ q, Q ], symbols[Group2] = [ q, Q, at, Q ]
-    };
-    key <AD06> { type = "ALPHABETIC", symbols[Group1] = [ y, Y ], symbols[Group2] = [ z, Z ] };
-    key <AD11> { type = "ALPHABETIC", symbols[Group1] = [ bracketleft, braceleft ], symbols[Group2] = [ udiaeresis, Udiaeresis ] };
-    key <RTRN> { [ Return ] };
-    key <LCTL> { [ Control_L ] };
-    key <AC01> { type = "ALPHABETIC", symbols[Group1] = [ a, A ] };
-    key <LFSH> { [ Shift_L ] };
-    key <AB01> { type = "ALPHABETIC", symbols[Group1] = [ z, Z ], symbols[Group2] = [ y, Y ] };
-    key <AB03> {
-      type = "ALPHABETIC",
-      symbols[Group1] = [ c, C ], symbols[Group2] = [ c, C ],
-      symbols[Group3] = [ Cyrillic_es, Cyrillic_ES ]
-    };
-    key <SPCE> { [ space ] };
-    key <CAPS> { [ Caps_Lock ] };
-    key <FK01> { [ F1 ] };
-    key <NMLK> { [ Num_Lock ] };
-    key <KP7> { type = "KEYPAD", symbols[Group1] = [ KP_Home, KP_7 ] };
-    key <LALT> { [ Alt_L ] };
-    key <LEFT> { [ Left ] };
-    key <LVL3> { [ ISO_Level3_Shift ] };
-    key <LWIN> { [ Super_L ] };
-    key <HYPR> { [ Hyper_L ] };
-    key <I253> { [ XF86AudioPlay ] };
-    modifier_map Shift { <LFSH> };
-    modifier_map Lock { <CAPS> };
-    modifier_map Control { <LCTL> };
-    modifier_map Mod1 { <LALT> };
-    modifier_map Mod2 { <NMLK> };
-    modifier_map Mod3 { <HYPR> };
-    modifier_map Mod4 { <LWIN> };
-    modifier_map Mod5 { <LVL3> };
-  };
-};
-"#;
+    const KEYMAP: &str = include_str!("../tests/fixtures/us-de-ru.xkb");
 
     const SHIFT: u32 = 0x01;
     const LOCK: u32 = 0x02;
@@ -572,6 +486,7 @@ xkb_keymap {
     const SHIFT_L: u32 = 42;
     const Z_US: u32 = 44;
     const C: u32 = 46;
+    const B_US: u32 = 48;
     const F1: u32 = 59;
     const KP7: u32 = 71;
     const LEFT: u32 = 105;
@@ -603,12 +518,13 @@ xkb_keymap {
         assert!(l.repeats);
         assert_eq!(l.base, Some('y'));
 
-        // Shift is consumed by the type: Shift+y is text "Y" with no Shift reported.
+        // Shift is consumed by the type (the text is "Y"), but it stays reported: kitty's CSI u
+        // carries every active modifier and the shifted alternate needs it (INPUT-06, INPUT-66).
         with(&mut b, SHIFT, 0, 0);
         let l = b.lookup(Y_US).unwrap();
         assert_eq!(
             (l.key, l.text.as_str(), l.mods),
-            (Key::Char('y'), "Y", Mods::NONE)
+            (Key::Char('y'), "Y", Mods::SHIFT)
         );
         let l = b.lookup(E2).unwrap();
         assert_eq!((l.key, l.text.as_str()), (Key::Char('2'), "@"));
@@ -621,6 +537,64 @@ xkb_keymap {
             (l.key, l.text.as_str(), l.mods),
             (Key::Char('y'), "Y", Mods::CAPS)
         );
+    }
+
+    /// The kitty encoding of a physical key press through the real lookup path (not a
+    /// hand-built event), under the given kitty flags.
+    fn kitty(b: &KbvmBackend, evdev: u32, flags: u32) -> String {
+        let l = b.lookup(evdev).expect("key has a symbol");
+        let mut out = [0u8; 64];
+        let n = encode_key(
+            &l.event(KeyKind::Press),
+            InputModes::default().with_kitty(flags),
+            &mut out,
+        );
+        String::from_utf8_lossy(&out[..n]).into_owned()
+    }
+
+    #[test]
+    fn consumed_shift_reaches_the_kitty_encoder() {
+        let mut b = backend();
+        // INPUT-01/04/05: Shift consumed by the key type is still a reported modifier.
+        with(&mut b, CTRL | SHIFT, 0, 0);
+        assert_eq!(kitty(&b, B_US, 1), "\x1b[98;6u", "ctrl+shift+b, flags 1");
+        assert_eq!(kitty(&b, B_US, 0), "\x02", "legacy ctrl+shift+b is ^B");
+        with(&mut b, MOD1 | SHIFT, 0, 0);
+        assert_eq!(kitty(&b, B_US, 1), "\x1b[98;4u", "alt+shift+b, flags 1");
+        with(&mut b, SHIFT, 0, 0);
+        assert_eq!(kitty(&b, A, 1), "A", "shift+a is text under flag 1");
+        assert_eq!(
+            kitty(&b, A, 8),
+            "\x1b[97;2u",
+            "shift+a, all keys as escapes"
+        );
+        // INPUT-66: the shifted alternate is emitted when flag 4 asks for alternate keys.
+        assert_eq!(
+            kitty(&b, A, 13),
+            "\x1b[97:65;2u",
+            "alternate key 65 for shift+a"
+        );
+        with(&mut b, CTRL | SHIFT, 0, 0);
+        assert_eq!(
+            kitty(&b, B_US, 5),
+            "\x1b[98:66;6u",
+            "alternate key 66 for ctrl+shift+b"
+        );
+        // Without Shift no alternate is reported, and an unshifted key has no mods field.
+        with(&mut b, CTRL, 0, 0);
+        assert_eq!(kitty(&b, B_US, 5), "\x1b[98;5u");
+        with(&mut b, 0, 0, 0);
+        assert_eq!(kitty(&b, B_US, 5), "b");
+        // modifyOtherKeys level 2 reports the Shift that the key type consumed, with the shifted code.
+        with(&mut b, CTRL | SHIFT, 0, 0);
+        let l = b.lookup(B_US).unwrap();
+        let mut out = [0u8; 64];
+        let n = encode_key(
+            &l.event(KeyKind::Press),
+            InputModes::default().with_mok_level(2),
+            &mut out,
+        );
+        assert_eq!(&out[..n], b"\x1b[27;6;66~");
     }
 
     #[test]

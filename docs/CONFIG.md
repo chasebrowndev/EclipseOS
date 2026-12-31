@@ -18,6 +18,17 @@ single-file `abyss.kdl` into the two.
 
 KDL v2: booleans are `#true` and `#false`, never bare `true`.
 
+From a shell or an agent, use `ec-ctl` ([EC-CTL.md](EC-CTL.md)); the value is
+typed by the setting's type, so `true`, not `#true`:
+
+```sh
+ec-ctl set KEY=VALUE [KEY=VALUE...]     # several pairs are one atomic write
+ec-ctl set KEY='["a","b"]'              # a list of strings; '[]' empties it
+ec-ctl config add KEY ITEM...           # also: config remove KEY ITEM...
+ec-ctl unset KEY...                     # back to the default
+ec-ctl config list --json               # also: config describe KEY --json
+```
+
 Add-ons are not configured here (ADR 0066). An installed add-on package's
 manifest in `/usr/share/eclipse/addons/` turns on hooks; no key in either file
 can. `get_config` reports them on every reply as `addons: [{"id", "name",
@@ -144,12 +155,14 @@ The compositor draws the wallpaper itself (ADR 0104): one picture per output, de
 
 | setting | type | default | reload | what it does |
 | --- | --- | --- | --- | --- |
-| `bar.fold-when-inactive` | bool | `#false` | live | Shrink the taskbar to a thin strip on outputs the pointer is not on. |
-| `bar.fold-height` | int 2..16 | `4` | live | Height in logical pixels of the folded taskbar strip. |
+| `bar.fold-when-inactive` | bool | `#false` | live | Fold the taskbar on outputs the pointer is not on. |
+| `bar.fold-style` | slide \| strip | `"slide"` | live | What a folded taskbar does: slide moves it fully off the screen and gives its space to windows; strip shrinks it to a thin line. |
+| `bar.fold-height` | int 2..16 | `4` | live | Height in logical pixels of the folded taskbar with fold-style strip. |
 | `bar.fold-when-idle` | bool | `#false` | live | Also fold the taskbar once the session has been idle. Independent of fold-when-inactive: either one folds the bar, and any input unfolds it. |
 | `bar.idle-seconds` | int 5..600 | `30` | live | Seconds without any human input, pointer motion included, before the taskbar folds when fold-when-idle is on. |
-| `bar.fold-duration-ms` | int 0..1000 | `150` | live | How long the taskbar takes to slide open or shut. Height and exclusive zone animate together, so tiled windows reflow with it. Zero snaps. |
-| `bar.fold-curve` | linear \| ease-in \| ease-out \| ease-in-out | `"ease-out"` | live | Easing applied to the taskbar's fold slide. |
+| `bar.fold-duration-ms` | int 0..1000 | `350` | live | How long the taskbar takes to fold or unfold. The exclusive zone animates with it, so tiled windows reflow alongside. Zero snaps. |
+| `bar.fold-curve` | linear \| ease-in \| ease-out \| ease-in-out \| spring | `"spring"` | live | Motion of the taskbar's fold. spring overshoots by fold-bounce. |
+| `bar.fold-bounce` | int 0..100 | `30` | live | How springy the fold is with fold-curve spring: 0 settles without overshoot, 100 bounces the most. The strip style never overshoots. |
 | `bar.position` | top \| bottom | `"top"` | live | Which edge of every output the taskbar is anchored to. |
 | `bar.tray.pinned` | list of strings | _unset_ | live | StatusNotifierItem ids shown on the taskbar itself, in this order; an app goes by its own id. Unset means the taskbar's built-in order; an empty list pins nothing. Anything neither pinned nor hidden sits in the overflow drawer. The built-in applets are widgets now (`bar.widgets.order`): their old ids here (network, bluetooth, battery, volume) still load, with a deprecation warning, and `ec-ctl config migrate` moves them. |
 | `bar.pinned-apps` | list of strings | _empty_ | live | Apps pinned to the taskbar as launchers, in this order, each a desktop-entry id: the `.desktop` file's name without the suffix, e.g. `firefox`. A pinned app with no window launches on click; with a window, it is that window's chip. An id with no installed entry is skipped by the bar and kept here. Empty pins nothing; a duplicate, an empty id, a path or a `.desktop` suffix is refused. |
@@ -220,10 +233,10 @@ The compositor draws the wallpaper itself (ADR 0104): one picture per output, de
 | `animations.preset` | off \| subtle \| smooth \| lively | `"smooth"` | live | Animation preset: `off`, `subtle` (short fades), `smooth` (springs, about 200-250ms) or `lively` (bounce, a little slower). Each event's own keys below override it. |
 | `animations.speed` | float 0.25..4 | `1` | live | Speed multiplier: every animation's duration is divided by it. |
 | `animations.reduce-motion` | bool | `#false` | live | Replace motion with a short fade (at most 100ms), or with nothing for window moves and workspace changes. |
-| `animations.window-open.style` | string | _unset_ | live | Style for a window opening: `pop`, `fade`, `slide`, `zoom`, `none`, or an add-on style `pack:style`. Unset follows the preset. |
+| `animations.window-open.style` | string | _unset_ | live | Style for a window opening: `pop`, `fade`, `slide`, `zoom`, `rise` (in from below the screen), `drop` (from above), `none`, or an add-on style `pack:style`. Unset follows the preset. |
 | `animations.window-open.duration-ms` | int 0..10000 | _unset_ | live | Duration of a window opening, in ms before `speed`; 0 is off. Unset follows the preset. |
 | `animations.window-open.curve` | linear \| ease-in \| ease-out \| ease-in-out \| spring \| bounce | _unset_ | live | Curve for a window opening. Unset follows the preset. |
-| `animations.window-close.style` | string | _unset_ | live | Style for a window closing: `pop`, `fade`, `slide`, `none`, or an add-on style `pack:style`. Unset follows the preset. |
+| `animations.window-close.style` | string | _unset_ | live | Style for a window closing: `pop`, `fade`, `slide`, `swipe-down` (off the bottom of the screen), `swipe-up` (off the top), `none`, or an add-on style `pack:style`. Unset follows the preset. |
 | `animations.window-close.duration-ms` | int 0..10000 | _unset_ | live | Duration of a window closing, in ms before `speed`; 0 is off. Unset follows the preset. |
 | `animations.window-close.curve` | linear \| ease-in \| ease-out \| ease-in-out \| spring \| bounce | _unset_ | live | Curve for a window closing. Unset follows the preset. |
 | `animations.window-move.style` | string | _unset_ | live | Style for a window moving or resizing to its new place: `glide`, `morph`, `none`, or an add-on style `pack:style`. Unset follows the preset. |
@@ -265,13 +278,19 @@ The compositor draws the wallpaper itself (ADR 0104): one picture per output, de
 | `animations.toast.style` | string | _unset_ | live | Style for a notification toast arriving or leaving: `slide`, `fade`, `none`, or an add-on style `pack:style`. Unset follows the preset. |
 | `animations.toast.duration-ms` | int 0..10000 | _unset_ | live | Duration of a notification toast arriving or leaving, in ms before `speed`; 0 is off. Unset follows the preset. |
 | `animations.toast.curve` | linear \| ease-in \| ease-out \| ease-in-out \| spring \| bounce | _unset_ | live | Curve for a notification toast arriving or leaving. Unset follows the preset. |
+| `animations.prompt-open.style` | string | _unset_ | live | Style for a prompt appearing (the password prompt, portal dialogs, compositor prompts): `rise`, `drop`, `pop`, `fade`, `none`, or an add-on style `pack:style`. Unset follows the preset. |
+| `animations.prompt-open.duration-ms` | int 0..10000 | _unset_ | live | Duration of a prompt appearing, in ms before `speed`; 0 is off. Unset follows the preset. |
+| `animations.prompt-open.curve` | linear \| ease-in \| ease-out \| ease-in-out \| spring \| bounce | _unset_ | live | Curve for a prompt appearing. Unset follows the preset. |
+| `animations.prompt-close.style` | string | _unset_ | live | Style for a prompt closing: `swipe-down`, `swipe-up`, `pop`, `fade`, `none`, or an add-on style `pack:style`. Unset follows the preset. |
+| `animations.prompt-close.duration-ms` | int 0..10000 | _unset_ | live | Duration of a prompt closing, in ms before `speed`; 0 is off. Unset follows the preset. |
+| `animations.prompt-close.curve` | linear \| ease-in \| ease-out \| ease-in-out \| spring \| bounce | _unset_ | live | Curve for a prompt closing. Unset follows the preset. |
 
 Every event resolves the same way: the preset's row, then any field its block sets (`<event> { style …; duration-ms …; curve …; }`), then `duration-ms / speed` rounded, then `reduce-motion`. A field left out keeps the preset's value, and a block may sit in any config file: fields merge key by key down the search path. A bad child drops its whole block. `style "none"` or `duration-ms 0` is no animation. `duration-ms` is at most 10s. `curve` is one of `linear`, `ease-in`, `ease-out`, `ease-in-out`, `spring`, `bounce`. A style is one of the event's own (below) or an add-on style `pack:style`; one this build does not know falls back to the event's first style. `reduce-motion` turns movement (`window-move`, `workspace-switch`, `window-to-workspace`) off, makes every event that offers `fade` a fade of at most 100ms, `ease-out`, and turns the rest off. Animations are drawn only: a window is always mapped, focused and clickable at its final place, so input never lands on an in-between position (COMP-02 §9).
 
 | event | styles | `off` | `subtle` | `smooth` | `lively` |
 | --- | --- | --- | --- | --- | --- |
-| `window-open` | `pop`, `fade`, `slide`, `zoom`, `none` | none | fade 120ms ease-out | pop 220ms spring | zoom 320ms bounce |
-| `window-close` | `pop`, `fade`, `slide`, `none` | none | fade 120ms ease-out | pop 180ms ease-out | pop 216ms ease-out |
+| `window-open` | `pop`, `fade`, `slide`, `zoom`, `rise`, `drop`, `none` | none | fade 120ms ease-out | pop 220ms spring | zoom 320ms bounce |
+| `window-close` | `pop`, `fade`, `slide`, `swipe-down`, `swipe-up`, `none` | none | fade 120ms ease-out | pop 180ms ease-out | pop 216ms ease-out |
 | `window-move` | `glide`, `morph`, `none` | none | glide 120ms ease-out | glide 220ms spring | morph 280ms bounce |
 | `workspace-switch` | `slide`, `slide-vertical`, `fade`, `none` | none | fade 150ms ease-out | slide 250ms spring | slide 300ms bounce |
 | `window-to-workspace` | `carry`, `fade`, `none` | none | fade 150ms ease-out | carry 250ms spring | carry 300ms spring |
@@ -285,6 +304,8 @@ Every event resolves the same way: the preset's row, then any field its block se
 | `chip-remove` | `grow`, `fade`, `none` | none | fade 120ms ease-out | grow 220ms spring | grow 280ms bounce |
 | `bar-layout` | `glide`, `none` | none | glide 120ms ease-out | glide 220ms spring | glide 264ms spring |
 | `toast` | `slide`, `fade`, `none` | none | fade 120ms ease-out | slide 220ms spring | slide 280ms bounce |
+| `prompt-open` | `rise`, `drop`, `pop`, `fade`, `none` | none | fade 120ms ease-out | rise 340ms spring | rise 408ms spring |
+| `prompt-close` | `swipe-down`, `swipe-up`, `pop`, `fade`, `none` | none | fade 120ms ease-out | swipe-down 200ms ease-in-out | swipe-down 240ms ease-in-out |
 
 Legacy forms still load, and `ec-ctl config migrate` rewrites them: `enabled #false` is `preset "off"` (unless the block names a preset); with `enabled #true`, each `animation "<name>" duration=… curve=…` is a block for its event with the style below, `duration` as milliseconds (an integer or `"150ms"`, `"2s"`, default `150`) and `curve` one of `linear`, `ease-in`, `ease-out`, `ease-in-out` (default `ease-out`). Without `enabled #true` they do nothing. Writing `animations.preset` removes them. `migrate` also adds a `bar-layout` block for a written `bar.motion`, which stays.
 
@@ -394,6 +415,12 @@ Legacy forms still load, and `ec-ctl config migrate` rewrites them: `enabled #fa
 | `misc.secondary-compositing` | bool | `#false` | restart | Composite outputs wired to a secondary GPU on that GPU (needs it to sample the primary GPU's client buffers). Off by default: the primary GPU renders every output and the secondary's screen receives a copy, as other compositors do. Ignored in `dedicated`, which always copies. |
 | `misc.discrete-gpu-apps` | list of strings | _empty_ | live | Desktop-entry ids (the `.desktop` file's name without the suffix) always launched on the discrete GPU in `hybrid` mode, on top of the entries that ask for it themselves (`PrefersNonDefaultGPU`). |
 | `misc.terminal-command` | string | _unset_ | live | Terminal emulator used to launch `Terminal=true` .desktop entries (`$term -e <argv>`). Unset: those entries are dropped from the app index rather than shown and refused, whatever `launcher.search.terminal-apps` says. |
+
+### `updates`
+
+| setting | type | default | reload | what it does |
+| --- | --- | --- | --- | --- |
+| `updates.notify` | daily \| weekly \| monthly \| off | `"weekly"` | live | How often the taskbar reminds you that updates are waiting. A new EclipseOS release or a security fix is announced at once; `off` silences both. |
 
 ### `setup`
 

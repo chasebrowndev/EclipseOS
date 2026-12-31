@@ -43,6 +43,10 @@ pub fn apply(daemon: &Daemon, c: &Config) {
     let p = &c.performance;
     daemon.cache().set_limits(p.cache_dirs, p.cache_bytes());
     daemon.set_default_sort(default_sort(&c.view));
+    daemon.set_thumbnail_workers(match p.thumbnail_workers {
+        ec_fog_config::Workers::Auto => crate::thumb::auto_workers(),
+        ec_fog_config::Workers::Count(n) => n,
+    });
 }
 
 /// `view { sort "<key>" dirs-first=… }` as the wire sort. Names always

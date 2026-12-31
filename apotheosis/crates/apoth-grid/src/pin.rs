@@ -145,7 +145,7 @@ impl PinTable {
         }
     }
 
-    fn kill_where(&mut self, mut pred: impl FnMut(&Pin) -> bool) {
+    pub(crate) fn kill_where(&mut self, mut pred: impl FnMut(&Pin) -> bool) {
         for (i, e) in self.entries.iter_mut().enumerate() {
             if let Slot::Live(p, k) = e.slot
                 && pred(&p)

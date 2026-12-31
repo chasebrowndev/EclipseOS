@@ -45,6 +45,7 @@ fn gpu() -> Option<Gpu> {
         allow_software: true,
         compositor_hint: None,
         timestamps: false,
+        power: Default::default(),
     }) {
         Ok(g) => Some(g),
         Err(e) => {
@@ -327,6 +328,35 @@ fn decorations_match_the_reference() {
         let want = h.reference(None);
         assert_close(&format!("decorations {mode:?}"), &got, &want, tol, frac);
     }
+}
+
+#[test]
+fn translucent_text_matches_the_reference_in_every_mode() {
+    // RENDERING-19: ordinary text over a translucent default background takes the mode's
+    // coverage correction (the glyph shader's translucent branch), not plain source-over.
+    let Some(gpu) = gpu() else { return };
+    let mut wants = Vec::new();
+    for (mode, tol, frac) in [
+        (TextBlending::Native, 2, 0.001),
+        (TextBlending::LinearCorrected, 8, 0.01),
+        (TextBlending::Linear, 8, 0.01),
+    ] {
+        let mut h = Harness::new(&gpu, metrics(8, 16), 11, 2, mode);
+        h.cfg.bg_alpha = 0.72;
+        let rows = vec![
+            text_row("translucent", Style::DEFAULT),
+            text_row("glass glass", Style::DEFAULT),
+        ];
+        let got = h.frame(rows, vec![0, 1], Damage::Full, None);
+        let want = h.reference(None);
+        assert_close(&format!("translucent {mode:?}"), &got, &want, tol, frac);
+        wants.push(want);
+    }
+    let d = reference::diff(&wants[0], &wants[1], 0);
+    assert!(
+        d.differing > 0,
+        "linear-corrected text must differ from native over glass"
+    );
 }
 
 #[test]

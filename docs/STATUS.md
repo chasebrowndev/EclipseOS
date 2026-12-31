@@ -241,8 +241,10 @@ macros anywhere in the workspace.
    host's `default` theme is not used). A named theme, `XCURSOR_SIZE`/`XCURSOR_PATH`, the
    `Inherits` chain and `default` are resolved and decoded once when the DRM backend starts, never on the render path.
    Named `wp_cursor_shape_v1` shapes draw the theme image nearest `size x output scale`;
-   a shape the theme lacks (or no theme) draws the built-in accent arrow. Not played:
-   animated cursors (first frame only). Not reloaded: a theme change needs a restart.
+   a shape the theme lacks (or no theme) draws the built-in accent arrow, which moves
+   (`cursor_anim.rs`: morph, press, busy spin, grab, not-allowed shake; rests under
+   reduce-motion), and the generated Eclipse theme's `wait` is animated. Not played:
+   a third-party theme's animations (first frame only). Not reloaded: a theme change needs a restart.
    `render/capture.rs`'s baked-in cursor (`overlay_cursor`) draws the same themed shape: the
    backend installs the decoded theme once (`cursor_theme::install`) and a capture clones the `Arc`.
 6. **Effects all draw** *(the `xwayland` block is now honoured — `enable` and `scaling-client`, `xwayland/mod.rs:193`, `:287`)*: `decoration` and `animations` now parse

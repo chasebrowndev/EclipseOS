@@ -599,9 +599,8 @@ pub fn answer(state: &mut AbyssState, choice: Choice) {
 // ---- the prompt ---------------------------------------------------------------
 
 const HEADING: &str = "Share your screen?";
-const BODY: &str = "An app is asking to see everything on this screen until it stops sharing. \
-                    Password managers and private windows stay covered.";
-const WELL: &str = "The app says it is (not verified):";
+const BODY: &str = "Passwords and private windows stay hidden.";
+const WELL: &str = "The app says (not verified):";
 
 /// Don't share holds the focus. Share grants, so Enter never activates it.
 const BUTTONS: [Button; 2] = [

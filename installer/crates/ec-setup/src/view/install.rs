@@ -57,6 +57,34 @@ pub fn liveness(elapsed: u32, quiet: u32) -> String {
     }
 }
 
+/// The one-time Secure Boot step (ADR 0144), after Done. The first start shows
+/// shim's key screen before EclipseOS does; saying so here, with the code to
+/// type there, is what stops it reading as a fault. The code is big because it
+/// is read off this screen and typed into another, and it is not accented: the
+/// Restart button owns the accent once the install is done.
+fn enroll_block<'a>(code: &str) -> El<'a, Message> {
+    panel(
+        radius::CARD,
+        column![
+            text("One-time Secure Boot step")
+                .font(font::UI_SEMIBOLD)
+                .size(size::PROMPT)
+                .style(theme::text_primary),
+            text(
+                "The first start shows a blue screen, before EclipseOS. Choose Enroll MOK, \
+                 then Continue, then Yes, and type this code. Secure Boot stays on and \
+                 nothing asks again."
+            )
+            .font(font::UI)
+            .size(size::BODY)
+            .style(theme::text_secondary),
+            big_value(code, "", false),
+        ]
+        .spacing(space::BLOCK),
+    )
+    .into()
+}
+
 pub fn body(m: &Model) -> Body<'_> {
     let ins = &m.install;
     let stage = ins.stage;
@@ -153,6 +181,11 @@ pub fn body(m: &Model) -> Body<'_> {
     };
 
     let mut blocks: Vec<El<'_, Message>> = vec![hero];
+    if ins.phase == Phase::Done {
+        if let Some(code) = &ins.enroll_code {
+            blocks.push(enroll_block(code));
+        }
+    }
     if ins.phase == Phase::Running && m.fake {
         blocks.push(parts::mono("dry run: nothing is written", color::text_tertiary()));
     }

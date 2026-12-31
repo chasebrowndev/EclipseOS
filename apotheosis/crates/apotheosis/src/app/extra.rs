@@ -35,6 +35,9 @@ pub(super) struct PaneExtra {
     pub(super) readonly: bool,
     /// `pane.set-title`: a pinned title that outranks the program's (T-13 §4).
     pub(super) title: Option<String>,
+    /// Shown but not run: no process exists yet, and Enter starts the command in `argv`
+    /// (T-13 §6, T-21 §2). Set for a restored pane with a command and for `start-suspended`.
+    pub(super) suspended: bool,
 }
 
 /// Broadcast groups of `broadcast.set` (T-13 §5).
@@ -96,6 +99,11 @@ impl Extra {
     /// Pane `id` takes no typed input (`pane.toggle-readonly`).
     pub(super) fn readonly(&self, id: PaneKey) -> bool {
         self.of(id).is_some_and(|e| e.readonly)
+    }
+
+    /// Pane `id` waits for Enter before its command runs.
+    pub(super) fn suspended(&self, id: PaneKey) -> bool {
+        self.of(id).is_some_and(|e| e.suspended)
     }
 
     /// The title pane `id` shows: the pinned one, else none.

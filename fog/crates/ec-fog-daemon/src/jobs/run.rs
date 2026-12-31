@@ -847,12 +847,17 @@ pub(crate) fn run_job(inner: &Inner, id: JobId, ctl: &Ctl, spec: JobSpec) {
             j.append(undoable, items, crate::trash::now_s())
                 .map_err(|e| format!("journal write failed: {e}"))
         });
-        if let Err(msg) = w {
-            tracing::error!("{msg}");
-            end = JobStatus::Failed {
-                errno: Errno::IO.raw_os_error(),
-                msg,
-            };
+        match w {
+            // Before the end state, so a client that sees `Done` already
+            // knows whether `Undo` can reverse this job.
+            Ok(_) => inner.emit(Reply::Journaled { id, undoable }),
+            Err(msg) => {
+                tracing::error!("{msg}");
+                end = JobStatus::Failed {
+                    errno: Errno::IO.raw_os_error(),
+                    msg,
+                };
+            }
         }
     }
     r.end();

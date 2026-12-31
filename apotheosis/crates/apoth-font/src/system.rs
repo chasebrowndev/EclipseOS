@@ -2,8 +2,8 @@
 //! Family / style / fallback resolution (T-06 §4). A [`FontSystem`] owns the system index, the
 //! embedded fonts, the lazily loaded faces and a per-cluster resolution cache.
 //!
-//! Order for a cluster (one face covering *all* its code points): the style's family, then
-//! `font.map`, then `font.fallback`, then the system coverage index (script aware), then the
+//! Order for a cluster (one face covering *all* its code points): `font.map`, then the
+//! style's family, then `font.fallback`, then the system coverage index (script aware), then the
 //! embedded fonts, then the procedural tofu. Emoji presentation tries colour faces first.
 
 use crate::config::{AxisSetting, FontConfig, Style};
@@ -43,6 +43,8 @@ pub enum Rule {
     StyleFamily,
     /// The n-th `font.map` entry.
     Map(usize),
+    /// `font.emoji-family`, for a cluster with emoji presentation.
+    Emoji,
     /// The n-th `font.fallback` family.
     Fallback(usize),
     /// System coverage index.
@@ -452,34 +454,46 @@ impl FontSystem {
             .map(|&c| script_of(c))
             .find(|&s| !script_is_weak(s));
 
+        // `font.map` beats the whole stack, so it is tried in every colour pass first.
+        for &filter in passes {
+            if let Some(r) = self.resolve_map(style, &required, base, filter) {
+                return r;
+            }
+        }
+        // `font.emoji-family` next, for emoji presentation only (colour faces first).
+        let emoji_family = match presentation(&cps) {
+            Presentation::Emoji => self.config.emoji_family.clone(),
+            _ => None,
+        };
+        if let Some(fam) = emoji_family.as_deref() {
+            for &filter in passes {
+                if let Some(p) = self.family_cover(fam, style, &required, filter)
+                    && let Some(i) = self.instance(&p, style, false)
+                {
+                    return Resolved {
+                        face: Some(i),
+                        rule: Rule::Emoji,
+                        partial: false,
+                    };
+                }
+            }
+        }
         for &filter in passes {
             if let Some(r) = self.resolve_pass(style, &required, base, script, filter) {
                 return r;
             }
         }
-        self.resolve_partial(style, &required, base)
+        self.resolve_partial(style, &required, base, emoji_family.as_deref())
     }
 
-    fn resolve_pass(
+    // 1. font.map
+    fn resolve_map(
         &mut self,
         style: Style,
         required: &[u32],
         base: u32,
-        script: Option<[u8; 4]>,
         filter: ColorFilter,
     ) -> Option<Resolved> {
-        // 1. the style's family.
-        if let Some(fam) = self.style_family(style).map(str::to_owned)
-            && let Some(p) = self.family_cover(&fam, style, required, filter)
-            && let Some(i) = self.instance(&p, style, true)
-        {
-            return Some(Resolved {
-                face: Some(i),
-                rule: Rule::StyleFamily,
-                partial: false,
-            });
-        }
-        // 2. font.map
         let maps: Vec<(usize, String)> = self
             .config
             .map
@@ -498,6 +512,28 @@ impl FontSystem {
                     partial: false,
                 });
             }
+        }
+        None
+    }
+
+    fn resolve_pass(
+        &mut self,
+        style: Style,
+        required: &[u32],
+        base: u32,
+        script: Option<[u8; 4]>,
+        filter: ColorFilter,
+    ) -> Option<Resolved> {
+        // 2. the style's family.
+        if let Some(fam) = self.style_family(style).map(str::to_owned)
+            && let Some(p) = self.family_cover(&fam, style, required, filter)
+            && let Some(i) = self.instance(&p, style, true)
+        {
+            return Some(Resolved {
+                face: Some(i),
+                rule: Rule::StyleFamily,
+                partial: false,
+            });
         }
         // 3. font.fallback
         let fallbacks = self.config.fallback.clone();
@@ -629,7 +665,13 @@ impl FontSystem {
 
     /// No face covers the whole cluster: take the face covering the most code points, as long
     /// as it covers the base. Otherwise the tofu.
-    fn resolve_partial(&mut self, style: Style, required: &[u32], base: u32) -> Resolved {
+    fn resolve_partial(
+        &mut self,
+        style: Style,
+        required: &[u32],
+        base: u32,
+        emoji_family: Option<&str>,
+    ) -> Resolved {
         let mut best: Option<(usize, FaceRef, Rule)> = None;
         let consider = |sys: &FontSystem,
                         r: FaceRef,
@@ -644,6 +686,18 @@ impl FontSystem {
                 }
             }
         };
+        for (n, (ranges, fam)) in self.config.map.iter().enumerate() {
+            if ranges.contains(base) {
+                for p in self.pick_in_family(fam, style) {
+                    consider(self, p.r, Rule::Map(n), &mut best);
+                }
+            }
+        }
+        if let Some(fam) = emoji_family {
+            for p in self.pick_in_family(fam, style) {
+                consider(self, p.r, Rule::Emoji, &mut best);
+            }
+        }
         if let Some(fam) = self.style_family(style) {
             for p in self.pick_in_family(fam, style) {
                 consider(self, p.r, Rule::StyleFamily, &mut best);

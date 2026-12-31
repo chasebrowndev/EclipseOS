@@ -1003,11 +1003,32 @@ pub fn load(fs: &dyn Fs, input: &LoadInput, prev: Option<&Config>) -> LoadResult
         }
     }
 
-    // Layer 6.
-    for name in &input.active_profiles {
+    // Layer 6. With no explicit profile (`--profile`), the configured `profile.default` is the
+    // one that applies (CONFIG-02); an explicit name always wins over it.
+    let configured: Vec<String> = if input.active_profiles.is_empty() {
+        cfg.str("profile.default")
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let active: &[String] = if input.active_profiles.is_empty() {
+        &configured
+    } else {
+        &input.active_profiles
+    };
+    // A configured default that names no profile is a warning; an explicit `--profile` that
+    // names none is an error (it was asked for by name).
+    let from_default = input.active_profiles.is_empty();
+    for name in active {
         if !apply_profile(&mut cfg, name) {
             loader.diags.push(Diagnostic {
-                severity: Severity::Error,
+                severity: if from_default {
+                    Severity::Warning
+                } else {
+                    Severity::Error
+                },
                 file: None,
                 line: 0,
                 column: 0,

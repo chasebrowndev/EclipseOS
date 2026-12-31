@@ -139,7 +139,7 @@ component keeps a config file of its own.
 
 | Key | Reader | Reload |
 |---|---|---|
-| `bar.fold-when-inactive`, `bar.fold-height`, `bar.fold-when-idle`, `bar.idle-seconds`, `bar.fold-duration-ms`, `bar.fold-curve` | hyperion, re-read on `config` | live |
+| `bar.fold-when-inactive`, `bar.fold-when-idle`, `bar.idle-seconds`, `bar.fold-style`, `bar.fold-height`, `bar.fold-duration-ms`, `bar.fold-curve`, `bar.fold-bounce` | hyperion, re-read on `config` | live |
 | `bar.position` | hyperion, once, before the surface exists | restart |
 | `bar.pinned-apps` | hyperion (read); hyperion chip menu and ec-settings Taskbar pane (read/write) | live |
 | `bar.tray.pinned`, `bar.tray.hidden` | hyperion (read); ec-settings Taskbar pane (read/write) | live |

@@ -7,7 +7,7 @@
 //! render" the damage mirror test compares against, and the golden-image source when no GPU
 //! adapter is present. It is not a fast path.
 
-use crate::colour::{Rgb, TextBlending, blend_coverage};
+use crate::colour::{Rgb, TextBlending, blend_coverage, translucent_coverage};
 use crate::cursor::CursorScene;
 use crate::scene::{FLAG_COLOR, GlyphInstance, RectInstance, RowScene};
 use apoth_font::metrics::CellMetrics;
@@ -126,12 +126,20 @@ pub fn draw_glyph(
                 let o = blend_coverage(mode, fg, bg, a);
                 d.copy_from_slice(&[o.0, o.1, o.2, 255]);
             } else {
-                // Translucent destination: plain premultiplied source-over.
+                // Translucent destination: the mode's coverage correction against the cell's
+                // own colour, then plain premultiplied source-over (mirrors the glyph shader).
+                let bg = if d[3] == 0 {
+                    fg
+                } else {
+                    let unpre = |c: u8| (f32::from(c) * 255.0 / f32::from(d[3]) + 0.5) as u8;
+                    Rgb(unpre(d[0]), unpre(d[1]), unpre(d[2]))
+                };
+                let a = translucent_coverage(mode, fg, bg, a);
                 let src = [
                     (f32::from(fg.0) * a + 0.5) as u8,
                     (f32::from(fg.1) * a + 0.5) as u8,
                     (f32::from(fg.2) * a + 0.5) as u8,
-                    cov,
+                    (a * 255.0 + 0.5) as u8,
                 ];
                 img.over(x, y, src);
             }

@@ -172,6 +172,30 @@ impl Node {
         }
     }
 
+    /// MUX-17: every member of a stack in this subtree that is not expanded, with the body
+    /// rectangle its stack gives the expanded member at `rect` (the same size for every choice of
+    /// expanded member). Hidden members are not placed by `layout`; their grids are sized with this.
+    pub fn hidden_bodies(&self, rect: Rect, out: &mut Vec<(PaneId, Rect)>) {
+        match self {
+            Node::Pane(_) => {}
+            Node::Stack(s) => {
+                let body = stack_body(s, rect);
+                out.extend(
+                    s.panes
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != s.active)
+                        .map(|(_, &p)| (p, body)),
+                );
+            }
+            Node::Split(sp) => {
+                let (ra, rb) = sp.rects(rect);
+                sp.a.hidden_bodies(ra, out);
+                sp.b.hidden_bodies(rb, out);
+            }
+        }
+    }
+
     /// Resolve the tree into rectangles inside `rect`.
     pub fn layout(&self, rect: Rect, out: &mut Vec<Placed>) {
         match self {
@@ -511,11 +535,28 @@ impl Node {
     }
 }
 
+/// The one-line headers a vertical stack of `n` panes shows in `h` rows: one per member but the
+/// expanded one, and always one row left for the body.
+fn vertical_headers(n: u32, h: u32) -> u32 {
+    n.saturating_sub(1).min(h.saturating_sub(1))
+}
+
+/// The body an expanded member of `s` fills inside `r`. Only its size is meaningful for a hidden
+/// member (the position is the expanded member's, which the layout places).
+fn stack_body(s: &Stack, r: Rect) -> Rect {
+    let n = s.panes.len() as u32;
+    match s.style {
+        StackStyle::Vertical => Rect::new(r.x, r.y, r.w, r.h - vertical_headers(n, r.h)),
+        StackStyle::Horizontal if r.h >= 2 && n > 0 => Rect::new(r.x, r.y + 1, r.w, r.h - 1),
+        StackStyle::Horizontal => r,
+    }
+}
+
 fn layout_stack(s: &Stack, r: Rect, out: &mut Vec<Placed>) {
     let n = s.panes.len() as u32;
     match s.style {
         StackStyle::Vertical => {
-            let hdrs = n.saturating_sub(1).min(r.h.saturating_sub(1));
+            let hdrs = vertical_headers(n, r.h);
             let body_h = r.h - hdrs;
             let mut y = r.y;
             let mut left = hdrs;
@@ -632,6 +673,58 @@ mod tests {
         let Node::Stack(st) = &s else { panic!() };
         assert_eq!((st.panes.as_slice(), st.active), (&[1, 2][..], 1));
         assert_eq!(s.remove(1), Some(Node::Pane(2)));
+    }
+
+    /// MUX-17: a hidden member is sized to the body its stack gives the expanded member, whichever
+    /// member is expanded, so output printed while it is hidden keeps its width.
+    #[test]
+    fn hidden_members_get_the_expanded_body_size() {
+        for style in [StackStyle::Vertical, StackStyle::Horizontal] {
+            for (w, h) in [(10, 6), (10, 2), (10, 1), (4, 3), (1, 1)] {
+                for n in 2..=5usize {
+                    let panes: Vec<PaneId> = (1..=n as u64).collect();
+                    let r = Rect::new(0, 0, w, h);
+                    let body_of = |active: usize| {
+                        let s = Node::Stack(Stack {
+                            panes: panes.clone(),
+                            active,
+                            style,
+                        });
+                        let mut out = vec![];
+                        s.layout(r, &mut out);
+                        let p = out
+                            .iter()
+                            .find(|p| p.pane == panes[active] && !p.header)
+                            .unwrap();
+                        (p.rect.w, p.rect.h)
+                    };
+                    for active in 0..n {
+                        let s = Node::Stack(Stack {
+                            panes: panes.clone(),
+                            active,
+                            style,
+                        });
+                        let mut hidden = vec![];
+                        s.hidden_bodies(r, &mut hidden);
+                        let mut ids: Vec<PaneId> = hidden.iter().map(|(p, _)| *p).collect();
+                        ids.sort_unstable();
+                        let want: Vec<PaneId> = panes
+                            .iter()
+                            .copied()
+                            .filter(|&p| p != panes[active])
+                            .collect();
+                        assert_eq!(ids, want, "{style:?} {w}x{h} n={n} active={active}");
+                        for (p, b) in &hidden {
+                            assert_eq!(
+                                (b.w, b.h),
+                                body_of(active),
+                                "{style:?} {w}x{h} n={n} active={active} pane={p}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

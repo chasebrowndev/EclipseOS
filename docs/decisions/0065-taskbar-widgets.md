@@ -315,7 +315,7 @@ ink and the rows come back. A success shows the restart the backend requested.
 the spinner is neutral. The strip's one yellow stays where it was.
 
 **The services.** The update watcher is hosted with the other widget services
-and started on the first configure. It runs `checkupdates` on start, every 30
+and started on the first configure. It runs its check (ADR 0085) on start, every 30
 minutes and never in a loop. The logind probe runs on a thread when the drawer
 opens, and a session action runs on a thread when the human confirms it; a
 refusal comes back as a line in the drawer. Nothing is polled from the draw. A

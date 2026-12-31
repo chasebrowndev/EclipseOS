@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The selectable tile: a thumbnail well over a two-line caption.
+//! The selectable tile: a thumbnail well over its name.
 //!
 //! A widget and not a styled container for the reason `ec_ui`'s `chip` is: it
 //! is an object you pick, with three looks that must not drift between the
@@ -10,15 +10,19 @@
 //! from `ec_ui` tokens and styles, and moves to `ec_ui::widget` if a second
 //! crate wants it.
 //!
-//! Glassy, not glowy: selected is a brighter fill and a crisp light rim, and
-//! the pane's one yellow lands on the caption. No halo, no gradient.
+//! Each tile is a compositor glass cell that eases on hover and press.
+//! Glassy, not glowy: selected is a brighter fill and a crisp rim, and the
+//! pane's one yellow lands on the name. No halo, no gradient.
 
 use iced::widget::image::Handle;
+use std::time::Duration;
+
 use iced::widget::{button, column, container, image, row, text, Space};
 use iced::{Alignment, Background, Border, Element, Length, Theme};
 
-use ec_ui::theme;
+use ec_ui::theme::{self, CellTone};
 use ec_ui::tokens::{color, font, radius, size, space};
+use ec_ui::widget::EasedCell;
 
 use crate::metrics;
 
@@ -34,8 +38,8 @@ pub enum Glyph {
 pub struct TileSpec {
     pub glyph: Glyph,
     pub title: String,
-    /// Second caption line, mono.
-    pub caption: String,
+    /// Second caption line: a window's app id.
+    pub caption: Option<String>,
     /// Mono line under the placeholder glyph (the resolution). Ignored once
     /// a thumbnail is present.
     pub well_note: Option<String>,
@@ -44,9 +48,10 @@ pub struct TileSpec {
     pub aspect: Option<f32>,
     pub thumb: Option<Handle>,
     pub well_h: f32,
+    /// Picked, or the one Enter takes.
     pub selected: bool,
-    /// The keyboard is on this tile.
-    pub cursor: bool,
+    /// Mark the selection with a dot besides the colour (several may be).
+    pub dot: bool,
 }
 
 /// A rounded outline of `w` x `h` with `inner` laid inside it.
@@ -151,7 +156,11 @@ pub fn glyph<'a, M: 'a>(
 }
 
 /// One tile. Pressing it sends `on_press`; hover lifts the fill and rim.
-pub fn source_tile<'a, M: Clone + 'a>(spec: TileSpec, on_press: M) -> Element<'a, M, Theme> {
+pub fn source_tile<'a, M: Clone + 'a>(
+    spec: TileSpec,
+    on_press: M,
+    ease: Duration,
+) -> Element<'a, M, Theme> {
     let TileSpec {
         glyph: kind,
         title,
@@ -161,7 +170,7 @@ pub fn source_tile<'a, M: Clone + 'a>(spec: TileSpec, on_press: M) -> Element<'a
         thumb,
         well_h,
         selected,
-        cursor,
+        dot,
     } = spec;
 
     // The placeholder grows with its well, so a tall well is not a small icon in a big box.
@@ -213,81 +222,71 @@ pub fn source_tile<'a, M: Clone + 'a>(spec: TileSpec, on_press: M) -> Element<'a
             ..container::Style::default()
         });
 
-    // The dot says "selected" besides the colour; unselected tiles reserve
-    // its room so a pick never moves the title.
-    let dot: Element<'a, M, Theme> = if selected {
-        container(Space::new())
-            .width(Length::Fixed(metrics::DOT))
-            .height(Length::Fixed(metrics::DOT))
-            .style(|_t: &Theme| container::Style {
-                background: Some(Background::Color(color::text())),
-                border: iced::border::rounded(radius::PILL),
-                ..container::Style::default()
-            })
-            .into()
-    } else {
-        Space::new()
-            .width(Length::Fixed(metrics::DOT))
-            .height(Length::Fixed(metrics::DOT))
-            .into()
-    };
-
-    let heading = row![
-        text(title)
-            .font(font::UI_MEDIUM)
-            .size(size::BODY_SMALL)
-            .color(if selected {
-                color::accent_text()
-            } else {
-                color::text()
-            })
-            .wrapping(text::Wrapping::None),
-        Space::new().width(Length::Fill),
-        dot,
-    ]
+    let mut heading = row![text(title)
+        .font(font::UI_MEDIUM)
+        .size(size::BODY_SMALL)
+        .color(if selected {
+            color::accent_text()
+        } else {
+            color::text()
+        })
+        .wrapping(text::Wrapping::None)]
+    .spacing(space::KEY_GAP)
     .align_y(Alignment::Center);
+    if dot && selected {
+        heading = heading.push(
+            container(Space::new())
+                .width(Length::Fixed(metrics::DOT))
+                .height(Length::Fixed(metrics::DOT))
+                .style(|_t: &Theme| container::Style {
+                    background: Some(Background::Color(color::text())),
+                    border: iced::border::rounded(radius::PILL),
+                    ..container::Style::default()
+                }),
+        );
+    }
 
-    let body = column![
-        well,
-        column![
-            heading,
+    let mut name = column![heading]
+        .spacing(space::LINE_GAP)
+        .align_x(Alignment::Center);
+    if let Some(caption) = caption {
+        name = name.push(
             text(caption)
                 .font(font::DATA)
                 .size(size::MICRO)
                 .style(theme::text_tertiary)
                 .wrapping(text::Wrapping::None),
-        ]
-        .spacing(space::LINE_GAP),
-    ]
-    .spacing(metrics::TILE_GAP);
-
-    button(body)
-        .padding(metrics::TILE_PAD)
+        );
+    }
+    let body = column![well, name]
+        .spacing(metrics::TILE_GAP)
         .width(Length::Fill)
-        .on_press(on_press)
-        .style(move |_t: &Theme, status: button::Status| {
-            let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            let (fill, rim, width) = match (selected, cursor, lit) {
-                (true, _, _) => (color::highlight(), color::highlight_strong(), metrics::RING),
-                (false, true, true) => (
-                    color::lift_strong(),
-                    color::text_secondary(),
-                    space::HAIRLINE,
-                ),
-                (false, true, false) => (color::lift(), color::text_secondary(), space::HAIRLINE),
-                (false, false, true) => (color::lift(), color::border_strong(), space::HAIRLINE),
-                (false, false, false) => (color::lift_soft(), color::border(), space::HAIRLINE),
+        .align_x(Alignment::Center);
+
+    let tone = if selected {
+        CellTone::Focused
+    } else {
+        CellTone::Plain
+    };
+    EasedCell::new(
+        body,
+        move |t: &Theme, status: button::Status| {
+            let mut s = if selected {
+                theme::inset_cell_default(true)(t, status)
+            } else {
+                theme::glass_cell(CellTone::Plain, radius::INSET)(t, status)
             };
-            button::Style {
-                background: Some(Background::Color(fill)),
-                text_color: color::text(),
-                border: Border {
-                    color: rim,
-                    width,
-                    radius: radius::INSET.into(),
-                },
-                ..button::Style::default()
-            }
-        })
-        .into()
+            s.border.radius = radius::INSET.into();
+            s.text_color = color::text();
+            s
+        },
+        tone,
+        radius::INSET,
+    )
+    .padding(metrics::TILE_PAD)
+    .width(Length::Fill)
+    .on_press(on_press)
+    .keep_rim(selected)
+    .ease(ease)
+    .into()
 }

@@ -570,11 +570,27 @@ impl Machine {
             return;
         }
         let now = self.gfx.ms(self.now);
-        match self.gfx.asm.push(buf, now) {
+        let ev = self.gfx.asm.push(buf, now);
+        self.drain_ready_transfers();
+        match ev {
             Event::Pending => {}
             Event::Error(f) => self.gfx_reply(f.ids, Err(f.code), f.quiet),
             Event::Command(h) => self.kitty_command(h),
             Event::Transfer(t) => self.kitty_transfer(t.header, t.payload),
+        }
+    }
+
+    /// Timer check: retire stale chunked transfers and run the ones the timeout completed.
+    pub(crate) fn expire_gfx(&mut self, now: Instant) {
+        self.gfx.expire(now);
+        self.drain_ready_transfers();
+    }
+
+    /// Run the single-chunk transfers the stale timeout completed (GRAPHICS-03), oldest
+    /// first, exactly as a completed transmission.
+    fn drain_ready_transfers(&mut self) {
+        while let Some(t) = self.gfx.asm.take_ready() {
+            self.kitty_transfer(t.header, t.payload);
         }
     }
 
@@ -1592,6 +1608,20 @@ impl Machine {
         let w = sc(g.dst[2], cw, c0w).max(1);
         let h = sc(g.dst[3], ch, c0h).max(1);
         [x, y, x + w, y + h]
+    }
+
+    /// Host-side `graphics.delete` (T-11): one image of the active screen with its placements
+    /// (`Some(id)`), or every image of it (`None`). The data is freed, as the uppercase kitty
+    /// delete frees it; the other screen and the scrollback are untouched.
+    pub(crate) fn graphics_delete(&mut self, id: Option<u32>) {
+        let target = match id {
+            Some(id) => DeleteTarget::Id { id, placement: 0 },
+            None => DeleteTarget::IdRange {
+                lo: 0,
+                hi: u32::MAX,
+            },
+        };
+        self.kitty_delete(apoth_image::kitty::DeleteSpec { target, free: true });
     }
 
     fn kitty_delete(&mut self, d: apoth_image::kitty::DeleteSpec) {

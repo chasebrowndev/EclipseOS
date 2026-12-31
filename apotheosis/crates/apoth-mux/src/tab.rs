@@ -230,6 +230,16 @@ impl Tab {
         self.tiled_layout()
     }
 
+    /// MUX-17: the members of the tiled stacks that are not expanded, with the body rectangle
+    /// each would fill when expanded (see `Node::hidden_bodies`). Empty when there are no stacks.
+    pub fn hidden_stack_bodies(&self) -> Vec<(PaneId, Rect)> {
+        let mut v = Vec::new();
+        if let Some(r) = &self.root {
+            r.hidden_bodies(Rect::from_size(self.size), &mut v);
+        }
+        v
+    }
+
     fn tiled_layout(&self) -> Vec<Placed> {
         let mut v = Vec::new();
         if let Some(r) = &self.root {

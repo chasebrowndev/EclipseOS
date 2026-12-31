@@ -89,11 +89,11 @@ impl App {
             A::KeyboardToggleInhibit {} => self.toggle_inhibit(),
             A::SessionSave { name } => {
                 let name = name.unwrap_or_else(|| SESSION_NAME.to_owned());
-                self.save_named(&name);
+                self.save_session(&name);
             }
             A::SessionRestore { name } => {
                 let name = name.unwrap_or_else(|| SESSION_NAME.to_owned());
-                self.apply_named(&name);
+                self.restore_named(&name);
                 self.relayout();
             }
             A::AppNewInstance {} => {
@@ -194,7 +194,7 @@ impl App {
             name: String::new(),
             tabs: vec![tab],
         };
-        if self.apply_spec(&spec).is_some() {
+        if self.apply_spec(&spec, false).is_some() {
             self.relayout();
         }
     }
@@ -245,6 +245,7 @@ mod tests {
                 cwd: Some(cwd.to_owned()),
                 argv: argv.iter().map(|s| (*s).to_owned()).collect(),
                 profile: None,
+                suspended: false,
             },
             focus: false,
         }

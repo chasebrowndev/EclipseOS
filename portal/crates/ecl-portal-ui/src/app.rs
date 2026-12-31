@@ -6,13 +6,12 @@
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::Duration;
 
 use ecl_portal_proto::{PaneReply, Requester, ScreenshotMode};
 use iced::{event, keyboard, window, Event, Subscription, Task};
 
-use ec_ui::motion::{Animated, Motion};
-use ec_ui::tokens::{color, radius};
+use ec_ui::tokens::{color, radius, secret};
 
 use crate::model::{Choice, Nav, Opened, Pane, Tab};
 use crate::{input, wire};
@@ -23,7 +22,6 @@ pub enum Message {
     Tab(Tab),
     Pick(usize),
     Audio(bool),
-    Remember(bool),
     /// A click on Deny or Allow (a deliberate pointer press, unlike Enter).
     Choose(Choice),
     Mode(ScreenshotMode),
@@ -33,7 +31,9 @@ pub enum Message {
     Hex(String),
     Name(String),
     RealName(String),
-    Frame(Instant),
+    /// The compositor's theme or glass capability moved; the redraw is all
+    /// there is to do.
+    Redraw,
     GlassWindow(window::Id),
     GlassReady(bool),
 }
@@ -48,17 +48,15 @@ pub struct App {
     /// The compositor's blur is behind the window: lay a tint, not a ground.
     pub blur: bool,
     pub radius: f32,
-    /// 0 to 1: the content settling in. Snaps with reduce-motion.
-    pub enter: Animated<f32>,
+    /// How long a cell's hover and press take; zero under reduce-motion.
+    pub hover: Duration,
 }
 
 impl App {
     pub fn new(opened: Opened, stream: UnixStream) -> (Self, Task<Message>) {
         let (rounding, blur) = ec_ui::ipc::fetch_glass();
         ec_ui::ipc::sync_surface_now();
-        let motion = fetch_motion();
-        let mut enter = Animated::new(0.0, motion);
-        enter.set_target(1.0, Instant::now());
+        let reduce = ec_ui::ipc::fetch_reduce_motion().unwrap_or(false);
         let icon = opened
             .requester
             .icon
@@ -75,7 +73,11 @@ impl App {
                 stream: Some(stream),
                 blur: blur.unwrap_or(false),
                 radius: rounding.unwrap_or(radius::WINDOW),
-                enter,
+                hover: if reduce {
+                    Duration::ZERO
+                } else {
+                    Duration::from_millis(secret::HOVER_MS)
+                },
             },
             Task::none(),
         )
@@ -93,15 +95,6 @@ impl App {
         }
         iced::exit()
     }
-}
-
-/// `animations.events.window-open`, fail-soft. The compositor has already
-/// resolved reduce-motion into it, so a snap there is a snap here.
-fn fetch_motion() -> Motion {
-    ec_ipc::Client::connect()
-        .ok()
-        .and_then(|mut c| ec_ui::ipc::fetch_animation(&mut c, "window-open"))
-        .map_or(Motion::DEFAULT, |a| a.motion)
 }
 
 /// The login, the display name and the photo that the account sheet starts
@@ -138,25 +131,13 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             None
         }
-        Message::Pick(i) => {
-            if let Pane::Source(c) = &mut app.pane {
-                c.toggle(i);
-            }
-            None
-        }
+        Message::Pick(i) => match &mut app.pane {
+            Pane::Source(c) => c.pick(i),
+            _ => None,
+        },
         Message::Audio(on) => {
             if let Pane::Source(c) = &mut app.pane {
                 c.set_audio(on);
-            }
-            None
-        }
-        Message::Remember(on) => {
-            match &mut app.pane {
-                Pane::Source(c) => c.remember = on,
-                Pane::Permission { confirm, .. } | Pane::Email { confirm, .. } => {
-                    confirm.set_remember(on)
-                }
-                _ => {}
             }
             None
         }
@@ -164,9 +145,10 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Pane::Permission { confirm, .. } => {
                 confirm.focus = choice;
                 match confirm.decide(choice) {
-                    crate::model::Verdict::Decide { allow, remember } => {
-                        Some(PaneReply::Permission { allow, remember })
-                    }
+                    crate::model::Verdict::Decide { allow } => Some(PaneReply::Permission {
+                        allow,
+                        remember: false,
+                    }),
                     _ => None,
                 }
             }
@@ -178,12 +160,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             _ => None,
         },
-        Message::Mode(m) => {
-            if let Pane::Shot(s) = &mut app.pane {
+        // A press on a mode is the answer, as a press on a source is.
+        Message::Mode(m) => match &mut app.pane {
+            Pane::Shot(s) => {
                 s.mode = m;
+                s.key(Nav::Enter)
             }
-            None
-        }
+            _ => None,
+        },
         Message::Rgba(c) => {
             if let Pane::Color(p) = &mut app.pane {
                 p.set_rgba(c);
@@ -209,10 +193,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             None
         }
-        Message::Frame(now) => {
-            app.enter.tick(now);
-            None
-        }
+        Message::Redraw => None,
         Message::GlassWindow(id) => {
             return ec_ui::glass::attach_window(id).map(Message::GlassReady)
         }
@@ -238,17 +219,16 @@ fn on_event(event: Event, status: event::Status, _window: window::Id) -> Option<
     Some(Message::Key(nav))
 }
 
-pub fn subscription(app: &App) -> Subscription<Message> {
-    let mut subs = vec![
+pub fn subscription(_app: &App) -> Subscription<Message> {
+    Subscription::batch([
         event::listen_with(on_event),
         // The compositor's close request is a refusal, not a crash.
         window::close_requests().map(|_| Message::Key(Nav::Escape)),
         ec_ui::glass::xdg_window().map(Message::GlassWindow),
-    ];
-    if app.enter.animating() {
-        subs.push(window::frames().map(Message::Frame));
-    }
-    Subscription::batch(subs)
+        ec_ui::glass::capability_changes(|| Message::Redraw),
+        // Keep the palette, and so the accent, on the compositor's theme.
+        ec_ui::ipc::theme_subscription(|| Message::Redraw),
+    ])
 }
 
 #[cfg(test)]

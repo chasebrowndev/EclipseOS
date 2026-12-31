@@ -6,7 +6,8 @@ yellow accent. Use this as art direction; do not copy any specific screen.
 ## Colour
 - Window / desktop base: #0b0906 (warm near-black — never blue-grey)
 - Secondary surfaces behind glass: #12100b, #1a1712, #1c1913
-- Glass panels: rgba(255,255,255,.035) to .06 fill, backdrop-filter: blur(28-56px) saturate(120-170%).
+- Glass panels: rgba(255,255,255,.035) to .06 fill over the compositor's blur (dual-Kawase, `size` 8,
+  `passes` 4 by default; lower graphics tiers use less).
   The compositor draws the material (blur, saturation, hairline rim, shadow) under the
   surface (COMP-02 §9, C-14); a client only lays the light tint on top and must not paint
   an opaque ground while blur is on. Radii stay concentric with the compositor's mask.
@@ -27,10 +28,10 @@ yellow accent. Use this as art direction; do not copy any specific screen.
   With blur on nothing is painted over it; only its labels dim.
 - Panel borders: 1px solid rgba(255,255,255,.08-.16)
 - Top edge highlight: inset 0 1px 0 rgba(255,255,255,.07-.2) — only on the blur-off fallback;
-  on glass the compositor's rim lights the edge. Exception: the taskbar's folded strip
+  on glass the compositor's rim lights the edge. Exception: the taskbar's folded strip (`bar.fold-style "strip"`)
   (2-16px tall) keeps its painted top light on glass too, since the rim barely shows there
-- Outer shadow: 0 24-40px 60-90px -20px rgba(0,0,0,.85-.92) — the window's, drawn by the
-  compositor. Cards inside a window carry no drop shadow: white fill + hairline only
+- Outer shadow: the window's, drawn by the compositor: an even halo `decoration.shadow.range` (16px)
+  wide with no downward drop, black, about .13 alpha at the window edge and .19 when focused. Cards inside a window carry no drop shadow: white fill + hairline only
 - Bar cells (task chips, pager tiles, launcher) are small glass lozenges: rgba(255,255,255,.09)
   fill, 1px inside hairline rgba(255,255,255,.10), 0 1px 6px rgba(0,0,0,.30). Hover .13 fill /
   .14 hairline; press .17 fill, no shadow. (Fills are the on-screen sRGB intent of the `ec-theme` dark cell
@@ -79,11 +80,11 @@ the same rules (ADR 0084).
   .2 alpha over the sheet (measured, GLASS_PROFILING): the rendered rest fill is .26 where this section says
   .05, and the focused cell takes no ink at all (the lift), so its crisp rim carries the selection
 - Bar cells: rgba(26,22,16,.065) fill (darker than the frost: stacked glass moves away from the backdrop), rgba(26,22,16,.12) hairline. Hover darkens: .105 fill / .18 hairline;
-  press .145, no shadow. A focused cell thins to .58 white on hover and .46 on press. A nested cell
+  press .145, no shadow. Focused hairline .18, .24 under the pointer; minimized .05. A focused cell thins to .58 white on hover and .46 on press. A nested cell
   (a control inside a pane) takes the same flat steps, with no vertical ramp.
   Compositor glass does the same: `Look::shade` mixes toward ink. Focused / selected: .70 white and a crisp rgba(26,22,16,.18) hairline,
   gold on the label only. The same rules as dark: glassy, not glowy
-- Shadow: warm and soft, rgba(60,45,20,.18-.28). A light window must not sit in a black halo.
+- Shadow: warm and soft, the same 16px halo and alphas in rgb(60,45,20). A light window must not sit in a black halo.
   Compositor pane glass casts the cell's contact shadow (a pixel down, 6 px fall-off) at rest,
   on hover and on focus; none pressed, none minimized or latent at rest
 - Accent: #f2c33c for marks, rims, knobs and slider handles. **Nothing has a gold ground**
@@ -122,8 +123,10 @@ the same rules (ADR 0084).
   an ink seam (.10 / .06), and bar-cell ink steps on hovered buttons. Close keeps its danger cell
 - Trusted-UI prompts use the built-in dark or light palette matching the theme's
   brightness, never a user theme's colours (ADR 0084). The panel body is glass (ADR 0128):
-  the palette ground at .40 over a fixed blur floor of at least 6 passes,
-  with the frames, wells and buttons opaque; the blur and tint are not themeable
+  the palette ground (.64 dark, .80 light) over a fixed blur floor of at least 6 passes with the
+  adaptive tint on. The phrase frame, wells and fields are tinted cells at .55, buttons are
+  lenses, and none of it is themeable. Corners 22 (panel) and 14 (cells); heading and body are
+  centred; buttons share each row's width equally. Keep the copy to a heading and one line
 
 ## Accent discipline
 **Never hard-code gold; use the accent colour.** A surface reads `accent` and `accent_text` from
@@ -162,7 +165,7 @@ the accent.
 - Window: 1120x720, radius 9px (`decoration.rounding`), 1px light border. No traffic-light dots — this is a
   window manager, so the titlebar is either absent or a thin label row.
 - Notification toast cards: radius 20px (`radius::TOAST`), rounder than windows; with compositor glass, `max(decoration.rounding, 20)`; without it (frost/blur mode) `decoration.rounding`, so the card matches the compositor sheet behind it.
-- Left sidebar 214px: the window tint (rgba(11,9,6,.70) by default) + blur(30px), the same tint as the content column, nav items each with a drawn
+- Left sidebar 214px: the window tint (rgba(11,9,6,.70) by default) over the compositor's blur, the same tint as the content column, nav items each with a drawn
   icon tile (see Art); active item = translucent fill + 3px yellow left bar. Settings' sidebar is the search field pinned on top, the
   Overview, then the sections under five small uppercase group headings (Look & feel, Devices, System, Privacy & accounts, Apps & add-ons)
 - Sidebar footer: small mono status block (uptime, daemon version, device count)

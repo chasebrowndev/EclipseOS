@@ -34,7 +34,7 @@ use ec_ui::tokens::{font, size, space};
 use ec_ui::widget::{badge, glass_inset, hairline, micro_label, pick_pill, pill, pill_group, row_caption};
 
 use crate::app::{App, Message};
-use crate::term_edit::{gate, read, write};
+use crate::term_edit::{commit_text, read};
 use crate::term_lists::{field, mono_dim, mono_text, tight, verb};
 use crate::terminal::Terminal;
 
@@ -271,7 +271,7 @@ pub fn edited(text: &str, old: Option<&str>, rule: Option<&Rule>) -> Result<Stri
 /// The installed, shown desktop apps with the types they declare, read with
 /// the launcher's scanner; `MimeType=` comes from the file itself, as
 /// `maximize.rs` reads `StartupWMClass=`.
-fn installed() -> Vec<DesktopApp> {
+pub fn installed() -> Vec<DesktopApp> {
     #[cfg(not(test))]
     let entries = ec_services::apps::scan(None);
     #[cfg(test)]
@@ -389,9 +389,7 @@ fn m(x: Msg) -> Message {
 /// Check `new` loads, write it, re-read; `false` leaves the file as it was.
 fn put(t: &mut Terminal, old: &str, new: Result<String, String>) -> bool {
     let user = t.user_main.clone();
-    let result = new
-        .and_then(|new| gate(&user, old, &new).map(|()| new))
-        .and_then(|new| if new == old { Ok(()) } else { write(&user, &new) });
+    let result = new.and_then(|new| commit_text(&user, old, &new).map(drop));
     match result {
         Ok(()) => {
             t.open.error = None;
@@ -405,22 +403,27 @@ fn put(t: &mut Terminal, old: &str, new: Result<String, String>) -> bool {
     }
 }
 
+/// Why `edited(text, old, rule)` would not do what was asked: the rule to
+/// change is gone, or the type to write already has one.
+pub fn stale(text: &str, old: Option<&str>, rule: Option<&Rule>) -> Option<String> {
+    let fresh = list(text);
+    let has = |m: &str| fresh.iter().any(|r| r.mime.trim().eq_ignore_ascii_case(m.trim()));
+    match (old, rule) {
+        (Some(o), _) if !has(o) => Some(format!("{o} was changed outside Settings.")),
+        (o, Some(r)) if o.is_none_or(|o| !o.eq_ignore_ascii_case(&r.mime)) && has(&r.mime) => {
+            Some(format!("{} already has a rule in the file.", r.mime))
+        }
+        _ => None,
+    }
+}
+
 /// Apply one edit (see [`edited`]) to the user file.
 /// The pane does not watch the file, so the edit is checked against the text
 /// as it is now: a rule removed outside Settings is not "removed" again, and
 /// one added outside is not silently overwritten. Either way the list reloads.
 fn commit(t: &mut Terminal, old: Option<&str>, rule: Option<&Rule>) -> bool {
     let text = read(&t.user_main);
-    let fresh = list(&text);
-    let has = |m: &str| fresh.iter().any(|r| r.mime.trim().eq_ignore_ascii_case(m.trim()));
-    let stale = match (old, rule) {
-        (Some(o), _) if !has(o) => Some(format!("{o} was changed outside Settings.")),
-        (o, Some(r)) if o.is_none_or(|o| !o.eq_ignore_ascii_case(&r.mime)) && has(&r.mime) => {
-            Some(format!("{} already has a rule in the file.", r.mime))
-        }
-        _ => None,
-    };
-    if let Some(why) = stale {
+    if let Some(why) = stale(&text, old, rule) {
         t.read();
         if old.is_some() {
             // Row indices may have shifted; an open edit form would point at the wrong rule.
@@ -1095,6 +1098,7 @@ fn picker<'a>(o: &'a Open, cfg: &Config, r: &'a Rule) -> Element<'a, Message, Th
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::term_edit::gate;
 
     fn rule(mime: &str, handler: &str, placement: &str) -> Rule {
         Rule {

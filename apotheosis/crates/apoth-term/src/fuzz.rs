@@ -154,18 +154,18 @@ pub fn fuzz_osc(data: &[u8]) {
         .copied()
         .filter(|b| !matches!(b, 0x1b | 0x07 | 0x18 | 0x1a))
         .collect();
-    // `OSC 9` whose first field is the decimal 4 is ConEmu progress (spec §6), which no deny
-    // bit gates; any other first field (`4=`, `4:x`, `4 x`) is notification text. A field
-    // is the text up to the first `;`, so `04;…` is progress too.
+    // `OSC 9` whose first field is the decimal 4 is ConEmu progress (spec §6), and 9 is the
+    // working-directory report (INTEGRATION-25); neither is gated by a deny bit. Any other
+    // first field (`4=`, `4:x`, `4 x`) is notification text. A field is the text up to the
+    // first `;`, so `04;…` is progress too.
     let first = body.split(|&b| b == b';').next().unwrap_or_default();
-    let progress = num == 9
-        && !first.is_empty()
-        && first.iter().all(u8::is_ascii_digit)
-        && first
+    let sub = first.iter().all(u8::is_ascii_digit).then(|| {
+        first
             .iter()
             .fold(0u64, |v, &d| (v * 10 + u64::from(d - b'0')).min(1 << 20))
-            == 4;
-    let gate = if progress { 0 } else { gate };
+    });
+    let ungated = num == 9 && !first.is_empty() && matches!(sub, Some(4 | 9));
+    let gate = if ungated { 0 } else { gate };
     let mut seq = format!("\x1b]{num}").into_bytes();
     if form & 4 == 0 || !body.is_empty() {
         seq.push(b';');

@@ -6,7 +6,7 @@ use crate::diag::suggest;
 use crate::model::{Config, Layer, Origin};
 use crate::schema::{self, TABLE};
 use crate::types::{Key, OverrideClass, Scope, Ty, Value};
-use crate::value::{kdl_str, parse_ty};
+use crate::value::kdl_str;
 use kdl::KdlNode;
 use std::collections::BTreeMap;
 
@@ -32,7 +32,7 @@ pub fn parse_override_value(key: &Key, text: &str) -> Result<Value, String> {
     let attempt = |args: &str| -> Result<Value, String> {
         let src = format!("{} {}", kdl_str(name), args);
         let node = KdlNode::parse(&src).map_err(|_| "not valid KDL".to_string())?;
-        parse_ty(&key.ty, &node, nullable).map_err(|e| e.message)
+        crate::value::parse_key_node(key, &node, nullable).map_err(|e| e.message)
     };
     match attempt(text) {
         Ok(v) => Ok(v),

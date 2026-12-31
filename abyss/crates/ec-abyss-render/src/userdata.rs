@@ -14,6 +14,15 @@ use smithay::{
     utils::{Logical, Point, Rectangle},
 };
 
+/// Marks a window as a prompt: it opens and closes under `prompt-open` and
+/// `prompt-close` rather than the window events. Render-only; grants nothing.
+pub struct PromptWindow;
+
+/// Whether the shell marked `window` as a prompt.
+pub fn is_prompt_window(window: &Window) -> bool {
+    window.user_data().get::<PromptWindow>().is_some()
+}
+
 /// Per-window opacity set by a matched `opacity` rule, read by the renderer.
 pub struct RuleOpacity(pub Cell<f32>);
 

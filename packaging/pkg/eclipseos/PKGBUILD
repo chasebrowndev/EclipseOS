@@ -23,8 +23,8 @@ options=(!lto)
 url="https://github.com/chasebrowndev/EclipseOS"
 license=(AGPL-3.0-only)
 # nasm assembles rav1d's x86-64 asm for apoth-media (ADR 0118): build time only.
-# ncurses brings tic, which compiles Apotheosis's terminfo entries.
-makedepends=(git rust cargo pkgconf clang libpipewire nasm ncurses)
+# No tic: apoth compiles its own terminfo entries (T-19 §2, PACKAGING-08).
+makedepends=(git rust cargo pkgconf clang libpipewire nasm)
 depends=(wayland libxkbcommon libinput libdrm libdisplay-info mesa seatd)
 source=("git+https://github.com/chasebrowndev/EclipseOS.git#tag=v$pkgver")
 sha256sums=('SKIP')
@@ -115,8 +115,7 @@ package_eclipseos-hyperion() {
   # eclipseos-desktop carries ec-secret-prompt, spawned for wifi passphrases.
   depends=(eclipseos-abyss eclipseos-desktop wayland libxkbcommon mesa networkmanager bluez bluez-utils upower power-profiles-daemon)
   optdepends=('curl: Now Playing album art from https URLs (ADR 0065)'
-              'eclipseos-apotheosis: click actions of the premade widgets (ADR 0067)'
-              'pacman-contrib: pending-update check for the power widget (ADR 0085)')
+              'eclipseos-apotheosis: click actions of the premade widgets (ADR 0067)')
 
   _bin ec-hyperion-bar
   _unit ec-hyperion-bar.service
@@ -159,9 +158,13 @@ package_eclipseos-apotheosis() {
     "$pkgdir/usr/share/applications/org.eclipseos.Apotheosis.desktop"
   install -Dm0644 "$srcdir/$_src/apotheosis/packaging/org.eclipseos.Apotheosis.svg" \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/org.eclipseos.Apotheosis.svg"
-  # xterm-apotheosis and xterm-apotheosis-direct (T-19 §1), compiled from the Rust table.
-  install -d "$pkgdir/usr/share/terminfo"
-  "$srcdir/target/release/apoth" terminfo | tic -x -o "$pkgdir/usr/share/terminfo" -
+  # xterm-apotheosis and xterm-apotheosis-direct (T-19 §1, §2): the compiled binary entries
+  # from apoth's own writer, letter directory only (T-24 §2).
+  local ti="$srcdir/terminfo"
+  TERMINFO="$ti" "$srcdir/target/release/apoth" terminfo install
+  install -d "$pkgdir/usr/share/terminfo/x"
+  install -m0644 "$ti"/x/xterm-apotheosis "$ti"/x/xterm-apotheosis-direct \
+    "$pkgdir/usr/share/terminfo/x/"
 }
 
 package_eclipseos-launcher() {
@@ -186,7 +189,7 @@ package_eclipseos-desktop() {
   # ec-console is here, not in eclipseos-agents, because Super+/ is a
   # shipped default bind and every one names an installed binary; without
   # agentd it shows the agents as unavailable (A-08 §12).
-  for b in ec-settings ec-policy-viewer ec-console ec-cheatsheet ec-screensaver ec-welcome ec-portal; do _bin "$b"; done
+  for b in ec-settings ec-settingsctl ec-policy-viewer ec-console ec-cheatsheet ec-screensaver ec-welcome ec-portal; do _bin "$b"; done
   # The Bluetooth pairing agent and the prompt it and the taskbar spawn by name
   # from PATH for pairing PINs and wifi passphrases (ADR 0053). Here, not in the
   # taskbar's package, so pairing works with no taskbar (ADR 0066).

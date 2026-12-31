@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Visual probe: `probe <source|permission|shot|color|account|email>` shows one
+//! Visual probe: `probe <source|source-one|source-win|permission|shot|color|account|email>` shows one
 //! pane with a canned `PaneRequest`, with no daemon. The reply is dropped.
 
 use std::os::unix::net::UnixStream;
@@ -23,7 +23,7 @@ fn requester() -> Requester {
 fn request(kind: &str) -> PaneRequest {
     let requester = requester();
     match kind {
-        "source" | "source-win" => {
+        "source" | "source-win" | "source-one" => {
             let mut sources = vec![
                 Source::Output {
                     name: "DP-1".into(),
@@ -60,12 +60,17 @@ fn request(kind: &str) -> PaneRequest {
                     app_id: (*a).into(),
                 });
             }
+            // What the daemon asks today: outputs only, one of them.
+            if kind == "source-one" {
+                sources.retain(|s| matches!(s, Source::Output { .. }));
+                sources.truncate(2);
+            }
             PaneRequest::PickSource {
                 requester,
                 sources,
-                allow_multiple: true,
-                allow_audio: true,
-                allow_window: true,
+                allow_multiple: kind == "source-win",
+                allow_audio: kind == "source-win",
+                allow_window: kind != "source-one",
                 allow_monitor: true,
                 remembered: None,
             }
@@ -103,15 +108,12 @@ fn main() -> iced::Result {
     let kind = std::env::args().nth(1).unwrap_or_else(|| "source".into());
     let (mine, theirs) = UnixStream::pair().expect("pair");
     std::mem::forget(mine);
+    ec_ui::ipc::sync_theme_now();
     let mut opened = Pane::open(request(&kind), app::system_identity(), app::start_color());
     if kind == "source-win" {
         if let Pane::Source(c) = &mut opened.pane {
             c.set_tab(ecl_portal_ui::model::Tab::Window);
             c.toggle(4);
-        }
-    } else if kind == "source" {
-        if let Pane::Source(c) = &mut opened.pane {
-            c.toggle(0);
         }
     }
     let (w, h, _) = opened.pane.window();

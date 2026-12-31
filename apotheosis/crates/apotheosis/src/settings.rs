@@ -11,14 +11,16 @@ use apoth_config::fs::RealFs;
 use apoth_config::load::default_input;
 use apoth_config::reload::Reloader;
 use apoth_eclipse::TermColors;
-use apoth_font::config::{FontConfig, Ligatures, Style};
+use apoth_font::config::{FontConfig, Hinting, Ligatures, Style};
+use apoth_font::ranges::CodepointRanges;
 use apoth_grid::Limits;
 use apoth_input::{Mods, PasteNewline, PasteOptions};
-use apoth_render::colour::TextBlending;
+use apoth_render::colour::{MinContrast, TextBlending};
 use apoth_render::cursor::CursorShape;
 use apoth_render::surface::AlphaRequest;
 use apoth_term::{CursorStyle, TermConfig};
 use apoth_ui::frame::{TabPosition, TabStyle};
+use apoth_unicode::{Ambiguous, CellWidthOverrides, WidthMethod, Widths};
 use apoth_wl::BlurPath;
 use apoth_wl::window::DecorationPref;
 
@@ -27,6 +29,10 @@ pub(crate) const INITIAL_COLS: usize = 80;
 /// The initial grid rows.
 pub(crate) const INITIAL_ROWS: usize = 24;
 /// Bounds of a configured initial grid.
+/// `font.thicken #true`: the embolden strength, percent of the pixel size. The spec gives no
+/// figure ("adjusts stem weight"); this is the slight gain the row describes.
+const THICKEN_PCT: f32 = 2.0;
+
 const INITIAL_MIN: i64 = 10;
 const INITIAL_MAX: i64 = 500;
 
@@ -63,6 +69,84 @@ fn graphics_config(c: &Config, g: &mut apoth_term::GraphicsConfig) {
     crate::mediahost::configure(c);
 }
 
+/// A named colour scheme (`theme "name"`, or `theme light=… dark=…`, T-10 §7): the colours
+/// each variant paints with. One name gives the same scheme twice.
+#[derive(Clone, Debug)]
+pub(crate) struct NamedScheme {
+    pub(crate) light: TermColors,
+    pub(crate) dark: TermColors,
+}
+
+/// The scheme names `theme` asks for, `(light, dark)`; `None` for `system` or no value.
+fn scheme_names(c: &Config) -> Option<(String, String)> {
+    let t = c.str("theme")?;
+    if t.is_empty() || t == "system" {
+        return None;
+    }
+    match t.strip_prefix("light=") {
+        Some(rest) => {
+            let (light, dark) = rest.split_once(" dark=")?;
+            Some((light.to_owned(), dark.to_owned()))
+        }
+        None => Some((t.to_owned(), t.to_owned())),
+    }
+}
+
+/// `<name>.kdl` in `~/.config/eclipse/apotheosis.d/themes`, else in
+/// `/usr/share/apotheosis/themes` (T-10 §7). A name that is not a plain file stem has no
+/// file, so a scheme name cannot reach outside those directories.
+fn scheme_path(fs: &dyn apoth_config::fs::Fs, home: &Path, name: &str) -> Option<PathBuf> {
+    let plain = !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '));
+    if !plain {
+        return None;
+    }
+    let file = format!("{name}.kdl");
+    [
+        home.join(".config/eclipse/apotheosis.d/themes").join(&file),
+        PathBuf::from("/usr/share/apotheosis/themes").join(&file),
+    ]
+    .into_iter()
+    .find(|p| fs.exists(p))
+}
+
+/// The colours of a scheme file: its `colors` block over the stock scheme of the same
+/// lightness. The file is read as a configuration (the same diagnostics and includes); only
+/// its colour keys are used.
+fn load_scheme(fs: &dyn apoth_config::fs::Fs, home: &Path, path: &Path) -> TermColors {
+    let mut input = default_input(fs, home, None);
+    input.system = None;
+    input.fragments.clear();
+    input.user = Some(path.to_path_buf());
+    input.profile_files.clear();
+    input.active_profiles.clear();
+    input.launch.clear();
+    let r = Reloader::start(fs, &input);
+    let k = ColorKeys::from_config(r.config());
+    let dark = k.bg.is_none_or(rgb_is_dark);
+    let stock = TermColors::stock(dark);
+    TermColors {
+        ansi: k.ansi.unwrap_or(stock.ansi),
+        foreground: k.fg.unwrap_or(stock.foreground),
+        background: k.bg.unwrap_or(stock.background),
+        cursor: k.cursor.unwrap_or(stock.cursor),
+        cursor_text: k.cursor_text.unwrap_or(stock.cursor_text),
+        selection_foreground: k.selection_fg.unwrap_or(stock.selection_foreground),
+        selection_background: k.selection_bg.unwrap_or(stock.selection_background),
+        dark,
+    }
+}
+
+/// True when `c` is a dark colour (the scheme luminance test of `apply_theme`).
+fn rgb_is_dark(c: Rgb) -> bool {
+    ec_theme::Rgba::rgb((u32::from(c.0) << 16) | (u32::from(c.1) << 8) | u32::from(c.2)).luminance()
+        < ec_theme::SCHEME_LUMINANCE
+}
+
 /// Everything the binary reads from the configuration.
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
@@ -75,6 +159,11 @@ pub(crate) struct Settings {
     pub(crate) opacity: Option<f32>,
     pub(crate) glass: GlassSettings,
     pub(crate) blending: TextBlending,
+    /// `colors.minimum-contrast` and `colors.minimum-contrast-builtin-glyphs` (T-20 §6).
+    pub(crate) min_contrast: MinContrast,
+    pub(crate) min_contrast_builtin: bool,
+    /// `render.power-preference`, read when the GPU device is created.
+    pub(crate) power: apoth_render::surface::PowerPreference,
     pub(crate) bold_bright: bool,
     pub(crate) decorations: DecorationPref,
     pub(crate) title_template: String,
@@ -86,6 +175,8 @@ pub(crate) struct Settings {
     pub(crate) cursor_shape: CursorShape,
     pub(crate) unfocused_cursor_hidden: bool,
     pub(crate) allow_software: bool,
+    /// `keyboard.ime`: text-input-v3 may be enabled (INPUT-09).
+    pub(crate) ime: bool,
     pub(crate) echo_window: Duration,
     pub(crate) sync_timeout: Duration,
     pub(crate) bell_audible: bool,
@@ -100,11 +191,16 @@ pub(crate) struct Settings {
     pub(crate) color_keys: ColorKeys,
     /// `theme` is `system` or unset: on Abyss the compositor's seeds supply the colours.
     pub(crate) theme_system: bool,
+    /// The named scheme `theme` asks for, read from its file (T-10 §7); `None` when the
+    /// file is absent or `theme` is `system`.
+    pub(crate) scheme: Option<NamedScheme>,
     /// Initial grid `(rows, cols)`: `window.rows` / `window.columns` when the schema has
     /// them (it does not yet: spec gap), else 24x80.
     pub(crate) initial_size: (usize, usize),
     pub(crate) repeat_rate: Option<u32>,
     pub(crate) repeat_delay_ms: Option<u32>,
+    /// Where the Compose table comes from (`keyboard.compose`, `keyboard.compose-file`).
+    pub(crate) compose: ComposeSource,
     /// Selection, mouse and paste keys (T-05 §5-§6, T-18 §4).
     pub(crate) input: InputSettings,
     /// Navigation and sequence-policy keys (T-14 §5-§7, T-18 §3).
@@ -301,26 +397,14 @@ impl CopyOnSelect {
         matches!(self, CopyOnSelect::Clipboard | CopyOnSelect::Both)
     }
 
-    /// The four-way value, or the legacy bool row (`true` = primary). The schema row
-    /// (`apoth-config`, not this crate) is still a bool defaulting to `false`; while it sits at
-    /// that built-in default the spec default `primary` applies, and an explicit `false` from
-    /// any user layer means `none`.
+    /// The schema's four-way value (INPUT-39; default `primary`). Legacy booleans load as
+    /// `primary` or `none` in `apoth-config`, so only the enum reaches here.
     fn of(c: &Config) -> CopyOnSelect {
-        let path = "selection.copy-on-select";
-        match c.str(path) {
-            Some("none") => return CopyOnSelect::None,
-            Some("clipboard") => return CopyOnSelect::Clipboard,
-            Some("both") => return CopyOnSelect::Both,
-            Some(_) => return CopyOnSelect::Primary,
-            None => {}
-        }
-        let builtin = c
-            .origin(path)
-            .is_none_or(|o| o.layer == apoth_config::model::Layer::Default);
-        if c.bool(path) || builtin {
-            CopyOnSelect::Primary
-        } else {
-            CopyOnSelect::None
+        match c.str("selection.copy-on-select") {
+            Some("none") => CopyOnSelect::None,
+            Some("clipboard") => CopyOnSelect::Clipboard,
+            Some("both") => CopyOnSelect::Both,
+            _ => CopyOnSelect::Primary,
         }
     }
 }
@@ -337,6 +421,8 @@ pub(crate) struct InputSettings {
     pub(crate) trim_trailing: bool,
     /// Extra word characters for `WordChars` (derived from the delimiters in delimiter mode).
     pub(crate) word_extra: String,
+    /// Forward-extension word characters (`selection.word-chars-forward`, chars mode only).
+    pub(crate) word_forward: String,
     /// `selection.triple-click`: `line` selects the logical line.
     pub(crate) triple_line: bool,
     pub(crate) multi_click: Duration,
@@ -348,6 +434,31 @@ pub(crate) struct InputSettings {
     /// `menu.context-menu`: a right click with no selection opens the Open menu for the
     /// link, URL or path under the pointer (T-14 §11).
     pub(crate) context_menu: bool,
+}
+
+/// Where the Compose table comes from (INPUT-08, INPUT-72). `Environment` is the XCompose
+/// search order; a configured file replaces that search. `keyboard.compose "builtin"` has no
+/// table of its own in this tree, so it reads the same as `xkb` (spec gap).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ComposeSource {
+    /// `keyboard.compose "off"`: dead keys and Compose send nothing.
+    Off,
+    /// The XCompose search order.
+    Environment,
+    /// `keyboard.compose-file`.
+    File(std::path::PathBuf),
+}
+
+impl ComposeSource {
+    pub(crate) fn from_config(c: &Config) -> ComposeSource {
+        if c.str("keyboard.compose") == Some("off") {
+            return ComposeSource::Off;
+        }
+        match nonempty(c.str("keyboard.compose-file")) {
+            Some(p) => ComposeSource::File(std::path::PathBuf::from(p)),
+            None => ComposeSource::Environment,
+        }
+    }
 }
 
 /// Modifier names (`shift`, `ctrl`, `alt`, `super`) to a set.
@@ -373,10 +484,18 @@ pub(crate) fn chars_from_delimiters(delims: &str) -> String {
 
 impl InputSettings {
     pub(crate) fn from_config(c: &Config) -> InputSettings {
+        let chars_mode = c.str("selection.word-mode") == Some("chars");
         let word_extra = match c.str("selection.word-mode") {
             Some("chars") => c.str("selection.word-chars").unwrap_or("").to_owned(),
             Some("unicode") => String::new(),
             _ => chars_from_delimiters(c.str("selection.word-delimiters").unwrap_or("")),
+        };
+        let word_forward = if chars_mode {
+            c.str("selection.word-chars-forward")
+                .unwrap_or("")
+                .to_owned()
+        } else {
+            String::new()
         };
         let guard = match c.str("paste.guard") {
             Some("always") => Guard::Always,
@@ -396,6 +515,7 @@ impl InputSettings {
             clear_on_typing: c.bool("selection.clear-on-typing"),
             trim_trailing: c.bool("selection.trim-trailing-spaces"),
             word_extra,
+            word_forward,
             triple_line: c.str("selection.triple-click") != Some("output"),
             multi_click: Duration::from_millis(c.millis("mouse.multi-click-interval")),
             scroll_lines: u32::try_from(c.int("mouse.scroll-lines").clamp(1, 50)).unwrap_or(3),
@@ -553,6 +673,60 @@ fn nonempty(s: Option<&str>) -> Option<String> {
     s.filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
+/// A `font.adjust-*` value (`2px`, `-5%`), or `None` when absent or not an adjustment.
+fn adjustment(c: &Config, path: &str) -> Option<apoth_font::config::Adjustment> {
+    c.str(path)
+        .and_then(|s| apoth_font::config::Adjustment::parse(s).ok())
+}
+
+impl Settings {
+    /// Startup and reload read: the configuration (`from_config`) plus the scheme files it
+    /// names, from the real file system and `$HOME`.
+    pub(crate) fn from_live_config(c: &Config) -> Settings {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        Settings::from_config(c).with_schemes(&RealFs, &home, c)
+    }
+
+    /// Reads the scheme files `theme` names (T-10 §7) and, when there is one, paints with its
+    /// dark variant until Abyss says otherwise. A missing scheme keeps the stock colours and
+    /// is logged without its name.
+    pub(crate) fn with_schemes(
+        mut self,
+        fs: &dyn apoth_config::fs::Fs,
+        home: &Path,
+        c: &Config,
+    ) -> Settings {
+        self.scheme = None;
+        if let Some((light, dark)) = scheme_names(c) {
+            let load = |name: &str| {
+                let path = scheme_path(fs, home, name);
+                if path.is_none() {
+                    tracing::warn!("theme scheme file not found; the stock colours stay");
+                }
+                path.map(|p| load_scheme(fs, home, &p))
+            };
+            let l = load(&light);
+            let d = if dark == light { l } else { load(&dark) };
+            if let (Some(light), Some(dark)) = (l, d) {
+                self.scheme = Some(NamedScheme { light, dark });
+            }
+        }
+        if let Some(t) = self.scheme.as_ref().map(|s| s.dark) {
+            self.apply_theme(&t);
+        }
+        self
+    }
+
+    /// The named scheme for a light or dark system scheme, if `theme` names one that loaded.
+    pub(crate) fn scheme_colors(&self, dark: bool) -> Option<TermColors> {
+        self.scheme
+            .as_ref()
+            .map(|s| if dark { s.dark } else { s.light })
+    }
+}
+
 impl Settings {
     /// Loads layers 1-7 for startup. A file that does not exist is not an error. Bad values
     /// keep their defaults (the tolerant result); first start with a broken file runs on
@@ -569,7 +743,7 @@ impl Settings {
                 "configuration has diagnostics; run `apoth config validate`"
             );
         }
-        let mut settings = Settings::from_config(reloader.config());
+        let mut settings = Settings::from_live_config(reloader.config());
         settings.diagnostics = diagnostics;
         settings.launch = launch.clone();
         Startup {
@@ -597,6 +771,19 @@ impl Settings {
         }
         font.size_pt = c.float("font.size") as f32;
         font.fallback = c.list("font.fallback").to_vec();
+        font.emoji_family = nonempty(c.str("font.emoji-family"));
+        // `font.hinting` (FONTS-20): `none` is unhinted; `light` and `full` both hint, since
+        // the rasteriser exposes one hinted mode.
+        font.hinting = match c.str("font.hinting") {
+            Some("none") => Hinting::None,
+            Some("full") => Hinting::Full,
+            _ => Hinting::Light,
+        };
+        font.thicken = if c.bool("font.thicken") {
+            THICKEN_PCT
+        } else {
+            0.0
+        };
         font.ligatures = match c.str("font.ligatures") {
             Some("never") => Ligatures::Off,
             Some("always") => Ligatures::On,
@@ -605,11 +792,49 @@ impl Settings {
         let syn = c.bool("font.synthetic");
         font.synthetic.bold = syn;
         font.synthetic.italic = syn;
+        // `font.adjust-cell-width` / `-height` (CONFIG-33): applied to the regular face's cell
+        // metrics after the 1 px minimum. The schema validated them; a bad one is absent.
+        font.adjust.cell_width = adjustment(c, "font.adjust-cell-width");
+        font.adjust.cell_height = adjustment(c, "font.adjust-cell-height");
+        font.adjust.baseline = adjustment(c, "font.adjust-baseline");
+        font.adjust.underline_position = adjustment(c, "font.adjust-underline-position");
+        font.adjust.underline_thickness = adjustment(c, "font.adjust-underline-thickness");
+        font.adjust.strikethrough_position = adjustment(c, "font.adjust-strikethrough-position");
+        font.adjust.strikethrough_thickness = adjustment(c, "font.adjust-strikethrough-thickness");
+        font.adjust.cursor_thickness = adjustment(c, "font.adjust-cursor-thickness");
+        // `font.map` (FONTS-03): each code-point range to its family. The schema validated
+        // the ranges; an entry that still fails to parse is dropped.
+        font.map = c
+            .get("font.map")
+            .and_then(|v| v.as_map())
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|(range, args)| {
+                let ranges = CodepointRanges::parse(range).ok()?;
+                Some((ranges, args.first()?.clone()))
+            })
+            .collect();
+        // `font.features` (FONTS-04): OpenType features for every style's runs.
+        let feats = apoth_font::config::parse_features(&c.list("font.features").join(" "))
+            .unwrap_or_default();
+        for st in &mut font.styles {
+            st.features.clone_from(&feats);
+        }
 
         let blending = match c.str("render.text-blending") {
             Some("native") => TextBlending::Native,
             Some("linear") => TextBlending::Linear,
             _ => TextBlending::LinearCorrected,
+        };
+        let power = match c.str("render.power-preference") {
+            Some("low") => apoth_render::surface::PowerPreference::Low,
+            Some("high") => apoth_render::surface::PowerPreference::High,
+            _ => apoth_render::surface::PowerPreference::Auto,
+        };
+        // `colors.minimum-contrast` (T-20 §6): 1 is off; the schema bounds it to 1..=21.
+        let min_contrast = match c.float("colors.minimum-contrast") {
+            r if r > 1.0 => MinContrast::Ratio(r as f32),
+            _ => MinContrast::Off,
         };
         let decorations = match c.str("window.decorations") {
             Some("client") => DecorationPref::Client,
@@ -617,19 +842,19 @@ impl Settings {
             Some("none") => DecorationPref::None,
             _ => DecorationPref::Auto,
         };
-        let (shape_code, cursor_shape) = match c.str("cursor.style") {
-            Some("underline") => (3u8, CursorShape::Underline),
-            Some("bar") => (5u8, CursorShape::Beam),
-            _ => (1u8, CursorShape::Block),
+        // The term's shape code: 0 block, 1 underline, 2 bar (`CursorStyle::shape`).
+        let (shape, cursor_shape) = match c.str("cursor.style") {
+            Some("underline") => (1u8, CursorShape::Underline),
+            Some("bar") => (2u8, CursorShape::Beam),
+            _ => (0u8, CursorShape::Block),
         };
         let blink = c.bool("cursor.blink");
-        // DECSCUSR: odd = blinking, even = steady.
-        let shape = if blink { shape_code } else { shape_code + 1 };
 
         let mut term = TermConfig {
             sync_timeout: Duration::from_millis(c.millis("render.sync-timeout")),
             osc52_write: c.bool("clipboard.osc52"),
             osc52_max: usize::try_from(c.bytes("clipboard.osc52-max")).unwrap_or(1 << 20),
+            reflow: c.bool("scrollback.reflow"),
             ..TermConfig::default()
         };
         let lines = c.int("scrollback.lines");
@@ -638,6 +863,11 @@ impl Settings {
             lines: usize::try_from(lines).ok().filter(|n| *n > 0),
         };
         term.cursor = CursorStyle { shape, blink };
+        term.widths = widths_config(c);
+        term.backspace_bs = c.str("keyboard.backspace") == Some("bs");
+        term.alt_sends_escape = c.bool("keyboard.alt-sends-escape");
+        term.alt_scroll = c.bool("mouse.alternate-scroll-mode");
+        term.shell_integration = c.bool("shell-integration.enabled");
         graphics_config(c, &mut term.graphics);
 
         let env = c
@@ -672,6 +902,9 @@ impl Settings {
             opacity,
             glass: GlassSettings::from_config(c),
             blending,
+            min_contrast,
+            min_contrast_builtin: c.bool("colors.minimum-contrast-builtin-glyphs"),
+            power,
             bold_bright: c.bool("colors.bold-is-bright"),
             decorations,
             title_template: c.str("window.title").unwrap_or("{title}").to_owned(),
@@ -685,6 +918,7 @@ impl Settings {
             cursor_shape,
             unfocused_cursor_hidden: c.str("cursor.unfocused-style") == Some("none"),
             allow_software: c.bool("render.allow-software"),
+            ime: c.bool("keyboard.ime"),
             echo_window: Duration::from_millis(c.millis("render.echo-window")),
             sync_timeout: Duration::from_millis(c.millis("render.sync-timeout")),
             bell_audible: c.bool("bell.audible"),
@@ -694,6 +928,7 @@ impl Settings {
             selection: (None, (0, 0, 0)),
             color_keys: ColorKeys::from_config(c),
             theme_system: matches!(c.str("theme"), None | Some("system")),
+            scheme: None,
             sudo_askpass: c.bool("security.sudo-askpass"),
             password_prompt: c.str("security.password-prompt") != Some("off"),
             initial_size: (
@@ -702,6 +937,7 @@ impl Settings {
             ),
             repeat_rate: u32::try_from(rate).ok().filter(|r| *r > 0),
             repeat_delay_ms: u32::try_from(delay).ok().filter(|d| *d > 0),
+            compose: ComposeSource::from_config(c),
             input: InputSettings::from_config(c),
             nav: NavSettings::from_config(c),
             graphics_file: c.str("graphics.file-transmission") != Some("off"),
@@ -777,6 +1013,35 @@ impl Settings {
     }
 }
 
+/// `unicode.width-method`, `unicode.ambiguous-width` and `font.cell-width-override`.
+fn widths_config(c: &Config) -> Widths {
+    let ranges = c
+        .get("font.cell-width-override")
+        .and_then(|v| v.as_map())
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| {
+            let cells: u8 = v.first()?.parse().ok()?;
+            Some((CodepointRanges::parse(k).ok()?, cells))
+        })
+        .flat_map(|(set, cells)| {
+            let r: Vec<_> = set.ranges().iter().map(|&(a, b)| (a, b, cells)).collect();
+            r
+        });
+    Widths {
+        ambiguous: match c.str("unicode.ambiguous-width") {
+            Some("wide") => Ambiguous::Wide,
+            _ => Ambiguous::Narrow,
+        },
+        method: match c.str("unicode.width-method") {
+            Some("wcswidth") => WidthMethod::Wcswidth,
+            _ => WidthMethod::Unicode,
+        },
+        // Entries that overlap each other are all dropped.
+        overrides: CellWidthOverrides::new(ranges).unwrap_or_default(),
+    }
+}
+
 /// Render a title template; a template that does not parse (the loader already reported
 /// it) or renders empty gives `fallback`.
 fn render_title(template: &str, f: &crate::rules::Snapshot, fallback: &str) -> String {
@@ -796,14 +1061,40 @@ fn render_title(template: &str, f: &crate::rules::Snapshot, fallback: &str) -> S
 /// Shell resolution (CONFIG-41): `shell.program`, then `$SHELL`, then the passwd entry of the
 /// real uid, then `/bin/sh`.
 pub(crate) fn resolve_shell(configured: Option<&str>) -> String {
+    let env = std::env::var("SHELL").ok();
+    let passwd = passwd_shell(Path::new("/etc/passwd"), rustix::process::getuid().as_raw());
+    if configured.is_none()
+        && let Some(e) = env.as_deref().filter(|e| !e.is_empty())
+        && !usable_shell(e)
+    {
+        tracing::warn!("$SHELL is not an executable file; using the passwd shell");
+    }
+    choose_shell(configured, env.as_deref(), passwd.as_deref(), usable_shell)
+}
+
+/// The pure choice behind `resolve_shell`: a configured program is taken as given; otherwise the
+/// first usable of `$SHELL` and the passwd shell, then `/bin/sh` (CONFIG-41).
+pub(crate) fn choose_shell(
+    configured: Option<&str>,
+    env: Option<&str>,
+    passwd: Option<&str>,
+    usable: impl Fn(&str) -> bool,
+) -> String {
     if let Some(p) = configured {
         return p.to_owned();
     }
-    if let Some(s) = std::env::var("SHELL").ok().filter(|s| !s.is_empty()) {
-        return s;
-    }
-    passwd_shell(Path::new("/etc/passwd"), rustix::process::getuid().as_raw())
-        .unwrap_or_else(|| "/bin/sh".to_owned())
+    [env.filter(|e| !e.is_empty()), passwd]
+        .into_iter()
+        .flatten()
+        .find(|&p| usable(p))
+        .unwrap_or("/bin/sh")
+        .to_owned()
+}
+
+/// A shell is usable when it is an executable regular file (following symlinks).
+pub(crate) fn usable_shell(path: &str) -> bool {
+    rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+        && std::fs::metadata(path).is_ok_and(|m| m.is_file())
 }
 
 /// The login shell of `uid` in a passwd-format file.
@@ -856,6 +1147,79 @@ mod tests {
         let l = vec!["shift".to_owned(), "ctrl".to_owned(), "bogus".to_owned()];
         assert_eq!(mods_of(&l), Mods::SHIFT | Mods::CTRL);
         assert_eq!(mods_of(&[]), Mods::NONE);
+    }
+
+    #[test]
+    fn word_chars_forward_applies_only_in_chars_mode() {
+        use apoth_config::Value;
+        use apoth_config::model::Origin;
+        let mut c = Config::defaults();
+        assert!(c.set_at(
+            "selection.word-mode",
+            Value::Str("chars".into()),
+            Origin::builtin()
+        ));
+        assert!(c.set_at(
+            "selection.word-chars-forward",
+            Value::Str("/".into()),
+            Origin::builtin()
+        ));
+        assert_eq!(InputSettings::from_config(&c).word_forward, "/");
+        assert!(c.set_at(
+            "selection.word-mode",
+            Value::Str("unicode".into()),
+            Origin::builtin()
+        ));
+        assert_eq!(InputSettings::from_config(&c).word_forward, "");
+    }
+
+    #[test]
+    fn compose_source_and_mode_keys_follow_the_config() {
+        use apoth_config::Value;
+        use apoth_config::model::Origin;
+        let mut c = Config::defaults();
+        assert_eq!(ComposeSource::from_config(&c), ComposeSource::Environment);
+        assert!(c.set_at(
+            "keyboard.compose",
+            Value::Str("off".into()),
+            Origin::builtin()
+        ));
+        assert_eq!(ComposeSource::from_config(&c), ComposeSource::Off);
+        assert!(c.set_at(
+            "keyboard.compose",
+            Value::Str("xkb".into()),
+            Origin::builtin()
+        ));
+        assert!(c.set_at(
+            "keyboard.compose-file",
+            Value::Str("/home/u/.XCompose-test".into()),
+            Origin::builtin()
+        ));
+        assert_eq!(
+            ComposeSource::from_config(&c),
+            ComposeSource::File("/home/u/.XCompose-test".into())
+        );
+        let s = Settings::from_config(&c);
+        assert_eq!(
+            s.compose,
+            ComposeSource::File("/home/u/.XCompose-test".into())
+        );
+        assert!(
+            s.term.alt_sends_escape && s.term.alt_scroll,
+            "defaults are on"
+        );
+        assert!(c.set_at(
+            "keyboard.alt-sends-escape",
+            Value::Bool(false),
+            Origin::builtin()
+        ));
+        assert!(c.set_at(
+            "mouse.alternate-scroll-mode",
+            Value::Bool(false),
+            Origin::builtin()
+        ));
+        let s = Settings::from_config(&c);
+        assert!(!s.term.alt_sends_escape && !s.term.alt_scroll);
     }
 
     #[test]
@@ -1078,5 +1442,380 @@ mod tests {
     #[test]
     fn configured_shell_wins() {
         assert_eq!(resolve_shell(Some("/bin/dash")), "/bin/dash");
+    }
+
+    /// CONFIG-41: an unusable `$SHELL` (missing, or not an executable file) falls back to the
+    /// passwd shell, then `/bin/sh`. A configured `shell.program` is taken as given.
+    #[test]
+    fn an_unusable_shell_env_falls_back_to_the_passwd_shell() {
+        let usable = |p: &str| p == "/bin/zsh" || p == "/bin/sh";
+        assert_eq!(
+            choose_shell(None, Some("/nonexistent/sh"), Some("/bin/zsh"), usable),
+            "/bin/zsh"
+        );
+        assert_eq!(
+            choose_shell(None, Some("/etc/passwd"), Some("/bin/zsh"), usable),
+            "/bin/zsh"
+        );
+        assert_eq!(
+            choose_shell(None, Some("/bin/sh"), Some("/bin/zsh"), usable),
+            "/bin/sh"
+        );
+        assert_eq!(
+            choose_shell(None, None, Some("/nonexistent/x"), usable),
+            "/bin/sh"
+        );
+        assert_eq!(
+            choose_shell(Some("/bin/dash"), Some("/nonexistent"), None, usable),
+            "/bin/dash"
+        );
+    }
+
+    #[test]
+    fn usable_shell_needs_an_executable_file() {
+        assert!(usable_shell("/bin/sh"));
+        assert!(!usable_shell("/etc/passwd"));
+        assert!(!usable_shell("/nonexistent/sh"));
+    }
+
+    #[test]
+    fn font_map_and_features_reach_the_font_config() {
+        // FONTS-03 / FONTS-04: `font.map` binds a code-point range to a family; `font.features`
+        // applies to every style's runs.
+        use apoth_config::Value;
+        use apoth_config::model::Origin;
+        let mut c = Config::defaults();
+        assert!(c.set_at(
+            "font.map",
+            Value::Map(vec![("U+E000-F8FF".into(), vec!["DejaVu Serif".into()])]),
+            Origin::builtin()
+        ));
+        assert!(c.set_at(
+            "font.features",
+            Value::List(vec!["+ss01".into(), "-calt".into(), "zero".into()]),
+            Origin::builtin()
+        ));
+        let s = Settings::from_config(&c);
+        assert_eq!(s.font.map.len(), 1);
+        let (ranges, family) = &s.font.map[0];
+        assert!(ranges.contains(0xE000) && ranges.contains(0xF8FF));
+        assert!(!ranges.contains(0xF900));
+        assert_eq!(family, "DejaVu Serif");
+        let want = apoth_font::config::parse_features("+ss01 -calt zero").unwrap();
+        for st in [
+            Style::Regular,
+            Style::Bold,
+            Style::Italic,
+            Style::BoldItalic,
+        ] {
+            assert_eq!(s.font.style(st).features, want);
+        }
+    }
+
+    #[test]
+    fn font_and_contrast_keys_reach_their_consumers() {
+        // FONTS-04/-06/-20, RENDERING-30, ACCESSIBILITY-17: every key the schema validates is
+        // read by the settings that drive the font system and the renderer.
+        use apoth_config::Value;
+        use apoth_config::model::Origin;
+        use apoth_font::config::{Adjustment, Hinting};
+        use apoth_render::colour::MinContrast;
+        use apoth_render::surface::PowerPreference;
+        let with = |pairs: &[(&str, Value)]| {
+            let mut c = Config::defaults();
+            for (k, v) in pairs {
+                assert!(c.set_at(k, v.clone(), Origin::builtin()), "{k}");
+            }
+            Settings::from_config(&c)
+        };
+        let base = with(&[]);
+        assert_eq!(base.font.hinting, Hinting::Light);
+        assert_eq!(base.font.thicken, 0.0);
+        assert_eq!(base.font.emoji_family, None);
+        assert_eq!(base.min_contrast, MinContrast::Off);
+        assert!(!base.min_contrast_builtin);
+        assert_eq!(base.power, PowerPreference::Auto);
+        let s = with(&[
+            ("font.emoji-family", Value::Str("Onest".into())),
+            ("font.hinting", Value::Str("none".into())),
+            ("font.thicken", Value::Bool(true)),
+            ("font.adjust-baseline", Value::Str("2px".into())),
+            ("font.adjust-underline-thickness", Value::Str("-1px".into())),
+            (
+                "font.adjust-strikethrough-position",
+                Value::Str("50%".into()),
+            ),
+            ("font.adjust-cursor-thickness", Value::Str("1px".into())),
+            ("colors.minimum-contrast", Value::Float(4.5)),
+            ("colors.minimum-contrast-builtin-glyphs", Value::Bool(true)),
+            ("render.power-preference", Value::Str("low".into())),
+        ]);
+        assert_eq!(s.font.emoji_family.as_deref(), Some("Onest"));
+        assert_eq!(s.font.hinting, Hinting::None);
+        assert!(s.font.thicken > 0.0);
+        assert_eq!(s.font.adjust.baseline, Some(Adjustment::Px(2)));
+        assert_eq!(s.font.adjust.underline_thickness, Some(Adjustment::Px(-1)));
+        assert_eq!(
+            s.font.adjust.strikethrough_position,
+            Some(Adjustment::Percent(50.0))
+        );
+        assert_eq!(s.font.adjust.cursor_thickness, Some(Adjustment::Px(1)));
+        assert_eq!(s.min_contrast, MinContrast::Ratio(4.5));
+        assert!(s.min_contrast_builtin);
+        assert_eq!(s.power, PowerPreference::Low);
+        // The adjustments reach the metrics the grid draws with (FONTS-06).
+        let metrics = |keys: &[(&str, &str)]| {
+            let mut c = Config::defaults();
+            for (k, v) in keys {
+                assert!(c.set_at(k, Value::Str((*v).to_owned()), Origin::builtin()));
+            }
+            let s = Settings::from_config(&c);
+            let mut fs = apoth_font::system::FontSystem::new(
+                apoth_font::discovery::FontIndex::default(),
+                apoth_font::embedded::embedded_fonts(),
+                s.font.clone(),
+            );
+            fs.cell_metrics(16.0).expect("embedded metrics")
+        };
+        let base = metrics(&[]);
+        let raised = metrics(&[("font.adjust-baseline", "2px")]);
+        assert_eq!(raised.baseline_from_bottom, base.baseline_from_bottom + 2);
+        let ul = metrics(&[("font.adjust-underline-thickness", "2px")]);
+        assert_eq!(ul.underline_thickness, base.underline_thickness + 2);
+        let st = metrics(&[("font.adjust-strikethrough-position", "1px")]);
+        assert_eq!(st.strikethrough_position, base.strikethrough_position + 1);
+        let cur = metrics(&[("font.adjust-cursor-thickness", "1px")]);
+        assert_eq!(cur.cursor_thickness, base.cursor_thickness + 1);
+        // A contrast of 1 is off, whatever the file says.
+        assert_eq!(
+            with(&[("colors.minimum-contrast", Value::Float(1.0))]).min_contrast,
+            MinContrast::Off
+        );
+    }
+
+    #[test]
+    fn font_map_from_the_file_reaches_the_font_config() {
+        // CONFIG-34: `font.map` as a user writes it in the KDL file, through the startup load.
+        use apoth_config::fs::MemFs;
+        let fs = MemFs::new().with(
+            "/h/.config/eclipse/apotheosis.kdl",
+            "version 1\nfont {\n    map {\n        \"U+0041-005A\" \"DejaVu Serif\"\n    }\n}\n",
+        );
+        let input = default_input(&fs, Path::new("/h"), None);
+        let reloader = Reloader::start(&fs, &input);
+        assert_eq!(reloader.diagnostics().len(), 0);
+        let s = Settings::from_config(reloader.config());
+        assert_eq!(s.font.map.len(), 1, "map entry dropped on the file path");
+        let (ranges, family) = &s.font.map[0];
+        assert!(ranges.contains(0x41) && ranges.contains(0x5A));
+        assert!(!ranges.contains(0x61));
+        assert_eq!(family, "DejaVu Serif");
+    }
+
+    #[test]
+    fn cell_width_override_reaches_the_grid_widths() {
+        // FONTS-07 / CONFIG-34: `font.cell-width-override` forces a code-point range to 2 cells
+        // in the widths every pane measures with.
+        use apoth_config::Value;
+        use apoth_config::model::Origin;
+        let mut c = Config::defaults();
+        assert!(c.set_at(
+            "font.cell-width-override",
+            Value::Map(vec![("U+E000-F8FF".into(), vec!["2".into()])]),
+            Origin::builtin()
+        ));
+        let s = Settings::from_config(&c);
+        assert_eq!(s.term.widths.scalar_width('\u{E0B0}'), 2);
+        assert_eq!(s.term.widths.scalar_width('A'), 1);
+    }
+
+    #[test]
+    fn cell_width_override_moves_the_cursor_in_a_pane() {
+        // CONFIG-34: a printed scalar in an overridden range advances the cursor by 2 cells.
+        let mut c = Config::defaults();
+        assert!(c.set_at(
+            "font.cell-width-override",
+            apoth_config::Value::Map(vec![("U+E000-F8FF".into(), vec!["2".into()])]),
+            apoth_config::model::Origin::builtin()
+        ));
+        let s = Settings::from_config(&c);
+        let mut t = apoth_term::Term::new(s.term.clone());
+        t.feed("\u{E0B0}".as_bytes(), std::time::Instant::now());
+        assert_eq!(t.cursor().x, 2);
+    }
+    #[test]
+    fn cell_width_override_from_the_file_reaches_the_pane() {
+        // CONFIG-34: the KDL form a user writes, read through the startup load path.
+        use apoth_config::fs::MemFs;
+        let fs = MemFs::new().with(
+            "/h/.config/eclipse/apotheosis.kdl",
+            "version 1\nfont {\n    cell-width-override {\n        \"U+E000-F8FF\" 2\n    }\n}\n",
+        );
+        let input = default_input(&fs, Path::new("/h"), None);
+        let reloader = Reloader::start(&fs, &input);
+        assert_eq!(reloader.diagnostics().len(), 0);
+        let s = Settings::from_config(reloader.config());
+        let mut t = apoth_term::Term::new(s.term.clone());
+        t.feed("\u{E0B0}".as_bytes(), std::time::Instant::now());
+        assert_eq!(t.cursor().x, 2);
+    }
+    #[test]
+    fn cell_width_override_survives_chunking_and_runs() {
+        // CONFIG-34 probe: the same override through split reads and mixed runs.
+        let mut c = Config::defaults();
+        assert!(c.set_at(
+            "font.cell-width-override",
+            apoth_config::Value::Map(vec![("U+E000-F8FF".into(), vec!["2".into()])]),
+            apoth_config::model::Origin::builtin()
+        ));
+        let s = Settings::from_config(&c);
+        let now = std::time::Instant::now();
+        let mut t = apoth_term::Term::new(s.term.clone());
+        t.feed(&[0xEE, 0x82], now);
+        t.feed(&[0xB0], now);
+        assert_eq!(t.cursor().x, 2, "split chunk");
+        let mut t = apoth_term::Term::new(s.term.clone());
+        t.feed("abc\u{E0B0}def".as_bytes(), now);
+        assert_eq!(t.cursor().x, 8, "mixed run");
+        let mut t = apoth_term::Term::new(s.term.clone());
+        t.feed("\u{E0B0}\u{E0B0}".as_bytes(), now);
+        assert_eq!(t.cursor().x, 4, "two in a row");
+    }
+    #[test]
+    fn cell_width_override_applies_to_a_running_pane_on_reload() {
+        // CONFIG-34: a pane opened before the key was added takes the new width on reload.
+        let now = std::time::Instant::now();
+        let mut t = apoth_term::Term::new(Settings::from_config(&Config::defaults()).term);
+        let before = Settings::from_config(&Config::defaults());
+        let mut c = Config::defaults();
+        assert!(c.set_at(
+            "font.cell-width-override",
+            apoth_config::Value::Map(vec![("U+E000-F8FF".into(), vec!["2".into()])]),
+            apoth_config::model::Origin::builtin()
+        ));
+        let after = Settings::from_config(&c);
+        t.set_input_config(
+            after.term.widths.clone(),
+            before.term.backspace_bs,
+            false,
+            false,
+        );
+        t.feed("\u{E0B0}".as_bytes(), now);
+        assert_eq!(t.cursor().x, 2);
+    }
+    #[test]
+    fn cell_adjust_reaches_the_regular_face_metrics() {
+        // CONFIG-33: `font.adjust-cell-width` and `font.adjust-cell-height` move the cell size.
+        use apoth_config::Value;
+        use apoth_config::model::Origin;
+        let metrics = |keys: &[(&str, &str)]| {
+            let mut c = Config::defaults();
+            for (k, v) in keys {
+                assert!(c.set_at(k, Value::Str((*v).to_owned()), Origin::builtin()));
+            }
+            let s = Settings::from_config(&c);
+            let mut fs = apoth_font::system::FontSystem::new(
+                apoth_font::discovery::FontIndex::default(),
+                apoth_font::embedded::embedded_fonts(),
+                s.font.clone(),
+            );
+            fs.cell_metrics(16.0).expect("embedded metrics")
+        };
+        let base = metrics(&[]);
+        let wide = metrics(&[("font.adjust-cell-width", "10px")]);
+        assert_eq!(wide.width, base.width + 10);
+        let narrow = metrics(&[("font.adjust-cell-width", "-2")]);
+        assert_eq!(narrow.width, base.width - 2);
+        let pct = metrics(&[("font.adjust-cell-width", "50%")]);
+        assert_eq!(pct.width, (base.width as f32 * 1.5).round() as i32);
+        let tall = metrics(&[("font.adjust-cell-height", "5px")]);
+        assert_eq!(tall.height, base.height + 5);
+        assert_eq!(tall.width, base.width);
+    }
+    #[test]
+    fn named_scheme_file_paints_the_panes() {
+        // CONFIG-21: `theme "blue"` reads `apotheosis.d/themes/blue.kdl`; its colours reach the
+        // term, not the stock background.
+        use apoth_config::Value;
+        use apoth_config::fs::MemFs;
+        use apoth_config::model::Origin;
+        let fs = MemFs::new().with(
+            "/h/.config/eclipse/apotheosis.d/themes/blue.kdl",
+            "version 1\ncolors {\n    background \"#001133\"\n    foreground \"#ddeeff\"\n}\n",
+        );
+        let stock = Settings::from_config(&Config::defaults()).term.bg;
+        let mut c = Config::defaults();
+        assert!(c.set_at("theme", Value::Str("blue".into()), Origin::builtin()));
+        let s = Settings::from_config(&c).with_schemes(&fs, Path::new("/h"), &c);
+        assert_ne!(s.term.bg, stock);
+        assert_eq!(s.term.bg, (0x00, 0x11, 0x33));
+        assert_eq!(s.term.fg, (0xdd, 0xee, 0xff));
+        assert!(s.term.dark);
+        assert!(!s.theme_system);
+        assert_eq!(
+            s.scheme_colors(true).map(|t| t.background),
+            Some((0, 0x11, 0x33))
+        );
+    }
+
+    #[test]
+    fn light_dark_pair_picks_a_variant_by_lightness() {
+        // CONFIG-21: `theme light="pale" dark="blue"` loads both files; the variant follows the
+        // system's lightness, and an unset colour takes the stock scheme of that lightness.
+        use apoth_config::Value;
+        use apoth_config::fs::MemFs;
+        use apoth_config::model::Origin;
+        let fs = MemFs::new()
+            .with(
+                "/h/.config/eclipse/apotheosis.d/themes/pale.kdl",
+                "version 1\ncolors { background \"#f5f5f0\"; foreground \"#202020\" }\n",
+            )
+            .with(
+                "/h/.config/eclipse/apotheosis.d/themes/blue.kdl",
+                "version 1\ncolors { background \"#001133\" }\n",
+            );
+        let mut c = Config::defaults();
+        assert!(c.set_at(
+            "theme",
+            Value::Str("light=pale dark=blue".into()),
+            Origin::builtin()
+        ));
+        let s = Settings::from_config(&c).with_schemes(&fs, Path::new("/h"), &c);
+        let light = s.scheme_colors(false).expect("light variant");
+        let dark = s.scheme_colors(true).expect("dark variant");
+        assert_eq!(light.background, (0xf5, 0xf5, 0xf0));
+        assert_eq!(light.foreground, (0x20, 0x20, 0x20));
+        assert!(!light.dark);
+        assert_eq!(dark.background, (0x00, 0x11, 0x33));
+        assert!(dark.dark);
+        // With no Abyss theme the stock lightness is dark: the dark variant paints.
+        assert_eq!(s.term.bg, (0x00, 0x11, 0x33));
+    }
+
+    #[test]
+    fn missing_or_unsafe_scheme_names_keep_the_stock_colours() {
+        // CONFIG-21: a name with no file, or one that is not a plain file stem, paints stock.
+        use apoth_config::Value;
+        use apoth_config::fs::MemFs;
+        use apoth_config::model::Origin;
+        let fs = MemFs::new().with(
+            "/h/.config/eclipse/apotheosis.d/themes/x.kdl",
+            "version 1\n",
+        );
+        assert!(scheme_path(&fs, Path::new("/h"), "../x").is_none());
+        assert!(scheme_path(&fs, Path::new("/h"), ".hidden").is_none());
+        assert!(scheme_path(&fs, Path::new("/h"), "a/b").is_none());
+        assert_eq!(
+            scheme_path(&fs, Path::new("/h"), "x"),
+            Some(PathBuf::from(
+                "/h/.config/eclipse/apotheosis.d/themes/x.kdl"
+            ))
+        );
+        let mut c = Config::defaults();
+        assert!(c.set_at("theme", Value::Str("nope".into()), Origin::builtin()));
+        let stock = Settings::from_config(&Config::defaults()).term.bg;
+        let s = Settings::from_config(&c).with_schemes(&fs, Path::new("/h"), &c);
+        assert!(s.scheme.is_none());
+        assert_eq!(s.term.bg, stock);
     }
 }
