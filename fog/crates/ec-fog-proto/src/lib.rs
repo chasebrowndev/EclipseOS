@@ -23,7 +23,7 @@ pub struct Version {
 }
 
 /// The version this build speaks.
-pub const VERSION: Version = Version { major: 0, minor: 5 };
+pub const VERSION: Version = Version { major: 0, minor: 6 };
 
 /// Largest payload accepted or produced, in bytes.
 pub const MAX_FRAME: u32 = 64 << 20;
@@ -396,6 +396,24 @@ pub enum Request {
     /// Every visible installed application, answered with
     /// [`Reply::InstalledApps`].
     InstalledApps,
+    /// Every removable drive's filesystem (FOG §Filesystem backend, Mounts),
+    /// answered with [`Reply::Drives`]. Without udisks2 on the system bus,
+    /// the answer is an empty list, never an error.
+    Drives,
+    /// [`Request::Drives`], then a [`Reply::Drives`] push whenever the list
+    /// changes (a drive plugged in or out, mounted or unmounted), until
+    /// [`Request::UnsubscribeDrives`] or the client disconnects.
+    SubscribeDrives,
+    UnsubscribeDrives,
+    /// Mount, unmount or eject the drive filesystem `id`, which must be an
+    /// `id` from the latest [`Reply::Drives`]; anything else is refused with
+    /// [`DriveFailure::NotListed`] before any mount, unmount or eject is called. Answered with
+    /// [`Reply::DriveDone`] or [`Reply::DriveFailed`]. The daemon never
+    /// mounts anything itself: udisks2 does, under `/run/media/$USER`.
+    DriveOp {
+        id: String,
+        op: DriveOp,
+    },
 }
 
 /// `ec-fogd` to client.
@@ -536,6 +554,74 @@ pub enum Reply {
         id: u64,
         cancelled: bool,
     },
+    /// Removable drives, in `id` order: the whole list, sent in answer to
+    /// [`Request::Drives`] and [`Request::SubscribeDrives`] and again on
+    /// every change while subscribed.
+    Drives {
+        drives: Vec<Drive>,
+    },
+    /// [`Request::DriveOp`] succeeded. `mount_point` is where a mount landed
+    /// (or where an already-mounted filesystem is); `None` after unmount and
+    /// eject.
+    DriveDone {
+        id: String,
+        op: DriveOp,
+        mount_point: Option<Vec<u8>>,
+    },
+    /// [`Request::DriveOp`] was refused or failed.
+    DriveFailed {
+        id: String,
+        op: DriveOp,
+        reason: DriveFailure,
+    },
+}
+
+/// Most drives one [`Reply::Drives`] carries.
+pub const MAX_DRIVES: usize = 256;
+
+/// A removable drive's filesystem (FOG §Filesystem backend, Mounts), from
+/// udisks2. `id` is the udisks2 object path of the filesystem's block device:
+/// the handle [`Request::DriveOp`] takes. `label` is the volume label, else
+/// the udisks hint name, the drive's model, or the device node's name.
+/// `mount_point` is the first mount, if mounted. `ejectable` means the
+/// drive supports [`DriveOp::Eject`] (by power-off or eject). `size` is in
+/// bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Drive {
+    pub id: String,
+    pub label: String,
+    pub size: u64,
+    pub mount_point: Option<Vec<u8>>,
+    pub ejectable: bool,
+}
+
+/// What [`Request::DriveOp`] does to a drive. `Eject` unmounts every mounted
+/// partition of the drive, then powers it off where the drive supports that,
+/// else ejects it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DriveOp {
+    Mount,
+    Unmount,
+    Eject,
+}
+
+/// Why a [`Request::DriveOp`] was refused or failed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DriveFailure {
+    /// `id` is not a removable drive in the current listing (or it vanished).
+    NotListed,
+    /// [`DriveOp::Unmount`] on a filesystem that is not mounted.
+    NotMounted,
+    /// [`DriveOp::Eject`] on a drive that can be neither ejected nor
+    /// powered off.
+    NotSupported,
+    /// udisks2 is absent or the system bus is unreachable.
+    Unavailable,
+    /// polkit refused the action (udisks2 `NotAuthorized`).
+    NotAuthorized,
+    /// Any other udisks2 error, e.g. the device is busy. `msg` is the
+    /// udisks2 error text, at most 256 bytes.
+    Failed { msg: String },
 }
 
 /// Largest thumbnail edge a [`ThumbSize`] asks for (freedesktop thumbnail
@@ -1296,6 +1382,72 @@ mod tests {
         for r in replies {
             assert_eq!(decode::<Reply>(&encode(&r).unwrap()).unwrap(), r);
         }
+    }
+
+    #[test]
+    fn v06_drives_round_trip() {
+        let reqs = vec![
+            Request::Drives,
+            Request::SubscribeDrives,
+            Request::UnsubscribeDrives,
+            Request::DriveOp {
+                id: "/org/freedesktop/UDisks2/block_devices/sdb1".into(),
+                op: DriveOp::Mount,
+            },
+            Request::DriveOp {
+                id: "/org/freedesktop/UDisks2/block_devices/sdb1".into(),
+                op: DriveOp::Eject,
+            },
+        ];
+        for r in reqs {
+            assert_eq!(decode::<Request>(&encode(&r).unwrap()).unwrap(), r);
+        }
+        let drive = Drive {
+            id: "/org/freedesktop/UDisks2/block_devices/sdb1".into(),
+            label: "My Disk".into(),
+            size: 1 << 34,
+            mount_point: Some(b"/run/media/u/My Disk".to_vec()),
+            ejectable: true,
+        };
+        let replies = vec![
+            Reply::Drives { drives: Vec::new() },
+            Reply::Drives {
+                drives: vec![drive.clone()],
+            },
+            Reply::DriveDone {
+                id: drive.id.clone(),
+                op: DriveOp::Unmount,
+                mount_point: None,
+            },
+            Reply::DriveFailed {
+                id: drive.id.clone(),
+                op: DriveOp::Mount,
+                reason: DriveFailure::NotAuthorized,
+            },
+            Reply::DriveFailed {
+                id: drive.id,
+                op: DriveOp::Eject,
+                reason: DriveFailure::Failed {
+                    msg: "device is busy".into(),
+                },
+            },
+        ];
+        for r in replies {
+            assert_eq!(decode::<Reply>(&encode(&r).unwrap()).unwrap(), r);
+        }
+    }
+
+    #[test]
+    fn v05_peers_are_refused() {
+        let frame = encode(&Request::Places).unwrap();
+        let mut old = frame.clone();
+        // Envelope prefix: major (u16 varint) then minor (u16 varint).
+        old[4 + 1] = 5;
+        assert!(matches!(
+            decode::<Request>(&old),
+            Err(FrameError::Version { theirs, ours })
+                if theirs == Version { major: 0, minor: 5 } && ours == VERSION
+        ));
     }
 
     #[test]

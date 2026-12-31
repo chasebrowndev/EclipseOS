@@ -10,6 +10,7 @@ pub mod activate;
 pub mod backend;
 pub mod cache;
 pub mod config;
+pub mod drives;
 pub mod jobs;
 pub mod journal;
 mod list;
@@ -21,6 +22,7 @@ mod search;
 pub mod sort;
 pub mod thumb;
 pub mod trash;
+pub mod udisks;
 pub mod watch;
 
 use std::ffi::OsStr;
@@ -62,6 +64,8 @@ pub struct Daemon {
     /// Thumbnail decodes, and each client's one batch (see [`thumb`]).
     thumbs: thumb::Pool,
     thumb_batches: Mutex<HashMap<u64, thumb::Active>>,
+    /// Removable drives over udisks2 (see [`udisks`]).
+    drives: udisks::Drives,
 }
 
 /// Per-folder sort (FOG §Configuration: per-folder view state), kept for
@@ -85,7 +89,14 @@ impl Daemon {
             searches: Mutex::default(),
             thumbs: thumb::Pool::new(thumb::Store::disabled(), thumb::auto_workers()),
             thumb_batches: Mutex::default(),
+            drives: udisks::Drives::disabled(),
         }
+    }
+
+    /// Removable drives over udisks2 on the system bus. The default is none.
+    pub fn with_drives(mut self, drives: udisks::Drives) -> Self {
+        self.drives = drives;
+        self
     }
 
     /// Thumbnails go to the cache at `store` (see [`thumb::Store`]). The
@@ -132,6 +143,7 @@ impl Daemon {
         Self::new(Box::new(LocalBackend), Cache::default())
             .with_jobs(Jobs::from_env())
             .with_thumbnails(thumb::Store::from_env())
+            .with_drives(udisks::Drives::system())
     }
 
     /// The listing cache. Never hold the guard across an `.await`.
@@ -173,6 +185,11 @@ impl Daemon {
                 self.request_thumbnails(peer, id, size, paths)
             }
             Request::CancelThumbnails { id } => self.cancel_thumbnails(peer.id, id),
+            Request::SubscribeDrives => {
+                self.drives.subscribe(peer.id, peer.tx.clone());
+                send(&peer.tx, &drives_reply(self));
+            }
+            Request::UnsubscribeDrives => self.drives.unsubscribe(peer.id),
             req => self.handle(req, &mut |r| send(&peer.tx, &r)),
         }
     }
@@ -231,7 +248,17 @@ impl Daemon {
             Request::InstalledApps => out(Reply::InstalledApps {
                 apps: open::installed(&open::Xdg::from_env()),
             }),
+            Request::Drives | Request::SubscribeDrives => out(drives_reply(self)),
+            Request::UnsubscribeDrives => {}
+            Request::DriveOp { id, op } => out(self.drives.op(&id, op)),
         }
+    }
+}
+
+/// The current removable drives, for [`Request::Drives`].
+fn drives_reply(d: &Daemon) -> Reply {
+    Reply::Drives {
+        drives: d.drives.list(),
     }
 }
 
@@ -395,6 +422,7 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
 pub async fn serve(listener: UnixListener, daemon: Arc<Daemon>) -> io::Result<()> {
     let me = rustix::process::geteuid().as_raw();
     watch::spawn(&daemon);
+    udisks::spawn(&daemon);
     loop {
         let stream = match listener.accept().await {
             Ok((s, _)) => s,

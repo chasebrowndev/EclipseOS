@@ -37,6 +37,16 @@ ignore = [
     # dependency of iced_futures. Revisit when iced drops wasmtimer or moves
     # it off pin-utils.
     "RUSTSEC-2026-0441",
+
+    # RUSTSEC-2026-0370/0371/0372 — `zvariant`, `zbus_names` and
+    # `zvariant_derive` are flagged unmaintained (folded into zbus 6). Not
+    # vulnerabilities, and zbus 5 has no safe upgrade to them. They come in
+    # through zbus, which udisks2 over D-Bus needs (ec-fog-daemon's `udisks`,
+    # the same zbus 5 line as shell/ and apotheosis/). Revisit when that
+    # moves to zbus 6, which has no blocking API, so the sync design changes too.
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0372",
 ]
 
 # Must be compatible with AGPL-3.0-only distribution. GPLv2-only is
