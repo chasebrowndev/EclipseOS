@@ -46,6 +46,13 @@ Framework 13 (HW-01..HW-07) is fixed. What they leave behind:
 - **A dependency only the dev box has is not a dependency the image has**
   (was HW-01, `xorg-xwayland`).
 
+## H264-01: a malformed H.264 stream panics the media helper
+
+`rust_h264` 0.6.1 panics at `src/cabac.rs:980` on input the `h264` fuzz target can
+find within a minute. The panic is in the media helper process, not the terminal.
+`apotheosis/fuzz/smoke.sh` lets `h264` warn without failing the job until it is
+fixed, which also hides new failures in our wrapper. Proposed: report it upstream.
+
 ## MKV-01: hostile block sizes overflow in `matroska-demuxer`
 
 `matroska-demuxer` 0.8.1 computes `stream_position()? + block_size` unchecked
