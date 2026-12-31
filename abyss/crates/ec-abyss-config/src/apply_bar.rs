@@ -51,6 +51,13 @@ impl Config {
                 "fold-when-inactive" => {
                     self.bar.fold_when_inactive = arg(n).and_then(KdlValue::as_bool).unwrap_or(false);
                 }
+                "fold-style" => match arg(n).and_then(KdlValue::as_string) {
+                    Some(v) if BAR_FOLD_STYLES.contains(&v) => self.bar.fold_style = v.to_owned(),
+                    other => self.reject(
+                        n,
+                        format!("unknown bar fold-style, keeping default (other={:?})", other),
+                    ),
+                },
                 "fold-height" => match arg(n).and_then(KdlValue::as_integer) {
                     Some(v) => self.bar.fold_height = v.clamp(2, 16) as u32,
                     None => self.reject(n, "fold-height expects an integer"),
@@ -71,13 +78,17 @@ impl Config {
                     None => self.reject(n, "fold-duration-ms expects a duration"),
                 },
                 "fold-curve" => match arg(n).and_then(KdlValue::as_string) {
-                    Some(c) if EASING_CURVES.contains(&c) => {
+                    Some(c) if BAR_FOLD_CURVES.contains(&c) => {
                         self.bar.fold_curve = c.to_owned();
                     }
                     other => self.reject(
                         n,
                         format!("unknown bar fold-curve, keeping default (other={:?})", other),
                     ),
+                },
+                "fold-bounce" => match arg(n).and_then(KdlValue::as_integer) {
+                    Some(v) => self.bar.fold_bounce = v.clamp(0, 100) as u32,
+                    None => self.reject(n, "fold-bounce expects an integer"),
                 },
                 "position" => match arg(n).and_then(KdlValue::as_string) {
                     Some("top") => self.bar.position = BarPosition::Top,

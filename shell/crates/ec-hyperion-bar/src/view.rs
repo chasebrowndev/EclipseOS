@@ -136,6 +136,10 @@ fn surface(app: &crate::app::App, id: iced::window::Id) -> Element<'_, Message, 
     let Some(bar) = app.bars.get(&id) else {
         return Space::new().into();
     };
+    // A sliding bar is the same pill wherever it is: the surface moves.
+    if bar.fold.style == crate::conn::FoldStyle::Slide {
+        return far_edge(app, bar_row(app, bar));
+    }
     match bar.fold.target {
         // Hidden is *gone*, not thin: nothing is drawn, and the surface it
         // still owns claims no exclusive zone, so a fullscreen video has the
