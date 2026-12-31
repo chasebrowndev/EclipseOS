@@ -383,6 +383,7 @@ pub const META: &[Meta] = &[
         "folding",
     )
     .pane("Fold when inactive"),
+    m("bar.fold-style", "Fold style", "taskbar/folding", "folding").pane("Fold style"),
     m("bar.fold-height", "Fold height", "taskbar/folding", "folding").pane("Folded height"),
     m(
         "bar.fold-when-idle",
@@ -400,6 +401,7 @@ pub const META: &[Meta] = &[
     )
     .pane("Fold duration, ms"),
     m("bar.fold-curve", "Fold curve", "taskbar/folding", "folding").pane("Fold curve"),
+    m("bar.fold-bounce", "Fold bounce", "taskbar/folding", "folding").pane("Fold bounce"),
     m("bar.position", "Position", "taskbar/appearance", "appearance").pane("Position"),
     m("bar.tray.pinned", "Pinned", "taskbar/tray", "tray"),
     m(
@@ -1407,9 +1409,11 @@ mod tests {
             ("bar.fold-when-inactive", "Fold when inactive"),
             ("bar.fold-when-idle", "Fold when idle"),
             ("bar.idle-seconds", "Idle after, s"),
+            ("bar.fold-style", "Fold style"),
             ("bar.fold-height", "Folded height"),
             ("bar.fold-duration-ms", "Fold duration, ms"),
             ("bar.fold-curve", "Fold curve"),
+            ("bar.fold-bounce", "Fold bounce"),
             ("bar.widgets.now-playing.art", "Album art"),
             ("bar.widgets.now-playing.visualizer", "Visualizer"),
             ("bar.widgets.now-playing.remote-art", "Fetch remote art"),

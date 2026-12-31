@@ -155,12 +155,14 @@ The compositor draws the wallpaper itself (ADR 0104): one picture per output, de
 
 | setting | type | default | reload | what it does |
 | --- | --- | --- | --- | --- |
-| `bar.fold-when-inactive` | bool | `#false` | live | Shrink the taskbar to a thin strip on outputs the pointer is not on. |
-| `bar.fold-height` | int 2..16 | `4` | live | Height in logical pixels of the folded taskbar strip. |
+| `bar.fold-when-inactive` | bool | `#false` | live | Fold the taskbar on outputs the pointer is not on. |
+| `bar.fold-style` | slide \| strip | `"slide"` | live | What a folded taskbar does: slide moves it fully off the screen and gives its space to windows; strip shrinks it to a thin line. |
+| `bar.fold-height` | int 2..16 | `4` | live | Height in logical pixels of the folded taskbar with fold-style strip. |
 | `bar.fold-when-idle` | bool | `#false` | live | Also fold the taskbar once the session has been idle. Independent of fold-when-inactive: either one folds the bar, and any input unfolds it. |
 | `bar.idle-seconds` | int 5..600 | `30` | live | Seconds without any human input, pointer motion included, before the taskbar folds when fold-when-idle is on. |
-| `bar.fold-duration-ms` | int 0..1000 | `150` | live | How long the taskbar takes to slide open or shut. Height and exclusive zone animate together, so tiled windows reflow with it. Zero snaps. |
-| `bar.fold-curve` | linear \| ease-in \| ease-out \| ease-in-out | `"ease-out"` | live | Easing applied to the taskbar's fold slide. |
+| `bar.fold-duration-ms` | int 0..1000 | `350` | live | How long the taskbar takes to fold or unfold. The exclusive zone animates with it, so tiled windows reflow alongside. Zero snaps. |
+| `bar.fold-curve` | linear \| ease-in \| ease-out \| ease-in-out \| spring | `"spring"` | live | Motion of the taskbar's fold. spring overshoots by fold-bounce. |
+| `bar.fold-bounce` | int 0..100 | `30` | live | How springy the fold is with fold-curve spring: 0 settles without overshoot, 100 bounces the most. The strip style never overshoots. |
 | `bar.position` | top \| bottom | `"top"` | live | Which edge of every output the taskbar is anchored to. |
 | `bar.tray.pinned` | list of strings | _unset_ | live | StatusNotifierItem ids shown on the taskbar itself, in this order; an app goes by its own id. Unset means the taskbar's built-in order; an empty list pins nothing. Anything neither pinned nor hidden sits in the overflow drawer. The built-in applets are widgets now (`bar.widgets.order`): their old ids here (network, bluetooth, battery, volume) still load, with a deprecation warning, and `ec-ctl config migrate` moves them. |
 | `bar.pinned-apps` | list of strings | _empty_ | live | Apps pinned to the taskbar as launchers, in this order, each a desktop-entry id: the `.desktop` file's name without the suffix, e.g. `firefox`. A pinned app with no window launches on click; with a window, it is that window's chip. An id with no installed entry is skipped by the bar and kept here. Empty pins nothing; a duplicate, an empty id, a path or a `.desktop` suffix is refused. |

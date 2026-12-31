@@ -28,7 +28,7 @@ yellow accent. Use this as art direction; do not copy any specific screen.
   With blur on nothing is painted over it; only its labels dim.
 - Panel borders: 1px solid rgba(255,255,255,.08-.16)
 - Top edge highlight: inset 0 1px 0 rgba(255,255,255,.07-.2) — only on the blur-off fallback;
-  on glass the compositor's rim lights the edge. Exception: the taskbar's folded strip
+  on glass the compositor's rim lights the edge. Exception: the taskbar's folded strip (`bar.fold-style "strip"`)
   (2-16px tall) keeps its painted top light on glass too, since the rim barely shows there
 - Outer shadow: the window's, drawn by the compositor: an even halo `decoration.shadow.range` (16px)
   wide with no downward drop, black, about .13 alpha at the window edge and .19 when focused. Cards inside a window carry no drop shadow: white fill + hairline only

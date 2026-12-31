@@ -83,7 +83,7 @@ pub use animations::Animations;
 
 // Easing curves live in `schema` (EASING_CURVES). Unknown values are
 // rejected at parse time rather than silently ignored at render time.
-use schema::EASING_CURVES;
+use schema::{BAR_FOLD_CURVES, BAR_FOLD_STYLES, EASING_CURVES};
 
 /// Parse `text` as one abyss-owned file `a.kdl`, with no search path and no
 /// widget catalog. For tests in this crate and in `ec-abyss`, which cannot

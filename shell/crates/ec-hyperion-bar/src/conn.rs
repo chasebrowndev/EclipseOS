@@ -35,6 +35,7 @@ pub struct BarConfig {
     /// `updates.notify` as an interval; `None` is off, or not read yet.
     pub update_reminders: Option<Duration>,
     pub fold_when_inactive: bool,
+    pub fold_style: FoldStyle,
     pub fold_height: u32,
     /// Fold after `idle_seconds` without input. Independent of
     /// `fold_when_inactive`: either one folds, both may hold at once.
@@ -43,6 +44,8 @@ pub struct BarConfig {
     /// Slide duration for height and exclusive zone together; zero snaps.
     pub fold_duration_ms: u32,
     pub fold_curve: FoldCurve,
+    /// `bar.fold-bounce`, 0..=100: the spring's overshoot.
+    pub fold_bounce: u32,
     pub position: BarPosition,
     /// `bar.clock.hour-12`: `11:15 PM` rather than `23:15`.
     pub hour_12: bool,
@@ -106,6 +109,16 @@ pub struct TrayConfig {
     pub pinned_apps: Vec<String>,
 }
 
+/// `bar.fold-style`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FoldStyle {
+    /// The whole bar moves off its screen edge.
+    #[default]
+    Slide,
+    /// The bar shrinks to a `fold_height` line.
+    Strip,
+}
+
 /// `bar.fold-curve`, kept as an enum so `BarConfig` stays `Copy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoldCurve {
@@ -113,6 +126,8 @@ pub enum FoldCurve {
     EaseIn,
     EaseOut,
     EaseInOut,
+    /// A spring, overshooting by `bar.fold-bounce`.
+    Spring,
 }
 
 impl FoldCurve {
@@ -121,7 +136,8 @@ impl FoldCurve {
     pub fn ease(self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
         match self {
-            FoldCurve::Linear => t,
+            // Integrated by the fold itself (`app::spring_at`).
+            FoldCurve::Linear | FoldCurve::Spring => t,
             FoldCurve::EaseIn => t * t,
             FoldCurve::EaseOut => t * (2.0 - t),
             FoldCurve::EaseInOut => {
@@ -150,11 +166,13 @@ impl Default for BarConfig {
         BarConfig {
             update_reminders: None,
             fold_when_inactive: false,
+            fold_style: FoldStyle::Slide,
             fold_height: 4,
             fold_when_idle: false,
             idle_seconds: 30,
-            fold_duration_ms: 150,
-            fold_curve: FoldCurve::EaseOut,
+            fold_duration_ms: 350,
+            fold_curve: FoldCurve::Spring,
+            fold_bounce: 30,
             position: BarPosition::Top,
             hour_12: ec_ui::tokens::clock::HOUR_12,
             date_mdy: ec_ui::tokens::clock::DATE_MDY,
@@ -597,6 +615,11 @@ impl Conn {
                         cfg.fold_when_inactive = b;
                     }
                 }
+                Some("bar.fold-style") => match value.and_then(Value::as_str) {
+                    Some("slide") => cfg.fold_style = FoldStyle::Slide,
+                    Some("strip") => cfg.fold_style = FoldStyle::Strip,
+                    _ => {}
+                },
                 Some("bar.fold-height") => {
                     if let Some(h) = value.and_then(Value::as_u64) {
                         cfg.fold_height = h as u32;
@@ -622,8 +645,14 @@ impl Conn {
                     Some("ease-in") => cfg.fold_curve = FoldCurve::EaseIn,
                     Some("ease-out") => cfg.fold_curve = FoldCurve::EaseOut,
                     Some("ease-in-out") => cfg.fold_curve = FoldCurve::EaseInOut,
+                    Some("spring") => cfg.fold_curve = FoldCurve::Spring,
                     _ => {}
                 },
+                Some("bar.fold-bounce") => {
+                    if let Some(n) = value.and_then(Value::as_u64) {
+                        cfg.fold_bounce = n.min(100) as u32;
+                    }
+                }
                 Some("bar.position") => match value.and_then(Value::as_str) {
                     Some("bottom") => cfg.position = BarPosition::Bottom,
                     Some("top") => cfg.position = BarPosition::Top,

@@ -797,7 +797,16 @@ pub const TABLE: &[Key] = &[
         Bool(false),
         Abyss,
         Live,
-        "Shrink the taskbar to a thin strip on outputs the pointer is not on.",
+        "Fold the taskbar on outputs the pointer is not on.",
+    ),
+    k(
+        "bar.fold-style",
+        Ty::Enum(BAR_FOLD_STYLES),
+        Str("slide"),
+        Abyss,
+        Live,
+        "What a folded taskbar does: slide moves it fully off the screen and gives \
+       its space to windows; strip shrinks it to a thin line.",
     ),
     k(
         "bar.fold-height",
@@ -805,7 +814,7 @@ pub const TABLE: &[Key] = &[
         Int(4),
         Abyss,
         Live,
-        "Height in logical pixels of the folded taskbar strip.",
+        "Height in logical pixels of the folded taskbar with fold-style strip.",
     ),
     k(
         "bar.fold-when-idle",
@@ -828,19 +837,28 @@ pub const TABLE: &[Key] = &[
     k(
         "bar.fold-duration-ms",
         int(0, 1000),
-        Int(150),
+        Int(350),
         Abyss,
         Live,
-        "How long the taskbar takes to slide open or shut. Height and exclusive \
-       zone animate together, so tiled windows reflow with it. Zero snaps.",
+        "How long the taskbar takes to fold or unfold. The exclusive zone animates \
+       with it, so tiled windows reflow alongside. Zero snaps.",
     ),
     k(
         "bar.fold-curve",
-        Ty::Enum(EASING_CURVES),
-        Str("ease-out"),
+        Ty::Enum(BAR_FOLD_CURVES),
+        Str("spring"),
         Abyss,
         Live,
-        "Easing applied to the taskbar's fold slide.",
+        "Motion of the taskbar's fold. spring overshoots by fold-bounce.",
+    ),
+    k(
+        "bar.fold-bounce",
+        int(0, 100),
+        Int(30),
+        Abyss,
+        Live,
+        "How springy the fold is with fold-curve spring: 0 settles without \
+       overshoot, 100 bounces the most. The strip style never overshoots.",
     ),
     k(
         "bar.position",
@@ -2597,7 +2615,11 @@ pub fn find(forms: &'static [Form], name: &str) -> Option<&'static Form> {
     forms.iter().find(|f| f.names.contains(&name))
 }
 
-/// Plain easings: `bar.fold-curve` and the legacy `animation` node.
+/// `bar.fold-style`.
+pub const BAR_FOLD_STYLES: &[&str] = &["slide", "strip"];
+/// `bar.fold-curve`: the easings plus `spring`.
+pub const BAR_FOLD_CURVES: &[&str] = &["linear", "ease-in", "ease-out", "ease-in-out", "spring"];
+/// Plain easings: the legacy `animation` node.
 pub const EASING_CURVES: &[&str] = &["linear", "ease-in", "ease-out", "ease-in-out"];
 /// Every animation curve: the easings plus `spring` and `bounce`. In
 /// [`crate::animations::Curve`] order; a test pins the two together.
@@ -3386,11 +3408,13 @@ pub fn get(c: &Config, path: &str) -> Option<Value> {
         "general.dark-from" => V::Str(crate::fmt_hhmm(c.general.dark_from)),
         "render.direct-scanout" => V::Bool(c.render.direct_scanout),
         "bar.fold-when-inactive" => V::Bool(c.bar.fold_when_inactive),
+        "bar.fold-style" => V::Str(c.bar.fold_style.clone()),
         "bar.fold-height" => V::Int(c.bar.fold_height as i64),
         "bar.fold-when-idle" => V::Bool(c.bar.fold_when_idle),
         "bar.idle-seconds" => V::Int(c.bar.idle_seconds as i64),
         "bar.fold-duration-ms" => V::Int(c.bar.fold_duration_ms as i64),
         "bar.fold-curve" => V::Str(c.bar.fold_curve.clone()),
+        "bar.fold-bounce" => V::Int(c.bar.fold_bounce as i64),
         "bar.position" => V::Str(position_name(c.bar.position).into()),
         "bar.tray.pinned" => c.bar.tray.pinned.as_deref().map_or(V::Null, list),
         "bar.pinned-apps" => list(&c.bar.pinned_apps),
