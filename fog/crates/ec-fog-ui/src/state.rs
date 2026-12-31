@@ -378,7 +378,10 @@ impl Browser {
             // Thumbnails: the view side is not wired yet.
             | Reply::Thumbnail { .. }
             | Reply::ThumbnailFailed { .. }
-            | Reply::ThumbnailsDone { .. } => Effect::None,
+            | Reply::ThumbnailsDone { .. }
+            // Open-with menus: the view side is not wired yet.
+            | Reply::OpenApps { .. }
+            | Reply::InstalledApps { .. } => Effect::None,
         }
     }
 
