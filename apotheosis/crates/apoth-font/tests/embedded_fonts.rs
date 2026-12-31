@@ -5,6 +5,7 @@
 use apoth_font::config::{FontConfig, Ligatures, Style};
 use apoth_font::discovery::FontIndex;
 use apoth_font::embedded::embedded_fonts;
+use apoth_font::ranges::CodepointRanges;
 use apoth_font::shape::{GlyphSource, RowCluster, RowShaper, ShapedRow};
 use apoth_font::system::{FontSystem, Rule};
 
@@ -124,4 +125,21 @@ fn onest_is_the_embedded_interface_face_with_tabular_digits() {
     for d in '1'..='9' {
         assert_eq!(adv(d), adv('0'), "digit {d} is not tabular");
     }
+}
+
+/// FONTS-03: a mapped code point takes the mapped family although the style family has it.
+#[test]
+fn font_map_overrides_the_style_family() {
+    let mut cfg = FontConfig::default();
+    cfg.styles[Style::Regular.index()].family = Some("JetBrains Mono".to_owned());
+    cfg.map = vec![(
+        CodepointRanges::from_ranges([(0x61, 0x61)]),
+        apoth_font::embedded::UI_FAMILY.to_owned(),
+    )];
+    let mut fs = system(cfg);
+    let mapped = fs.resolve(Style::Regular, "a");
+    assert_eq!(mapped.rule, Rule::Map(0));
+    assert_eq!(mapped.face.expect("Onest").face().family(), "Onest");
+    let other = fs.resolve(Style::Regular, "b");
+    assert_eq!(other.rule, Rule::StyleFamily);
 }

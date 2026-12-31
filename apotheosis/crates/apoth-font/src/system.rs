@@ -2,8 +2,8 @@
 //! Family / style / fallback resolution (T-06 §4). A [`FontSystem`] owns the system index, the
 //! embedded fonts, the lazily loaded faces and a per-cluster resolution cache.
 //!
-//! Order for a cluster (one face covering *all* its code points): the style's family, then
-//! `font.map`, then `font.fallback`, then the system coverage index (script aware), then the
+//! Order for a cluster (one face covering *all* its code points): `font.map`, then the
+//! style's family, then `font.fallback`, then the system coverage index (script aware), then the
 //! embedded fonts, then the procedural tofu. Emoji presentation tries colour faces first.
 
 use crate::config::{AxisSetting, FontConfig, Style};
@@ -452,6 +452,12 @@ impl FontSystem {
             .map(|&c| script_of(c))
             .find(|&s| !script_is_weak(s));
 
+        // `font.map` beats the whole stack, so it is tried in every colour pass first.
+        for &filter in passes {
+            if let Some(r) = self.resolve_map(style, &required, base, filter) {
+                return r;
+            }
+        }
         for &filter in passes {
             if let Some(r) = self.resolve_pass(style, &required, base, script, filter) {
                 return r;
@@ -460,26 +466,14 @@ impl FontSystem {
         self.resolve_partial(style, &required, base)
     }
 
-    fn resolve_pass(
+    // 1. font.map
+    fn resolve_map(
         &mut self,
         style: Style,
         required: &[u32],
         base: u32,
-        script: Option<[u8; 4]>,
         filter: ColorFilter,
     ) -> Option<Resolved> {
-        // 1. the style's family.
-        if let Some(fam) = self.style_family(style).map(str::to_owned)
-            && let Some(p) = self.family_cover(&fam, style, required, filter)
-            && let Some(i) = self.instance(&p, style, true)
-        {
-            return Some(Resolved {
-                face: Some(i),
-                rule: Rule::StyleFamily,
-                partial: false,
-            });
-        }
-        // 2. font.map
         let maps: Vec<(usize, String)> = self
             .config
             .map
@@ -498,6 +492,28 @@ impl FontSystem {
                     partial: false,
                 });
             }
+        }
+        None
+    }
+
+    fn resolve_pass(
+        &mut self,
+        style: Style,
+        required: &[u32],
+        base: u32,
+        script: Option<[u8; 4]>,
+        filter: ColorFilter,
+    ) -> Option<Resolved> {
+        // 2. the style's family.
+        if let Some(fam) = self.style_family(style).map(str::to_owned)
+            && let Some(p) = self.family_cover(&fam, style, required, filter)
+            && let Some(i) = self.instance(&p, style, true)
+        {
+            return Some(Resolved {
+                face: Some(i),
+                rule: Rule::StyleFamily,
+                partial: false,
+            });
         }
         // 3. font.fallback
         let fallbacks = self.config.fallback.clone();
@@ -644,6 +660,13 @@ impl FontSystem {
                 }
             }
         };
+        for (n, (ranges, fam)) in self.config.map.iter().enumerate() {
+            if ranges.contains(base) {
+                for p in self.pick_in_family(fam, style) {
+                    consider(self, p.r, Rule::Map(n), &mut best);
+                }
+            }
+        }
         if let Some(fam) = self.style_family(style) {
             for p in self.pick_in_family(fam, style) {
                 consider(self, p.r, Rule::StyleFamily, &mut best);

@@ -977,9 +977,10 @@ physical pixels at the surface's current scale and are recomputed on scale chang
 A per-face coverage index (sorted code-point ranges) is cached on disk under
 `$XDG_CACHE_HOME/apotheosis/`, keyed by path+mtime+size, so fallback is a binary search
 without opening fonts. For a cluster, choose one face covering *all* its code points
-(ZWJ, keycap, VS sequences). Order: style's families → `font.map` → fallback list →
+(ZWJ, keycap, VS sequences). Order: `font.map` → style's families → fallback list →
 system coverage index (script-aware) → embedded fonts → a procedural "tofu with hex"
-glyph. Emoji presentation selects colour faces first.
+glyph. A mapped code point uses its `font.map` family even when the style's family has the
+glyph (FONTS-03). Emoji presentation selects colour faces first.
 
 ## 5. Shaping
 - Runs never cross rows; a run breaks on face, style, script, and at the cursor cell when
