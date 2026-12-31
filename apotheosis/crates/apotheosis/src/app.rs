@@ -32,7 +32,7 @@ use apoth_mux::{
     WindowId as MuxWin,
 };
 use apoth_pty::{
-    CloseTimings, Enqueue, EnvSpec, ExitStatus, Pty, PtySize, SpawnConfig, build_env, choose_term,
+    CloseTimings, Enqueue, EnvSpec, ExitStatus, Pty, PtySize, SpawnConfig, build_env, resolve_term,
     terminfo_dirs,
 };
 use apoth_term::Term;
@@ -468,6 +468,8 @@ pub(crate) struct App {
     paste: Option<PendingPaste>,
     /// text-input-v3 is enabled on the seat.
     ime_on: bool,
+    /// The window has the keyboard focus (text-input-v3 `enter`, not yet `leave`).
+    ime_focus: bool,
     /// The focused pane's cursor cell (row, col), kept whether or not the text input is on.
     cursor_cell: (usize, usize),
     /// The autoscroll timer; present only while a drag is held past an edge.
@@ -652,6 +654,7 @@ pub(crate) fn run(
         drop_ids: Vec::new(),
         paste: None,
         ime_on: false,
+        ime_focus: false,
         cursor_cell: (0, 0),
         autoscroll: None,
         ctl: None,
@@ -985,6 +988,11 @@ fn mode_holds(
     }
 }
 
+/// Whether text-input-v3 should be on: the window has focus and `keyboard.ime` allows it.
+fn ime_wanted(focus: bool, enabled: bool) -> bool {
+    focus && enabled
+}
+
 /// `performable=#true` binds pass the key through when the action would do nothing: scrolling
 /// has nothing to do on the alternate screen (it has no scrollback).
 /// The mouse button of an evdev button code, as the bind grammar names it (INPUT-34).
@@ -1277,11 +1285,12 @@ impl App {
                 (v, self.settings.shell.login)
             }
         };
-        let term_name = if self.settings.term_name == "xterm-apotheosis" {
-            choose_term(false, &terminfo_dirs(&|k| std::env::var_os(k))).to_owned()
-        } else {
-            self.settings.term_name.clone()
-        };
+        let term_name = resolve_term(
+            &self.settings.term_name,
+            &terminfo_dirs(&|k| std::env::var_os(k)),
+        );
+        // TN in XTGETTCAP answers the TERM this child really got (T-19 §4).
+        shared.lock().set_term_name(&term_name);
         let mut extra: Vec<(OsString, OsString)> = vec![
             (
                 "APOTHEOSIS_VERSION".into(),
@@ -2689,17 +2698,24 @@ impl App {
                     repeat: rep,
                     release,
                     performable: perf,
+                    unconsumed,
                 } => {
                     if !perf || performable(&actions, modes, sel) {
-                        self.consumed.push(Consumed {
-                            key,
-                            on_repeat: (rep && !release).then(|| actions.clone()),
-                            on_release: release.then(|| actions.clone()),
-                        });
-                        if !release {
+                        if unconsumed && !release {
+                            // `unconsumed` (INPUT-28): the action runs and the press still
+                            // reaches the program, so it is not recorded as consumed.
                             self.dispatch_user(actions);
+                        } else {
+                            self.consumed.push(Consumed {
+                                key,
+                                on_repeat: (rep && !release).then(|| actions.clone()),
+                                on_release: release.then(|| actions.clone()),
+                            });
+                            if !release {
+                                self.dispatch_user(actions);
+                            }
+                            return;
                         }
-                        return;
                     }
                 }
             }
@@ -4922,21 +4938,34 @@ impl App {
 
     // -------------------------------------------------------------------- IME
 
+    /// Enable or disable the seat's text input to match the window's focus and
+    /// `keyboard.ime` (INPUT-09). Only the focused window enables it.
+    fn ime_sync(&mut self) {
+        let want = ime_wanted(self.ime_focus, self.settings.ime);
+        let Some(seat) = self.seat else { return };
+        if want == self.ime_on {
+            return;
+        }
+        if want {
+            // The rectangle first: the seat caches it and sends it with the enable.
+            self.ime_send_rect();
+            self.handle.ime_enable(seat);
+        } else {
+            self.handle.ime_disable(seat);
+            self.view(ViewCmd::Preedit(None));
+        }
+        self.ime_on = want;
+    }
+
     fn on_ime(&mut self, e: ImeEvent) {
         match e {
             ImeEvent::Enter { .. } => {
-                if let Some(seat) = self.seat {
-                    // The rectangle first: the seat caches it and sends it with the enable.
-                    self.ime_send_rect();
-                    self.handle.ime_enable(seat);
-                    self.ime_on = true;
-                }
+                self.ime_focus = true;
+                self.ime_sync();
             }
             ImeEvent::Leave { .. } => {
-                if let Some(seat) = self.seat {
-                    self.handle.ime_disable(seat);
-                }
-                self.ime_on = false;
+                self.ime_focus = false;
+                self.ime_sync();
                 self.view(ViewCmd::Preedit(None));
             }
             ImeEvent::Preedit {
@@ -5609,6 +5638,7 @@ impl App {
         let compose_changed = self.settings.compose != settings.compose;
         let old_reflow = self.settings.term.reflow;
         self.settings = settings;
+        self.ime_sync();
         if compose_changed {
             self.compose_gen += 1;
             spawn_compose(&self.to_main, self.compose_gen, &self.settings.compose);
@@ -6101,6 +6131,16 @@ mod tests {
         let mut new = old.clone();
         assert!(new.set_at(path, v, apoth_config::model::Origin::builtin()));
         apoth_config::reload::plan(apoth_config::diff(&old, &new), Vec::new())
+    }
+
+    #[test]
+    fn text_input_needs_focus_and_keyboard_ime() {
+        // INPUT-09: the seat's text input is on only for the focused window, and never with
+        // `keyboard.ime` off.
+        assert!(ime_wanted(true, true));
+        assert!(!ime_wanted(true, false));
+        assert!(!ime_wanted(false, true));
+        assert!(!ime_wanted(false, false));
     }
 
     #[test]

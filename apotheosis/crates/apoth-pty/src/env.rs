@@ -127,6 +127,18 @@ pub fn terminfo_exists(name: &str, dirs: &[PathBuf]) -> bool {
         .any(|d| d.join(&letter).join(name).is_file() || d.join(&hex).join(name).is_file())
 }
 
+/// The `TERM` a child gets for the configured `terminal.term` value (T-19 §1, PACKAGING-10).
+/// `auto` and `xterm-apotheosis` probe the indexed entry and `xterm-apotheosis-direct`
+/// probes its own; each falls back to `xterm-256color` when absent. Any other value is the
+/// user's own and is exported unchanged.
+pub fn resolve_term(setting: &str, dirs: &[PathBuf]) -> String {
+    match setting {
+        "auto" | "xterm-apotheosis" => choose_term(false, dirs).to_owned(),
+        "xterm-apotheosis-direct" => choose_term(true, dirs).to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 /// `xterm-apotheosis[-direct]` if its entry is installed, else `xterm-256color`.
 pub fn choose_term(direct: bool, dirs: &[PathBuf]) -> &'static str {
     let want = if direct {
@@ -274,6 +286,33 @@ mod tests {
         std::fs::create_dir_all(base.join("x")).unwrap();
         std::fs::write(base.join("x").join("xterm-apotheosis-direct"), b"x").unwrap();
         assert_eq!(choose_term(true, &dirs), "xterm-apotheosis-direct");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_term_probes_auto_and_direct_and_passes_others_through() {
+        // PACKAGING-10: `auto` probes the indexed entry, `xterm-apotheosis-direct` probes
+        // its own, both fall back to xterm-256color, and any other value is exported as is.
+        let base = std::env::temp_dir().join(format!("apoth-pty-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dirs = vec![base.clone()];
+        assert_eq!(resolve_term("auto", &dirs), "xterm-256color");
+        assert_eq!(resolve_term("xterm-apotheosis", &dirs), "xterm-256color");
+        assert_eq!(
+            resolve_term("xterm-apotheosis-direct", &dirs),
+            "xterm-256color"
+        );
+        std::fs::create_dir_all(base.join("x")).unwrap();
+        std::fs::write(base.join("x").join("xterm-apotheosis"), b"x").unwrap();
+        std::fs::write(base.join("x").join("xterm-apotheosis-direct"), b"x").unwrap();
+        assert_eq!(resolve_term("auto", &dirs), "xterm-apotheosis");
+        assert_eq!(resolve_term("xterm-apotheosis", &dirs), "xterm-apotheosis");
+        assert_eq!(
+            resolve_term("xterm-apotheosis-direct", &dirs),
+            "xterm-apotheosis-direct"
+        );
+        assert_eq!(resolve_term("screen-256color", &dirs), "screen-256color");
+        assert_eq!(resolve_term("xterm-kitty", &[]), "xterm-kitty");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

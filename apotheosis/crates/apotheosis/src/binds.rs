@@ -347,6 +347,9 @@ fn decl_bind(d: &apoth_config::model::BindDecl) -> Option<KeyBind> {
     if d.performable {
         props.push(("performable", "true"));
     }
+    if d.unconsumed {
+        props.push(("unconsumed", "true"));
+    }
     if let Some(m) = &d.mode {
         props.push(("mode", m.as_str()));
     }
@@ -520,6 +523,8 @@ pub(crate) enum Resolved {
         repeat: bool,
         release: bool,
         performable: bool,
+        /// The key also reaches the program (INPUT-28).
+        unconsumed: bool,
     },
 }
 
@@ -714,6 +719,7 @@ impl KeyState {
             repeat: b.opts.repeat,
             release: b.opts.release,
             performable: b.opts.performable,
+            unconsumed: b.opts.unconsumed,
         }
     }
 }
@@ -1397,5 +1403,19 @@ mod tests {
             r.diagnostics
         );
         r.config
+    }
+
+    #[test]
+    fn unconsumed_reaches_the_resolved_bind() {
+        // INPUT-28: the flag travels from the bind to the resolved press; the app then
+        // forwards the key as well.
+        let km = keymap(&[("ctrl+k", "scroll.top", &[("unconsumed", "true")])]);
+        let mut st = KeyState::default();
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('k'), Some('K'), 37, BMods::CTRL);
+        match st.press(&km, &e, Instant::now(), &none) {
+            Resolved::Fire { unconsumed, .. } => assert!(unconsumed),
+            r => panic!("{r:?}"),
+        }
     }
 }

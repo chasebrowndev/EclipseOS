@@ -247,6 +247,7 @@ fn gpu() -> Option<Gpu> {
         allow_software: true,
         compositor_hint: None,
         timestamps: false,
+        power: Default::default(),
     }) {
         Ok(g) => Some(g),
         Err(e) => {

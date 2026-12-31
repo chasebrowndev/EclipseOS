@@ -2,7 +2,7 @@
 //! Tree-builder tests (T-20 §8): snapshot to nodes, offsets and extents, read back through
 //! `accesskit_consumer` (the same model the AT-SPI adapter serves).
 
-use accesskit::{NodeId, Role};
+use accesskit::{NodeId, Role, TextDirection};
 use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
 use apoth_a11y::{
     Builder, PaletteModel, PaneModel, RowText, TabModel, TextModel, WindowModel, ids,
@@ -113,6 +113,7 @@ fn wide_and_combining_text_has_cell_extents() {
     assert_eq!(run.character_lengths(), &[1, 3, 3]);
     assert_eq!(run.character_positions(), Some(&[0.0f32, 8.0, 24.0][..]));
     assert_eq!(run.character_widths(), Some(&[8.0f32, 16.0, 8.0][..]));
+    assert_eq!(run.text_direction(), Some(TextDirection::LeftToRight));
     let r = run.bounds().expect("bounds");
     assert_eq!((r.x0, r.y0, r.x1, r.y1), (10.0, 20.0, 42.0, 36.0));
     // Caret on the combining cell is grapheme 2.
@@ -122,6 +123,11 @@ fn wide_and_combining_text_has_cell_extents() {
         f.text_selection_focus().map(|p| p.to_global_usv_index()),
         Some(2)
     );
+    // Character extents (ACCESSIBILITY-06/28): the document range yields one box per cell
+    // run, inside the terminal's bounds, not an empty list or (-1, -1) placeholders.
+    let boxes = f.document_range().bounding_boxes();
+    assert!(!boxes.is_empty(), "no character extents");
+    assert!(boxes.iter().all(|b| b.x0 >= 10.0 && b.x1 <= 42.0));
 }
 
 #[test]

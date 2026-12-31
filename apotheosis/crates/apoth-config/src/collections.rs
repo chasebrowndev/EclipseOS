@@ -309,7 +309,14 @@ fn parse_bind(cx: &mut Cx, node: &KdlNode) -> Option<BindDecl> {
     if !check_props(
         cx,
         node,
-        &["repeat", "mode", "release", "global", "performable"],
+        &[
+            "repeat",
+            "mode",
+            "release",
+            "global",
+            "performable",
+            "unconsumed",
+        ],
     ) {
         return None;
     }
@@ -317,6 +324,7 @@ fn parse_bind(cx: &mut Cx, node: &KdlNode) -> Option<BindDecl> {
     let release = bool_prop(cx, node, "release")?;
     let global = bool_prop(cx, node, "global")?;
     let performable = bool_prop(cx, node, "performable")?;
+    let unconsumed = bool_prop(cx, node, "unconsumed")?;
     let mode = match node.entry("mode") {
         None => None,
         Some(e) => match e.value().as_string() {
@@ -364,6 +372,7 @@ fn parse_bind(cx: &mut Cx, node: &KdlNode) -> Option<BindDecl> {
         release: release.unwrap_or(false),
         global: global.unwrap_or(false),
         performable: performable.unwrap_or(false),
+        unconsumed: unconsumed.unwrap_or(false),
     })
 }
 

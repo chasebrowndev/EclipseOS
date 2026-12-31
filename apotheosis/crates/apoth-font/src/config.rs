@@ -294,6 +294,8 @@ pub struct FontConfig {
     pub size_pt: f32,
     /// `font.fallback`: ordered families.
     pub fallback: Vec<String>,
+    /// `font.emoji-family`: the family tried first for clusters with emoji presentation.
+    pub emoji_family: Option<String>,
     /// `font.map`: code-point ranges bound to a family ahead of fallback.
     pub map: Vec<(CodepointRanges, String)>,
     /// `font.cell-width-override`.
@@ -306,8 +308,8 @@ pub struct FontConfig {
     pub builtin_glyphs: bool,
     /// `font.hinting`.
     pub hinting: Hinting,
-    /// `font.thicken`: extra stem weight in 1/64 em-percent style units; 0 = off. Applied as
-    /// an embolden strength in pixels (`thicken * px_size / 100`).
+    /// `font.thicken`: extra stem weight as a percent of the pixel size; 0 = off. Applied as an
+    /// embolden strength in pixels (`thicken * px_size / 100`).
     pub thicken: f32,
     /// `font.adjust-*`.
     pub adjust: Adjust,
@@ -321,6 +323,7 @@ impl Default for FontConfig {
             styles: Default::default(),
             size_pt: 11.0,
             fallback: Vec::new(),
+            emoji_family: None,
             map: Vec::new(),
             cell_width_override: Vec::new(),
             synthetic: Synthetic::default(),

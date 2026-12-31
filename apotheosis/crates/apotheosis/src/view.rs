@@ -1415,15 +1415,27 @@ impl View {
 /// Draw `p` into `row` from column `col`: underlined, the active segment inverse.
 fn patch_preedit(row: &mut SnapRow, col: usize, p: &Preedit, w: &Widths) {
     let cols = row.cells.len();
-    let mut x = col.min(cols);
+    // Scalars that take a cell, with their byte offsets (for the active segment).
+    let mut parts: Vec<(usize, char, usize)> = Vec::new();
     let mut byte = 0usize;
     for c in p.text.chars() {
         let here = byte;
         byte += c.len_utf8();
         let width = usize::from(w.scalar_width(c));
-        if width == 0 {
-            continue;
+        if width > 0 {
+            parts.push((here, c, width));
         }
+    }
+    // Too wide for the row: the leading clusters go, so the end at the caret stays visible.
+    let mut total: usize = parts.iter().map(|q| q.2).sum();
+    let mut first = 0;
+    while total > cols && first < parts.len() {
+        total -= parts[first].2;
+        first += 1;
+    }
+    // It slides left at the right edge so it fits from the caret (INPUT-09); never wraps.
+    let mut x = col.min(cols.saturating_sub(total));
+    for &(here, c, width) in &parts[first..] {
         if x + width > cols {
             break;
         }
@@ -1909,8 +1921,32 @@ mod tests {
         let row = &v.composed().rows[0];
         assert_eq!(row.cells[3].wide, Wide::Wide);
         assert_eq!(row.cells[4].wide, Wide::SpacerTail);
-        // The second character does not fit and is cut, not wrapped.
-        assert_eq!(rows_text(&v.composed().rows[..1]).trim_end(), "abc\u{4e2d}");
+        // It slides left at the right edge to fit from the caret, over the text before it.
+        assert_eq!(
+            rows_text(&v.composed().rows[..1]).trim_end(),
+            "a\u{4e2d}\u{6587}"
+        );
+    }
+
+    #[test]
+    fn a_preedit_too_wide_for_the_row_drops_its_leading_clusters() {
+        // Three wide clusters (six cells) in five cells: the first goes, the rest start at 0.
+        let mut t = term(2, 5, "");
+        let mut v = View::new();
+        let l = live(&mut t);
+        v.apply(
+            &mut t,
+            ViewCmd::Preedit(Some(Preedit {
+                text: "\u{4e00}\u{4e8c}\u{4e09}".into(),
+                begin: -1,
+                end: -1,
+            })),
+        );
+        v.sync(&mut t, &l, false);
+        assert_eq!(
+            rows_text(&v.composed().rows[..1]).trim_end(),
+            "\u{4e8c}\u{4e09}"
+        );
     }
 
     #[test]

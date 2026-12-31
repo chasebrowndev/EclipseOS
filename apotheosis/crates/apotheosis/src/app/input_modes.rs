@@ -230,6 +230,7 @@ mod tests {
             repeat: false,
             release: false,
             performable: true,
+            unconsumed: false,
         };
         assert!(matches!(inhibited(toggle), Resolved::Fire { .. }));
         let other = Resolved::Fire {
@@ -242,6 +243,7 @@ mod tests {
             repeat: false,
             release: false,
             performable: true,
+            unconsumed: false,
         };
         assert!(matches!(inhibited(other), Resolved::None));
         assert!(matches!(inhibited(Resolved::Prefix), Resolved::None));

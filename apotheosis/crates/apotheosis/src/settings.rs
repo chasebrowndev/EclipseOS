@@ -11,11 +11,11 @@ use apoth_config::fs::RealFs;
 use apoth_config::load::default_input;
 use apoth_config::reload::Reloader;
 use apoth_eclipse::TermColors;
-use apoth_font::config::{FontConfig, Ligatures, Style};
+use apoth_font::config::{FontConfig, Hinting, Ligatures, Style};
 use apoth_font::ranges::CodepointRanges;
 use apoth_grid::Limits;
 use apoth_input::{Mods, PasteNewline, PasteOptions};
-use apoth_render::colour::TextBlending;
+use apoth_render::colour::{MinContrast, TextBlending};
 use apoth_render::cursor::CursorShape;
 use apoth_render::surface::AlphaRequest;
 use apoth_term::{CursorStyle, TermConfig};
@@ -29,6 +29,10 @@ pub(crate) const INITIAL_COLS: usize = 80;
 /// The initial grid rows.
 pub(crate) const INITIAL_ROWS: usize = 24;
 /// Bounds of a configured initial grid.
+/// `font.thicken #true`: the embolden strength, percent of the pixel size. The spec gives no
+/// figure ("adjusts stem weight"); this is the slight gain the row describes.
+const THICKEN_PCT: f32 = 2.0;
+
 const INITIAL_MIN: i64 = 10;
 const INITIAL_MAX: i64 = 500;
 
@@ -155,6 +159,11 @@ pub(crate) struct Settings {
     pub(crate) opacity: Option<f32>,
     pub(crate) glass: GlassSettings,
     pub(crate) blending: TextBlending,
+    /// `colors.minimum-contrast` and `colors.minimum-contrast-builtin-glyphs` (T-20 §6).
+    pub(crate) min_contrast: MinContrast,
+    pub(crate) min_contrast_builtin: bool,
+    /// `render.power-preference`, read when the GPU device is created.
+    pub(crate) power: apoth_render::surface::PowerPreference,
     pub(crate) bold_bright: bool,
     pub(crate) decorations: DecorationPref,
     pub(crate) title_template: String,
@@ -166,6 +175,8 @@ pub(crate) struct Settings {
     pub(crate) cursor_shape: CursorShape,
     pub(crate) unfocused_cursor_hidden: bool,
     pub(crate) allow_software: bool,
+    /// `keyboard.ime`: text-input-v3 may be enabled (INPUT-09).
+    pub(crate) ime: bool,
     pub(crate) echo_window: Duration,
     pub(crate) sync_timeout: Duration,
     pub(crate) bell_audible: bool,
@@ -772,6 +783,19 @@ impl Settings {
         }
         font.size_pt = c.float("font.size") as f32;
         font.fallback = c.list("font.fallback").to_vec();
+        font.emoji_family = nonempty(c.str("font.emoji-family"));
+        // `font.hinting` (FONTS-20): `none` is unhinted; `light` and `full` both hint, since
+        // the rasteriser exposes one hinted mode.
+        font.hinting = match c.str("font.hinting") {
+            Some("none") => Hinting::None,
+            Some("full") => Hinting::Full,
+            _ => Hinting::Light,
+        };
+        font.thicken = if c.bool("font.thicken") {
+            THICKEN_PCT
+        } else {
+            0.0
+        };
         font.ligatures = match c.str("font.ligatures") {
             Some("never") => Ligatures::Off,
             Some("always") => Ligatures::On,
@@ -784,6 +808,12 @@ impl Settings {
         // metrics after the 1 px minimum. The schema validated them; a bad one is absent.
         font.adjust.cell_width = adjustment(c, "font.adjust-cell-width");
         font.adjust.cell_height = adjustment(c, "font.adjust-cell-height");
+        font.adjust.baseline = adjustment(c, "font.adjust-baseline");
+        font.adjust.underline_position = adjustment(c, "font.adjust-underline-position");
+        font.adjust.underline_thickness = adjustment(c, "font.adjust-underline-thickness");
+        font.adjust.strikethrough_position = adjustment(c, "font.adjust-strikethrough-position");
+        font.adjust.strikethrough_thickness = adjustment(c, "font.adjust-strikethrough-thickness");
+        font.adjust.cursor_thickness = adjustment(c, "font.adjust-cursor-thickness");
         // `font.map` (FONTS-03): each code-point range to its family. The schema validated
         // the ranges; an entry that still fails to parse is dropped.
         font.map = c
@@ -807,6 +837,16 @@ impl Settings {
             Some("native") => TextBlending::Native,
             Some("linear") => TextBlending::Linear,
             _ => TextBlending::LinearCorrected,
+        };
+        let power = match c.str("render.power-preference") {
+            Some("low") => apoth_render::surface::PowerPreference::Low,
+            Some("high") => apoth_render::surface::PowerPreference::High,
+            _ => apoth_render::surface::PowerPreference::Auto,
+        };
+        // `colors.minimum-contrast` (T-20 §6): 1 is off; the schema bounds it to 1..=21.
+        let min_contrast = match c.float("colors.minimum-contrast") {
+            r if r > 1.0 => MinContrast::Ratio(r as f32),
+            _ => MinContrast::Off,
         };
         let decorations = match c.str("window.decorations") {
             Some("client") => DecorationPref::Client,
@@ -874,6 +914,9 @@ impl Settings {
             opacity,
             glass: GlassSettings::from_config(c),
             blending,
+            min_contrast,
+            min_contrast_builtin: c.bool("colors.minimum-contrast-builtin-glyphs"),
+            power,
             bold_bright: c.bool("colors.bold-is-bright"),
             decorations,
             title_template: c.str("window.title").unwrap_or("{title}").to_owned(),
@@ -887,6 +930,7 @@ impl Settings {
             cursor_shape,
             unfocused_cursor_hidden: c.str("cursor.unfocused-style") == Some("none"),
             allow_software: c.bool("render.allow-software"),
+            ime: c.bool("keyboard.ime"),
             echo_window: Duration::from_millis(c.millis("render.echo-window")),
             sync_timeout: Duration::from_millis(c.millis("render.sync-timeout")),
             bell_audible: c.bool("bell.audible"),
@@ -1478,6 +1522,106 @@ mod tests {
         ] {
             assert_eq!(s.font.style(st).features, want);
         }
+    }
+
+    #[test]
+    fn font_and_contrast_keys_reach_their_consumers() {
+        // FONTS-04/-06/-20, RENDERING-30, ACCESSIBILITY-17: every key the schema validates is
+        // read by the settings that drive the font system and the renderer.
+        use apoth_config::Value;
+        use apoth_config::model::Origin;
+        use apoth_font::config::{Adjustment, Hinting};
+        use apoth_render::colour::MinContrast;
+        use apoth_render::surface::PowerPreference;
+        let with = |pairs: &[(&str, Value)]| {
+            let mut c = Config::defaults();
+            for (k, v) in pairs {
+                assert!(c.set_at(k, v.clone(), Origin::builtin()), "{k}");
+            }
+            Settings::from_config(&c)
+        };
+        let base = with(&[]);
+        assert_eq!(base.font.hinting, Hinting::Light);
+        assert_eq!(base.font.thicken, 0.0);
+        assert_eq!(base.font.emoji_family, None);
+        assert_eq!(base.min_contrast, MinContrast::Off);
+        assert!(!base.min_contrast_builtin);
+        assert_eq!(base.power, PowerPreference::Auto);
+        let s = with(&[
+            ("font.emoji-family", Value::Str("Onest".into())),
+            ("font.hinting", Value::Str("none".into())),
+            ("font.thicken", Value::Bool(true)),
+            ("font.adjust-baseline", Value::Str("2px".into())),
+            ("font.adjust-underline-thickness", Value::Str("-1px".into())),
+            (
+                "font.adjust-strikethrough-position",
+                Value::Str("50%".into()),
+            ),
+            ("font.adjust-cursor-thickness", Value::Str("1px".into())),
+            ("colors.minimum-contrast", Value::Float(4.5)),
+            ("colors.minimum-contrast-builtin-glyphs", Value::Bool(true)),
+            ("render.power-preference", Value::Str("low".into())),
+        ]);
+        assert_eq!(s.font.emoji_family.as_deref(), Some("Onest"));
+        assert_eq!(s.font.hinting, Hinting::None);
+        assert!(s.font.thicken > 0.0);
+        assert_eq!(s.font.adjust.baseline, Some(Adjustment::Px(2)));
+        assert_eq!(s.font.adjust.underline_thickness, Some(Adjustment::Px(-1)));
+        assert_eq!(
+            s.font.adjust.strikethrough_position,
+            Some(Adjustment::Percent(50.0))
+        );
+        assert_eq!(s.font.adjust.cursor_thickness, Some(Adjustment::Px(1)));
+        assert_eq!(s.min_contrast, MinContrast::Ratio(4.5));
+        assert!(s.min_contrast_builtin);
+        assert_eq!(s.power, PowerPreference::Low);
+        // The adjustments reach the metrics the grid draws with (FONTS-06).
+        let metrics = |keys: &[(&str, &str)]| {
+            let mut c = Config::defaults();
+            for (k, v) in keys {
+                assert!(c.set_at(k, Value::Str((*v).to_owned()), Origin::builtin()));
+            }
+            let s = Settings::from_config(&c);
+            let mut fs = apoth_font::system::FontSystem::new(
+                apoth_font::discovery::FontIndex::default(),
+                apoth_font::embedded::embedded_fonts(),
+                s.font.clone(),
+            );
+            fs.cell_metrics(16.0).expect("embedded metrics")
+        };
+        let base = metrics(&[]);
+        let raised = metrics(&[("font.adjust-baseline", "2px")]);
+        assert_eq!(raised.baseline_from_bottom, base.baseline_from_bottom + 2);
+        let ul = metrics(&[("font.adjust-underline-thickness", "2px")]);
+        assert_eq!(ul.underline_thickness, base.underline_thickness + 2);
+        let st = metrics(&[("font.adjust-strikethrough-position", "1px")]);
+        assert_eq!(st.strikethrough_position, base.strikethrough_position + 1);
+        let cur = metrics(&[("font.adjust-cursor-thickness", "1px")]);
+        assert_eq!(cur.cursor_thickness, base.cursor_thickness + 1);
+        // A contrast of 1 is off, whatever the file says.
+        assert_eq!(
+            with(&[("colors.minimum-contrast", Value::Float(1.0))]).min_contrast,
+            MinContrast::Off
+        );
+    }
+
+    #[test]
+    fn font_map_from_the_file_reaches_the_font_config() {
+        // CONFIG-34: `font.map` as a user writes it in the KDL file, through the startup load.
+        use apoth_config::fs::MemFs;
+        let fs = MemFs::new().with(
+            "/h/.config/eclipse/apotheosis.kdl",
+            "version 1\nfont {\n    map {\n        \"U+0041-005A\" \"DejaVu Serif\"\n    }\n}\n",
+        );
+        let input = default_input(&fs, Path::new("/h"), None);
+        let reloader = Reloader::start(&fs, &input);
+        assert_eq!(reloader.diagnostics().len(), 0);
+        let s = Settings::from_config(reloader.config());
+        assert_eq!(s.font.map.len(), 1, "map entry dropped on the file path");
+        let (ranges, family) = &s.font.map[0];
+        assert!(ranges.contains(0x41) && ranges.contains(0x5A));
+        assert!(!ranges.contains(0x61));
+        assert_eq!(family, "DejaVu Serif");
     }
 
     #[test]
