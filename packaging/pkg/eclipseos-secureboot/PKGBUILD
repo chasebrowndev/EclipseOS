@@ -12,7 +12,7 @@ pkgdesc="Secure Boot for EclipseOS: shim + per-machine MOK key, signed Limine, h
 arch=(any)
 url="https://github.com/chasebrowndev/EclipseOS"
 license=(AGPL-3.0-only)
-depends=(eclipseos-shim limine sbsigntools mokutil binutils openssl coreutils util-linux mkinitcpio)
+depends=(eclipseos-shim limine sbsigntools mokutil binutils openssl coreutils diffutils util-linux mkinitcpio)
 optdepends=('dkms: modules (NVIDIA) are signed with the machine key')
 
 package() {
