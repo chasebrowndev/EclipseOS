@@ -9,8 +9,8 @@
 use std::collections::HashMap;
 
 use accesskit::{
-    Action, Invalid, Live, Node, NodeId, Rect, Role, TextPosition, TextSelection, Toggled, TreeId,
-    TreeInfo, TreeUpdate,
+    Action, Invalid, Live, Node, NodeId, Rect, Role, TextDirection, TextPosition, TextSelection,
+    Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use apoth_grid::{WordChars, WordClass};
 
@@ -452,6 +452,9 @@ impl Builder {
                 });
                 term.set_label(p.label.as_str());
                 term.set_bounds(bounds);
+                // Character extents need a direction on the node that holds the metrics
+                // (accesskit_consumer `bounding_boxes`, `character_index_at_point`).
+                term.set_text_direction(TextDirection::LeftToRight);
                 term.add_action(Action::Focus);
                 let mut runs = Vec::new();
                 let mut before: Option<WordClass> = None;
@@ -570,6 +573,7 @@ impl Builder {
             r.set_character_positions(pos);
             r.set_character_widths(wid);
             r.set_word_starts(ws);
+            r.set_text_direction(TextDirection::LeftToRight);
             r.set_bounds(Rect {
                 x0: ox + col0 as f64 * cw,
                 y0: oy + y as f64 * ch,

@@ -11,7 +11,7 @@
 //! The default wgpu uncaptured-error handler panics on a validation error. That is kept on
 //! purpose: a validation error is a renderer bug and the goldens must fail loudly.
 
-use crate::surface::{AdapterCandidate, AdapterClass, choose_adapter};
+use crate::surface::{AdapterCandidate, AdapterClass, PowerPreference, choose_adapter_with};
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -62,6 +62,8 @@ pub struct GpuOptions {
     /// Ask for GPU timestamp queries when the adapter has them (render profiling,
     /// `APOTHEOSIS_RENDER_STATS`). Off: the device requests no optional feature.
     pub timestamps: bool,
+    /// `render.power-preference`: the tie-break between hardware adapters.
+    pub power: PowerPreference,
 }
 
 /// What `apoth doctor` reports about the adapter.
@@ -185,7 +187,7 @@ impl Gpu {
         let mut problems: Vec<String> = Vec::new();
         while !cands.is_empty() {
             let metas: Vec<AdapterCandidate> = cands.iter().map(|c| c.1).collect();
-            let Some(i) = choose_adapter(&metas) else {
+            let Some(i) = choose_adapter_with(&metas, opts.power) else {
                 break;
             };
             let (adapter, cand) = cands.remove(i);

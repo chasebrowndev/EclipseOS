@@ -143,3 +143,23 @@ fn font_map_overrides_the_style_family() {
     let other = fs.resolve(Style::Regular, "b");
     assert_eq!(other.rule, Rule::StyleFamily);
 }
+
+/// FONTS-18: `font.emoji-family` is tried first for a cluster with emoji presentation, and
+/// only for those; text presentation keeps the normal order.
+#[test]
+fn emoji_family_is_tried_first_for_emoji_presentation() {
+    let cfg = FontConfig {
+        emoji_family: Some(apoth_font::embedded::UI_FAMILY.to_owned()),
+        ..FontConfig::default()
+    };
+    let mut fs = system(cfg);
+    // VS16 makes the cluster emoji presentation; the named family covers its base.
+    let emoji = fs.resolve(Style::Regular, "a\u{FE0F}");
+    assert_eq!(emoji.rule, Rule::Emoji);
+    assert!(emoji.face.is_some());
+    let text = fs.resolve(Style::Regular, "a");
+    assert_ne!(text.rule, Rule::Emoji);
+
+    let mut none = system(FontConfig::default());
+    assert_ne!(none.resolve(Style::Regular, "a\u{FE0F}").rule, Rule::Emoji);
+}
