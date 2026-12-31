@@ -107,6 +107,8 @@ pub(crate) struct Settings {
     pub(crate) initial_size: (usize, usize),
     pub(crate) repeat_rate: Option<u32>,
     pub(crate) repeat_delay_ms: Option<u32>,
+    /// Where the Compose table comes from (`keyboard.compose`, `keyboard.compose-file`).
+    pub(crate) compose: ComposeSource,
     /// Selection, mouse and paste keys (T-05 §5-§6, T-18 §4).
     pub(crate) input: InputSettings,
     /// Navigation and sequence-policy keys (T-14 §5-§7, T-18 §3).
@@ -339,6 +341,8 @@ pub(crate) struct InputSettings {
     pub(crate) trim_trailing: bool,
     /// Extra word characters for `WordChars` (derived from the delimiters in delimiter mode).
     pub(crate) word_extra: String,
+    /// Forward-extension word characters (`selection.word-chars-forward`, chars mode only).
+    pub(crate) word_forward: String,
     /// `selection.triple-click`: `line` selects the logical line.
     pub(crate) triple_line: bool,
     pub(crate) multi_click: Duration,
@@ -350,6 +354,31 @@ pub(crate) struct InputSettings {
     /// `menu.context-menu`: a right click with no selection opens the Open menu for the
     /// link, URL or path under the pointer (T-14 §11).
     pub(crate) context_menu: bool,
+}
+
+/// Where the Compose table comes from (INPUT-08, INPUT-72). `Environment` is the XCompose
+/// search order; a configured file replaces that search. `keyboard.compose "builtin"` has no
+/// table of its own in this tree, so it reads the same as `xkb` (spec gap).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ComposeSource {
+    /// `keyboard.compose "off"`: dead keys and Compose send nothing.
+    Off,
+    /// The XCompose search order.
+    Environment,
+    /// `keyboard.compose-file`.
+    File(std::path::PathBuf),
+}
+
+impl ComposeSource {
+    pub(crate) fn from_config(c: &Config) -> ComposeSource {
+        if c.str("keyboard.compose") == Some("off") {
+            return ComposeSource::Off;
+        }
+        match nonempty(c.str("keyboard.compose-file")) {
+            Some(p) => ComposeSource::File(std::path::PathBuf::from(p)),
+            None => ComposeSource::Environment,
+        }
+    }
 }
 
 /// Modifier names (`shift`, `ctrl`, `alt`, `super`) to a set.
@@ -375,10 +404,18 @@ pub(crate) fn chars_from_delimiters(delims: &str) -> String {
 
 impl InputSettings {
     pub(crate) fn from_config(c: &Config) -> InputSettings {
+        let chars_mode = c.str("selection.word-mode") == Some("chars");
         let word_extra = match c.str("selection.word-mode") {
             Some("chars") => c.str("selection.word-chars").unwrap_or("").to_owned(),
             Some("unicode") => String::new(),
             _ => chars_from_delimiters(c.str("selection.word-delimiters").unwrap_or("")),
+        };
+        let word_forward = if chars_mode {
+            c.str("selection.word-chars-forward")
+                .unwrap_or("")
+                .to_owned()
+        } else {
+            String::new()
         };
         let guard = match c.str("paste.guard") {
             Some("always") => Guard::Always,
@@ -398,6 +435,7 @@ impl InputSettings {
             clear_on_typing: c.bool("selection.clear-on-typing"),
             trim_trailing: c.bool("selection.trim-trailing-spaces"),
             word_extra,
+            word_forward,
             triple_line: c.str("selection.triple-click") != Some("output"),
             multi_click: Duration::from_millis(c.millis("mouse.multi-click-interval")),
             scroll_lines: u32::try_from(c.int("mouse.scroll-lines").clamp(1, 50)).unwrap_or(3),
@@ -659,6 +697,8 @@ impl Settings {
         term.cursor = CursorStyle { shape, blink };
         term.widths = widths_config(c);
         term.backspace_bs = c.str("keyboard.backspace") == Some("bs");
+        term.alt_sends_escape = c.bool("keyboard.alt-sends-escape");
+        term.alt_scroll = c.bool("mouse.alternate-scroll-mode");
         graphics_config(c, &mut term.graphics);
 
         let env = c
@@ -723,6 +763,7 @@ impl Settings {
             ),
             repeat_rate: u32::try_from(rate).ok().filter(|r| *r > 0),
             repeat_delay_ms: u32::try_from(delay).ok().filter(|d| *d > 0),
+            compose: ComposeSource::from_config(c),
             input: InputSettings::from_config(c),
             nav: NavSettings::from_config(c),
             graphics_file: c.str("graphics.file-transmission") != Some("off"),
@@ -906,6 +947,79 @@ mod tests {
         let l = vec!["shift".to_owned(), "ctrl".to_owned(), "bogus".to_owned()];
         assert_eq!(mods_of(&l), Mods::SHIFT | Mods::CTRL);
         assert_eq!(mods_of(&[]), Mods::NONE);
+    }
+
+    #[test]
+    fn word_chars_forward_applies_only_in_chars_mode() {
+        use apoth_config::Value;
+        use apoth_config::model::Origin;
+        let mut c = Config::defaults();
+        assert!(c.set_at(
+            "selection.word-mode",
+            Value::Str("chars".into()),
+            Origin::builtin()
+        ));
+        assert!(c.set_at(
+            "selection.word-chars-forward",
+            Value::Str("/".into()),
+            Origin::builtin()
+        ));
+        assert_eq!(InputSettings::from_config(&c).word_forward, "/");
+        assert!(c.set_at(
+            "selection.word-mode",
+            Value::Str("unicode".into()),
+            Origin::builtin()
+        ));
+        assert_eq!(InputSettings::from_config(&c).word_forward, "");
+    }
+
+    #[test]
+    fn compose_source_and_mode_keys_follow_the_config() {
+        use apoth_config::Value;
+        use apoth_config::model::Origin;
+        let mut c = Config::defaults();
+        assert_eq!(ComposeSource::from_config(&c), ComposeSource::Environment);
+        assert!(c.set_at(
+            "keyboard.compose",
+            Value::Str("off".into()),
+            Origin::builtin()
+        ));
+        assert_eq!(ComposeSource::from_config(&c), ComposeSource::Off);
+        assert!(c.set_at(
+            "keyboard.compose",
+            Value::Str("xkb".into()),
+            Origin::builtin()
+        ));
+        assert!(c.set_at(
+            "keyboard.compose-file",
+            Value::Str("/home/u/.XCompose-test".into()),
+            Origin::builtin()
+        ));
+        assert_eq!(
+            ComposeSource::from_config(&c),
+            ComposeSource::File("/home/u/.XCompose-test".into())
+        );
+        let s = Settings::from_config(&c);
+        assert_eq!(
+            s.compose,
+            ComposeSource::File("/home/u/.XCompose-test".into())
+        );
+        assert!(
+            s.term.alt_sends_escape && s.term.alt_scroll,
+            "defaults are on"
+        );
+        assert!(c.set_at(
+            "keyboard.alt-sends-escape",
+            Value::Bool(false),
+            Origin::builtin()
+        ));
+        assert!(c.set_at(
+            "mouse.alternate-scroll-mode",
+            Value::Bool(false),
+            Origin::builtin()
+        ));
+        let s = Settings::from_config(&c);
+        assert!(!s.term.alt_sends_escape && !s.term.alt_scroll);
     }
 
     #[test]

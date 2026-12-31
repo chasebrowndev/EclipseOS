@@ -16,6 +16,7 @@ use apoth_action::key::{Key as ChordKey, KeyChord, KeyEvent as BindEvent, Mode, 
 use apoth_action::{Action, Bind, BindOptions, Call, MacroDef, MacroSet, Mods as BMods, MouseBind};
 use apoth_config::Config;
 use apoth_config::model::{ActionCall, Arg};
+use apoth_input::backend::KeyLookup;
 use apoth_input::{Key, Kp, Mods, Named};
 
 /// The default key table (T-11 §3, T-05 §3, T-13): chord, action, options. Abyss keeps the
@@ -527,6 +528,11 @@ pub(crate) enum Resolved {
 pub(crate) struct KeyState {
     stack: Vec<Active>,
     pending: Option<Pending>,
+    /// The presses that started or extended the live sequence (INPUT-27), kept so a sequence
+    /// that breaks on an unbound key can be replayed to the program.
+    buffered: Vec<KeyLookup>,
+    /// The buffered presses of a sequence that broke, until the caller takes them.
+    replay: Vec<KeyLookup>,
 }
 
 impl KeyState {
@@ -534,6 +540,20 @@ impl KeyState {
     pub(crate) fn reset(&mut self) {
         self.stack.clear();
         self.pending = None;
+        self.buffered.clear();
+        self.replay.clear();
+    }
+
+    /// Remember a press the caller just resolved to [`Resolved::Prefix`] (INPUT-27).
+    pub(crate) fn buffer(&mut self, look: KeyLookup) {
+        self.buffered.push(look);
+    }
+
+    /// The presses of a sequence that broke on a key with no binding, in press order. The
+    /// caller encodes them to the program before it handles the key that broke the sequence.
+    /// A sequence that timed out, or completed, leaves nothing to replay.
+    pub(crate) fn take_replay(&mut self) -> Vec<KeyLookup> {
+        std::mem::take(&mut self.replay)
     }
 
     /// `key-table.push`. Unknown names are the caller's to report.
@@ -545,6 +565,7 @@ impl KeyState {
         now: Instant,
     ) {
         self.pending = None;
+        self.buffered.clear();
         self.stack.push(Active {
             table,
             one_shot,
@@ -554,12 +575,14 @@ impl KeyState {
 
     pub(crate) fn pop(&mut self) {
         self.pending = None;
+        self.buffered.clear();
         self.stack.pop();
     }
 
     /// Deactivate every instance of `table` wherever it sits in the stack (copy mode's exit).
     pub(crate) fn remove(&mut self, table: usize) {
         self.pending = None;
+        self.buffered.clear();
         self.stack.retain(|a| a.table != table);
     }
 
@@ -579,6 +602,8 @@ impl KeyState {
         self.stack.retain(|a| a.deadline.is_none_or(|d| now < d));
         if self.pending.is_some_and(|p| now >= p.deadline) {
             self.pending = None;
+            // A timed-out sequence is dropped, not replayed.
+            self.buffered.clear();
         }
     }
 
@@ -619,7 +644,9 @@ impl KeyState {
             if let Some((_, i)) = best {
                 return self.hit(list, i, p.table, p.len + 1, now, km.seq_timeout);
             }
-            // No continuation: the prefix stays consumed and this key is looked up afresh.
+            // No continuation: the prefix stays consumed (its presses are replayed to the program,
+            // INPUT-27) and this key is looked up afresh.
+            self.replay = std::mem::take(&mut self.buffered);
         }
         let one_shot_top = self.stack.last().is_some_and(|a| a.one_shot);
         // Top of the stack first, the root last; indexed so the hot path does not allocate.
@@ -681,6 +708,7 @@ impl KeyState {
             });
             return Resolved::Prefix;
         }
+        self.buffered.clear();
         Resolved::Fire {
             actions: b.actions.clone(),
             repeat: b.opts.repeat,
@@ -1204,6 +1232,37 @@ mod tests {
     }
 
     #[test]
+    fn unmatched_key_mid_sequence_replays_the_buffered_prefix() {
+        let km = keymap(&[("ctrl+b>n", "tab.new", &[])]);
+        let mut st = KeyState::default();
+        let t0 = Instant::now();
+        let ctrl_b = look(Key::Char('b'), None);
+        let mut b = NameBuf::default();
+        let a = ev(&mut b, Key::Char('b'), None, 48, BMods::CTRL);
+        assert_eq!(st.press(&km, &a, t0, &none), Resolved::Prefix);
+        st.buffer(ctrl_b);
+        // z is bound to nothing: the buffered ctrl+b is replayed and z is looked up afresh.
+        let mut b2 = NameBuf::default();
+        let z = ev(&mut b2, Key::Char('z'), None, 52, BMods::NONE);
+        assert_eq!(st.press(&km, &z, t0, &none), Resolved::None);
+        assert_eq!(st.take_replay(), vec![ctrl_b]);
+        assert!(st.take_replay().is_empty(), "taken once");
+        // A timed-out sequence replays nothing.
+        assert_eq!(st.press(&km, &a, t0, &none), Resolved::Prefix);
+        st.buffer(ctrl_b);
+        let late = t0 + Duration::from_millis(1500);
+        assert_eq!(st.press(&km, &z, late, &none), Resolved::None);
+        assert!(st.take_replay().is_empty());
+        // A completed sequence replays nothing.
+        assert_eq!(st.press(&km, &a, t0, &none), Resolved::Prefix);
+        st.buffer(ctrl_b);
+        let mut b3 = NameBuf::default();
+        let n = ev(&mut b3, Key::Char('n'), None, 49, BMods::NONE);
+        assert_eq!(fired(&st.press(&km, &n, t0, &none)), Some("tab.new"));
+        assert!(st.take_replay().is_empty());
+    }
+
+    #[test]
     fn key_tables_push_pop_one_shot_and_timeout() {
         let mut km = keymap(&[("ctrl+b", "key-table.push resize one-shot=true", &[])]);
         km.tables.push((
@@ -1289,6 +1348,38 @@ mod tests {
         assert!(km.root.iter().any(|b| b.seq.len() == 2));
         let c = config("version 1\nbinds clear-defaults=#true\n");
         assert!(Keymap::from_config(&c).root.is_empty());
+    }
+
+    #[test]
+    fn mouse_binds_match_their_phase_and_button() {
+        use apoth_action::key::{MouseButton as B, MouseOn};
+        let c = config(
+            r#"
+            version 1
+            mouse-binds {
+                mouse-bind "alt+right" on="click" { tab.new }
+                mouse-bind "shift+right" on="double" { tab.new }
+                mouse-bind "super+right" on="drag" { tab.new }
+            }
+            "#,
+        );
+        let km = Keymap::from_config(&c);
+        assert_eq!(km.dropped, 0);
+        let alt = BMods::ALT;
+        let found = |m, b, on| mouse_lookup(&km, m, b, on).is_some();
+        assert!(found(alt, B::Right, MouseOn::Click));
+        assert!(!found(alt, B::Right, MouseOn::Press), "click is not press");
+        assert!(
+            !found(alt, B::Left, MouseOn::Click),
+            "the button must match"
+        );
+        assert!(found(BMods::SHIFT, B::Right, MouseOn::Double));
+        assert!(!found(BMods::SHIFT, B::Right, MouseOn::Triple));
+        assert!(found(BMods::SUPER, B::Right, MouseOn::Drag));
+        assert!(
+            !found(BMods::NONE, B::Right, MouseOn::Drag),
+            "exact modifiers"
+        );
     }
 
     fn config(src: &str) -> Config {

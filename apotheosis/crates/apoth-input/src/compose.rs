@@ -131,6 +131,27 @@ pub fn table_from_bytes(bytes: &[u8]) -> Option<ComposeTable> {
     builder.build(Discard)
 }
 
+/// Build a table from one explicit file (`keyboard.compose-file`, INPUT-72). The file replaces
+/// the environment search order, as kbvm's top-level file does; includes are followed as the
+/// environment path follows them. At most [`MAX_FILE_BYTES`] are read: a larger, missing or
+/// unreadable file gives `None`. Reads a file: call it off the main thread.
+pub fn table_from_file(path: &std::path::Path) -> Option<ComposeTable> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let ctx = Context::default();
+    let mut builder = ctx.compose_table_builder();
+    builder.buffer(&bytes);
+    builder.build(Discard)
+}
+
 /// Build the user's table in the INPUT-72 search order. Reads files: call it off the main
 /// thread. `None` when no Compose file is found.
 pub fn table_from_environment() -> Option<ComposeTable> {
@@ -363,6 +384,30 @@ include "/nonexistent/apoth-input-test/XCompose"
     fn oversize_file_is_refused() {
         let big = vec![b'\n'; MAX_FILE_BYTES + 1];
         assert!(table_from_bytes(&big).is_none());
+    }
+
+    #[test]
+    fn explicit_file_builds_a_table_and_is_bounded() {
+        let dir = std::env::temp_dir().join(format!("apoth-compose-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("XCompose");
+        std::fs::write(&path, TABLE).expect("write compose file");
+        let mut c = Compose::new(table_from_file(&path).expect("explicit file builds"));
+        assert!(matches!(c.feed(ks("dead_acute")), Fed::Pending));
+        match c.feed(ks("z")) {
+            Fed::Composed { text, .. } => assert_eq!(text.as_str(), "ź"),
+            _ => panic!("the explicit file's rule composes"),
+        }
+        std::fs::write(&path, vec![b'\n'; MAX_FILE_BYTES + 1]).expect("write big file");
+        assert!(
+            table_from_file(&path).is_none(),
+            "an oversize file is refused"
+        );
+        assert!(
+            table_from_file(&dir.join("missing")).is_none(),
+            "a missing file is None"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

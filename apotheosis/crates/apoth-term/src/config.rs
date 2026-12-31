@@ -70,6 +70,10 @@ pub struct TermConfig {
     pub widths: Widths,
     /// `keyboard.backspace` is `bs`: DECBKM starts set, so Backspace sends 0x08.
     pub backspace_bs: bool,
+    /// `keyboard.alt-sends-escape`: the power-on and RIS value of mode 1036 (Alt prefixes ESC).
+    pub alt_sends_escape: bool,
+    /// `mouse.alternate-scroll-mode`: the power-on and RIS value of mode 1007 (INPUT-24).
+    pub alt_scroll: bool,
     /// Application SemVer for DA2 and XTVERSION.
     pub version: (u32, u32, u32),
     /// Images: caps, quotas, which protocols are on (`graphics.*`, T-15). DA1 advertises
@@ -116,6 +120,8 @@ impl Default for TermConfig {
             osc52_write: true,
             widths: Widths::default(),
             backspace_bs: false,
+            alt_sends_escape: true,
+            alt_scroll: true,
             version,
             graphics: crate::graphics::GraphicsConfig::default(),
             cell_px: (8, 16),

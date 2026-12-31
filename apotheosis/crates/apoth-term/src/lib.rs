@@ -376,14 +376,32 @@ impl Term {
         self.m.mirror = mirror;
     }
 
-    /// Apply a reloaded `unicode.*`, `font.cell-width-override` and `keyboard.backspace`.
-    /// New widths affect text printed from now on.
-    pub fn set_input_config(&mut self, widths: apoth_unicode::Widths, backspace_bs: bool) {
+    /// Apply a reloaded `unicode.*`, `font.cell-width-override`, `keyboard.backspace`,
+    /// `keyboard.alt-sends-escape` and `mouse.alternate-scroll-mode`. New widths affect text
+    /// printed from now on. A changed key sets its mode now (1036, 1007); a program's own
+    /// DECSET still wins until the next change or RIS.
+    pub fn set_input_config(
+        &mut self,
+        widths: apoth_unicode::Widths,
+        backspace_bs: bool,
+        alt_sends_escape: bool,
+        alt_scroll: bool,
+    ) {
         let m = &mut self.m;
         m.cfg.widths = widths;
         if m.cfg.backspace_bs != backspace_bs {
             m.cfg.backspace_bs = backspace_bs;
             m.set_mode(false, 67, backspace_bs);
+            m.publish();
+        }
+        if m.cfg.alt_sends_escape != alt_sends_escape {
+            m.cfg.alt_sends_escape = alt_sends_escape;
+            m.set_mode(false, 1036, alt_sends_escape);
+            m.publish();
+        }
+        if m.cfg.alt_scroll != alt_scroll {
+            m.cfg.alt_scroll = alt_scroll;
+            m.set_mode(false, 1007, alt_scroll);
             m.publish();
         }
     }
@@ -664,7 +682,38 @@ mod input_config_tests {
         assert!(bs(&mirror));
         t.reset();
         assert!(bs(&mirror), "RIS returns to the configured key");
-        t.set_input_config(apoth_unicode::Widths::default(), false);
+        t.set_input_config(apoth_unicode::Widths::default(), false, true, true);
         assert!(!bs(&mirror));
+    }
+
+    #[test]
+    fn alt_sends_escape_and_alt_scroll_start_from_config() {
+        use apoth_input::modes::bit;
+        let mut t = Term::new(TermConfig {
+            alt_sends_escape: false,
+            alt_scroll: false,
+            ..TermConfig::default()
+        });
+        let mirror = Arc::new(InputMirror::default());
+        t.set_input_mirror(mirror.clone());
+        let raw = |m: &InputMirror| m.load().raw().0;
+        let on = |m: &InputMirror, b: u64| raw(m) & b != 0;
+        assert!(!on(&mirror, bit::ALT_ESC), "keyboard.alt-sends-escape off");
+        assert!(
+            !on(&mirror, bit::ALT_SCROLL_1007),
+            "mouse.alternate-scroll-mode off"
+        );
+        // A program still owns the modes: DECSET 1036 and 1007 turn them on.
+        t.feed(b"\x1b[?1036h\x1b[?1007h", crate::clock::Instant::now());
+        assert!(on(&mirror, bit::ALT_ESC) && on(&mirror, bit::ALT_SCROLL_1007));
+        t.reset();
+        assert!(
+            !on(&mirror, bit::ALT_ESC) && !on(&mirror, bit::ALT_SCROLL_1007),
+            "RIS returns to the configured defaults"
+        );
+        t.set_input_config(apoth_unicode::Widths::default(), false, true, true);
+        assert!(on(&mirror, bit::ALT_ESC) && on(&mirror, bit::ALT_SCROLL_1007));
+        t.set_input_config(apoth_unicode::Widths::default(), false, false, false);
+        assert!(!on(&mirror, bit::ALT_ESC) && !on(&mirror, bit::ALT_SCROLL_1007));
     }
 }

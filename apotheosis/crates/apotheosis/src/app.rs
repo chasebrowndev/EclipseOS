@@ -97,7 +97,9 @@ use crate::render::{
 };
 use crate::search::{Case, Query};
 use crate::security::{self, Answer, Class, Decision};
-use crate::settings::{ErrorPos, Settings, Startup, error_positions, load_input, resolve_shell};
+use crate::settings::{
+    ComposeSource, ErrorPos, Settings, Startup, error_positions, load_input, resolve_shell,
+};
 use crate::ui::{Overlay, PALETTE_ID, STRIP_ID, bar_inset_px, bars_for, pane_widget, tab_widget};
 use crate::view::{Copied, CopyTarget, NavMsg, Preedit, ScrollBy, ViewCmd, ViewSettings};
 use crate::workers::Pool;
@@ -326,6 +328,13 @@ pub(crate) struct App {
     win: WindowId,
     to_main: calloop::channel::Sender<MainMsg>,
     kb: KbvmBackend,
+    /// The generation of the Compose source in force; a rebuild for an older one is dropped.
+    compose_gen: u64,
+    /// Click counting for mouse binds (INPUT-34), the button of a bound press still held, and
+    /// whether the pointer moved while it was.
+    bind_clicks: crate::pointer::BindClicks,
+    bind_held: Option<u32>,
+    bind_moved: bool,
     startup: Option<ConfigureEvent>,
     exit_code: i32,
     app_id: String,
@@ -508,16 +517,7 @@ pub(crate) fn run(
     .map_err(|e| e.error.to_string())?;
     // Dead keys need the Compose table; it is read off the main thread (INPUT-72) and
     // installed when it arrives. Until then keys take their plain meaning.
-    let compose_tx = tx.clone();
-    if let Err(e) = std::thread::Builder::new()
-        .name("apoth-compose".into())
-        .spawn(move || {
-            let table = apoth_input::compose::table_from_environment();
-            let _ = compose_tx.send(MainMsg::Compose(table));
-        })
-    {
-        tracing::warn!(error = %e.kind(), "compose table not loaded");
-    }
+    spawn_compose(&tx, 0, &settings.compose);
     // A view of the session daemon: the first pane is the server's first, unless a command
     // was given (then it runs as a new server pane and the others open as tabs).
     let (remote, adopt) = match attach {
@@ -550,6 +550,10 @@ pub(crate) fn run(
         win,
         to_main: tx,
         kb: KbvmBackend::new(),
+        compose_gen: 0,
+        bind_clicks: crate::pointer::BindClicks::default(),
+        bind_held: None,
+        bind_moved: false,
         startup: None,
         exit_code: 0,
         app_id,
@@ -945,10 +949,25 @@ fn mode_holds(
 
 /// `performable=#true` binds pass the key through when the action would do nothing: scrolling
 /// has nothing to do on the alternate screen (it has no scrollback).
-fn performable(actions: &[Action], modes: InputModes) -> bool {
+/// The mouse button of an evdev button code, as the bind grammar names it (INPUT-34).
+fn bind_button(code: u32) -> Option<apoth_action::key::MouseButton> {
+    use apoth_action::key::MouseButton as B;
+    Some(match code {
+        0x110 => B::Left,
+        0x111 => B::Right,
+        0x112 => B::Middle,
+        0x113 => B::Back,
+        0x114 => B::Forward,
+        _ => return None,
+    })
+}
+
+fn performable(actions: &[Action], modes: InputModes, selected: bool) -> bool {
     actions.iter().any(|a| {
-        let scroll = a.id().starts_with("scroll.");
-        !scroll || !modes.has(bit::ALT_SCREEN)
+        let id = a.id();
+        let scroll_applies = !id.starts_with("scroll.") || !modes.has(bit::ALT_SCREEN);
+        let copy_applies = id != "selection.copy" || selected;
+        scroll_applies && copy_applies
     })
 }
 
@@ -2572,10 +2591,9 @@ impl App {
             self.consumed.push(Consumed::plain(key));
             return;
         }
-        let Some(p) = self.panes.get(&focus) else {
+        let Some(modes) = self.panes.get(&focus).map(|p| p.shared.mirror.load()) else {
             return;
         };
-        let modes = p.shared.mirror.load();
         if pressed
             && !repeat
             && let Some(bm) = binds::bind_mods(self.held)
@@ -2598,10 +2616,15 @@ impl App {
             } else {
                 r
             };
+            // A sequence that broke on this key replays its buffered presses first (INPUT-27).
+            for k in self.keys.take_replay() {
+                self.key_to_pane(focus, modes, k, KeyKind::Press);
+            }
             match r {
                 Resolved::None => {}
                 Resolved::Prefix => {
                     self.consumed.push(Consumed::plain(key));
+                    self.keys.buffer(look);
                     self.write_mux_dump();
                     return;
                 }
@@ -2611,7 +2634,7 @@ impl App {
                     release,
                     performable: perf,
                 } => {
-                    if !perf || performable(&actions, modes) {
+                    if !perf || performable(&actions, modes, sel) {
                         self.consumed.push(Consumed {
                             key,
                             on_repeat: (rep && !release).then(|| actions.clone()),
@@ -2639,21 +2662,27 @@ impl App {
         } else {
             KeyKind::Press
         };
+        self.key_to_pane(focus, modes, look, kind);
+    }
+
+    /// Encode `look` for pane `focus` and write it to the pane. A press resets a scrolled view
+    /// and the selection (`typed`). A kept pane's Enter re-runs it; a read-only pane takes no
+    /// input (T-13 §4, T-05 §3); a password prompt holds the key (T-22 §3).
+    fn key_to_pane(&mut self, focus: PaneKey, modes: InputModes, look: KeyLookup, kind: KeyKind) {
+        let pressed = kind != KeyKind::Release;
         let ev = look.event(kind);
         let mut buf = [0u8; 64];
         let n = encode_key(&ev, modes, &mut buf);
         if n == 0 {
             return;
         }
-        if pressed {
+        if pressed && let Some(p) = self.panes.get(&focus) {
             p.shared.last_key_ns.store(now_ns(), Ordering::Release);
             self.typed();
         }
-        // A kept pane's Enter re-runs it; a read-only pane takes no input (T-13 §4, T-05 §3).
         if self.dead_pane_key(focus, pressed, &buf[..n]) || self.discards_input(focus) {
             return;
         }
-        // A password prompt is mapping for this pane: the key is its (T-22 §3).
         if self.hold_key(focus, &buf[..n]) {
             return;
         }
@@ -2691,6 +2720,7 @@ impl App {
         let i = &self.settings.input;
         let cmd = ViewCmd::Settings(ViewSettings {
             word_extra: i.word_extra.clone(),
+            word_forward: i.word_forward.clone(),
             trim_trailing: i.trim_trailing,
         });
         self.view_of(id, cmd);
@@ -4420,6 +4450,10 @@ impl App {
 
     fn on_pointer_motion(&mut self, x: f64, y: f64) {
         self.pointer = Some((x, y));
+        if let Some(code) = self.bind_held {
+            self.bind_moved = true;
+            self.mouse_drag(code);
+        }
         let spot = self.spot(x, y);
         let hover = self.spot_widget(spot);
         self.set_hover(hover);
@@ -4641,34 +4675,52 @@ impl App {
         self.sync_autoscroll();
     }
 
-    /// Mouse binds (T-11 §3): exact modifiers, press or release. None are bound by default.
+    /// Mouse binds (T-11 §3, INPUT-34): exact modifiers. A press fires `double`/`triple` on a
+    /// multi-click, else `press`; a release fires `click` when the pointer did not move while
+    /// the button was held, else `release`. Only a press that was tracked releases. None are
+    /// bound by default.
     fn mouse_bind(&mut self, code: u32, pressed: bool) -> bool {
-        use apoth_action::key::{MouseButton as B, MouseOn};
-        if self.keymap.mouse.is_empty() {
+        let Some(button) = bind_button(code) else {
             return false;
-        }
-        let button = match code {
-            0x110 => B::Left,
-            0x111 => B::Right,
-            0x112 => B::Middle,
-            0x113 => B::Back,
-            0x114 => B::Forward,
-            _ => return false,
+        };
+        let (count, moved) = if pressed {
+            let at = self.pointer.unwrap_or((0.0, 0.0));
+            let interval = self.settings.input.multi_click;
+            let count = self.bind_clicks.press(Instant::now(), code, at, interval);
+            self.bind_held = Some(code);
+            self.bind_moved = false;
+            (count, false)
+        } else {
+            if self.bind_held.take() != Some(code) {
+                return false;
+            }
+            (1, std::mem::take(&mut self.bind_moved))
         };
         let Some(mods) = binds::bind_mods(self.held) else {
             return false;
         };
-        let on = if pressed {
-            MouseOn::Press
-        } else {
-            MouseOn::Release
+        for &on in crate::pointer::bind_phases(pressed, count, moved) {
+            let found = binds::mouse_lookup(&self.keymap, mods, button, on).map(<[Action]>::to_vec);
+            if let Some(actions) = found {
+                self.dispatch(actions, 0);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `drag` mouse binds: fired on each motion while the bound button is held (INPUT-34).
+    /// They do not consume the motion, so selection still follows the pointer.
+    fn mouse_drag(&mut self, code: u32) {
+        let (Some(button), Some(mods)) = (bind_button(code), binds::bind_mods(self.held)) else {
+            return;
         };
-        let Some(actions) = binds::mouse_lookup(&self.keymap, mods, button, on) else {
-            return false;
-        };
-        let actions = actions.to_vec();
-        self.dispatch(actions, 0);
-        true
+        let found =
+            binds::mouse_lookup(&self.keymap, mods, button, apoth_action::key::MouseOn::Drag)
+                .map(<[Action]>::to_vec);
+        if let Some(actions) = found {
+            self.dispatch(actions, 0);
+        }
     }
 
     fn on_scroll(&mut self, lines_y: i32, lines_x: i32) {
@@ -4945,7 +4997,11 @@ impl App {
                     self.send_unit(id, u);
                 }
             }
-            MainMsg::Compose(t) => self.kb.set_compose(t),
+            MainMsg::Compose(generation, t) => {
+                if generation == self.compose_gen {
+                    self.kb.set_compose(t);
+                }
+            }
             MainMsg::Remote(e) => self.on_remote(e),
             MainMsg::Askpass(e) => self.on_askpass(e),
             MainMsg::Credential(id, on) => self.on_credential(id, on),
@@ -5395,7 +5451,12 @@ impl App {
     fn apply_applied(&mut self, settings: Settings, a: &Applied) {
         let f = flags_of(a);
         let old_padding = self.settings.padding;
+        let compose_changed = self.settings.compose != settings.compose;
         self.settings = settings;
+        if compose_changed {
+            self.compose_gen += 1;
+            spawn_compose(&self.to_main, self.compose_gen, &self.settings.compose);
+        }
         self.settings.apply_theme(&self.theme_colors());
         self.settings.glass.compositor_dark = self.abyss_theme.map(|t| t.dark);
         self.settings
@@ -5406,7 +5467,12 @@ impl App {
         let t = &self.settings.term;
         for pane in self.panes.values() {
             let mut term = pane.shared.lock();
-            term.set_input_config(t.widths.clone(), t.backspace_bs);
+            term.set_input_config(
+                t.widths.clone(),
+                t.backspace_bs,
+                t.alt_sends_escape,
+                t.alt_scroll,
+            );
             let g = &t.graphics;
             term.set_graphics_toggles(g.kitty, g.sixel, g.iterm2);
         }
@@ -5801,6 +5867,34 @@ struct Flags {
     term: bool,
 }
 
+/// Build the Compose table for `src` off the main thread and send it back tagged with `generation`
+/// (INPUT-08, INPUT-72). `Off` sends `None` at once and reads nothing. Nothing is logged: the
+/// file's contents are the user's rules, and its path stays out of the journal.
+fn spawn_compose(
+    to_main: &calloop::channel::Sender<MainMsg>,
+    generation: u64,
+    src: &ComposeSource,
+) {
+    let tx = to_main.clone();
+    let src = src.clone();
+    if src == ComposeSource::Off {
+        let _ = tx.send(MainMsg::Compose(generation, None));
+        return;
+    }
+    if let Err(e) = std::thread::Builder::new()
+        .name("apoth-compose".into())
+        .spawn(move || {
+            let table = match &src {
+                ComposeSource::File(p) => apoth_input::compose::table_from_file(p),
+                _ => apoth_input::compose::table_from_environment(),
+            };
+            let _ = tx.send(MainMsg::Compose(generation, table));
+        })
+    {
+        tracing::warn!(error = %e.kind(), "compose table not loaded");
+    }
+}
+
 fn flags_of(a: &Applied) -> Flags {
     let live = |s: Subsystem| a.keys_in(s).any(|k| k.reload == Reload::Live);
     let window = |f: &dyn Fn(&str) -> bool| {
@@ -5837,6 +5931,27 @@ mod tests {
         let mut new = old.clone();
         assert!(new.set_at(path, v, apoth_config::model::Origin::builtin()));
         apoth_config::reload::plan(apoth_config::diff(&old, &new), Vec::new())
+    }
+
+    #[test]
+    fn performable_binds_need_their_action_to_apply() {
+        let parse = |s| Action::parse_script(s).unwrap();
+        let copy = parse("selection.copy");
+        let scroll = parse("scroll.page-up");
+        let plain = InputModes::default();
+        let alt = InputModes::from_raw(bit::ALT_SCREEN, 0);
+        // INPUT-28: copy with no selection is a no-op, so the key passes through.
+        assert!(!performable(&copy, plain, false));
+        assert!(performable(&copy, plain, true));
+        // Scrolling on the alternate screen does nothing, so the key passes through there.
+        assert!(!performable(&scroll, alt, false));
+        assert!(performable(&scroll, plain, false));
+        // Any action of a list that can apply makes the bind consume the key.
+        assert!(performable(
+            &[copy[0].clone(), scroll[0].clone()],
+            alt,
+            true
+        ));
     }
 
     #[test]

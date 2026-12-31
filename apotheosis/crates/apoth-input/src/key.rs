@@ -4,9 +4,9 @@
 /// Modifier set in kitty bit positions (INPUT-04): shift 1, alt 2, ctrl 4, super 8,
 /// hyper 16, meta 32, caps 64, num 128.
 ///
-/// Callers pass modifiers *after* removing the ones the keymap consumed to produce the
-/// symbol (Shift+; giving `:` carries no Shift, INPUT-06). Lock bits are set while the
-/// lock is active.
+/// The keymap backend removes the modifiers it consumed to produce the symbol, except Shift:
+/// Shift stays reported while active, so `ctrl+shift+b` is `98;6u` and the shifted alternate
+/// key can be sent (INPUT-04, INPUT-06, INPUT-66). Lock bits are set while the lock is active.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mods(pub u8);
 
@@ -178,7 +178,7 @@ pub enum Key {
 pub struct KeyEvent<'a> {
     /// Logical key.
     pub key: Key,
-    /// Modifiers (consumed ones removed, locks included).
+    /// Modifiers (consumed ones other than Shift removed, locks included).
     pub mods: Mods,
     /// Press, repeat or release.
     pub kind: KeyKind,
