@@ -11,7 +11,11 @@ pub enum Action {
     Down,
     Up,
     Open,
+    /// Up to the parent folder.
     Parent,
+    /// Back and forward through this tab's history.
+    Back,
+    Forward,
     Top,
     Bottom,
     Palette,
@@ -48,14 +52,22 @@ pub enum Action {
     SortType,
     SortReverse,
     SortDirsFirst,
+    /// Focus the search field (FOG §UI and navigation, Search).
+    Search,
+    /// Reveal the selected search hit in its folder.
+    Reveal,
+    /// Switch the folder between the list and the grid view (FOG §UI, Views).
+    ToggleView,
 }
 
 impl Action {
-    pub const ALL: [Action; 36] = [
+    pub const ALL: [Action; 41] = [
         Action::Down,
         Action::Up,
         Action::Open,
         Action::Parent,
+        Action::Back,
+        Action::Forward,
         Action::Top,
         Action::Bottom,
         Action::Palette,
@@ -88,6 +100,9 @@ impl Action {
         Action::SortType,
         Action::SortReverse,
         Action::SortDirsFirst,
+        Action::Search,
+        Action::Reveal,
+        Action::ToggleView,
     ];
 
     /// The config and palette name.
@@ -97,6 +112,8 @@ impl Action {
             Action::Up => "up",
             Action::Open => "open",
             Action::Parent => "parent",
+            Action::Back => "back",
+            Action::Forward => "forward",
             Action::Top => "top",
             Action::Bottom => "bottom",
             Action::Palette => "palette",
@@ -129,6 +146,9 @@ impl Action {
             Action::SortType => "sort-type",
             Action::SortReverse => "sort-reverse",
             Action::SortDirsFirst => "sort-dirs-first",
+            Action::Search => "search",
+            Action::Reveal => "reveal",
+            Action::ToggleView => "toggle-view",
         }
     }
 

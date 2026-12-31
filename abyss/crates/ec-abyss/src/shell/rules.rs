@@ -318,7 +318,10 @@ pub(super) fn mark_prompt(window: &Window, app_id: &str) {
     }
 }
 
-/// Whether `app_id` is one of the OS's own prompt windows.
+/// The first-party prompt windows. They float from their initial commit: the
+/// fixed-size default only counts once a buffer is attached, which tiled them
+/// for one configure and reflowed every neighbour. A client that claims one of
+/// these ids gains nothing but floating.
 pub fn is_prompt(app_id: &str) -> bool {
     matches!(app_id, "ec-secret-prompt" | "ecl-portal-ui")
 }
@@ -338,7 +341,7 @@ fn evaluate(state: &mut AbyssState, window: &Window, placing: bool) -> (Placemen
     // that has said it cannot be resized — the secret prompt is one of
     // these. An explicit `tile`/`float` rule below still overrides it.
     if placing {
-        placement.float = facts.is_dialog;
+        placement.float = facts.is_dialog || is_prompt(&facts.app_id);
     }
     // Identity arrives after the first commit for some clients; until it
     // does, a placement pass matches on empty strings and the caller retries.

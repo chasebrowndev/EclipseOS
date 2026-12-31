@@ -14,115 +14,168 @@ use std::{
 use serde_json::{json, Value};
 
 mod migrate;
+mod prepare;
 mod progress;
+mod table;
 mod wait;
 
-const USAGE: &str = "\
-ec-ctl — control the abyss compositor
+/// The command line with ec-ctl's own flags taken out of it.
+#[derive(Default)]
+struct Line {
+    words: Vec<String>,
+    flags: Flags,
+    json: bool,
+    help: bool,
+    socket: Option<String>,
+    /// The command-specific global flags given, to check against the table.
+    given: Vec<&'static str>,
+}
 
-  ec-ctl outputs [--all]         list outputs (--all includes virtual)
-  ec-ctl workspaces              list workspaces
-  ec-ctl windows                 list windows
-  ec-ctl focused                 the focused window, per seat
-  ec-ctl metrics                 frame timing and counters
-  ec-ctl graphics                graphics profile in force, recommended for this PC and why (--json for all)
-  ec-ctl dump                    everything, as JSON
-  ec-ctl watch [EVENT...]        stream events until interrupted
-  ec-ctl focus HANDLE            focus a window
-  ec-ctl close HANDLE            ask a window to close
-  ec-ctl float HANDLE on|off     set a window floating or tiled
-  ec-ctl workspace N             switch to workspace N
-  ec-ctl desktops                the desktop grid: shape, active desktop, window counts
-  ec-ctl desktop left|right|up|down
-                                      step along the desktop grid (mode \"de\" only)
-  ec-ctl menu HANDLE X Y         open a window's menu at X Y (mode \"de\" only; works
-                                      on a minimized window)
-  ec-ctl preview HANDLE X Y W H  show a window's hover preview beside the rectangle
-                                      X Y W H (mode \"de\" only)
-  ec-ctl preview-hide            take the hover preview down
-  ec-ctl thumbs HANDLE X Y W H [dim D] [HANDLE X Y W H [dim D] ...] [clip X Y W H]
-                                      show live window thumbnails, each fitted into its
-                                      slot, cut to the clip (mode \"de\" only)
-  ec-ctl thumbs-hide             take the group thumbnails down
-  ec-ctl move HANDLE N           move a window to workspace N
-  ec-ctl output ID overscan SPEC set overscan: N, or top=N,left=N,...
-  ec-ctl output ID calibrate [commit|cancel]
-                                      drive the on-screen overscan calibration
-  ec-ctl agents                  live agents, their state and grants
-  ec-ctl agent pause|resume ID|--all
-  ec-ctl agent terminate|revoke ID
-                                      human lifecycle controls (owner uid only)
-  ec-ctl agent install DIR       review and install an agent package from DIR
-                                      (the decision is made in a compositor modal)
-  ec-ctl reload                  re-read the config
-  ec-ctl open-power              open the bar's power drawer
-  ec-ctl lock                    run idle.lock-command (there is no unlock)
-  ec-ctl lock --status           locked, pending, locker_alive
-  ec-ctl nightlight on|off       set night-light.enabled (the schedule and
-                                 temperature are `ec-ctl set night-light.*`)
-  ec-ctl click X Y [left|right|middle] [COUNT]
-  ec-ctl scroll X Y DX DY        scripted pointer input (needs misc { scripted-input })
-  ec-ctl screenshot [--window H | --output NAME | --region X Y W H]
-                    [--out PATH] [--clipboard]
-                                 capture to a PNG and print its path (needs
-                                 misc { scripted-input }); no clipboard unless asked
-  ec-ctl drag X1 Y1 X2 Y2 [left|right|middle] [--steps N] [--hold-ms MS]
-                                      press at X1 Y1, move to X2 Y2, release; with
-                                      --hold-ms the button stays down that long
-                                      (also ctrl|alt|shift|logo, held throughout)
-  (click, scroll and drag also take --physical [--output NAME]: X Y are the pixels
-   of that output's frame, as in a screenshot, not logical pixels)
-  ec-ctl wait window|gone [--app-id ID] [--title TEXT] [--timeout MS]
-  ec-ctl wait stable [--for MS] [--timeout MS]
-                                 block until a window appears or goes, or the screen
-                                 stops changing (prints the last capture; needs
-                                 misc { scripted-input }); exit 1 on timeout
-  ec-ctl key --down KEY [MOD...] [--timeout MS]
-                                 hold the chord down while this command runs (10 s
-                                 by default, 120 s at most); killing it, or
-                                 ec-ctl key --up KEY, lets go at once
-  ec-ctl type TEXT               scripted typing
-  ec-ctl key NAME [ctrl|alt|shift|logo...]
-                                      scripted key press by keysym name
-  ec-ctl addons                  installed add-ons and the hooks they turn on
-  ec-ctl config list [--changed] every setting, its value and its file
-  ec-ctl config describe PATH    one setting: type, range, default, doc
-  ec-ctl config get PATH         one setting's value, bare
-  ec-ctl config set KEY=VALUE [KEY=VALUE...] | KEY VALUE
-                                      write settings (abyss.kdl only); several pairs
-                                      are one atomic write. `ec-ctl set` / `ec-ctl get`
-                                      are shorthands. Errors exit 1, usage errors 2;
-                                      --json prints {ok:false,error} on failure
-  ec-ctl config validate         check a config file without applying it
-  ec-ctl config migrate          split a legacy abyss.kdl into two files
-                                      (--only widget-order: just append new built-in
-                                      widgets to a pinned bar.widgets.order)
-  ec-ctl config widget list      custom taskbar widgets (bar { widget … })
-  ec-ctl config widget set NAME exec|stream ARGV0 [ARG...]
-  ec-ctl config widget set NAME source SOURCE [FORMAT]
-  ec-ctl config widget set NAME JSON
-                                      create or replace a widget; JSON is the
-                                      entry shape `config widget list --json` prints
-  ec-ctl config widget rm NAME   delete it, and its custom:NAME ids
-  ec-ctl config widget mv NAME INDEX
-                                      move it to INDEX (0-based)
-  ec-ctl config widget rename OLD NEW
-                                      rename it, rewriting custom:OLD ids
-  ec-ctl setup reset             clear setup.complete so ec-setup runs again
-  ec-ctl progress start ID [--label L] [--total BYTES]
-  ec-ctl progress set ID 0.4|40%|BYTES
-  ec-ctl progress done ID
-  ec-ctl progress list           work shown in the progress widget (its own
-                                      per-user feed socket, not the compositor's)
-  ec-ctl call METHOD [JSON]      raw JSON-RPC, for anything not above
+/// Whether the words so far open a free-text tail, where every further word,
+/// whatever it looks like, is the user's: the text of `type`, and a widget's
+/// command from ARGV0 on.
+fn in_free_text(words: &[String]) -> bool {
+    let w = |i: usize| words.get(i).map(String::as_str).unwrap_or_default();
+    (w(0) == "type" && words.len() >= 2)
+        || (w(0) == "config"
+            && w(1) == "widget"
+            && w(2) == "set"
+            && matches!(w(4), "exec" | "stream")
+            && words.len() >= 6)
+}
 
-Options:
-  --json          print the raw result even for the table commands
-  --file abyss|policy   which config file a config verb is about
-  --changed       config list: only settings that differ from the default
-  --dry-run       config set/widget/migrate, setup reset: say what would happen, write nothing
-  --socket PATH
-";
+/// Pull ec-ctl's flags out of `args`. Nothing after `--`, or inside a
+/// free-text tail, is a flag.
+fn split(args: impl IntoIterator<Item = String>) -> Result<Line, String> {
+    let mut line = Line::default();
+    let mut args = args.into_iter();
+    let mut literal = false;
+    while let Some(arg) = args.next() {
+        if literal {
+            line.words.push(arg);
+            continue;
+        }
+        if in_free_text(&line.words) {
+            if arg == "--dry-run" && line.words[0] == "config" {
+                return Err(
+                    "put --dry-run before ARGV0, or write `--` before ARGV0 to pass it to \
+                            the widget's command"
+                        .into(),
+                );
+            }
+            line.words.push(arg);
+            continue;
+        }
+        let mut value = |what: &str| args.next().ok_or_else(|| format!("{what} needs a value"));
+        match arg.as_str() {
+            "--" => literal = true,
+            "--json" => line.json = true,
+            "--help" | "-h" => line.help = true,
+            "--socket" => line.socket = Some(value("--socket")?),
+            "--all" => {
+                line.flags.all = true;
+                line.given.push("--all");
+            }
+            "--changed" => {
+                line.flags.changed = true;
+                line.given.push("--changed");
+            }
+            "--dry-run" => {
+                line.flags.dry_run = true;
+                line.given.push("--dry-run");
+            }
+            "--physical" => {
+                line.flags.physical = true;
+                line.given.push("--physical");
+            }
+            "--file" => {
+                line.flags.file = Some(value("--file")?);
+                line.given.push("--file");
+            }
+            "--only" => {
+                line.flags.only = Some(value("--only")?);
+                line.given.push("--only");
+            }
+            // `screenshot` has its own `--output`; elsewhere it names the
+            // frame that `--physical` coordinates are pixels of.
+            "--output" if line.words.first().is_none_or(|w| w != "screenshot") => {
+                line.flags.output = Some(value("--output")?);
+                line.given.push("--output");
+            }
+            _ => line.words.push(arg),
+        }
+    }
+    Ok(line)
+}
+
+/// Report a failure: `{"ok":false,"error":…}` under `--json`, else stderr.
+fn fail(json: bool, error: &str, code: u8) -> ExitCode {
+    if json {
+        println!("{}", json!({"ok": false, "error": error}));
+    } else {
+        eprintln!("ec-ctl: {error}");
+    }
+    ExitCode::from(code)
+}
+
+/// The program and arguments for a command line in a forwarded group. It
+/// reads the raw words, before [`split`] takes any flag, so they arrive as
+/// typed. Help and a bare group word stay here.
+fn forwarded(args: &[String]) -> Result<Option<(&'static str, Vec<String>)>, String> {
+    let mut lead = 0;
+    let (mut json, mut dry_run, mut socket) = (false, false, false);
+    while let Some(arg) = args.get(lead) {
+        match arg.as_str() {
+            "--json" => json = true,
+            "--dry-run" => dry_run = true,
+            "--socket" => {
+                socket = true;
+                lead += 1;
+            }
+            _ => break,
+        }
+        lead += 1;
+    }
+    let Some(program) = args.get(lead).and_then(|w| table::forwarder(w)) else {
+        return Ok(None);
+    };
+    let flags = || args.iter().take_while(|a| *a != "--");
+    if args.len() == lead + 1 || flags().any(|a| a == "--help" || a == "-h") {
+        return Ok(None);
+    }
+    if socket || flags().any(|a| a == "--socket") {
+        return Err(format!(
+            "--socket is not an option of `ec-ctl {}`; set ECLIPSE_SOCKET_DIR",
+            args[lead]
+        ));
+    }
+    if program != table::SECRET {
+        return Ok(Some((program, args.to_vec())));
+    }
+    // ec-secret has no dry run: forwarding one would write for real.
+    if dry_run || flags().any(|a| a == "--dry-run") {
+        return Err("`ec-ctl account` has no --dry-run".into());
+    }
+    let mut rest = args[lead..].to_vec();
+    if json {
+        rest.push("--json".into());
+    }
+    Ok(Some((program, rest)))
+}
+
+fn print_help(cmds: &[&table::Cmd], json: bool) -> ExitCode {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&table::as_json(cmds)).unwrap_or_default()
+        );
+    } else if cmds.len() == table::COMMANDS.len() {
+        print!("{}", table::index());
+    } else {
+        print!("{}", table::render(cmds));
+    }
+    ExitCode::SUCCESS
+}
 
 fn main() -> ExitCode {
     // Restore the default SIGPIPE so `ec-ctl windows | head` exits quietly
@@ -130,77 +183,74 @@ fn main() -> ExitCode {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let mut socket = None;
-    let mut raw = false;
-    let mut flags = Flags::default();
-    args.retain(|a| match a.as_str() {
-        "--json" => {
-            raw = true;
-            false
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let wants_json = raw_args.iter().any(|a| a == "--json");
+    match forwarded(&raw_args) {
+        Err(e) => return fail(wants_json, &e, 2),
+        Ok(Some((program, args))) => {
+            use std::os::unix::process::CommandExt;
+            let e = std::process::Command::new(program).args(args).exec();
+            return fail(wants_json, &format!("cannot run {program}: {e}"), 1);
         }
-        "--all" => {
-            flags.all = true;
-            false
-        }
-        "--changed" => {
-            flags.changed = true;
-            false
-        }
-        "--dry-run" => {
-            flags.dry_run = true;
-            false
-        }
-        "--physical" => {
-            flags.physical = true;
-            false
-        }
-        _ => true,
-    });
-    if let Some(i) = args.iter().position(|a| a == "--file") {
-        if i + 1 >= args.len() {
-            eprintln!("--file needs abyss or policy");
-            return ExitCode::FAILURE;
-        }
-        flags.file = Some(args.remove(i + 1));
-        args.remove(i);
+        Ok(None) => {}
     }
-    // `screenshot` has its own `--output`; elsewhere it names the frame that
-    // `--physical` coordinates are pixels of.
-    if args[0] != "screenshot" {
-        if let Some(i) = args.iter().position(|a| a == "--output") {
-            if i + 1 >= args.len() {
-                eprintln!("--output needs an output name");
-                return ExitCode::FAILURE;
-            }
-            flags.output = Some(args.remove(i + 1));
-            args.remove(i);
-        }
+    let line = match split(raw_args) {
+        Ok(l) => l,
+        Err(e) => return fail(wants_json, &e, 2),
+    };
+    let Line {
+        words: args,
+        flags,
+        json: raw,
+        help,
+        socket,
+        given,
+    } = line;
+    let all = || table::COMMANDS.iter().collect::<Vec<_>>();
+    if args.is_empty() {
+        return print_help(&all(), raw);
     }
-    if let Some(i) = args.iter().position(|a| a == "--only") {
-        if i + 1 >= args.len() {
-            eprintln!("--only needs widget-order");
-            return ExitCode::FAILURE;
+    if args[0] == "help" {
+        let cmds = match args.len() {
+            1 => all(),
+            _ => table::matching(&args[1..]),
+        };
+        if cmds.is_empty() {
+            let e = format!("no command {:?}; see `ec-ctl help`", args[1..].join(" "));
+            return fail(raw, &e, 2);
         }
-        flags.only = Some(args.remove(i + 1));
-        args.remove(i);
+        return print_help(&cmds, raw);
     }
-    if let Some(i) = args.iter().position(|a| a == "--socket") {
-        if i + 1 >= args.len() {
-            eprintln!("--socket needs a path");
-            return ExitCode::FAILURE;
-        }
-        socket = Some(args.remove(i + 1));
-        args.remove(i);
+    if help {
+        return print_help(&table::for_line(&args), raw);
     }
-    if args.is_empty() || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-        print!("{USAGE}");
-        return ExitCode::SUCCESS;
+    // Only what the table lists is dispatched, so help cannot omit a verb.
+    let Some(cmd) = table::find(&args) else {
+        let group = !table::matching(&args[..1]).is_empty();
+        let e = if group {
+            format!(
+                "unknown command {:?}; see `ec-ctl help {}`",
+                args.join(" "),
+                args[0]
+            )
+        } else {
+            format!("unknown command {:?}; see `ec-ctl help`", args[0])
+        };
+        return fail(raw, &e, 2);
+    };
+    // A flag the command does not take is refused, never ignored: a silently
+    // dropped `--dry-run` would write for real.
+    if let Some(flag) = given.iter().find(|g| !cmd.flags.iter().any(|f| f.name == **g)) {
+        let e = format!(
+            "{flag} is not an option of `ec-ctl {}`; see `ec-ctl help {}`",
+            cmd.usage, args[0]
+        );
+        return fail(raw, &e, 2);
     }
 
     // `progress` talks to the per-user progress feed, not the compositor.
     if args[0] == "progress" {
-        return progress::run(&args[1..]);
+        return progress::run(&args[1..], raw);
     }
 
     // `wait` polls the compositor until a condition holds.
@@ -211,10 +261,7 @@ fn main() -> ExitCode {
                 println!("{out}");
                 ExitCode::SUCCESS
             }
-            Err(e) => {
-                eprintln!("ec-ctl: {e}");
-                ExitCode::FAILURE
-            }
+            Err(e) => fail(raw, &e, 1),
         };
     }
 
@@ -225,48 +272,64 @@ fn main() -> ExitCode {
         let only_widget_order = match flags.only.as_deref() {
             None => false,
             Some("widget-order") => true,
-            Some(other) => {
-                eprintln!("ec-ctl: --only takes widget-order, not {other}");
-                return ExitCode::FAILURE;
-            }
+            Some(other) => return fail(raw, &format!("--only takes widget-order, not {other}"), 2),
         };
         return match migrate::run(flags.dry_run, only_widget_order) {
             Ok(report) => {
-                print!("{report}");
+                if raw {
+                    println!("{}", json!({"ok": true, "report": report}));
+                } else {
+                    print!("{report}");
+                }
                 ExitCode::SUCCESS
             }
-            Err(e) => {
-                eprintln!("ec-ctl: {e}");
-                ExitCode::FAILURE
-            }
+            Err(e) => fail(raw, &e, 1),
         };
     }
 
     let (method, params, table) = match parse(&args, &flags) {
         Ok(v) => v,
         Err(e) => {
-            if raw {
-                println!("{}", json!({"ok": false, "error": e}));
-            } else {
-                eprintln!("ec-ctl: {e}");
-            }
-            return ExitCode::from(2);
+            let e = format!("{e}\nsee `ec-ctl help {}`", args[0]);
+            return fail(raw, &e, 2);
         }
     };
 
     let path = socket.unwrap_or_else(default_socket);
-    let stream = match UnixStream::connect(&path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("ec-ctl: {path}: {e}");
-            eprintln!("is abyss running, and is this the same session?");
-            return ExitCode::FAILURE;
-        }
+    let connect = || {
+        UnixStream::connect(&path)
+            .map_err(|e| format!("{path}: {e}\nis abyss running, and is this the same session?"))
     };
 
     if method == "subscribe" {
-        return watch(stream, params);
+        return match connect() {
+            Ok(stream) => watch(stream, params),
+            Err(e) => fail(raw, &e, 1),
+        };
     }
+    // `call` sends its params exactly as given.
+    let ready = if args[0] == "call" {
+        prepare::Ready::Send(method, params)
+    } else {
+        let mut rpc = |m: &str, p: Value| call(connect()?, m, p);
+        match prepare::prepare(method, params, &mut rpc) {
+            Ok(r) => r,
+            Err(prepare::Failure::Usage(e)) => return fail(raw, &e, 2),
+            Err(prepare::Failure::Refused(e)) => return fail(raw, &e, 1),
+        }
+    };
+    let (method, params) = match ready {
+        prepare::Ready::Send(m, p) => (m, p),
+        prepare::Ready::Done(result) => {
+            println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
+            return ExitCode::SUCCESS;
+        }
+    };
+
+    let stream = match connect() {
+        Ok(s) => s,
+        Err(e) => return fail(raw, &e, 1),
+    };
     let hold_for = (method == "press_key" && params["action"] == "down")
         .then(|| params["timeout_ms"].as_u64().unwrap_or(10_000));
     // `call` closes its stream when it returns; this copy keeps the
@@ -284,10 +347,7 @@ fn main() -> ExitCode {
                         }
                         ExitCode::SUCCESS
                     }
-                    Err(e) => {
-                        eprintln!("ec-ctl: {e}");
-                        ExitCode::FAILURE
-                    }
+                    Err(e) => fail(raw, &e, 1),
                 };
             }
             if let (Some(ms), Some(_keep)) = (hold_for, holder) {
@@ -302,16 +362,18 @@ fn main() -> ExitCode {
                 Some(t) => print_table(t, &result),
                 None => println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default()),
             }
-            ExitCode::SUCCESS
+            exit_for(&result)
         }
-        Err(e) => {
-            if raw {
-                println!("{}", json!({"ok": false, "error": e}));
-            } else {
-                eprintln!("ec-ctl: {e}");
-            }
-            ExitCode::FAILURE
-        }
+        Err(e) => fail(raw, &e, 1),
+    }
+}
+
+/// A dry run or a validation that found errors answers normally and fails.
+fn exit_for(result: &Value) -> ExitCode {
+    if result.get("valid") == Some(&Value::Bool(false)) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
@@ -422,6 +484,7 @@ enum Table {
     ConfigValue,
     ConfigCheck,
     Widgets,
+    Wallpapers,
     Addons,
     /// `graphics`: the `graphics` object of `get_metrics`.
     Graphics,
@@ -458,6 +521,11 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
         "graphics" => ("get_metrics".into(), Value::Null, Some(Table::Graphics)),
         "dump" => ("dump_state".into(), Value::Null, None),
         "agents" => ("get_agents".into(), Value::Null, None),
+        "theme" => ("get_theme".into(), json!({}), None),
+        "secrets" => match a(1) {
+            "unlock" => ("secrets_unlock_prompt".into(), json!({}), None),
+            other => return Err(format!("unknown secrets subcommand {other:?}; expected unlock")),
+        },
         "reload" => ("reload_config".into(), Value::Null, None),
         "open-power" => ("open_power".into(), Value::Null, None),
         "lock" => match a(1) {
@@ -488,8 +556,18 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
             ("subscribe".into(), params, None)
         }
         "output" => {
-            let id = num(1)?;
+            // A number is the id; anything else is a connector name, which
+            // `prepare` turns into the id.
+            let id = match a(1) {
+                "" => return Err("output needs an id or connector name".into()),
+                v => v.parse::<u64>().map_or_else(|_| json!(v), |n| json!(n)),
+            };
             match a(2) {
+                "set" => (
+                    "set_output".into(),
+                    output_set(id, &args[3.min(args.len())..])?,
+                    None,
+                ),
                 "overscan" => (
                     "set_output".into(),
                     json!({"output": id, "overscan": overscan_spec(a(3))?}),
@@ -549,13 +627,18 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
                     Some(Table::ConfigValue),
                 ),
                 "set" => config_set(&args[2..], flags)?,
-                "unset" => {
-                    need_path("unset")?;
-                    return Err(
-                        "unset is not available: the control socket has no reset-to-default method; \
-                         edit the file, or `set KEY=VALUE` with the default"
-                            .into(),
-                    );
+                "unset" => config_unset(&args[2..], flags)?,
+                verb @ ("add" | "remove") => {
+                    let path = need_path(verb)?;
+                    if args.len() < 4 {
+                        return Err(format!("config {verb} needs at least one item"));
+                    }
+                    (
+                        prepare::LIST_EDIT.into(),
+                        json!({"path": path, "items": args[3..], "add": verb == "add",
+                               "dry_run": flags.dry_run}),
+                        None,
+                    )
                 }
                 "validate" => {
                     // `config validate [FILE]` — the positional is the same
@@ -568,6 +651,7 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
                     ("validate_config".into(), params, Some(Table::ConfigCheck))
                 }
                 "widget" => widget(&args[2..], flags)?,
+                "wallpaper" => wallpaper(&args[2..], flags)?,
                 other => return Err(format!("unknown config subcommand {other:?}")),
             }
         }
@@ -800,7 +884,7 @@ fn parse(args: &[String], flags: &Flags) -> Result<Parsed, String> {
             };
             (method.to_string(), params, None)
         }
-        other => return Err(format!("unknown command {other:?}; try --help")),
+        other => return Err(format!("unknown command {other:?}")),
     })
 }
 
@@ -853,6 +937,7 @@ fn widget(args: &[String], flags: &Flags) -> Result<Parsed, String> {
                 .map_err(|_| format!("config widget mv needs an index, got {:?}", a(2)))?;
             write("move", name("mv")?, json!({"index": index}))
         }
+        "review" => ("review_widget".into(), json!({"name": name("review")?}), None),
         "rename" => {
             let new_name = a(2);
             if new_name.is_empty() {
@@ -862,6 +947,101 @@ fn widget(args: &[String], flags: &Flags) -> Result<Parsed, String> {
         }
         other => return Err(format!("unknown config widget subcommand {other:?}")),
     })
+}
+
+/// `config wallpaper …` over the `wallpaper.output` collection.
+fn wallpaper(args: &[String], flags: &Flags) -> Result<Parsed, String> {
+    let a = |i: usize| args.get(i).map(String::as_str).unwrap_or_default();
+    let name = |verb: &str| -> Result<&str, String> {
+        match a(1) {
+            "" => Err(format!("config wallpaper {verb} needs an output name")),
+            n => Ok(n),
+        }
+    };
+    Ok(match a(0) {
+        "" | "list" => (
+            "get_config".into(),
+            json!({"file": "abyss"}),
+            Some(Table::Wallpapers),
+        ),
+        "set" => {
+            let name = name("set")?;
+            let words = &args[2.min(args.len())..];
+            if words.is_empty() {
+                return Err("config wallpaper set needs path=, mode= or color=".into());
+            }
+            let mut changes = serde_json::Map::new();
+            for word in words {
+                let (key, value) = word
+                    .split_once('=')
+                    .ok_or_else(|| format!("`{word}` is not key=value"))?;
+                if !matches!(key, "path" | "mode" | "color") {
+                    return Err(format!(
+                        "unknown wallpaper key {key:?}; expected path, mode or color"
+                    ));
+                }
+                let value = match value {
+                    "" => Value::Null,
+                    // The compositor's working directory is not the caller's.
+                    v if key == "path" && !v.starts_with('~') => {
+                        json!(std::path::absolute(v).map_err(|e| format!("path: {e}"))?)
+                    }
+                    v => json!(v),
+                };
+                if changes.insert(key.to_owned(), value).is_some() {
+                    return Err(format!("`{key}` is given twice"));
+                }
+            }
+            (
+                prepare::WALLPAPER_SET.into(),
+                json!({"name": name, "changes": changes, "dry_run": flags.dry_run}),
+                None,
+            )
+        }
+        "rm" | "remove" => (
+            "set_config_collection".into(),
+            json!({"collection": "wallpaper.output", "op": "remove", "name": name("rm")?,
+                   "dry_run": flags.dry_run}),
+            None,
+        ),
+        other => return Err(format!("unknown config wallpaper subcommand {other:?}")),
+    })
+}
+
+/// `output ID set KEY=VALUE...` → one `set_output`.
+fn output_set(id: Value, words: &[String]) -> Result<Value, String> {
+    if words.is_empty() {
+        return Err("output set needs KEY=VALUE (scale, mode, transform, position, enabled, vrr)".into());
+    }
+    let mut p = json!({ "output": id });
+    for word in words {
+        let (key, v) = word
+            .split_once('=')
+            .ok_or_else(|| format!("`{word}` is not key=value"))?;
+        if p.get(key).is_some() {
+            return Err(format!("`{key}` is given twice"));
+        }
+        p[key] = match key {
+            "scale" => json!(v
+                .parse::<f64>()
+                .map_err(|_| format!("scale needs a number, got {v:?}"))?),
+            "mode" | "transform" => json!(v),
+            "position" => {
+                let xy = v
+                    .split_once(',')
+                    .and_then(|(x, y)| Some((x.trim().parse::<i32>().ok()?, y.trim().parse::<i32>().ok()?)));
+                let (x, y) = xy.ok_or_else(|| format!("position needs X,Y, got {v:?}"))?;
+                json!({"x": x, "y": y})
+            }
+            "enabled" | "vrr" => match v {
+                "on" => json!(true),
+                "off" => json!(false),
+                _ => return Err(format!("{key} takes on or off, got {v:?}")),
+            },
+            other => return Err(format!("unknown output key {other:?}")),
+        };
+    }
+    Ok(p)
 }
 
 /// `48` (uniform) or `top=20,bottom=20,left=40` (per edge, any subset).
@@ -892,20 +1072,36 @@ fn overscan_spec(raw: &str) -> Result<Value, String> {
 /// `config set` arguments (after `set`), as the apoth grammar: every word is `key=value`
 /// (split at the first `=`), or the legacy single pair `key value...` (rest joined by
 /// spaces). One pair is `set_config_value`; several are one atomic `set_config_values`, so a
-/// rejected pair writes nothing.
-fn config_set(words: &[String], flags: &Flags) -> Result<(String, Value, Option<Table>), String> {
+/// rejected pair writes nothing. Values leave here as words; `prepare` types them from the
+/// schema.
+fn config_set(words: &[String], flags: &Flags) -> Result<Parsed, String> {
     const USE: &str = "usage: ec-ctl set KEY=VALUE [KEY=VALUE...] | KEY VALUE";
     let pairs = parse_pairs(words).map_err(|m| format!("{m}\n{USE}"))?;
-    if let [(k, v)] = pairs.as_slice() {
-        let p = json!({"path": k, "value": scalar(v), "dry_run": flags.dry_run});
-        return Ok(("set_config_value".into(), p, None));
+    let edits = pairs.into_iter().map(|(k, v)| (k, json!(v))).collect();
+    Ok(write_keys(edits, flags))
+}
+
+/// `config unset KEY...`: a `null` value takes the key out of the file.
+fn config_unset(words: &[String], flags: &Flags) -> Result<Parsed, String> {
+    if words.is_empty() {
+        return Err("config unset needs a setting path".into());
     }
-    let edits: Vec<Value> = pairs
-        .iter()
-        .map(|(k, v)| json!({"path": k, "value": scalar(v)}))
+    let edits = words.iter().map(|k| (k.clone(), Value::Null)).collect();
+    Ok(write_keys(edits, flags))
+}
+
+fn write_keys(mut edits: Vec<(String, Value)>, flags: &Flags) -> Parsed {
+    if edits.len() == 1 {
+        let (k, v) = edits.remove(0);
+        let p = json!({"path": k, "value": v, "dry_run": flags.dry_run});
+        return ("set_config_value".into(), p, None);
+    }
+    let edits: Vec<Value> = edits
+        .into_iter()
+        .map(|(k, v)| json!({"path": k, "value": v}))
         .collect();
     let p = json!({"edits": edits, "dry_run": flags.dry_run});
-    Ok(("set_config_values".into(), p, None))
+    ("set_config_values".into(), p, None)
 }
 
 /// Mirrors `apoth`'s `parse_pairs`: same split, same wording, same duplicate check.
@@ -936,24 +1132,6 @@ fn parse_pairs(pos: &[String]) -> Result<Vec<(String, String)>, String> {
         }
     }
     Ok(pairs)
-}
-
-/// A `config set` value, as JSON. Bare `true`/`false` and numbers go over the
-/// wire as themselves; everything else is a string. The compositor coerces
-/// against the key's declared type either way — this only decides what a shell
-/// word looks like before it gets there, so `set … 0.5` is a float and
-/// `set … "0.5"` is not something the shell can express differently.
-fn scalar(raw: &str) -> Value {
-    match raw {
-        "true" | "false" => json!(raw == "true"),
-        _ => match raw.parse::<i64>() {
-            Ok(n) => json!(n),
-            Err(_) => match raw.parse::<f64>() {
-                Ok(f) => json!(f),
-                Err(_) => json!(raw),
-            },
-        },
-    }
 }
 
 fn request(method: &str, params: Value) -> String {
@@ -1162,6 +1340,22 @@ fn print_table(table: Table, result: &Value) {
             }
             return;
         }
+        Table::Wallpapers => {
+            println!("{:<12} {:<8} {:<11} PATH", "OUTPUT", "MODE", "COLOR");
+            for w in result["collections"]["wallpaper.output"]
+                .as_array()
+                .unwrap_or(&Vec::new())
+            {
+                println!(
+                    "{:<12} {:<8} {:<11} {}",
+                    s(w, "output"),
+                    s(w, "mode"),
+                    s(w, "color"),
+                    s(w, "path")
+                );
+            }
+            return;
+        }
         Table::Addons => {
             print!("{}", addons_text(result));
             return;
@@ -1242,6 +1436,7 @@ fn print_table(table: Table, result: &Value) {
         | Table::ConfigValue
         | Table::ConfigCheck
         | Table::Widgets
+        | Table::Wallpapers
         | Table::Addons
         | Table::Graphics => {
             unreachable!("handled above")
@@ -1484,7 +1679,7 @@ mod tests {
 
     #[test]
     fn config_set_forms() {
-        let want = json!({"path": "font.size", "value": 12, "dry_run": false});
+        let want = json!({"path": "font.size", "value": "12", "dry_run": false});
         for a in [
             &["config", "set", "font.size=12"][..],
             &["set", "font.size=12"],
@@ -1503,8 +1698,8 @@ mod tests {
         assert_eq!(
             p,
             json!({"edits": [
-                {"path": "a.b", "value": 1},
-                {"path": "c.d", "value": true},
+                {"path": "a.b", "value": "1"},
+                {"path": "c.d", "value": "true"},
                 {"path": "e.f", "value": "hi there"},
             ], "dry_run": false})
         );
@@ -1530,9 +1725,17 @@ mod tests {
             .contains("`a` is given twice"));
         assert!(run(&["set", "=1"]).unwrap_err().contains("empty key"));
         assert!(run(&["config", "set"]).is_err());
-        assert!(run(&["unset", "font.size"])
-            .unwrap_err()
-            .contains("no reset-to-default"));
+        let (m, p, _) = run(&["unset", "font.size"]).unwrap();
+        assert_eq!(
+            (m.as_str(), p),
+            (
+                "set_config_value",
+                json!({"path": "font.size", "value": null, "dry_run": false})
+            )
+        );
+        let (m, p, _) = run(&["config", "unset", "a.b", "c.d"]).unwrap();
+        assert_eq!(m, "set_config_values");
+        assert_eq!(p["edits"][1], json!({"path": "c.d", "value": null}));
         assert!(run(&["unset"]).is_err());
         let (m, p, _) = run(&["get", "font.size"]).unwrap();
         assert_eq!(
@@ -1660,6 +1863,219 @@ fn graphics_text(g: &Value) -> String {
     }
     out.push('\n');
     out
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+
+    fn line(a: &[&str]) -> Line {
+        split(a.iter().map(|s| (*s).to_string())).unwrap()
+    }
+
+    #[test]
+    fn flags_are_taken_anywhere_before_free_text_and_double_dash() {
+        let l = line(&["--json", "windows", "--socket", "/x"]);
+        assert!(l.json && l.socket.as_deref() == Some("/x"));
+        assert_eq!(l.words, ["windows"]);
+        assert!(line(&["--json"]).words.is_empty());
+        let l = line(&["type", "--", "--json"]);
+        assert!(!l.json);
+        assert_eq!(l.words, ["type", "--json"]);
+        let l = line(&["type", "a", "--json", "--help", "--", "b"]);
+        assert!(!l.json && !l.help);
+        assert_eq!(l.words, ["type", "a", "--json", "--help", "--", "b"]);
+        assert!(line(&["type", "--help"]).help);
+        let l = line(&[
+            "config",
+            "widget",
+            "set",
+            "n",
+            "exec",
+            "--dry-run",
+            "curl",
+            "--json",
+        ]);
+        assert!(l.flags.dry_run && !l.json);
+        assert_eq!(l.words[5..], ["curl", "--json"]);
+        let tail = ["config", "widget", "set", "n", "exec", "curl", "--dry-run"];
+        assert!(split(tail.map(String::from)).is_err());
+        let l = line(&["config", "widget", "set", "n", "exec", "--", "curl", "--dry-run"]);
+        assert!(!l.flags.dry_run);
+        assert_eq!(l.words[5..], ["curl", "--dry-run"]);
+    }
+
+    #[test]
+    fn output_set_and_wallpaper_and_review() {
+        let run = |a: &[&str]| parse(&line(a).words, &Flags::default());
+        let (m, p, _) = run(&[
+            "output",
+            "eDP-1",
+            "set",
+            "scale=1.5",
+            "position=-10,0",
+            "vrr=on",
+            "enabled=off",
+        ])
+        .unwrap();
+        assert_eq!(m, "set_output");
+        assert_eq!(
+            p,
+            json!({"output": "eDP-1", "scale": 1.5, "position": {"x": -10, "y": 0},
+                   "vrr": true, "enabled": false})
+        );
+        assert_eq!(
+            run(&["output", "2", "set", "mode=1x1@60"]).unwrap().1["output"],
+            2
+        );
+        for bad in [
+            &["output", "1", "set"][..],
+            &["output", "1", "set", "scale=x"],
+            &["output", "1", "set", "vrr=true"],
+            &["output", "1", "set", "gamma=1"],
+            &["config", "wallpaper", "set", "DP-1", "size=1"],
+            &["config", "add", "bar.pinned-apps"],
+        ] {
+            assert!(run(bad).is_err(), "{bad:?}");
+        }
+        let (m, p, _) = run(&["config", "wallpaper", "set", "DP-1", "mode=fit", "color="]).unwrap();
+        assert_eq!(m, prepare::WALLPAPER_SET);
+        assert_eq!(p["changes"], json!({"mode": "fit", "color": null}));
+        let (m, p, _) = run(&["config", "widget", "review", "w"]).unwrap();
+        assert_eq!((m.as_str(), p), ("review_widget", json!({"name": "w"})));
+    }
+
+    /// A shell's word splitting, as far as the examples need it.
+    fn words(s: &str) -> Vec<String> {
+        let (mut out, mut cur, mut quoted) = (Vec::new(), String::new(), false);
+        for c in s.chars() {
+            match c {
+                '\'' => quoted = !quoted,
+                ' ' if !quoted => out.push(std::mem::take(&mut cur)),
+                c => cur.push(c),
+            }
+        }
+        out.push(cur);
+        out
+    }
+
+    /// Every example in the table is a command line this binary accepts.
+    #[test]
+    fn every_example_parses() {
+        for cmd in table::COMMANDS {
+            for example in cmd.examples {
+                let l = split(words(example)).unwrap();
+                let found = table::find(&l.words);
+                if l.words[0] != "help" {
+                    assert!(std::ptr::eq(found.unwrap(), cmd), "{example}");
+                }
+                // A forwarded command is parsed by its own program.
+                if !cmd.forward.is_empty() {
+                    continue;
+                }
+                for g in &l.given {
+                    assert!(cmd.flags.iter().any(|f| f.name == *g), "{example}: {g}");
+                }
+                let local = ["help", "progress", "wait"].contains(&l.words[0].as_str())
+                    || l.words.get(1).is_some_and(|w| w == "migrate");
+                if !local {
+                    parse(&l.words, &l.flags).unwrap_or_else(|e| panic!("{example}: {e}"));
+                }
+            }
+        }
+    }
+
+    /// An example an agent copies must name real settings.
+    #[test]
+    fn example_settings_exist_in_the_schema() {
+        use ec_abyss_config::schema;
+        for cmd in table::COMMANDS {
+            for example in cmd.examples {
+                let l = split(words(example)).unwrap();
+                if l.words[0] == "help" || l.words.get(1).is_some_and(|w| w == "widget") {
+                    continue;
+                }
+                let Ok((method, p, _)) = parse(&l.words, &l.flags) else {
+                    continue;
+                };
+                let edits = p["edits"].as_array().cloned().unwrap_or_else(|| vec![p.clone()]);
+                if method.starts_with("set_config_value")
+                    || method == prepare::LIST_EDIT
+                    || method == "get_config"
+                {
+                    for path in edits.iter().filter_map(|e| e["path"].as_str()) {
+                        assert!(schema::get_key(path).is_some(), "{example}: {path}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn forwarded_groups_pass_their_words_through_untouched() {
+        let w = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let (program, args) = forwarded(&w("--json boot set menu=on --dry-run"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(program, table::SETTINGS);
+        assert_eq!(args, w("--json boot set menu=on --dry-run"));
+        let (program, args) = forwarded(&w("--json account list")).unwrap().unwrap();
+        assert_eq!(program, table::SECRET);
+        assert_eq!(args, w("account list --json"));
+        assert!(forwarded(&w("account remove a --kind api-key --dry-run")).is_err());
+        assert!(forwarded(&w("--socket /x bluetooth on")).is_err());
+        for stays in ["bluetooth", "bluetooth on --help", "help boot", "windows"] {
+            assert_eq!(forwarded(&w(stays)).unwrap(), None, "{stays}");
+        }
+    }
+
+    /// The other direction: every verb `parse` and its helpers match on is a
+    /// word of some table row.
+    #[test]
+    fn every_dispatched_verb_is_in_the_table() {
+        let src = include_str!("main.rs");
+        let listed = |prefix: &[&str], verb: &str| {
+            let mut w: Vec<String> = prefix.iter().map(|s| (*s).to_string()).collect();
+            w.push(verb.to_string());
+            !table::matching(&w).is_empty()
+        };
+        // (function, indent of its verb arms, words before them)
+        for (start, end, indent, prefix) in [
+            ("\nfn parse(", "\n}\n", 8, &[][..]),
+            (
+                "match a(1) {\n                \"\" |",
+                "\"setup\" =>",
+                16,
+                &["config"][..],
+            ),
+            ("\nfn widget(", "\n}\n", 8, &["config", "widget"][..]),
+            ("\nfn wallpaper(", "\n}\n", 8, &["config", "wallpaper"][..]),
+        ] {
+            let body = &src[src.find(start).unwrap()..];
+            let body = &body[..body.find(end).unwrap()];
+            let mut seen = 0;
+            for l in body.lines() {
+                let pad = l.len() - l.trim_start().len();
+                let t = l.trim_start();
+                if pad != indent || !(t.starts_with('"') || t.starts_with("verb @ (")) {
+                    continue;
+                }
+                let Some((arm, _)) = t.split_once("=>") else {
+                    continue;
+                };
+                // Odd pieces of a split on quotes are the literals.
+                for verb in arm.split(" if ").next().unwrap().split('"').skip(1).step_by(2) {
+                    // Nested value matches (`""`) are not verbs.
+                    if verb.is_empty() {
+                        continue;
+                    }
+                    assert!(listed(prefix, verb), "{prefix:?} {verb} is not in the table");
+                    seen += 1;
+                }
+            }
+            assert!(seen >= 3, "{start}: the scan found no verbs");
+        }
+    }
 }
 
 #[cfg(test)]

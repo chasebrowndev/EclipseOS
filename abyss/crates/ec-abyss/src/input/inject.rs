@@ -133,6 +133,9 @@ impl AbyssState {
             return;
         }
         super::idle::on_activity(self);
+        if pressed {
+            super::cursor_anim::press(self);
+        }
         // Injected buttons reach a protected surface only if their origin may
         // (COMP-19 §3), and never a commit slot's rectangle.
         if crate::protocols::protected::gate::button(self, button, pressed)

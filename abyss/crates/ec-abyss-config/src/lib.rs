@@ -141,6 +141,7 @@ pub struct Config {
     pub ui: Ui,
     pub settings: SettingsApp,
     pub power: Power,
+    pub updates: Updates,
     pub mode: Mode,
     pub components: Components,
     pub wallpaper: Wallpaper,
@@ -202,6 +203,46 @@ pub struct Config {
     pending_themes: Vec<PendingThemeRef>,
 }
 
+/// `updates { }`: how the taskbar tells the human about pending updates.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Updates {
+    pub notify: UpdateNotify,
+}
+
+/// How often ordinary updates are reminded about. A release or a security fix
+/// is announced at once, except under `Off`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UpdateNotify {
+    Daily,
+    #[default]
+    Weekly,
+    Monthly,
+    Off,
+}
+
+impl UpdateNotify {
+    pub const NAMES: &'static [&'static str] = &["daily", "weekly", "monthly", "off"];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "daily" => Some(Self::Daily),
+            "weekly" => Some(Self::Weekly),
+            "monthly" => Some(Self::Monthly),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+            Self::Monthly => "monthly",
+            Self::Off => "off",
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -224,6 +265,7 @@ impl Default for Config {
             ui: Ui::default(),
             settings: SettingsApp::default(),
             power: Power::default(),
+            updates: Updates::default(),
             mode: Mode::Hybrid,
             components: Components::default(),
             wallpaper: Wallpaper::default(),
@@ -707,6 +749,7 @@ impl Config {
                 "ui" => self.apply_ui(node),
                 "settings" => self.apply_settings(node),
                 "power" => self.apply_power(node),
+                "updates" => self.apply_updates(node),
                 "clipboard" => self.apply_clipboard(node),
                 "capture" => self.apply_capture(node),
                 "input-method" => self.apply_exe_allow(node, "input-method"),

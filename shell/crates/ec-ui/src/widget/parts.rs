@@ -5452,6 +5452,7 @@ pub fn sheet_pill<'a, Message: Clone + 'a>(
 pub fn mono_words<'a, Message: 'a>(
     line: &str,
     ink: fn(&Theme) -> text::Style,
+    align: Alignment,
 ) -> Element<'a, Message, Theme> {
     let words: Vec<&str> = line.split(' ').filter(|w| !w.is_empty()).collect();
     let last = words.len().saturating_sub(1);
@@ -5468,7 +5469,8 @@ pub fn mono_words<'a, Message: 'a>(
                 .wrapping(text::Wrapping::WordOrGlyph),
         );
     }
-    r.width(Length::Fill).wrap().into()
+    // Centred under a sheet's title, left in a label / value list.
+    r.width(Length::Fill).wrap().align_x(align).into()
 }
 
 /// A key and what it does: `esc close`, with the key in a small glass cap.

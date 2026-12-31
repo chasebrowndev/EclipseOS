@@ -1060,6 +1060,7 @@ impl App {
         let _ = apply_mode(&mut app);
         if app.fixture.is_none() {
             crate::services::configure(&app.widget_cfg);
+            crate::services::remind(app.bar.update_reminders);
             // The power drawer's rows are answered before its first open, so
             // it opens formed. The probe runs on a thread; its answers come
             // back through the services' drain.
@@ -2600,6 +2601,7 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
         Message::Reconfigured => {
             app.bar = app.conn.bar_config();
             if app.fixture.is_none() {
+                crate::services::remind(app.bar.update_reminders);
                 app.quick_actions = crate::widgets::quick_actions::load();
             }
             if !app.bar.eye && !app.iris.debug {

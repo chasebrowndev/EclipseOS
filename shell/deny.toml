@@ -56,12 +56,6 @@ ignore = [
     # dependency of iced_futures. Revisit when iced drops wasmtimer or moves
     # it off pin-utils.
     "RUSTSEC-2026-0441",
-
-    # RUSTSEC-2026-0724 — `zbus` stops reading its connection on a header field
-    # it does not know, so a local peer can cut a program off from D-Bus. Denial
-    # of service only. No 5.x release is patched and iced_layershell's `mundy` requires
-    # zbus 5. Revisit, and remove this, when it moves to zbus >= 6.9.
-    "RUSTSEC-2026-0724",
 ]
 
 # ---------------------------------------------------------------------------

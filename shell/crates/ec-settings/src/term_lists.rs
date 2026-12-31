@@ -16,7 +16,6 @@
 //! the status grid, when it is not zero. Profiles spends none: nothing on that
 //! page is live. Everything else is white at 1.0 / 0.64 / 0.40.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use apoth_action::{lookup, search, FAMILIES};
@@ -38,8 +37,9 @@ use ec_ui::widget::{
 use crate::app::{App, Message};
 use crate::pane::Page;
 use crate::term_edit::{
-    apply, check_action, gate, list_binds, list_profiles, list_rules, list_tables, read, write, BindForm,
-    Entry, MatchForm, Op, ProfileEntry, ProfileForm, RuleForm, Scope, MATCH_FIELDS,
+    apply, can_move_profile, check_action, check_op, commit_text, list_binds, list_profiles, list_rules,
+    list_tables, parents_of, profile_names, read, BindForm, Entry, MatchForm, Op, ProfileEntry, ProfileForm,
+    RuleForm, Scope, MATCH_FIELDS,
 };
 use crate::terminal::{dropdown_style, menu_style, text_of, Terminal};
 
@@ -173,37 +173,9 @@ impl Lists {
             .collect()
     }
 
-    /// May the profile move a place? Not past the profile it inherits, and not
-    /// before one that inherits it: a parent is declared first.
+    /// May the profile move a place? (`term_edit::can_move_profile`.)
     pub fn can_move_profile(&self, i: usize, down: bool) -> bool {
-        let Some(me) = self.profiles.get(i) else {
-            return false;
-        };
-        let Some(other) = self.profiles.get(if down { i + 1 } else { i.wrapping_sub(1) }) else {
-            return false;
-        };
-        let (a, b) = (&me.form, &other.form);
-        if down {
-            b.inherits != a.name
-        } else {
-            a.inherits != b.name
-        }
-    }
-
-    fn profile_names(&self, cfg: &apoth_config::Config, except: Option<usize>) -> Vec<String> {
-        let mut out: Vec<String> = self
-            .profiles
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| Some(*i) != except)
-            .map(|(_, p)| p.form.name.clone())
-            .collect();
-        for p in &cfg.profiles {
-            if !out.contains(&p.value.name) && !self.profiles.iter().any(|u| u.form.name == p.value.name) {
-                out.push(p.value.name.clone());
-            }
-        }
-        out
+        can_move_profile(&self.profiles, i, down)
     }
 }
 
@@ -361,9 +333,7 @@ fn open_index(e: &Option<Edit>) -> Option<usize> {
 fn commit(t: &mut Terminal, op: &Op) -> bool {
     let user = t.user_main.clone();
     let old = read(&user);
-    let result = apply(&old, op)
-        .and_then(|new| gate(&user, &old, &new).map(|()| new))
-        .and_then(|new| if new == old { Ok(()) } else { write(&user, &new) });
+    let result = apply(&old, op).and_then(|new| commit_text(&user, &old, &new).map(drop));
     match result {
         Ok(()) => {
             t.lists.error = None;
@@ -383,31 +353,9 @@ fn save(t: &mut Terminal) {
     let op = match edit {
         Edit::Bind(scope, At::New, f) => Op::BindAdd(scope, f),
         Edit::Bind(scope, At::Item(i), f) => Op::BindSet(scope, i, f),
-        Edit::Rule(at, f) => {
-            let except = match at {
-                At::Item(i) => Some(i),
-                At::New => None,
-            };
-            if let Some(why) = f.problems_among(&t.lists.rule_names(except)).first() {
-                t.lists.error = Some(why.to_owned());
-                return;
-            }
-            match at {
-                At::Item(i) => Op::RuleSet(i, f),
-                At::New => Op::RuleAdd(f),
-            }
-        }
+        Edit::Rule(At::New, f) => Op::RuleAdd(f),
+        Edit::Rule(At::Item(i), f) => Op::RuleSet(i, f),
         Edit::Profile(at, f, orig) => {
-            let except = match at {
-                At::Item(i) => Some(i),
-                At::New => None,
-            };
-            let others = t.lists.profile_names(&cfg, except);
-            let parents = parents_of(&t.lists, &cfg);
-            if let Some(why) = f.problems(&others, &parents).first() {
-                t.lists.error = Some(why.to_owned());
-                return;
-            }
             let kept: Vec<&String> = f.keys.iter().map(|(p, _)| p).collect();
             let removed = orig.into_iter().filter(|p| !kept.contains(&p)).collect();
             Op::ProfileSet(
@@ -420,23 +368,13 @@ fn save(t: &mut Terminal) {
             )
         }
     };
+    if let Err(why) = check_op(&t.lists.text, &cfg, &op) {
+        t.lists.error = Some(why);
+        return;
+    }
     if commit(t, &op) {
         t.lists.close();
     }
-}
-
-fn parents_of(l: &Lists, cfg: &apoth_config::Config) -> HashMap<String, String> {
-    let mut out: HashMap<String, String> = cfg
-        .profiles
-        .iter()
-        .filter_map(|p| p.value.inherits.clone().map(|i| (p.value.name.clone(), i)))
-        .collect();
-    for p in &l.profiles {
-        if !p.form.inherits.is_empty() {
-            out.insert(p.form.name.clone(), p.form.inherits.clone());
-        }
-    }
-    out
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -1039,8 +977,8 @@ fn profile_form<'a>(
         At::Item(i) => Some(i),
         At::New => None,
     };
-    let others = l.profile_names(cfg, except);
-    let p = f.problems(&others, &parents_of(l, cfg));
+    let others = profile_names(&l.profiles, cfg, except);
+    let p = f.problems(&others, &parents_of(&l.profiles, cfg));
     let mut col = Column::new().spacing(space::PILL_GAP);
     col = col.push(field(
         "Name",

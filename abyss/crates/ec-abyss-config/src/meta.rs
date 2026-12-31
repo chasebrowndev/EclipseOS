@@ -1307,6 +1307,12 @@ pub const META: &[Meta] = &[
         "system/rendering",
         "graphics",
     ),
+    // updates
+    Meta {
+        pane_label: None,
+        caption: Some("New EclipseOS releases and security fixes are announced at once"),
+        ..m("updates.notify", "Update reminders", "system/general", "general")
+    },
     m(
         "misc.terminal-command",
         "Terminal command",

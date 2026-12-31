@@ -148,10 +148,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 app.write(&path(ev, "duration-ms"), json!(ms));
             }
         }
-        Msg::Reset(ev) => {
-            let edits: Vec<_> = FIELDS.iter().map(|f| (path(ev, f), Value::Null)).collect();
-            app.write_many(&edits);
-        }
+        Msg::Reset(ev) => app.write_many(&reset_edits(ev)),
         Msg::Frame(now) => {
             for (_, p) in &mut app.anim.cards {
                 p.tick(now);
@@ -164,9 +161,14 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     Task::none()
 }
 
+/// The batch an event row's reset writes: its override removed.
+pub fn reset_edits(ev: Event) -> Vec<(String, Value)> {
+    FIELDS.iter().map(|f| (path(ev, f), Value::Null)).collect()
+}
+
 /// The one batch a preset card writes: the preset, every current override
 /// cleared, then each of `styles` set as its event's style.
-fn preset_edits(m: &Animations, preset: Preset, styles: &[(Event, String)]) -> Vec<(String, Value)> {
+pub fn preset_edits(m: &Animations, preset: Preset, styles: &[(Event, String)]) -> Vec<(String, Value)> {
     let mut edits = vec![(PRESET.to_owned(), json!(preset.key()))];
     for ev in m.overrides.keys() {
         for f in FIELDS {
@@ -196,7 +198,12 @@ pub struct PackPreset {
 /// The pack presets the compositor listed; none while no pack is installed
 /// or the add-on hook is off. Entries it cannot read are skipped.
 fn pack_presets(app: &App) -> Vec<PackPreset> {
-    let Some(list) = app.conn.animations["pack_presets"].as_array() else {
+    pack_presets_in(&app.conn.animations)
+}
+
+/// [`pack_presets`] from `get_config.animations`.
+pub fn pack_presets_in(animations: &Value) -> Vec<PackPreset> {
+    let Some(list) = animations["pack_presets"].as_array() else {
         return Vec::new();
     };
     list.iter()
@@ -254,7 +261,13 @@ pub fn row_of(target: &str) -> String {
 /// The config as the rows report it, with a held speed slider's position in
 /// place of the written speed, so the cards follow the knob.
 fn model(app: &App) -> Animations {
-    let v = |p: &str| app.key(p).map(|k| &k.value);
+    model_from(&app.rows, app.live.get(SPEED).copied())
+}
+
+/// The animations config the schema rows report; `held_speed` stands in for
+/// the written speed.
+pub fn model_from(rows: &[crate::schema::Row], held_speed: Option<f64>) -> Animations {
+    let v = |p: &str| rows.iter().find(|r| r.path == p).map(|r| &r.value);
     let s = |p: &str| v(p).and_then(Value::as_str).map(str::to_owned);
     let fallback = Animations::default();
     let mut overrides = BTreeMap::new();
@@ -275,10 +288,7 @@ fn model(app: &App) -> Animations {
             .as_deref()
             .and_then(Preset::parse)
             .unwrap_or(fallback.preset),
-        speed: app
-            .live
-            .get(SPEED)
-            .copied()
+        speed: held_speed
             .or_else(|| v(SPEED).and_then(Value::as_f64))
             .unwrap_or(fallback.speed),
         reduce_motion: v(REDUCE)

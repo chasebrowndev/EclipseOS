@@ -29,6 +29,7 @@ use crate::contain::{contain, Feature};
 use crate::outputs::overscan::OverscanGeometry as _;
 use crate::state::AbyssState;
 
+pub mod cursor_anim;
 pub mod grabs;
 pub mod idle;
 pub mod inject;
@@ -1366,6 +1367,9 @@ impl AbyssState {
         }
         if !pressed && crate::shell::titlebar::release(self, button) {
             return;
+        }
+        if pressed {
+            cursor_anim::press(self);
         }
         if self.lock.locked {
             self.locked_pointer_button(button, button_state, time);

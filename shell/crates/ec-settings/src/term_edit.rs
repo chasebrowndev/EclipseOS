@@ -1287,6 +1287,98 @@ pub fn read(user: &Path) -> String {
     RealFs.read_to_string(user).unwrap_or_default()
 }
 
+/// Check `new` loads ([`gate`]) and write it over `old`; an unchanged text is
+/// not written. `true` when the file changed.
+pub fn commit_text(user: &Path, old: &str, new: &str) -> Result<bool, String> {
+    gate(user, old, new)?;
+    if new == old {
+        return Ok(false);
+    }
+    write(user, new)?;
+    Ok(true)
+}
+
+/// May the profile at `i` move a place? Not past the profile it inherits, and
+/// not before one that inherits it: a parent is declared first.
+pub fn can_move_profile(profiles: &[ProfileEntry], i: usize, down: bool) -> bool {
+    let Some(me) = profiles.get(i) else {
+        return false;
+    };
+    let Some(other) = profiles.get(if down { i + 1 } else { i.wrapping_sub(1) }) else {
+        return false;
+    };
+    let (a, b) = (&me.form, &other.form);
+    if down {
+        b.inherits != a.name
+    } else {
+        a.inherits != b.name
+    }
+}
+
+/// Every profile name declared in any layer, but for the user file's `except`th.
+pub fn profile_names(
+    user: &[ProfileEntry],
+    cfg: &apoth_config::Config,
+    except: Option<usize>,
+) -> Vec<String> {
+    let mut out: Vec<String> = user
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != except)
+        .map(|(_, p)| p.form.name.clone())
+        .collect();
+    for p in &cfg.profiles {
+        if !out.contains(&p.value.name) && !user.iter().any(|u| u.form.name == p.value.name) {
+            out.push(p.value.name.clone());
+        }
+    }
+    out
+}
+
+pub fn parents_of(user: &[ProfileEntry], cfg: &apoth_config::Config) -> HashMap<String, String> {
+    let mut out: HashMap<String, String> = cfg
+        .profiles
+        .iter()
+        .filter_map(|p| p.value.inherits.clone().map(|i| (p.value.name.clone(), i)))
+        .collect();
+    for p in user {
+        if !p.form.inherits.is_empty() {
+            out.insert(p.form.name.clone(), p.form.inherits.clone());
+        }
+    }
+    out
+}
+
+/// The checks a form makes against the rest of the file before it is saved:
+/// a rule's name is free, a profile's name and parent are sound.
+pub fn check_op(text: &str, cfg: &apoth_config::Config, op: &Op) -> Result<(), String> {
+    match op {
+        Op::RuleAdd(f) | Op::RuleSet(_, f) => {
+            let except = match op {
+                Op::RuleSet(i, _) => Some(*i),
+                _ => None,
+            };
+            let others: Vec<String> = list_rules(text)
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| Some(*i) != except)
+                .map(|(_, r)| r.form.name)
+                .collect();
+            f.problems_among(&others)
+                .first()
+                .map_or(Ok(()), |w| Err(w.to_owned()))
+        }
+        Op::ProfileSet(at, f, _) => {
+            let user = list_profiles(text);
+            let others = profile_names(&user, cfg, *at);
+            f.problems(&others, &parents_of(&user, cfg))
+                .first()
+                .map_or(Ok(()), |w| Err(w.to_owned()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// A value of `Value::Null` has no node.
 pub fn is_null(v: &Value) -> bool {
     matches!(v, Value::Null)

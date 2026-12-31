@@ -89,16 +89,42 @@ Forces:
   what it installs.
 - `eclipseos-desktop` installs `/usr/lib/eclipse/ec-update-apply` and
   `org.eclipse.update.apply.policy`, and depends on `polkit`.
-  `eclipseos-hyperion` lists `pacman-contrib` as an optdepend: without it the
-  item is never offered.
-- Discovery is `checkupdates` only. A failed or missing `checkupdates` is
-  `Unavailable`, and the item is never offered (fail closed).
+- Discovery: see the 2026-12-30 amendment. A check that cannot run or fails is
+  `Unavailable`, and nothing is offered (fail closed).
 - The feed job expires after 60 s without a pacman transaction line. Long
   download or scriptlet phases may let the job drop off the widget while the
   upgrade still runs. Not fixed here.
 - Owed: an owner review of `packaging/bin/ec-update-apply` and
   `packaging/polkit/org.eclipse.update.apply.policy` (F-07 §4), and a manual run
   of the apply path on a disposable VM before this ships.
+
+## Amendment, 2026-12-30: our own check, notifications, Settings scope
+
+Owner decision. An installed system never offered an update, because the check
+needed `checkupdates` from `pacman-contrib`, an optional dependency nothing
+installed. An average user should not need a terminal to stay current. Where
+this differs from the text above, this wins.
+
+- **Our own check, no new package.** `unshare --map-root-user -- pacman -Sy
+  --disable-sandbox` into `$XDG_CACHE_HOME/eclipse/updates-db`, whose `local`
+  links to the system's, then `pacman -Qu` there. `unshare` is util-linux. The
+  system sync database is never written and nothing runs as real root.
+  `--disable-sandbox` turns off only pacman's download sandbox, which needs a
+  user that does not exist in the namespace; package signatures are still
+  required, and the upgrade itself runs through the helper as before. A kernel
+  that forbids unprivileged user namespaces reads as `Unavailable`.
+- **Notifications.** The taskbar sends them. An EclipseOS release or a security
+  fix is announced when first seen, once. Anything else is a reminder at most
+  once per `updates.notify` (`daily`, `weekly` by default, `monthly`); `off`
+  silences both. Clicking opens `ec-settings` on its update page, in its own
+  scope so a bar restart cannot kill an upgrade started there.
+- **Security fixes** are the pending packages whose upgrade crosses a fixed
+  version in the Arch security tracker's public list, fetched whole so nothing
+  about the machine is sent. The tracker is incomplete and can lag; a fix it
+  does not list gets the ordinary reminder.
+- **Settings updates whatever is pending.** Its button and the service's apply
+  no longer require an Eclipse package. The taskbar's power menu still does.
+  The helper, the polkit policy and the full-upgrade-only rule are unchanged.
 
 ## Revisit when
 - The helper needs a second shape. Widening it is a privilege change: write a

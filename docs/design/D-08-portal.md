@@ -52,7 +52,8 @@ set; otherwise `host`. A claimed identity can only narrow a decision.
 - **Excluded pending ADR:** Secret (VOL2 :1112), RemoteDesktop, InputCapture.
 
 ## 6. ScreenCast data path
-Chooser pane -> daemon -> `portal.sock` -> abyss confirm modal -> policyd mints
+Chooser pane (skipped when the only possible source is one output) -> daemon ->
+`portal.sock` -> abyss confirm modal -> policyd mints
 `{stream, app-id claim, target, expiry}` -> abyss admits one capture session ->
 `ecl-portal-screencast` pulls frames (wl_shm first, dmabuf later), publishes a
 PipeWire node with cursor metadata. Redaction is applied by abyss before frames
