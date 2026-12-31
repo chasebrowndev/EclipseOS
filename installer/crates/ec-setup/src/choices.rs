@@ -190,7 +190,7 @@ pub struct App {
     pub name: &'static str,
 }
 
-pub const APPS: [App; 9] = [
+pub const APPS: [App; 10] = [
     App {
         id: "app-browser",
         name: "Web browser",
@@ -227,6 +227,11 @@ pub const APPS: [App; 9] = [
         id: "app-bluetooth-ui",
         name: "Bluetooth manager",
     },
+    // Last, so every earlier index is unchanged. Never pre-ticked by a profile.
+    App {
+        id: "app-gaming",
+        name: "Gaming",
+    },
 ];
 
 /// Standard and Agentic ask and pre-tick nothing; Full ticks a working set.
@@ -256,7 +261,7 @@ pub struct Choices {
     pub bar_position: BarPosition,
     pub color_scheme: ColorScheme,
     /// One flag per [`APPS`] row.
-    pub apps: [bool; 9],
+    pub apps: [bool; 10],
 }
 
 impl Choices {
@@ -264,7 +269,7 @@ impl Choices {
     pub fn for_profile(p: Profile) -> Choices {
         let minimal = p == Profile::Minimal;
         let native = |id: &'static str| if minimal { NONE } else { id };
-        let mut apps = [false; 9];
+        let mut apps = [false; 10];
         if p == Profile::Full {
             for (on, app) in apps.iter_mut().zip(&APPS) {
                 *on = FULL_APPS.contains(&app.id);

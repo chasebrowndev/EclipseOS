@@ -55,9 +55,6 @@ impl Icon {
 /// job, so this is a starting point and not a whitelist.
 const THEME: &str = "hicolor";
 
-/// The theme the *symbolic* lookup starts from. See [`symbolic`].
-const SYMBOLIC_THEME: &str = "Adwaita";
-
 /// The nominal size asked of the icon theme. Larger than [`size::ICON`] on
 /// purpose: a 24px raster downscaled to 20 is sharper than a 16px one blown
 /// up, and for SVG the request only picks which directory wins.
@@ -192,25 +189,20 @@ pub fn resolve(app_id: &str) -> Icon {
     Icon::Placeholder
 }
 
-/// A named **symbolic** icon from the system icon theme, for the desktop's
-/// own furniture — the verbs on the taskbar's context menu, not applications.
-///
-/// Symbolic and not full-colour on purpose: a symbolic icon is a single-path
-/// monochrome glyph, which is the only kind that can be recoloured to the
-/// Eclipse palette (`parts::glyph` tints it) instead of dragging some other
-/// theme's blues and greens onto a black menu. The freedesktop convention is
-/// the `-symbolic` suffix, and `Adwaita` is asked first because it is the set
-/// that is guaranteed complete for the standard action names; a plain
-/// [`lookup`] is the fallback for a host whose theme spells them differently.
-pub fn symbolic(name: &str) -> Option<PathBuf> {
-    let symbolic = format!("{name}-symbolic");
-    freedesktop_icons::lookup(&symbolic)
-        .with_size(LOOKUP_SIZE)
-        .with_theme(SYMBOLIC_THEME)
-        .with_cache()
-        .find()
-        .or_else(|| lookup(&symbolic))
-        .or_else(|| lookup(name))
+/// The mark for an icon name the *user* chose (a custom widget's or a quick
+/// action's `icon`): one of the drawn system icons when the name is ours
+/// (`weather-clear`, `audio-volume-muted-symbolic`), else a path or a name in
+/// the application theme, else the token placeholder. Applications' own icons
+/// are never drawn here.
+pub fn user_mark<'a, Message: 'a>(
+    name: &str,
+    side: f32,
+    tint: iced::Color,
+) -> iced::Element<'a, Message, iced::Theme> {
+    match ec_ui::icons::Icon::from_name(name) {
+        Some(drawn) => ec_ui::icons::icon(drawn, side, tint),
+        None => ec_ui::widget::mark(lookup(name), side, tint),
+    }
 }
 
 /// A tray item's icon: the app's own `IconThemePath` first (apps that ship

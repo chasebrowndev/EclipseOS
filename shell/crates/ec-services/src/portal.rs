@@ -39,12 +39,17 @@ pub struct Appearance {
     pub contrast: u32,
 }
 
+fn default_accent() -> (f64, f64, f64) {
+    let c = |shift: u32| f64::from((ec_style_tokens::accent::FILL >> shift) & 0xff) / 255.0;
+    (c(16), c(8), c(0))
+}
+
 impl Default for Appearance {
     /// Dark, with the gold accent, until the compositor says otherwise.
     fn default() -> Self {
         Appearance {
             color_scheme: 1,
-            accent: (0.847, 0.686, 0.282),
+            accent: default_accent(),
             contrast: 0,
         }
     }
@@ -229,7 +234,7 @@ static GLASS_OFF: AtomicBool = AtomicBool::new(false);
 /// Last published colour-scheme value, for rewriting foot's file on a mode change.
 static SCHEME: AtomicU32 = AtomicU32::new(1);
 /// Last published accent as 0xRRGGBB, for foot's selection colour.
-static ACCENT: AtomicU32 = AtomicU32::new(0xd8af48);
+static ACCENT: AtomicU32 = AtomicU32::new(ec_style_tokens::accent::FILL);
 
 fn pack_rgb((r, g, b): (f64, f64, f64)) -> u32 {
     let c = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u32;

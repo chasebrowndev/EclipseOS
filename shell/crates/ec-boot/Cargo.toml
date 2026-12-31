@@ -1,0 +1,22 @@
+[package]
+name = "ec-boot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Startup look: the boot config file, the Limine rewrite and its root helper."
+publish = false
+
+[lib]
+name = "ec_boot"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ec-boot-apply"
+path = "src/bin/ec-boot-apply.rs"
+
+[dependencies]
+ec-theme = { path = "../../../abyss/crates/ec-theme" }
+ec-style-tokens = { path = "../../../abyss/crates/ec-style-tokens" }
+libc = "0.2"

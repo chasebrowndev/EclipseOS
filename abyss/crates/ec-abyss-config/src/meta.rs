@@ -1001,6 +1001,31 @@ pub const META: &[Meta] = &[
         "session",
         "idle",
     ),
+    // night light (ADR 0142): Settings page `effects/night-light`.
+    m(
+        "night-light.enabled",
+        "Night light",
+        "effects/night-light",
+        "night light",
+    )
+    .pane("Night light"),
+    m(
+        "night-light.temperature",
+        "Temperature",
+        "effects/night-light",
+        "night light",
+    )
+    .pane("Temperature, K"),
+    m("night-light.dim", "Dimming", "effects/night-light", "night light").pane("Dimming, %"),
+    m(
+        "night-light.schedule",
+        "Schedule",
+        "effects/night-light",
+        "night light",
+    )
+    .pane("Schedule"),
+    m("night-light.from", "From", "effects/night-light", "night light").pane("From"),
+    m("night-light.to", "To", "effects/night-light", "night light").pane("To"),
     // input
     m("input.kb-layout", "Keyboard layout", "input/keyboard", "keyboard"),
     m(
@@ -1293,6 +1318,7 @@ pub const NODE_FALLBACK: &[(&str, &str, &str)] = &[
     ("launcher", "launcher/style", "launcher"),
     ("input", "input/pointer", "pointer"),
     ("idle", "session", "idle"),
+    ("night-light", "effects/night-light", "night light"),
     ("render", "system/rendering", "rendering"),
     ("xwayland", "system/xwayland", "xwayland"),
     ("setup", "system/setup", "setup"),

@@ -196,6 +196,27 @@ pub fn chip(out: &mut DrawList, rect: Rect, radius: f32, s: ControlState, ground
     }
 }
 
+/// [`chip`] whose pane erases only `k` of the ground under it: a chip over a window that
+/// keeps its own backdrop (the tab strip), so it reads as the same dark glass, not a hole.
+pub fn chip_over_glass(
+    out: &mut DrawList,
+    rect: Rect,
+    radius: f32,
+    s: ControlState,
+    ground: (Rgba, Rim),
+    k: f32,
+) {
+    if out.glass {
+        let (tone, state) = pane_of(s);
+        out.glass_pane(rect, radius, tone, state, k);
+        if s.focus_kb && !s.disabled {
+            out.rect(rect, radius, Rgba::CLEAR, Some(ground.1));
+        }
+    } else {
+        out.rect(rect, radius, ground.0, Some(ground.1));
+    }
+}
+
 /// A faded floating control (a media disc or close button): [`glass_faded`] under the
 /// control's state fill; in glass mode one pane that carries the state itself.
 pub fn chip_faded(

@@ -26,5 +26,8 @@ Read the root `CLAUDE.md` first. Governing spec: DP-4 (`docs/design/DP-4-desktop
   hide. Requests are one line (`toggle`/`show`) on
   `$XDG_RUNTIME_DIR/ec-launcher-<WAYLAND_DISPLAY>.sock` (`resident.rs`); the
   bar carries a copy of the path logic. Nothing polls while hidden. No
-  resident answering = the one-shot path, unchanged.
+  resident answering = the one-shot path, unchanged. Each show opens Mesa
+  registries the compositor keeps until the connection closes, so a resident
+  hands over to a fresh process after `RECYCLE_AFTER` shows (`app::retire`);
+  `abyss/ci/surface-leak.sh` checks it.
 - Every `.rs` starts with `// SPDX-License-Identifier: AGPL-3.0-only`.

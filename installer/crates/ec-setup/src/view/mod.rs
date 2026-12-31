@@ -19,6 +19,7 @@ mod language;
 mod layout;
 mod mode;
 mod network;
+mod passphrase;
 mod profile;
 mod review;
 mod timezone;
@@ -58,6 +59,7 @@ pub fn view(m: &Model) -> El<'_, Message> {
         Step::Timezone => timezone::body(m),
         Step::Network => network::body(m),
         Step::Disk => disk::body(m),
+        Step::Passphrase => passphrase::body(m),
         Step::Identity => identity::body(m),
         Step::Profile => profile::body(m),
         Step::Mode => mode::body(m),
@@ -97,8 +99,8 @@ pub fn view(m: &Model) -> El<'_, Message> {
     };
 
     let mut content = Column::new().spacing(space::BLOCK).height(Length::Fill);
-    if let Some(here) = m.step.position() {
-        content = content.push(parts::progress(here, Step::COUNTED));
+    if let Some(here) = m.position() {
+        content = content.push(parts::progress(here, m.counted()));
     }
     let content = content.push(head).push(blocks);
 

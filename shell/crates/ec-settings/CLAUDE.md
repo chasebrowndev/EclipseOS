@@ -51,3 +51,8 @@ Read the root `CLAUDE.md` first. Governing spec: COMP-17 §3 (DP-5).
   0600 write on each finished gesture, revert and one sentence on failure, Reset deletes the file, reads refuse symlinks and
   files over 4 KiB. Preview examples: `examples/builder_preview.rs` (`LOCK=1`, `PREVIEW_*`, `PREVIEW_LIGHT`).
   Sitemap: Desktop has Mode, Components, Wallpaper, Login screen and Lock screen (`desktop.lock-screen`).
+- **Startup page** (`startup.rs`, System > Startup): the boot menu, startup messages and console colours, read from the
+  world-readable `/etc/eclipse/boot.conf` (`ec_boot`). Writes are `pkexec /usr/lib/eclipse/ec-boot-apply apply|reset` only
+  (`login_screen::{pkexec, Outcome}`); no Apply. A switch shows the asked-for state while the prompt is open and every
+  control is held; 126 reverts silently, any other failure reverts and says why. With no helper installed the page is
+  disabled and says so. `SETTINGS_STUB_RUNNER=1` (debug builds) stands in for pkexec in screenshot sessions.

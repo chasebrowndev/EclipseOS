@@ -10,7 +10,7 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(accent_presets::ALL[0], ("Gold", "#f2c33c"));
     assert_eq!(accent_presets::ALL[6], ("Green", "#7fae5e"));
     assert_eq!(popup::ANCHOR, popup::Anchor::Cell);
-    assert_eq!(radius::WINDOW, 16.0);
+    assert_eq!(radius::WINDOW, 9.0);
     assert_eq!(radius::CARD, 13.0);
     assert_eq!(radius::TOAST, 20.0);
     assert_eq!(radius::INSET, 10.0);
@@ -44,15 +44,13 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(space::FOLD_Y, 6.0);
     assert_eq!(space::TITLE_GAP, 6.0);
     assert_eq!(space::HEADER_GAP, 8.0);
-    assert_eq!(space::MARK, 11.0);
+    assert_eq!(space::MARK, 13.0);
     assert_eq!(space::MARK_BAR, 2.0);
     assert_eq!(space::MARK_GAP, 1.0);
-    assert_eq!(space::MARK_CELL_W, 18.0);
+    assert_eq!(space::MARK_CELL_W, 20.0);
     assert_eq!(space::MARK_BORDER, 1.0);
-    assert_eq!(space::ENERGY_R, 1.1);
-    assert_eq!(space::ENERGY_HALO_R, 2.2);
     assert_eq!(space::NAV_BAR_H, 18.0);
-    assert_eq!(space::NAV_GLYPH, 15.0);
+    assert_eq!(space::NAV_GLYPH, 17.0);
     assert_eq!(space::NAV_SUB_H, 26.0);
     assert_eq!(space::NAV_SUB_GAP, 2.0);
     assert_eq!(
@@ -115,10 +113,11 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(size::MICRO, 10.0);
     assert_eq!(size::BIG_NUMBER, 32.0);
     assert_eq!(size::PROMPT, 17.0);
-    assert_eq!(size::ICON, 20.0);
-    assert_eq!(bar::HEIGHT, bar::PILL_H + bar::MARGIN_Y);
+    assert_eq!(size::ICON, 22.0);
+    assert_eq!(bar::HEIGHT, bar::PILL_H + bar::MARGIN_Y - bar::RAISE);
     assert_eq!(bar::HAIRLINE, 1.0);
-    assert_eq!(bar::PILL_H, 40.0);
+    assert_eq!(bar::PILL_H, 41.0);
+    assert_eq!(bar::RAISE, 1.0);
     assert_eq!(bar::MARGIN_X, 10.0);
     assert_eq!(bar::MARGIN_Y, 6.0);
     assert_eq!(bar::SHEET_BOTTOM, bar::PILL_H);
@@ -139,10 +138,10 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(bar::SHEET_MARGIN_X, bar::MARGIN_X as i32);
     assert_eq!(
         bar::SHEET_MARGIN_TOP,
-        (bar::MARGIN_Y + bar::PILL_H + bar::MARGIN_X) as i32
+        (bar::MARGIN_Y + bar::PILL_H - bar::RAISE + bar::MARGIN_X) as i32
     );
     assert_eq!(bar::RADIUS_ICON, 6.0);
-    assert_eq!(bar::MARK, 14.0);
+    assert_eq!(bar::MARK, 16.0);
     assert_eq!(bar::RING, 2.0);
     assert_eq!(bar::EYE_DISC, size::ICON * 0.85);
     assert_eq!(bar::EYE_PUPIL, 0.4);
@@ -157,7 +156,7 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(bar::EYE_RESIZE_MS, 200);
     assert_eq!(bar::EYE_HOLD_MIN_MS, 400);
     assert_eq!(bar::EYE_HOLD_MAX_MS, 1400);
-    assert_eq!(bar::EYE_FRAME_MS, 16);
+    assert_eq!(bar::EYE_FRAME_MS, 33);
     assert_eq!(bar::TASK_MIN, 34.0);
     assert_eq!(bar::TASK_MAX, 176.0);
     assert_eq!(bar::TASK_H, 34.0);
@@ -284,8 +283,6 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(motion::LONG_PRESS_SLOP, 8.0);
     assert_eq!(motion::FLING_LOOKAHEAD_S, 0.12);
     assert_eq!(motion::VELOCITY_BLEND, 0.6);
-    assert_eq!(motion::ENERGY_MS, 1800);
-    assert_eq!(motion::ENERGY_COUNT, 3);
     assert_eq!(motion::FADE_LEAD, 0.35);
     assert_eq!(motion::PREVIEW_HOLD_MS, 700);
     assert_eq!(motion::PREVIEW_REST_MS, 500);
@@ -297,7 +294,7 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(menu::PAD, 6.0);
     assert_eq!(menu::ROW_H, 30.0);
     assert_eq!(menu::ROW_X, 8.0);
-    assert_eq!(menu::MARK, 13.0);
+    assert_eq!(menu::MARK, 15.0);
     assert_eq!(menu::MARK_GAP, 12.0);
     assert_eq!(menu::MARK_INNER, 7.0);
     assert_eq!(menu::RADIUS_MARK, 3.0);
@@ -344,14 +341,14 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(drawer::HEAD_H, 24.0);
     assert_eq!(drawer::PAD, 8.0);
     assert_eq!(drawer::ROW_X, 8.0);
-    assert_eq!(drawer::MARK, 13.0);
+    assert_eq!(drawer::MARK, 15.0);
     assert_eq!(drawer::MARK_GAP, 9.0);
     assert_eq!(drawer::RADIUS_ROW, 8.0);
     assert_eq!(drawer::METER_H, 4.0);
     assert_eq!(drawer::RADIUS_METER, 2.0);
     assert_eq!(drawer::HEAD_SWITCH_H, 36.0);
     assert_eq!(drawer::CURRENT_H, 48.0);
-    assert_eq!(drawer::CURRENT_MARK, 20.0);
+    assert_eq!(drawer::CURRENT_MARK, 22.0);
     assert_eq!(drawer::MAX_ROWS, 8);
     assert_eq!(drawer::RESERVE_H, 440.0);
     assert_eq!(drawer::LINE_GAP, 2.0);
@@ -369,7 +366,6 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(drawer::DETAIL_LINE_H, 16.0);
     assert_eq!(drawer::DETAIL_PAD, 6.0);
     assert_eq!(drawer::DISMISS, 20.0);
-    assert_eq!(drawer::MAGNITUDE_H, 72.0);
     assert_eq!(drawer::SEGMENT_H, 24.0);
     assert_eq!(drawer::SEGMENT_GAP, 2.0);
     assert_eq!(drawer::TILE_H, 46.0);
@@ -414,16 +410,6 @@ fn moved_values_equal_the_old_literals() {
     assert_eq!(secret::HOVER_MS, 120);
     assert_eq!(secret::CHEVRON_SLOT, 9.0);
     assert_eq!(secret::CHEVRON_STROKE, 1.25);
-    assert_eq!(lock::CLOCK, 120.0);
-    assert_eq!(lock::DATE_GAP, 2.0);
-    assert_eq!(lock::CLOCK_GAP, 48.0);
-    assert_eq!(lock::CARD_W, 420.0);
-    assert_eq!(lock::CARD_PAD, 28.0);
-    assert_eq!(lock::CARD_RADIUS, 28.0);
-    assert_eq!(lock::CARD_SHADOW_Y, 18.0);
-    assert_eq!(lock::CARD_SHADOW_BLUR, 44.0);
-    assert_eq!(lock::AVATAR, 64.0);
-    assert_eq!(lock::FIELD_H, 50.0);
     assert_eq!(lock::NOTE_H, 16.0);
     assert_eq!(lock::DOT, 8.0);
     assert_eq!(lock::DOT_GAP, 6.0);

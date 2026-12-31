@@ -11,7 +11,9 @@ use crate::env::Env;
 use crate::error::{io, Error, Result};
 use crate::hw::Ucode;
 use crate::runner::{Cmd, Tool};
+use crate::seed;
 use crate::target::{self, TargetFile};
+use ec_boot::BootConfig;
 use ec_setup_plan::{Plan, Request};
 use std::ffi::OsString;
 use std::fs;
@@ -34,6 +36,9 @@ pub struct Prepared {
     pub nvidia: bool,
     /// Hybrid laptop: write the NVIDIA runtime power-management files (ADR 0084).
     pub nvidia_pm: bool,
+    /// The plan chose a catalog entry from `[multilib]`: enable it on the
+    /// install and on the target.
+    pub multilib: bool,
     /// An earlier attempt left mounts at or under the target; they are
     /// unmounted once the erase is confirmed.
     pub stale_mounts: bool,
@@ -44,8 +49,16 @@ pub struct Prepared {
 pub struct Layout {
     pub disk: PathBuf,
     pub esp: PathBuf,
+    /// The root partition: the LUKS container when `luks`, else the filesystem.
     pub root: PathBuf,
+    /// The root partition is LUKS2, opened as [`CRYPT_NAME`].
+    pub luks: bool,
+    /// What holds the root filesystem: `root`, or the opened mapper device.
+    pub fs_dev: PathBuf,
 }
+
+/// The device-mapper name of the opened root, and what the initramfs calls it.
+pub const CRYPT_NAME: &str = "cryptroot";
 
 const MAX_PKGS: usize = 2048;
 
@@ -148,6 +161,32 @@ pub const ZRAM_CONF: &str = "[zram0]\nzram-size = min(ram / 2, 4096)\ncompressio
 
 /// Uncomment the two pacman options an installed system wants: coloured output
 /// and parallel downloads. `None` when there is nothing to change.
+/// Uncomment the `[multilib]` section (header and its `Include`), as shipped
+/// in Arch's `pacman.conf`. `None` when it is already on or absent.
+pub fn with_multilib(text: &str) -> Option<String> {
+    let mut changed = false;
+    let mut in_section = false;
+    let mut out = String::with_capacity(text.len());
+    for l in text.lines() {
+        let t = l.trim();
+        if t == "#[multilib]" {
+            in_section = true;
+            out.push_str(&t[1..]);
+            changed = true;
+        } else if in_section && t == "#Include = /etc/pacman.d/mirrorlist" {
+            in_section = false;
+            out.push_str(&t[1..]);
+        } else {
+            if t.starts_with('[') || (in_section && !t.starts_with('#') && !t.is_empty()) {
+                in_section = false;
+            }
+            out.push_str(l);
+        }
+        out.push('\n');
+    }
+    changed.then_some(out)
+}
+
 pub fn with_pacman_options(text: &str) -> Option<String> {
     let mut changed = false;
     let mut out = String::with_capacity(text.len());
@@ -181,6 +220,14 @@ pub fn locale_packages(locale: &str) -> &'static [&'static str] {
 /// explicitly rather than inherited from a default upstream may flip.
 pub const NVIDIA_CMDLINE: &str = " nvidia-drm.modeset=1 nvidia-drm.fbdev=1";
 
+/// Drop-in for an encrypted root: the systemd initramfs, whose `sd-encrypt`
+/// reads `rd.luks.name=` and asks for the passphrase on the console. `+=`
+/// cannot insert in the middle, so the whole array is stated; it is the stock
+/// Arch list with `base udev` -> `base systemd`, `keymap consolefont` ->
+/// `sd-vconsole`, `sd-encrypt` before `filesystems`, and no `fsck` (systemd
+/// checks the root itself).
+pub const MKINITCPIO_ENCRYPT: &str = "HOOKS=(base systemd autodetect microcode modconf kms keyboard sd-vconsole block sd-encrypt filesystems)\n";
+
 /// Drop-in for `mkinitcpio` on the NVIDIA path (D-01 §2.3): the modules load
 /// in early userspace. `+=`, so the stock hooks (`kms` included) stay: the
 /// `modconf` hook carries `nvidia-utils`' nouveau blacklist into the initramfs.
@@ -198,7 +245,32 @@ ACTION==\"bind\", SUBSYSTEM==\"pci\", ATTR{vendor}==\"0x10de\", ATTR{class}==\"0
 ACTION==\"unbind\", SUBSYSTEM==\"pci\", ATTR{vendor}==\"0x10de\", ATTR{class}==\"0x030000\", TEST==\"power/control\", ATTR{power/control}=\"on\"\n\
 ACTION==\"unbind\", SUBSYSTEM==\"pci\", ATTR{vendor}==\"0x10de\", ATTR{class}==\"0x030200\", TEST==\"power/control\", ATTR{power/control}=\"on\"\n";
 
+/// How the kernel finds root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Root<'a> {
+    /// The ext4 filesystem's UUID.
+    Plain(&'a str),
+    /// The LUKS container's UUID: the initramfs unlocks it as [`CRYPT_NAME`].
+    Luks(&'a str),
+}
+
+impl Root<'_> {
+    fn cmdline(self) -> String {
+        match self {
+            Root::Plain(u) => format!("root=UUID={u} rootfstype=ext4 rw"),
+            Root::Luks(u) => {
+                format!("rd.luks.name={u}={CRYPT_NAME} root=/dev/mapper/{CRYPT_NAME} rootfstype=ext4 rw")
+            }
+        }
+    }
+}
+
 pub fn limine_conf(root_uuid: &str, ucode: Option<Ucode>, nvidia: bool) -> String {
+    limine_conf_for(Root::Plain(root_uuid), ucode, nvidia)
+}
+
+pub fn limine_conf_for(root: Root<'_>, ucode: Option<Ucode>, nvidia: bool) -> String {
+    let root = root.cmdline();
     let pstate = if ucode == Some(Ucode::Amd) {
         " amd_pstate=active"
     } else {
@@ -213,18 +285,18 @@ pub fn limine_conf(root_uuid: &str, ucode: Option<Ucode>, nvidia: bool) -> Strin
          /EclipseOS\n\
          \x20   protocol: linux\n\
          \x20   path: boot():/vmlinuz-linux\n\
-         \x20   cmdline: root=UUID={root_uuid} rootfstype=ext4 rw zswap.enabled=0{pstate}{nv}\n\
+         \x20   cmdline: {root} zswap.enabled=0{pstate}{nv}\n\
          {ucode}\
          \x20   module_path: boot():/initramfs-linux.img\n\n\
          /EclipseOS (fallback initramfs)\n\
          \x20   protocol: linux\n\
          \x20   path: boot():/vmlinuz-linux\n\
-         \x20   cmdline: root=UUID={root_uuid} rootfstype=ext4 rw zswap.enabled=0{nv}\n\
+         \x20   cmdline: {root} zswap.enabled=0{nv}\n\
          \x20   module_path: boot():/initramfs-linux-fallback.img\n\n\
          /EclipseOS (LTS kernel)\n\
          \x20   protocol: linux\n\
          \x20   path: boot():/vmlinuz-linux-lts\n\
-         \x20   cmdline: root=UUID={root_uuid} rootfstype=ext4 rw zswap.enabled=0{pstate}{nv}\n\
+         \x20   cmdline: {root} zswap.enabled=0{pstate}{nv}\n\
          {ucode}\
          \x20   module_path: boot():/initramfs-linux-lts.img\n"
     )
@@ -381,7 +453,7 @@ fn sector_size(env: &Env, kernel: &str) -> Option<u64> {
     queue_attr(env, kernel, "logical_block_size").filter(|s| matches!(s, 512 | 1024 | 2048 | 4096))
 }
 
-pub fn partition(env: &Env, d: &DiskEntry) -> Result<Layout> {
+pub fn partition(env: &Env, d: &DiskEntry, secrets: Option<&Secrets>) -> Result<Layout> {
     let p = &env.paths;
     // The link is re-resolved at the point of use: it must still name the disk
     // that was validated and confirmed.
@@ -417,17 +489,80 @@ pub fn partition(env: &Env, d: &DiskEntry) -> Result<Layout> {
         mkfs = mkfs.arg("-S").arg(ss.to_string());
     }
     r.run(&mkfs.arg(&esp))?;
+    let fs_dev = match secrets {
+        Some(s) => {
+            let key = |k: &str| Zeroizing::new(k.as_bytes().to_vec());
+            // Argon2id is the LUKS2 default; stated so a changed default cannot
+            // weaken it. The passphrase goes in on stdin, no newline: that is the
+            // key, byte for byte, and what the unlock prompt will be compared with.
+            r.run(
+                &Cmd::new(Tool::Cryptsetup)
+                    .args([
+                        "luksFormat",
+                        "--batch-mode",
+                        "--type",
+                        "luks2",
+                        "--pbkdf",
+                        "argon2id",
+                    ])
+                    .args(["--label", "eclipseos-crypt", "--key-file=-"])
+                    .arg(&root)
+                    .stdin(key(s.passphrase)),
+            )?;
+            r.run(
+                &Cmd::new(Tool::Cryptsetup)
+                    .args([
+                        "luksAddKey",
+                        "--batch-mode",
+                        "--pbkdf",
+                        "argon2id",
+                        "--key-file=-",
+                    ])
+                    .arg(&root)
+                    .stdin(key(s.passphrase))
+                    .new_key(key(s.recovery_key)),
+            )?;
+            r.run(
+                &Cmd::new(Tool::Cryptsetup)
+                    .args(["open", "--key-file=-"])
+                    .arg(&root)
+                    .arg(CRYPT_NAME)
+                    .stdin(key(s.passphrase)),
+            )?;
+            p.dev.join("mapper").join(CRYPT_NAME)
+        }
+        None => root.clone(),
+    };
     r.run(
         &Cmd::new(Tool::MkfsExt4)
             .args(["-F", "-L", "eclipseos"])
-            .arg(&root),
+            .arg(&fs_dev),
     )?;
-    Ok(Layout { disk: dev, esp, root })
+    Ok(Layout {
+        disk: dev,
+        esp,
+        root,
+        luks: secrets.is_some(),
+        fs_dev,
+    })
+}
+
+/// The two LUKS secrets, borrowed from the request for the partition stage.
+pub struct Secrets<'a> {
+    pub passphrase: &'a str,
+    pub recovery_key: &'a str,
+}
+
+/// Close the opened root. Safe to call when it was never opened: the caller
+/// ignores the error unless the install otherwise succeeded.
+pub fn close_crypt(env: &Env) -> Result<()> {
+    env.runner
+        .run(&Cmd::new(Tool::Cryptsetup).arg("close").arg(CRYPT_NAME))
 }
 
 pub fn mount(env: &Env, l: &Layout) -> Result<()> {
     let t = &env.paths.target;
-    env.runner.run(&Cmd::new(Tool::Mount).arg(&l.root).arg(t))?;
+    env.runner.run(&Cmd::new(Tool::Mount).arg(&l.fs_dev).arg(t))?;
     // `genfstab` copies these, so the installed system keeps the ESP (kernel,
     // initramfs) readable by root only.
     env.runner.run(
@@ -704,10 +839,13 @@ fn rotate_live_mirrorlist(env: &Env) {
 /// Attempts at pacstrap before giving up on a download failure.
 pub const PACSTRAP_TRIES: u32 = 3;
 
-pub fn install_pacman_conf(env: &Env) -> Result<()> {
+pub fn install_pacman_conf(env: &Env, multilib: bool) -> Result<()> {
     let p = &env.paths;
     let conf = fs::read_to_string(&p.live_pacman_conf).map_err(io("read pacman.conf"))?;
     let mut conf = with_download_options(&conf);
+    if multilib {
+        conf = with_multilib(&conf).ok_or(Error::Refused("medium pacman.conf has no multilib"))?;
+    }
     // Baked into the medium by packaging/iso/build-iso.sh (D-03): the database is
     // unsigned, the packages in it are signed.
     conf.push_str(&format!(
@@ -734,7 +872,7 @@ pub fn pacstrap(env: &Env, prep: &Prepared, note: &mut dyn FnMut(&str)) -> Resul
     // the target's own keyring (its first `pacman -Syu` needs it).
     r.run(&Cmd::new(Tool::PacmanKey).arg("--add").arg(&p.packaging_key))?;
     r.run(&Cmd::new(Tool::PacmanKey).arg("--lsign-key").arg(&prep.keyid))?;
-    install_pacman_conf(env)?;
+    install_pacman_conf(env, prep.multilib)?;
     let strap = Cmd::new(Tool::Pacstrap)
         .args(["-K", "-C"])
         .arg(&p.install_pacman_conf)
@@ -790,7 +928,7 @@ pub fn pacstrap(env: &Env, prep: &Prepared, note: &mut dyn FnMut(&str)) -> Resul
 
 // ---- Configure ---------------------------------------------------------------
 
-pub fn configure(env: &Env, plan: &Plan, nvidia: bool, nvidia_pm: bool) -> Result<()> {
+pub fn configure(env: &Env, plan: &Plan, nvidia: bool, nvidia_pm: bool, multilib: bool) -> Result<()> {
     let t = &env.paths.target;
     target::write(t, TargetFile::Hostname, format!("{}\n", plan.hostname).as_bytes())?;
     target::link_localtime(t, &plan.timezone)?;
@@ -813,6 +951,11 @@ pub fn configure(env: &Env, plan: &Plan, nvidia: bool, nvidia_pm: bool) -> Resul
         .map_err(|_| Error::Refused("target pacman.conf"))?;
     let pc = with_pacman_options(&pc).unwrap_or(pc);
     let pc = with_eclipseos_include(&pc).unwrap_or(pc);
+    let pc = if multilib {
+        with_multilib(&pc).ok_or(Error::Refused("target pacman.conf has no multilib"))?
+    } else {
+        pc
+    };
     target::write(t, TargetFile::PacmanConf, pc.as_bytes())?;
     // Before `mkinitcpio`, whose `keymap` hook bakes this into the initramfs.
     target::write(
@@ -821,6 +964,9 @@ pub fn configure(env: &Env, plan: &Plan, nvidia: bool, nvidia_pm: bool) -> Resul
         format!("KEYMAP={}\n", plan.keymap).as_bytes(),
     )?;
     target::write(t, TargetFile::ZramGenerator, ZRAM_CONF.as_bytes())?;
+    if plan.encrypt {
+        target::write(t, TargetFile::MkinitcpioEncrypt, MKINITCPIO_ENCRYPT.as_bytes())?;
+    }
     if nvidia {
         target::write(t, TargetFile::MkinitcpioNvidia, MKINITCPIO_NVIDIA.as_bytes())?;
     }
@@ -838,6 +984,26 @@ pub fn configure(env: &Env, plan: &Plan, nvidia: bool, nvidia_pm: bool) -> Resul
 }
 
 // ---- Bootloader --------------------------------------------------------------
+
+/// The shipped startup look (hidden menu, quiet console), in the live session's
+/// accent if one was set. `ec-boot-apply` owns those options (Settings changes
+/// them later), so the config above stays the plain reference. Cosmetic, so a
+/// missing helper (an older package) leaves the verbose boot rather than failing
+/// the install.
+fn boot_look(env: &Env) {
+    let helper = |verb| chroot(env).args(["/usr/lib/eclipse/ec-boot-apply", verb]);
+    if let Some(accent) = seed::accent(env) {
+        let look = BootConfig {
+            accent,
+            ..BootConfig::default()
+        };
+        let apply = helper("apply").stdin(Zeroizing::new(look.render().into_bytes()));
+        if env.runner.run(&apply).is_ok() {
+            return;
+        }
+    }
+    let _ = env.runner.run(&helper("reset"));
+}
 
 pub fn bootloader(env: &Env, l: &Layout, ucode: Option<Ucode>, nvidia: bool) -> Result<()> {
     let t = &env.paths.target;
@@ -860,8 +1026,18 @@ pub fn bootloader(env: &Env, l: &Layout, ucode: Option<Ucode>, nvidia: bool) -> 
     target::write(
         t,
         TargetFile::LimineConf,
-        limine_conf(uuid, ucode, nvidia).as_bytes(),
+        limine_conf_for(
+            if l.luks {
+                Root::Luks(uuid)
+            } else {
+                Root::Plain(uuid)
+            },
+            ucode,
+            nvidia,
+        )
+        .as_bytes(),
     )?;
+    boot_look(env);
     // Shim at the removable path, Limine signed and carrying a hash of this
     // config, a hash of every file the config names. The hooks the package ships
     // redo this whenever the kernel, initramfs, microcode or Limine changes.
@@ -1106,6 +1282,18 @@ mod tests {
         // A leftover dir with no kernel image is not a kernel.
         fs::create_dir_all(m.join("extramodules-old")).unwrap();
         assert!(nvidia_modules_built(&m));
+    }
+
+    #[test]
+    fn multilib_is_uncommented_once_and_only_that_section() {
+        let conf = "[extra]\nInclude = /etc/pacman.d/mirrorlist\n\n#[multilib-testing]\n#Include = /etc/pacman.d/mirrorlist\n\n#[multilib]\n#Include = /etc/pacman.d/mirrorlist\n\n#[custom]\n#Include = /x\n";
+        let on = with_multilib(conf).unwrap();
+        assert_eq!(
+            on,
+            "[extra]\nInclude = /etc/pacman.d/mirrorlist\n\n#[multilib-testing]\n#Include = /etc/pacman.d/mirrorlist\n\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n\n#[custom]\n#Include = /x\n"
+        );
+        assert!(with_multilib(&on).is_none());
+        assert!(with_multilib("[extra]\nInclude = a\n").is_none());
     }
 
     #[test]

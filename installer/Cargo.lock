@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "ab_glyph"
-version = "0.2.32"
+version = "0.2.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
+checksum = "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9"
 dependencies = [
  "ab_glyph_rasterizer",
  "owned_ttf_parser",
@@ -650,16 +650,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
-name = "ec-ipc"
-version = "0.4.3"
+name = "ec-boot"
+version = "0.5.0"
 dependencies = [
+ "ec-style-tokens",
+ "ec-theme",
+ "libc",
+]
+
+[[package]]
+name = "ec-ipc"
+version = "0.5.0"
+dependencies = [
+ "ec-style-tokens",
+ "ec-theme",
  "libc",
  "serde_json",
 ]
 
 [[package]]
 name = "ec-protocols"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "wayland-backend",
  "wayland-client",
@@ -669,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "ec-setup"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-ipc",
  "ec-setup-plan",
@@ -685,8 +696,9 @@ dependencies = [
 
 [[package]]
 name = "ec-setup-helper"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
+ "ec-boot",
  "ec-setup-plan",
  "kdl",
  "rustix 1.1.6",
@@ -696,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "ec-setup-plan"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -705,15 +717,18 @@ dependencies = [
 
 [[package]]
 name = "ec-style-tokens"
-version = "0.4.3"
+version = "0.5.0"
 
 [[package]]
 name = "ec-theme"
-version = "0.4.3"
+version = "0.5.0"
+dependencies = [
+ "ec-style-tokens",
+]
 
 [[package]]
 name = "ec-ui"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-ipc",
  "ec-protocols",
@@ -728,8 +743,10 @@ dependencies = [
 
 [[package]]
 name = "ec-welcome"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
+ "ec-ipc",
+ "ec-style-tokens",
  "iced",
  "image",
 ]
@@ -2384,9 +2401,9 @@ dependencies = [
 
 [[package]]
 name = "owned_ttf_parser"
-version = "0.25.1"
+version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
 dependencies = [
  "ttf-parser",
 ]

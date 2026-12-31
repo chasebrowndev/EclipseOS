@@ -8,14 +8,17 @@
 
 pkgname=paru
 pkgver=2.2.1
-pkgrel=1
+pkgrel=2
 pkgdesc="Feature packed AUR helper (prebuilt upstream release, signed by the EclipseOS repo)"
 arch=(x86_64)
 url="https://github.com/Morganamilo/paru"
 license=(GPL-3.0-only)
 backup=(etc/paru.conf)
-# makepkg needs base-devel to build anything paru fetches; git clones the AUR.
-depends=(pacman git base-devel)
+# git clones the AUR. base-devel (gcc and the build tools, ~300 MB installed) is
+# what makepkg needs to build what paru fetches, so installs name it themselves
+# (eclipseos-packages.txt) while the live medium, which builds nothing, does not.
+depends=(pacman git)
+optdepends=('base-devel: build the packages paru fetches')
 provides=(paru)
 conflicts=(paru-bin paru-git)
 options=(!strip)

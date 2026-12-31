@@ -10,13 +10,14 @@
 use crate::draw::Stage;
 use crate::fonts::Faces;
 use crate::logo::{Layers, LogoSource};
+use crate::palette;
 use crate::timeline::{self, Frame};
 use iced::advanced::graphics::geometry::Renderer as _;
 use iced::advanced::Renderer as _;
 use iced::widget::canvas::{self, Cache};
 use iced::{
-    event, keyboard, mouse, touch, window, Element, Length, Rectangle, Renderer, Size, Subscription, Task,
-    Theme,
+    event, keyboard, mouse, touch, window, Color, Element, Length, Rectangle, Renderer, Size, Subscription,
+    Task, Theme,
 };
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,7 @@ pub struct Welcome {
     reduced: bool,
     faces: Faces,
     logo_src: Option<LogoSource>,
+    accent: Color,
     /// The logo as last resampled, and the pixel width it was resampled to
     /// (`None`: still the asset's own pixels).
     logo: Layers,
@@ -85,7 +87,7 @@ impl Welcome {
     /// Pass `env!("CARGO_PKG_VERSION")` of the embedding binary, or
     /// [`Welcome::default_version`] for this crate's own.
     pub fn new(version: impl AsRef<str>) -> Welcome {
-        let logo_src = LogoSource::decode(LOGO_PNG);
+        let logo_src = LogoSource::decode(LOGO_PNG, None);
         // The asset is compiled in and checked by a test; a build that passed
         // it never takes the fallback, but a welcome screen must not panic.
         let (logo, logo_aspect) = match &logo_src {
@@ -97,6 +99,7 @@ impl Welcome {
             reduced: false,
             faces: Faces::detect(),
             logo_src,
+            accent: palette::ACCENT,
             logo,
             logo_px: None,
             logo_aspect,
@@ -109,6 +112,29 @@ impl Welcome {
             exit_from: None,
             handed_off: false,
             frozen: None,
+        }
+    }
+
+    /// Paint in this accent (`0xrrggbb`) instead of the shipped one.
+    pub fn accent(mut self, rgb: u32) -> Welcome {
+        self.set_accent(rgb);
+        self
+    }
+
+    /// As [`Welcome::accent`], for a host whose theme changes while running.
+    pub fn set_accent(&mut self, rgb: u32) {
+        let accent = palette::rgb(rgb);
+        if accent == self.accent {
+            return;
+        }
+        self.accent = accent;
+        // The default keeps the asset's own pixels.
+        let art = (accent != palette::ACCENT).then_some(rgb);
+        self.logo_src = LogoSource::decode(LOGO_PNG, art);
+        if let Some(src) = &self.logo_src {
+            self.logo = src.native();
+            self.logo_px = None;
+            self.refresh_logo();
         }
     }
 
@@ -262,6 +288,7 @@ impl Welcome {
             label: &self.label,
             faces: &self.faces,
             logo: &self.logo,
+            accent: self.accent,
             logo_aspect: self.logo_aspect,
             logo_px: self.logo_px,
             pixel_ratio: self.pixel_ratio(),

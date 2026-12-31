@@ -111,7 +111,7 @@ detiene QEMU por pid y confirma que ya no está. Las pantallas se dejan en `<wor
 ```
 ./run.sh scenario --iso /var/tmp/eclipseos-out/eclipseos-*.iso --work $TMPDIR/e2e \
     [--profile standard] [--disk virtio|nvme] [--disk-size 20G] [--second-disk 8G] [--res 1280x800] \
-    [--no-net] [--bios] [--wifi] [--vt-test] [--polkit-workaround] [--reboot-count N] [--kernels linux,linux-lts] [--keep] [--tcg]
+    [--no-net] [--bios] [--wifi] [--vt-test] [--polkit-workaround] [--encrypt] [--encrypt-wrong-pw] [--reboot-count N] [--kernels linux,linux-lts] [--keep] [--tcg]
 ```
 
 Arranca la ISO desde cero, comprueba que la pantalla de bienvenida aparece con cero pulsaciones, luego maneja ec-setup
@@ -145,3 +145,37 @@ Límites honestos:
 - Se evitan los viajes de ida y vuelta de VT antes de la instalación (la entrada murió tras uno en ISOs sin la corrección
   de reanudación de libinput), así que la fila de Wi-Fi necesita la ISO corregida.
 - El repositorio `[eclipseos]` instalado es `chase-pc:8088` (D-03), inalcanzable desde la VM; `pacman -Sy` lo anota.
+
+### Cifrado de disco completo (`--encrypt`, `--encrypt-wrong-pw`)
+
+```
+./run.sh scenario --iso /var/tmp/eclipseos-out/eclipseos-*.iso --work $TMPDIR/e2e-enc --encrypt [--encrypt-wrong-pw] [--res 1920x1080]
+```
+
+Cubre el ADR 0141 (PR #477), que nunca se había ejecutado en una VM. Recorrido: en Disk, elegir el disco, clic en **More
+options** y en **Encrypt this disk**; aparece el paso Passphrase (`eclipse-test-pass`, desechable, se escribe en el
+primer campo, Tab, otra vez, Enter); en Review se marca como guardada la clave de recuperación generada (clic) antes de
+escribir el nombre del disco. La clave de recuperación nunca se lee (sin OCR) ni se necesita. La barra pasa a 14
+segmentos (`step_bar_target(screen, encrypt=True)`).
+
+Cómo se comprueba que el disco está cifrado de verdad, sin root en el host:
+- `disk_is_encrypted`: desde la shell root de tty2 en vivo, antes del primer reinicio, la partición cruda debe ser
+  `crypto_LUKS` (sin ext4 al descubierto), LUKS versión 2, `argon2id` y exactamente 2 ranuras de clave (frase + clave de
+  recuperación). El mismo script la abre con la frase desechable (`cryptsetup open`) para plantar la clave SSH y la cierra.
+- `limine_cmdline_luks`: el `limine.conf` instalado tiene `rd.luks.name=` y `root=/dev/mapper/cryptroot`.
+- `unlock_prompt`: tras el reinicio de la instalación la VM debe quedar en texto de consola simple (glifos grises
+  dispersos sobre negro, `looks_like_text_console`) con SSH en silencio durante tres sondeos. Un sistema que arrancara
+  sin la frase respondería por SSH y haría fallar la ejecución. Si hay `tesseract`, añade el texto OCR al detalle (solo orientativo).
+- `unlock_prompt_differs_from_boot`: la captura del aviso difiere de la pantalla de la sesión iniciada, que no es texto de consola.
+- `--encrypt-wrong-pw` escribe primero `eclipse-wrong-pass`: `unlock_wrong_refused` (la pantalla reacciona, sigue la
+  consola, SSH en silencio) y `unlock_wrong_prompts_again` (sigue esperando 15 s después); la frase correcta escrita
+  después debe arrancar, lo que prueba que el aviso volvió.
+- Con `--reboot-count N` cada reinicio extra se detiene en el aviso y se desbloquea de nuevo.
+
+Sin calibrar (aún no hubo ejecución cifrada): los tres clics (More options, la casilla Encrypt, "I have saved this
+key") no tienen ruta por teclado ni posición conocida. El controlador prueba puntos candidatos (`SCAN_*` en
+`scenario.py`), pasando el puntero primero y conservando el primer clic que cambia visiblemente la pantalla (capturas
+`disk-more-options`, `disk-encrypt-ticked`, `review-recovery-saved`; revisarlas). Si aborta con "no click ... changed
+the screen", leer las capturas y pasar `--click-more FX,FY --click-encrypt FX,FY --click-saved FX,FY` (fracciones de
+pantalla). Conviene `--res 1920x1080` para que Review, que ahora lleva también la clave de recuperación, quepa sin
+desplazamiento. `--stop-at passphrase` se detiene en el paso nuevo.

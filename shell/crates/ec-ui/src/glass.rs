@@ -42,6 +42,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 use ec_protocols::glass::client::eclipse_glass_manager_v1::{self, EclipseGlassManagerV1};
 use ec_protocols::glass::client::eclipse_glass_surface_v1::{self, EclipseGlassSurfaceV1};
+use ec_protocols::glass::{clamp_bevel_scale, BEVEL_SCALE_DEFAULT, BEVEL_SCALE_SINCE};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::overlay;
 use iced::advanced::renderer;
@@ -89,6 +90,24 @@ pub fn set_ui_scale(factor: f32) {
 
 fn ui_scale() -> f32 {
     f32::from_bits(UI_SCALE.load(Ordering::Relaxed))
+}
+
+/// The bevel scale the process's glass panes ask for (`set_bevel_scale`,
+/// ADR 0141): a multiplier on the compositor's global lens bevel band. 1.0 is
+/// the global width, unchanged, and is what nothing sends by default.
+static BEVEL_SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// Set the bevel scale for this process's glass panes, clamped to 0.0..=4.0
+/// as the compositor clamps it. Applied with the next pane send to a
+/// compositor at protocol v4; older compositors ignore it and draw the global
+/// width. Default 1.0.
+pub fn set_bevel_scale(scale: f32) {
+    let clamped = clamp_bevel_scale(f64::from(scale));
+    BEVEL_SCALE.store(clamped.to_bits(), Ordering::Relaxed);
+}
+
+fn bevel_scale() -> f32 {
+    f32::from_bits(BEVEL_SCALE.load(Ordering::Relaxed))
 }
 
 /// Whether this process is the taskbar, whose cells take the light scheme's
@@ -452,6 +471,8 @@ struct Entry {
     last_joins: Vec<u8>,
     /// The clip last sent (`set_clip`, v2).
     last_clip: Option<[i32; 4]>,
+    /// The bevel scale last sent (`set_bevel_scale`, v4), 1.0 until changed.
+    last_bevel_scale: f32,
 }
 
 struct Shared {
@@ -550,8 +571,8 @@ pub fn push_in(mut pane: Pane, viewport: &Rectangle) -> Option<usize> {
 pub fn bootstrap() -> Option<Connection> {
     let conn = Connection::connect_to_env().ok()?;
     let (globals, mut queue) = registry_queue_init::<Dispatcher>(&conn).ok()?;
-    // Up to v3: a v2 bind has no `set_joins`, so joins would never be sent.
-    let manager = bind_manager(&globals, 1..=3);
+    // Up to v4: a v2 bind has no `set_joins`, a v3 bind no `set_bevel_scale`.
+    let manager = bind_manager(&globals, 1..=4);
     CLIP_OK.store(
         manager.as_ref().is_some_and(|m| m.version() >= 2),
         Ordering::Relaxed,
@@ -601,6 +622,7 @@ pub fn surface_created(id: window::Id, surface: &WlSurface) {
                 last: Vec::new(),
                 last_joins: Vec::new(),
                 last_clip: None,
+                last_bevel_scale: BEVEL_SCALE_DEFAULT,
             },
         );
     });
@@ -661,6 +683,7 @@ pub fn attach_surface(id: window::Id, surface: &WlSurface) -> bool {
                 last: Vec::new(),
                 last_joins: Vec::new(),
                 last_clip: None,
+                last_bevel_scale: BEVEL_SCALE_DEFAULT,
             },
         );
         if let Some(c) = sh.conn.as_ref() {
@@ -742,6 +765,13 @@ fn finish(id: Option<window::Id>) {
             let [x, y, w, h] = clip.unwrap_or([0; 4]).map(|v| (v as f32 * k).round() as i32);
             entry.glass.set_clip(x, y, w, h);
             entry.last_clip = clip;
+        }
+        // The bevel scale rides with the panes (ADR 0141): set only when it
+        // changed, and only to a compositor at v4 (a lower object never gets it).
+        let scale = bevel_scale();
+        if scale != entry.last_bevel_scale && entry.glass.version() >= BEVEL_SCALE_SINCE {
+            entry.glass.set_bevel_scale(f64::from(scale));
+            entry.last_bevel_scale = scale;
         }
         FRAME.with(|f| {
             let f = f.borrow();
@@ -837,7 +867,7 @@ fn attach_raw(id: window::Id, w: &dyn window::Window) -> bool {
         return false;
     };
     let qh = queue.handle();
-    let Some(manager) = bind_manager(&globals, 1..=3) else {
+    let Some(manager) = bind_manager(&globals, 1..=4) else {
         return false;
     };
     CLIP_OK.store(manager.version() >= 2, Ordering::Relaxed);
@@ -853,6 +883,7 @@ fn attach_raw(id: window::Id, w: &dyn window::Window) -> bool {
             last: Vec::new(),
             last_joins: Vec::new(),
             last_clip: None,
+            last_bevel_scale: BEVEL_SCALE_DEFAULT,
         },
     );
     SHARED.with(|sh| {

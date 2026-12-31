@@ -9,6 +9,7 @@ description = "the root helper behind ec-setup (D-07 §6). Closed plan in, polki
 publish = false
 
 [dependencies]
+ec-boot = { path = "../../../shell/crates/ec-boot" }
 ec-setup-plan = { path = "../ec-setup-plan" }
 kdl.workspace = true
 # Safe wrappers over openat/fstat/fchown/geteuid: the seed's O_NOFOLLOW walk

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Desktop grid, window menu and scripted drag (COMP-05 §7.1, COMP-13 §2.1,
 //! §2.2): typed calls for `get_desktop_grid`, `switch_desktop_direction`,
-//! `open_window_menu`, `show_window_preview`, `hide_window_preview` and `drag_at`.
+//! `open_window_menu`, `show_window_preview`, `hide_window_preview`,
+//! `show_window_thumbs`, `hide_window_thumbs` and `drag_at`.
 //!
 //! The grid, the switch and the menu are `mode "de"` features; the compositor
 //! answers a `denied` error elsewhere ([`crate::Error::is_denied`]) except for
@@ -200,12 +201,80 @@ impl Client {
         Ok(v.get("hidden").and_then(Value::as_bool).unwrap_or(false))
     }
 
+    /// Show live thumbnails of the windows in `cards` (the group popup's
+    /// rows), each scaled into its slot and cut to `clip`, the popup's
+    /// scroll viewport (global logical px). Replaces the whole set shown
+    /// before and renews the compositor's 30 s safety timer, so the bar
+    /// re-sends it as it scrolls or resizes. Returns the handles drawn: a
+    /// window protected from capture is left out, and the bar draws its own
+    /// placeholder for it. `denied` outside `mode "de"`, under the session
+    /// lock, or while the switcher or overview is up; invalid params for an
+    /// unknown window, a bad rectangle or not 1 to 16 cards.
+    pub fn show_window_thumbs(&mut self, cards: &[ThumbCard], clip: Option<Rect>) -> Result<Vec<u64>> {
+        let v = self.call("show_window_thumbs", thumbs_params(cards, clip))?;
+        v.get("drawn")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_u64).collect())
+            .ok_or_else(|| Error::Protocol("malformed show_window_thumbs reply".into()))
+    }
+
+    /// Take the group thumbnails down. `Ok(true)` when some were up.
+    pub fn hide_window_thumbs(&mut self) -> Result<bool> {
+        let v = self.call("hide_window_thumbs", Value::Null)?;
+        Ok(v.get("hidden").and_then(Value::as_bool).unwrap_or(false))
+    }
+
     /// Scripted drag (needs `misc { scripted-input }`). `Ok(true)` when the
     /// button is being held for `hold_ms` rather than already released.
     pub fn drag_at(&mut self, drag: &Drag) -> Result<bool> {
         let v = self.call("drag_at", drag.params())?;
         Ok(v.get("holding").and_then(Value::as_bool).unwrap_or(false))
     }
+}
+
+/// A rectangle in global logical px.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Rect {
+    fn json(self) -> Value {
+        json!({"x": self.x, "y": self.y, "width": self.width, "height": self.height})
+    }
+}
+
+/// One window's slot in a `show_window_thumbs` call: the picture is scaled to
+/// fit `rect`, aspect kept and centred.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ThumbCard {
+    pub handle: u64,
+    pub rect: Rect,
+    /// Darkening of the picture, `0.0` (none) to `1.0`; sent only when above 0.
+    pub dim: f32,
+}
+
+/// The `show_window_thumbs` params.
+pub fn thumbs_params(cards: &[ThumbCard], clip: Option<Rect>) -> Value {
+    let cards: Vec<Value> = cards
+        .iter()
+        .map(|c| {
+            let mut v = json!({"handle": c.handle, "x": c.rect.x, "y": c.rect.y,
+                   "width": c.rect.width, "height": c.rect.height});
+            if c.dim > 0.0 {
+                v["dim"] = json!(c.dim);
+            }
+            v
+        })
+        .collect();
+    let mut p = json!({ "cards": cards });
+    if let Some(clip) = clip {
+        p["clip"] = clip.json();
+    }
+    p
 }
 
 /// The `show_window_preview` params.
@@ -222,6 +291,32 @@ mod tests {
         assert_eq!(
             preview_params(7, 10.0, 20.0, 120.0, 30.0),
             json!({"id": 7, "x": 10.0, "y": 20.0, "width": 120.0, "height": 30.0})
+        );
+    }
+
+    #[test]
+    fn thumbs_params_carry_the_cards_and_an_optional_clip() {
+        let r = |x| Rect {
+            x,
+            y: 2.0,
+            width: 30.0,
+            height: 40.0,
+        };
+        let card = ThumbCard {
+            handle: 7,
+            rect: r(1.0),
+            dim: 0.0,
+        };
+        assert_eq!(
+            thumbs_params(&[card], None),
+            json!({"cards": [{"handle": 7, "x": 1.0, "y": 2.0, "width": 30.0, "height": 40.0}]})
+        );
+        let dimmed = ThumbCard { dim: 0.5, ..card };
+        assert_eq!(thumbs_params(&[dimmed], None)["cards"][0]["dim"], json!(0.5));
+        let p = thumbs_params(&[card], Some(r(5.0)));
+        assert_eq!(
+            p["clip"],
+            json!({"x": 5.0, "y": 2.0, "width": 30.0, "height": 40.0})
         );
     }
 

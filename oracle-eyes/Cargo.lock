@@ -47,15 +47,17 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "ec-ipc"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
+ "ec-style-tokens",
+ "ec-theme",
  "libc",
  "serde_json",
 ]
 
 [[package]]
 name = "ec-oracle-eyes"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-ipc",
  "kdl",
@@ -66,6 +68,17 @@ dependencies = [
  "tracing-subscriber",
  "wayland-client",
  "wayland-protocols",
+]
+
+[[package]]
+name = "ec-style-tokens"
+version = "0.5.0"
+
+[[package]]
+name = "ec-theme"
+version = "0.5.0"
+dependencies = [
+ "ec-style-tokens",
 ]
 
 [[package]]

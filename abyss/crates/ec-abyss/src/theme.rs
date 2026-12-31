@@ -32,6 +32,10 @@ pub struct ThemeState {
     /// What was last published (and applied).
     appearance: Appearance,
     timer: Option<RegistrationToken>,
+    /// The Eclipse xcursor theme worker (`cursor_sync`), started on the first
+    /// refresh. `cursor_sync_tried` keeps a failed start from retrying.
+    cursor_sync: Option<crate::cursor_sync::CursorSync>,
+    cursor_sync_tried: bool,
 }
 
 impl ThemeState {
@@ -127,7 +131,10 @@ pub fn refresh(state: &mut AbyssState) {
         .accent
         .0
         .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u32);
-    ec_abyss_render::cursor::set_accent(r << 16 | g << 8 | b);
+    let accent = r << 16 | g << 8 | b;
+    ec_abyss_render::cursor::set_accent(accent);
+    request_cursor_theme(state, accent);
+    crate::xwayland::refresh_root_cursor(state, accent);
     let changed = state.theme.appearance != next;
     state.theme.appearance = next;
     crate::trusted_ui::set_scheme(&mut state.trusted_ui, state.theme.scheme());
@@ -138,6 +145,22 @@ pub fn refresh(state: &mut AbyssState) {
         crate::backend::damage_all(state);
     }
     arm(state, now);
+}
+
+/// Hand the accent to the cursor-theme worker, starting it on first use. Off
+/// under `cfg(test)` and with `EC_ABYSS_NO_CURSOR_THEME` set, so tests never
+/// write the user's icon directory.
+fn request_cursor_theme(state: &mut AbyssState, accent: u32) {
+    if cfg!(test) || std::env::var_os("EC_ABYSS_NO_CURSOR_THEME").is_some() {
+        return;
+    }
+    if state.theme.cursor_sync.is_none() && !state.theme.cursor_sync_tried {
+        state.theme.cursor_sync_tried = true;
+        state.theme.cursor_sync = crate::cursor_sync::start(state);
+    }
+    if let Some(sync) = state.theme.cursor_sync.as_mut() {
+        sync.request(accent);
+    }
 }
 
 fn arm(state: &mut AbyssState, now: u32) {

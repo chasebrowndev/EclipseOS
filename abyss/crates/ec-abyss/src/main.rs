@@ -177,6 +177,22 @@ fn init_logging() {
 }
 
 fn main() -> Result<()> {
+    // A fixed mmap threshold, set before any thread exists. glibc raises the
+    // threshold on its own to the size of every large block freed (up to
+    // 32 MiB), after which blocks that size and smaller are carved from the
+    // heap instead of mapped. The wallpaper worker decodes a 4K picture
+    // (about 33 MB) and composes an output-sized buffer (22 MB) on its own
+    // thread, so with the raised threshold both land in that thread's arena,
+    // and an arena keeps its freed pages: 60 to 80 MB resident until exit.
+    // Pinning the threshold keeps any block of 1 MiB or more in its own
+    // mapping, which goes back to the kernel when it is freed. Measured:
+    // 42 MB anonymous after the wallpaper settles, against 104 to 150 MB.
+    // Setting it also turns glibc's dynamic adjustment off.
+    // SAFETY: called once, before any thread exists; mallopt only sets a limit.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+    }
     init_logging();
     // ADR 0102: panics are logged by location (never payload) and, inside a
     // contained feature, turn only that feature off.

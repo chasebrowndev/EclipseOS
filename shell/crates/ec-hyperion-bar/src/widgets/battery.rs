@@ -7,6 +7,7 @@
 //! magnitude hero, then the power profile selector driven by
 //! `ec_services::power_profiles`.
 
+use ec_ui::icons::{icon as sys_icon, Icon};
 use std::time::Duration;
 
 use iced::widget::{button, container, text, Row};
@@ -89,7 +90,7 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
     };
     let (gauge, reading) = gauge_and_reading(battery);
     // Only the reading steps: the gauge is data (its fill, outline and the
-    // charging flow stay as they are), and gold/red are statuses anyway.
+    // charging bolt stay as they are), and gold/red are statuses anyway.
     let face = |lit: bool| {
         let neutral = |c: Color| parts::hover_ink(c, lit);
         Row::new()
@@ -99,7 +100,7 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
                 battery.percent,
                 gauge,
                 ink,
-                app.battery_flow(),
+                battery.state == Charge::Charging,
             ))
             .push(
                 text(battery_text(battery))
@@ -121,14 +122,15 @@ pub fn view(app: &App, frame: ShellFrame) -> Parts<'_> {
 }
 
 /// Low and not charging is the one status the human has to act on, so it is
-/// the one status allowed to leave the neutral palette. Full takes the
-/// accent, on the gauge and the reading alike; charging stays neutral and lets
-/// the energy flow carry the state.
+/// the one status allowed to leave the neutral palette. Full is the ink at
+/// full strength, on the gauge and the reading alike: the strip's one gold is
+/// the active workspace's. Charging stays neutral and the static bolt over the
+/// gauge carries the state.
 fn gauge_and_reading(battery: Battery) -> (Color, Color) {
     if battery.percent <= LOW && battery.state == Charge::Discharging {
         (color::danger(), color::danger())
     } else if battery.state == Charge::Full {
-        (color::accent(), color::accent_text())
+        (color::text(), color::text())
     } else {
         (color::text_secondary(), color::text_secondary())
     }
@@ -150,16 +152,6 @@ pub(crate) fn profile_label(profile: Profile) -> &'static str {
         Profile::PowerSaver => "Power saver",
         Profile::Balanced => "Balanced",
         Profile::Performance => "Performance",
-    }
-}
-
-/// The charge's state, as the drawer's line under the reading.
-fn state_word(state: Charge) -> &'static str {
-    match state {
-        Charge::Charging => "charging",
-        Charge::Discharging => "on battery",
-        Charge::Full => "fully charged",
-        Charge::Unknown => "battery",
     }
 }
 
@@ -214,14 +206,14 @@ pub(crate) fn note_for(snap: &Snapshot) -> Option<String> {
 
 /// The battery drawer. See `view::drawer_view` for its anatomy and ledger.
 ///
-/// Anatomy: the head; the magnitude hero (the percentage, its state and the
-/// time left); the selector, one segmented row, only while smart power
+/// Anatomy: the head; the magnitude hero (the percentage, a bolt while
+/// charging, and the time left); the selector, one segmented row, only while smart power
 /// management is off; one line of why, or the daemon's refusal in danger ink;
 /// then, once the service is ready, the smart power switch under a rule.
 ///
-/// Ledger: the reading is the one live value. It takes the accent only when
-/// the battery is full (the bar's own rule), danger when it is low and
-/// draining, and the text ink otherwise. The selection is neutral.
+/// Ledger: the reading is the one live value, and it never takes the accent:
+/// danger when it is low and draining, the text ink otherwise (the bar's own
+/// rule). The selection is neutral.
 pub(crate) fn sheet(app: &App) -> Sheet {
     let mut s = Sheet::new(parts::drawer_sheet_head("battery"), drawer::HEAD_H);
     let Some(battery) = app.battery else {
@@ -234,10 +226,10 @@ pub(crate) fn sheet(app: &App) -> Sheet {
             &battery.percent.to_string(),
             "%",
             tint,
-            state_word(battery.state),
+            battery.state == Charge::Charging,
             &remaining_text(battery),
         ),
-        drawer::MAGNITUDE_H,
+        drawer::HEAD_SWITCH_H,
     );
     match &app.power.reading {
         Some(PowerState::Ready(snap)) => {
@@ -278,17 +270,13 @@ pub(crate) fn sheet(app: &App) -> Sheet {
         s.row(parts::drawer_error(&elide(&line, DRAWER_ERR_CHARS)));
     } else if let Some(PowerState::Ready(snap)) = &app.power.reading {
         if let Some(note) = note_for(snap) {
-            s.row(parts::drawer_note(&elide(&note, DRAWER_ERR_CHARS)));
+            s.row(parts::drawer_note_flush(&elide(&note, DRAWER_ERR_CHARS)));
         }
     }
     if matches!(app.power.reading, Some(PowerState::Ready(_))) {
         s.rule();
         s.row(parts::drawer_switch_row(
-            parts::mark(
-                crate::icons::symbolic("power-profile-performance"),
-                drawer::MARK,
-                color::text_secondary(),
-            ),
+            sys_icon(Icon::Gauge, drawer::MARK, color::text_secondary()),
             "Smart power management",
             parts::Toggle::new(app.smart_power, Message::SmartPowerSet).lensed(),
         ));
@@ -379,14 +367,17 @@ mod tests {
     }
 
     #[test]
-    fn a_low_battery_on_battery_is_danger_and_full_is_the_accent() {
+    fn a_low_battery_on_battery_is_danger_and_full_is_neutral() {
         let b = |percent, state| Battery {
             percent,
             state,
             remaining: None,
         };
         assert_eq!(gauge_and_reading(b(LOW, Charge::Discharging)).1, color::danger());
-        assert_eq!(gauge_and_reading(b(100, Charge::Full)).1, color::accent_text());
+        assert_eq!(
+            gauge_and_reading(b(100, Charge::Full)),
+            (color::text(), color::text())
+        );
         assert_eq!(
             gauge_and_reading(b(LOW, Charge::Charging)).1,
             color::text_secondary()

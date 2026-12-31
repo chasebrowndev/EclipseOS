@@ -1277,6 +1277,7 @@ pub fn unmap_window(state: &mut AbyssState, window: &Window) {
         "window",
         serde_json::json!({"change": "closed", "handle": handle}),
     );
+    state.ipc.forget_window(window);
     if state.focus.as_ref() == Some(window) {
         state.focus = None;
     }

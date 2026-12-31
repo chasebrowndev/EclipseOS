@@ -6,7 +6,8 @@ yellow accent. Use this as art direction; do not copy any specific screen.
 ## Colour
 - Window / desktop base: #0b0906 (warm near-black — never blue-grey)
 - Secondary surfaces behind glass: #12100b, #1a1712, #1c1913
-- Glass panels: rgba(255,255,255,.035) to .06 fill, backdrop-filter: blur(28-56px) saturate(120-170%).
+- Glass panels: rgba(255,255,255,.035) to .06 fill over the compositor's blur (dual-Kawase, `size` 8,
+  `passes` 4 by default; lower graphics tiers use less).
   The compositor draws the material (blur, saturation, hairline rim, shadow) under the
   surface (COMP-02 §9, C-14); a client only lays the light tint on top and must not paint
   an opaque ground while blur is on. Radii stay concentric with the compositor's mask.
@@ -29,11 +30,12 @@ yellow accent. Use this as art direction; do not copy any specific screen.
 - Top edge highlight: inset 0 1px 0 rgba(255,255,255,.07-.2) — only on the blur-off fallback;
   on glass the compositor's rim lights the edge. Exception: the taskbar's folded strip
   (2-16px tall) keeps its painted top light on glass too, since the rim barely shows there
-- Outer shadow: 0 24-40px 60-90px -20px rgba(0,0,0,.85-.92) — the window's, drawn by the
-  compositor. Cards inside a window carry no drop shadow: white fill + hairline only
-- Bar cells (task chips, pager tiles, launcher) are small glass lozenges: rgba(255,255,255,.05)
-  fill, 1px inside hairline rgba(255,255,255,.10), 0 1px 6px rgba(0,0,0,.30). Hover .08 fill /
-  .14 hairline; press .12 fill, no shadow. The focused chip, the active workspace and the
+- Outer shadow: the window's, drawn by the compositor: an even halo `decoration.shadow.range` (16px)
+  wide with no downward drop, black, about .13 alpha at the window edge and .19 when focused. Cards inside a window carry no drop shadow: white fill + hairline only
+- Bar cells (task chips, pager tiles, launcher) are small glass lozenges: rgba(255,255,255,.09)
+  fill, 1px inside hairline rgba(255,255,255,.10), 0 1px 6px rgba(0,0,0,.30). Hover .13 fill /
+  .14 hairline; press .17 fill, no shadow. (Fills are the on-screen sRGB intent of the `ec-theme` dark cell
+  alphas .014/.024/.034 in linear light, a clear step above the pane, not a tint; measured over #12100b.) The focused chip, the active workspace and the
   launcher's selected row are the same glass a step clearer: a slightly brighter white fill
   (.12) and a crisp white hairline (.20), the neutral drop, and gold on the label only.
   No gold fill, no gold outline, no glow — nothing gold spills past the label, and nothing
@@ -77,12 +79,12 @@ the same rules (ADR 0084).
   inside it. Panes already rim in ink and take neither. The compositor's light cell registers only above about
   .2 alpha over the sheet (measured, GLASS_PROFILING): the rendered rest fill is .26 where this section says
   .05, and the focused cell takes no ink at all (the lift), so its crisp rim carries the selection
-- Bar cells: rgba(26,22,16,.05) fill (darker than the frost: stacked glass moves away from the backdrop), rgba(26,22,16,.12) hairline. Hover darkens: .09 fill / .18 hairline;
-  press .13, no shadow. A focused cell thins to .58 white on hover and .46 on press. A nested cell
+- Bar cells: rgba(26,22,16,.065) fill (darker than the frost: stacked glass moves away from the backdrop), rgba(26,22,16,.12) hairline. Hover darkens: .105 fill / .18 hairline;
+  press .145, no shadow. Focused hairline .18, .24 under the pointer; minimized .05. A focused cell thins to .58 white on hover and .46 on press. A nested cell
   (a control inside a pane) takes the same flat steps, with no vertical ramp.
   Compositor glass does the same: `Look::shade` mixes toward ink. Focused / selected: .70 white and a crisp rgba(26,22,16,.18) hairline,
   gold on the label only. The same rules as dark: glassy, not glowy
-- Shadow: warm and soft, rgba(60,45,20,.18-.28). A light window must not sit in a black halo.
+- Shadow: warm and soft, the same 16px halo and alphas in rgb(60,45,20). A light window must not sit in a black halo.
   Compositor pane glass casts the cell's contact shadow (a pixel down, 6 px fall-off) at rest,
   on hover and on focus; none pressed, none minimized or latent at rest
 - Accent: #f2c33c for marks, rims, knobs and slider handles. **Nothing has a gold ground**
@@ -113,7 +115,7 @@ the same rules (ADR 0084).
   buffer carries `c*a` and alpha `a`, the same effective .70-.72 as a terminal's `alpha=0.72` in either scheme
 - Compositor glass (`eclipse_glass_v1` panes, layer and window glass) in light has no dark smoke
   and no highlight knee. The backdrop is saturated (1.6) and veiled 12% toward paper white
-  (.992,.989,.980), the light twin of dark's 28% smoke, thin enough that the wallpaper's colour and contrast survive. Whitening happens once, in the window
+  (.992,.989,.980), the light twin of dark's 28% `#0e0c09` smoke, thin enough that the wallpaper's colour and contrast survive. Whitening happens once, in the window
   tint: the shader only veils, or the backdrop is whitened twice and the glass reads opaque.
   The bezel seam is .08 and the rim stays white. `Appearance::glass_light()` drives this
 - Compositor titlebars (`mode "de"`) follow the scheme: #faf9f6 (GROUND_L, .980 .976 .965) at the light window tint
@@ -125,9 +127,24 @@ the same rules (ADR 0084).
   with the frames, wells and buttons opaque; the blur and tint are not themeable
 
 ## Accent discipline
+**Never hard-code gold; use the accent colour.** A surface reads `accent` and `accent_text` from
+the live palette, so `general.accent` reaches it. Code that runs before a palette exists takes the
+default from `ec_style_tokens::accent`, the only place its value is written in Rust. Where a
+language cannot import that (CSS, JS, ini, artwork), the literal is a default only. Trusted prompts
+use the compiled-in default and never the user's colour (COMP-10 §5).
+
+Surfaces outside `ec-ui` get it from `ec_ipc::accent` (`get_theme`): the Steam add-on, the remote
+shell's page, the desktop portal, the welcome screen, and the Firefox add-on through its native
+helper. The boot menu cannot ask; the installer passes it to `ec-boot-apply` once and Settings
+with each Startup change.
+Where this file says "gold",
+it means the accent.
+
 The accent (yellow by default) marks state and one live value per screen: the active nav item, the selected
 option, the current slider fill, an "in use" status. Never decorative, never two
-competing yellow areas in one pane, no gradients of it.
+competing yellow areas in one pane, no gradients of it. The bar is the exception to the
+one-per-screen limit: the focused window chip and the active workspace number both take
+the accent.
 
 ## Type
 - **Onest is the one UI face** (SIL OFL, `assets/fonts/Onest-*.ttf`): labels, titles, data, units,
@@ -143,10 +160,10 @@ competing yellow areas in one pane, no gradients of it.
   data 10.5-12px, big numbers 19-38px
 
 ## Structure
-- Window: 1120x720, radius 16px, 1px light border. No traffic-light dots — this is a
+- Window: 1120x720, radius 9px (`decoration.rounding`), 1px light border. No traffic-light dots — this is a
   window manager, so the titlebar is either absent or a thin label row.
 - Notification toast cards: radius 20px (`radius::TOAST`), rounder than windows; with compositor glass, `max(decoration.rounding, 20)`; without it (frost/blur mode) `decoration.rounding`, so the card matches the compositor sheet behind it.
-- Left sidebar 214px: the window tint (rgba(11,9,6,.70) by default) + blur(30px), the same tint as the content column, nav items each with a drawn
+- Left sidebar 214px: the window tint (rgba(11,9,6,.70) by default) over the compositor's blur, the same tint as the content column, nav items each with a drawn
   icon tile (see Art); active item = translucent fill + 3px yellow left bar. Settings' sidebar is the search field pinned on top, the
   Overview, then the sections under five small uppercase group headings (Look & feel, Devices, System, Privacy & accounts, Apps & add-ons)
 - Sidebar footer: small mono status block (uptime, daemon version, device count)
@@ -157,7 +174,9 @@ competing yellow areas in one pane, no gradients of it.
   charge bar + 24h histogram, status metric grid)
 - Then one or two inset list panels: header row, hairline rows
   (rgba(255,255,255,.05-.06)), label left, mono value right
-- Radii: window 16, cards 13-14, inset chips 9-11, pills 99px
+- Radii: window 9, cards 13-14, inset chips 9-11, pills 99px
+- Login and lock: cards and panes 22px, cells 14px, controls pill. Card shadow 0 16px 36px,
+  the same on both screens
 
 ## Controls
 - Toggle: 44x25 pill, yellow with a #0b0906 knob when on; rgba(255,255,255,.13) with a
@@ -201,16 +220,21 @@ Candidate panes: appearance, network, display, sound, input, notifications, powe
 privacy, storage, keybinds, autostart, accounts.
 
 ## Wallpaper
-The default wallpaper is an eclipse ring: a corona ring arcing across the top of the screen over a deep
-indigo ground with broad gold, blue and pink glows, so glass laid over it has rich colour to bend. It is
-generated, not drawn: `ec-assetgen wallpapers` (abyss/crates/ec-assetgen) writes
-`eclipse-{dark,light}-{3840x2160,1920x1080}.png` into `packaging/backgrounds/` (deterministic); every length is a
-fraction of the screen height, so every size is the same picture. `--all` also writes the variants (`fill`,
-`totality`, `crescent`, `twin`, `orbit`, `horizon`, `tilt`) as `eclipse-<variant>-*`; they are not packaged.
+The default wallpaper is a total solar eclipse in black and gold (v0.5.0 "Xanthic"): a black moon disc right of
+centre, a hot gold rim with a bead of light on its upper-left limb, and a corona that falls off into black, a little wider
+than tall like the equatorial streamers. Gold is the only colour: every ramp stop sits between 35 and 48 degrees of hue,
+and #f2c33c is the 0.70 stop. It is low frequency on purpose (large bright gold regions and large black ones, no fine
+detail), because the compositor's blur and the lens glass bend whatever is behind them. The light scheme keeps the same
+contrast on paper white (#faf9f6): the same black moon (warm ink, not blue-black) and the corona laid on the paper in gold,
+never pastel. The moon is the only ink: no outline, ring or dark halo around the gold rim, and the corona never goes darker
+than gold. It is generated, not drawn: `ec-assetgen wallpapers`
+(abyss/crates/ec-assetgen) writes `eclipse-{dark,light}-{3840x2160,1920x1080}.png` into `packaging/backgrounds/`
+(deterministic). The 4K image is the render and the 1080p one is its box-filtered downscale; a faint monochrome grain is
+added before the 8-bit quantisation so the dark gradients do not band. Every length is a fraction of the screen height,
+so every size is the same picture. `--all` also writes the variants (`horizon`, `crescent`) as `eclipse-<variant>-*`;
+`--preview` writes every variant at 1920x1080 only. The variants are not packaged.
 The package installs the default as `/usr/share/backgrounds/eclipseos/eclipse-{dark,light}.png` (and `-1080p`);
-`packaging/etc/abyss.kdl` points `wallpaper.path` at the dark one, and the login screen ships it as
-`greeter.png`. The light variant is the same picture over a pale ground, with near-black rim lines under a
-strong orange glow, for the light scheme.
+`packaging/etc/abyss.kdl` points `wallpaper.path` at the dark one, and the login screen ships it as `greeter.png`.
 
 ## Login and lock builders
 The Settings builders show each tile exactly as the screen draws it: the same plan (`ec_glance::tile`,

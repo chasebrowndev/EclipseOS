@@ -81,6 +81,7 @@ pub struct Logged {
     pub tool: Tool,
     pub args: Vec<String>,
     pub stdin: Option<Vec<u8>>,
+    pub new_key: Option<Vec<u8>>,
 }
 
 type Behaviour = Box<dyn Fn(&Cmd) -> Result<Vec<u8>>>;
@@ -112,6 +113,7 @@ impl FakeRunner {
             tool: c.tool,
             args: c.args.iter().map(|a| a.to_string_lossy().into_owned()).collect(),
             stdin: c.stdin.as_ref().map(|s| s.to_vec()),
+            new_key: c.new_key.as_ref().map(|s| s.to_vec()),
         });
     }
 
@@ -234,7 +236,11 @@ pub fn make_live(p: &Paths) {
          #en_US.UTF-8 UTF-8\n#de_DE.UTF-8 UTF-8\n#de_DE ISO-8859-1\n",
     )
     .unwrap();
-    std::fs::write(&p.live_pacman_conf, "[options]\nHoldPkg = pacman glibc\n").unwrap();
+    std::fs::write(
+        &p.live_pacman_conf,
+        "[options]\nHoldPkg = pacman glibc\n\n#[multilib]\n#Include = /etc/pacman.d/mirrorlist\n",
+    )
+    .unwrap();
     std::fs::create_dir_all(p.sb_keygen.parent().unwrap()).unwrap();
     std::fs::write(&p.sb_keygen, "#!/bin/sh\n").unwrap();
     std::fs::create_dir_all(&p.repo).unwrap();
@@ -293,7 +299,10 @@ pub fn req() -> ec_setup_plan::Request {
             profile: Profile::Standard,
             candidates: vec!["ec-hyperion-bar".into(), "ec-toasts".into()],
             agents: false,
+            encrypt: false,
         },
         password: zeroize::Zeroizing::new("correct horse".into()),
+        passphrase: Default::default(),
+        recovery_key: Default::default(),
     }
 }

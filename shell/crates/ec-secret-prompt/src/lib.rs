@@ -14,6 +14,8 @@ pub mod terminal;
 
 use std::fmt;
 
+use ec_ui::icons::Icon;
+
 /// The exact app-id `/etc/eclipse/policy.kdl` matches to classify this window
 /// `secret`. Changing it silently drops the classification.
 pub const APP_ID: &str = "ec-secret-prompt";
@@ -312,14 +314,14 @@ impl Target {
         }
     }
 
-    /// The symbolic icon at the sheet's head.
-    pub fn glyph(&self) -> &'static str {
+    /// The drawn icon at the sheet's head.
+    pub fn glyph(&self) -> Icon {
         match self {
-            Target::Wifi { .. } => "network-wireless",
-            Target::Bluetooth { .. } => "bluetooth-active",
-            Target::ApiKey { .. } => "dialog-password",
-            Target::Terminal(t) if t.elevated() => "system-lock-screen",
-            Target::Terminal(_) => "dialog-password",
+            Target::Wifi { .. } => Icon::WifiExcellent,
+            Target::Bluetooth { .. } => Icon::Bluetooth,
+            Target::ApiKey { .. } => Icon::Key,
+            Target::Terminal(t) if t.elevated() => Icon::Lock,
+            Target::Terminal(_) => Icon::Key,
         }
     }
 

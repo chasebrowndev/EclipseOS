@@ -183,6 +183,44 @@ impl Motion {
     pub fn snaps(&self) -> bool {
         !self.enabled || self.duration.is_zero()
     }
+
+    /// The same motion over `factor` times the duration. A snapping motion
+    /// stays snapping: zero scaled is zero, and `enabled` is untouched.
+    pub fn scaled(self, factor: f32) -> Motion {
+        Motion {
+            duration: self.duration.mul_f32(factor.max(0.0)),
+            ..self
+        }
+    }
+}
+
+/// How much of the configured duration a sheet (a drawer, the start menu)
+/// takes to roll *out*: 0.82 of the 220 ms default is about 180 ms.
+pub const OPEN_SCALE: f32 = 0.82;
+
+/// How much it takes to roll back *in*. Longer than [`OPEN_SCALE`] by about a
+/// fifth: arriving should feel eager, leaving should feel like settling. A
+/// scale and not a second duration, so `bar.motion.duration-ms` still means
+/// one thing and a snapping motion still snaps.
+pub const CLOSE_SCALE: f32 = 1.0;
+
+/// Where a sheet's content starts to appear, as a fraction of how far open
+/// the sheet is: the rows stay clear until the panel is this far out.
+const CONTENT_FROM: f32 = 0.6;
+
+/// Where the content is fully there. Short on purpose: about 65 ms of an
+/// opening sheet, and the first ~50 ms of a closing one.
+const CONTENT_TO: f32 = 0.95;
+
+/// How opaque a sheet's content is when the sheet is `progress` of the way
+/// open (`0.0..=1.0`). A pure function of the reveal and nothing else, so a
+/// sheet that opens fades its rows in over the last stretch of the slide, and
+/// the same sheet closing fades them out over the first stretch — the content
+/// is gone before the panel has rolled in far — with no clock of its own, and
+/// a reversal mid-flight continues from wherever the reveal is.
+pub fn content_alpha(progress: f32) -> f32 {
+    let t = ((progress - CONTENT_FROM) / (CONTENT_TO - CONTENT_FROM)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 impl Default for Motion {
@@ -268,6 +306,13 @@ impl Spring {
         }
     }
 
+    /// Re-tune to settle in `settle` from rest, keeping the value and the
+    /// velocity: the next leg is a different event (a sheet that was opening
+    /// is now closing) and has its own length, but must not jump.
+    pub fn set_settle(&mut self, settle: Duration) {
+        self.omega = SPRING_K / settle.as_secs_f32().max(f32::EPSILON);
+    }
+
     /// Aim at `target` from wherever the spring is, at whatever speed it is
     /// moving. Value and velocity are untouched — that is the whole contract.
     pub fn retarget(&mut self, target: f32) {
@@ -340,7 +385,13 @@ enum Drive {
 /// velocity. With motion off, or a zero duration, every change snaps.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Animated<T: Animatable = f32> {
+    /// The motion of the leg in flight (see [`Animated::set_target_scaled`]).
     motion: Motion,
+    /// The configured motion: what [`Animated::set_motion`] was last given.
+    base: Motion,
+    /// Where the value may never be drawn: a spring carrying velocity into a
+    /// reversal can swing past either end of a reveal.
+    range: Option<(f32, f32)>,
     value: f32,
     target: f32,
     drive: Drive,
@@ -354,6 +405,8 @@ impl<T: Animatable> Animated<T> {
         let v = value.to_f32();
         Animated {
             motion,
+            base: motion,
+            range: None,
             value: v,
             target: v,
             drive: Drive::Rest,
@@ -369,10 +422,52 @@ impl<T: Animatable> Animated<T> {
     /// Adopt a new motion (a config reload). A value in flight lands at its
     /// target at once, rather than switching curves halfway through a leg.
     pub fn set_motion(&mut self, motion: Motion) {
-        if motion != self.motion {
+        if motion != self.base {
+            self.base = motion;
             self.motion = motion;
             self.snap(T::from_f32(self.target));
         }
+    }
+
+    /// Keep the drawn value inside `lo..=hi`: it stops at a wall rather than
+    /// passing it, and loses the speed it had into the wall. For a reveal
+    /// fraction or an extent, where below zero or past full is not a place
+    /// the thing can be.
+    pub fn set_range(&mut self, lo: f32, hi: f32) {
+        self.range = Some((lo, hi.max(lo)));
+        self.clamp();
+    }
+
+    /// [`Animated::set_range`] builder.
+    pub fn with_range(mut self, lo: f32, hi: f32) -> Self {
+        self.set_range(lo, hi);
+        self
+    }
+
+    fn clamp(&mut self) {
+        let Some((lo, hi)) = self.range else { return };
+        let held = self.value.clamp(lo, hi);
+        if held != self.value {
+            self.value = held;
+            if let Drive::Spring(s) = &mut self.drive {
+                s.value = held;
+                // Keep only speed that carries it back inside.
+                let into_wall = (held == lo && s.velocity < 0.0) || (held == hi && s.velocity > 0.0);
+                if into_wall {
+                    s.velocity = 0.0;
+                }
+            }
+        }
+    }
+
+    /// [`Animated::set_target`] for a leg that takes the configured duration
+    /// times `scale` (see [`OPEN_SCALE`] and [`CLOSE_SCALE`]), starting at
+    /// `now` from the value and speed it has. The configured motion is not
+    /// replaced: a reload still compares against it.
+    pub fn set_target_scaled(&mut self, target: T, scale: f32, now: Instant) {
+        self.tick(now);
+        self.motion = self.base.scaled(scale);
+        self.set_target(target, now);
     }
 
     /// Move toward `target` under `motion`, starting at `now`, without the
@@ -402,6 +497,7 @@ impl<T: Animatable> Animated<T> {
         }
         self.drive = match (self.drive, self.motion.curve) {
             (Drive::Spring(mut s), Curve::Spring) => {
+                s.set_settle(self.motion.duration);
                 s.retarget(target);
                 Drive::Spring(s)
             }
@@ -487,6 +583,7 @@ impl<T: Animatable> Animated<T> {
                 }
             }
         }
+        self.clamp();
         self.last = Some(now);
     }
 
@@ -769,5 +866,93 @@ mod tests {
         assert!(a.value() > 100.0);
         let (_, _) = run(&mut a, t0 + FRAME, DUR * 10);
         assert_eq!(a.value(), 0.0);
+    }
+
+    /// Opening is about 180 ms and closing takes longer; both scale the
+    /// configured duration, and a snapping motion snaps whatever the scale.
+    #[test]
+    fn open_and_close_scale_the_configured_duration() {
+        let open = Motion::DEFAULT.scaled(OPEN_SCALE).duration.as_millis();
+        let close = Motion::DEFAULT.scaled(CLOSE_SCALE).duration.as_millis();
+        assert!((175..=185).contains(&open), "{open}");
+        assert!(close > open + 20, "{close} vs {open}");
+        assert!(Motion::SNAP.scaled(1.5).snaps());
+        let off = Motion {
+            enabled: false,
+            ..Motion::DEFAULT
+        };
+        assert!(off.scaled(OPEN_SCALE).snaps());
+        let zero = Motion {
+            duration: Duration::ZERO,
+            ..Motion::DEFAULT
+        };
+        assert!(zero.scaled(CLOSE_SCALE).snaps());
+    }
+
+    /// A leg's scale applies to the leg and not to the configuration: a
+    /// reload with the same motion does not land a value in flight.
+    #[test]
+    fn a_scaled_leg_is_faster_without_replacing_the_configured_motion() {
+        let t0 = Instant::now();
+        let mut fast = Animated::new(0.0, Motion::DEFAULT);
+        let mut slow = Animated::new(0.0, Motion::DEFAULT);
+        fast.set_target_scaled(1.0, OPEN_SCALE, t0);
+        slow.set_target_scaled(1.0, 1.5, t0);
+        let (_, t_fast) = run(&mut fast, t0, DUR * 10);
+        let (_, t_slow) = run(&mut slow, t0, DUR * 10);
+        assert!(t_fast < t_slow, "{t_fast:?} vs {t_slow:?}");
+        let mut a = Animated::new(0.0, Motion::DEFAULT);
+        a.set_target_scaled(1.0, OPEN_SCALE, t0);
+        a.set_motion(Motion::DEFAULT);
+        assert!(a.animating(), "an unchanged configuration leaves the leg alone");
+    }
+
+    /// Reversing a sheet that is moving fast cannot swing it past either end.
+    #[test]
+    fn a_range_holds_a_reversal_inside_its_walls() {
+        let t0 = Instant::now();
+        let mut a = Animated::new(0.0, Motion::DEFAULT).with_range(0.0, 1.0);
+        a.set_target_scaled(1.0, OPEN_SCALE, t0);
+        let mut now = t0;
+        let mut seen = Vec::new();
+        for (ms, target) in [(56u64, 0.0), (48, 1.0), (40, 0.0), (32, 1.0), (24, 0.0)] {
+            for _ in 0..(ms / 8) {
+                now += Duration::from_millis(8);
+                a.tick(now);
+                seen.push(a.value());
+            }
+            a.set_target_scaled(target, CLOSE_SCALE, now);
+        }
+        for _ in 0..200 {
+            now += Duration::from_millis(8);
+            a.tick(now);
+            seen.push(a.value());
+        }
+        assert!(seen.iter().all(|v| (0.0..=1.0).contains(v)), "{seen:?}");
+        assert_eq!(a.value(), 0.0);
+        assert!(!a.animating());
+    }
+
+    /// The content stays clear until the sheet is about 60% out, is fully
+    /// there at 95%, and rises smoothly in between — both ways, since it is a
+    /// function of the reveal and nothing else.
+    #[test]
+    fn content_alpha_is_a_monotonic_ramp_over_the_last_of_the_slide() {
+        assert_eq!(content_alpha(0.0), 0.0);
+        assert_eq!(content_alpha(0.6), 0.0);
+        assert_eq!(content_alpha(0.95), 1.0);
+        assert_eq!(content_alpha(1.0), 1.0);
+        assert_eq!(content_alpha(-3.0), 0.0);
+        assert_eq!(content_alpha(7.0), 1.0);
+        let mut prev = 0.0;
+        for i in 0..=1000 {
+            let a = content_alpha(i as f32 / 1000.0);
+            assert!((0.0..=1.0).contains(&a));
+            assert!(a >= prev, "not monotonic at {i}");
+            assert!(a - prev < 0.02, "a step at {i}: {prev} -> {a}");
+            prev = a;
+        }
+        let mid = content_alpha(0.775);
+        assert!((mid - 0.5).abs() < 0.01, "{mid}");
     }
 }

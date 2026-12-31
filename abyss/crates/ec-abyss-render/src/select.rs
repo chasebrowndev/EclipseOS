@@ -19,11 +19,12 @@ use ec_abyss_config::Config;
 use smithay::{
     backend::renderer::{
         element::{
-            solid::{SolidColorBuffer, SolidColorRenderElement},
+            solid::SolidColorRenderElement,
             texture::{TextureBuffer, TextureRenderElement},
-            Kind,
+            Id, Kind,
         },
         gles::{element::PixelShaderElement, GlesPixelProgram, GlesRenderer, GlesTexture},
+        utils::CommitCounter,
     },
     input::keyboard::Keysym,
     output::Output,
@@ -46,10 +47,10 @@ use crate::context::PerContext;
 /// a miss-click: a 0x0 rectangle is still a rectangle it could act on.
 const MIN_EDGE: i32 = 8;
 
-/// The band: a 2px accent ring just outside the selection, outer radius 10,
+/// The band: a 2px square-cornered accent ring just outside the selection,
 /// so it frames what will be sent without covering any of it.
 const BAND_WIDTH: i32 = 2;
-const BAND_RADIUS: f32 = 8.0;
+const BAND_RADIUS: f32 = 0.0;
 
 /// The size readout sits this far below and right of the cursor.
 const READOUT_OFFSET: i32 = 12;
@@ -133,13 +134,35 @@ struct SelectGpu {
     border_failed: bool,
 }
 
+/// One rectangle of the dim, in physical pixels. Kept as plain parts rather
+/// than a `SolidColorBuffer` so its geometry can be set from shared rounded
+/// edges.
+#[derive(Debug)]
+struct DimPiece {
+    id: Id,
+    commit: CommitCounter,
+    rect: Rectangle<i32, Physical>,
+    color: [f32; 4],
+}
+
+impl Default for DimPiece {
+    fn default() -> Self {
+        Self {
+            id: Id::new(),
+            commit: CommitCounter::default(),
+            rect: Rectangle::default(),
+            color: [0.0; 4],
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Cache {
     band: Option<PixelShaderElement>,
     band_color: [f32; 4],
     /// Above, below, left and right of the selection; the first alone is the
     /// whole output before the drag starts.
-    dim: [SolidColorBuffer; 4],
+    dim: [DimPiece; 4],
     /// Keyed by (w, h, raster scale).
     readout: Option<((i32, i32, usize), TextureBuffer<GlesTexture>)>,
     hint: Option<(usize, TextureBuffer<GlesTexture>)>,
@@ -415,7 +438,7 @@ pub fn selector_elements(
         }
     }
 
-    // The band, one rounded ring just outside the selection.
+    // The band, one square ring just outside the selection.
     if let (Some(r), Some(program)) = (local, border) {
         let g = BAND_WIDTH;
         let area = Rectangle::new(r.loc - Point::from((g, g)), r.size + Size::from((2 * g, 2 * g)));
@@ -434,16 +457,25 @@ pub fn selector_elements(
 
     // The dim: what will not be sent.
     let dim = premul(pal.selection_dim, fade_in);
-    for (buffer, r) in cache.dim.iter_mut().zip(dim_rects(local, logical)) {
+    for (piece, r) in cache.dim.iter_mut().zip(dim_rects(local, logical)) {
         if r.size.w <= 0 || r.size.h <= 0 {
             continue;
         }
-        buffer.update(r.size, dim);
-        out.push(AbyssRenderElement::Solid(SolidColorRenderElement::from_buffer(
-            buffer,
-            phys(r.loc, scale),
-            scale,
-            1.0,
+        // Edges are rounded to physical pixels once and shared, so at a
+        // fractional scale neighbouring rectangles meet exactly instead of
+        // leaving a one-pixel unshaded seam at the selection's edge.
+        let (tl, br) = (phys(r.loc, scale), phys(r.loc + r.size.to_point(), scale));
+        let rect = Rectangle::new(tl, (br - tl).to_size());
+        if piece.rect != rect || piece.color != dim {
+            piece.rect = rect;
+            piece.color = dim;
+            piece.commit.increment();
+        }
+        out.push(AbyssRenderElement::Solid(SolidColorRenderElement::new(
+            piece.id.clone(),
+            rect,
+            piece.commit,
+            dim,
             Kind::Unspecified,
         )));
     }
@@ -473,7 +505,7 @@ pub(crate) fn sketch(
                 hud::shape(
                     (r.size.w + 2 * g) as usize,
                     (r.size.h + 2 * g) as usize,
-                    BAND_RADIUS + g as f32,
+                    BAND_RADIUS,
                     None,
                     Some((g as f32, pal.accent)),
                     dev,

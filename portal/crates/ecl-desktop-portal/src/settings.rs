@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! `org.freedesktop.portal.Settings`: `org.freedesktop.appearance` from Eclipse
-//! tokens (dark, gold) with an optional `~/.config/eclipse/appearance.conf`.
+//! tokens (dark) and the desktop accent, with an optional
+//! `~/.config/eclipse/appearance.conf` over both.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ecl_portal_core::settings::{self, parse_appearance, Appearance};
+use ecl_portal_core::settings::{self, parse_appearance_over, Appearance};
 use ecl_portal_core::val::Val;
 use zbus::{Connection, OwnedVariant};
 
@@ -68,19 +69,34 @@ pub fn conf_path(config_dir: &Path) -> std::path::PathBuf {
     config_dir.join(CONF)
 }
 
-/// Current appearance from the keys file (defaults when absent/unreadable).
-pub fn load(config_dir: &Path) -> Appearance {
+/// The defaults in the desktop accent, `None` when no compositor answers.
+pub fn desktop() -> Option<Appearance> {
+    let rgb = ec_ipc::accent::accent()?.fill;
+    let c = |shift: u32| f64::from((rgb >> shift) & 0xff) / 255.0;
+    Some(Appearance {
+        accent: (c(16), c(8), c(0)),
+        ..Appearance::default()
+    })
+}
+
+/// The keys file over `base` (`base` alone when absent/unreadable).
+pub fn load(config_dir: &Path, base: Appearance) -> Appearance {
     std::fs::read_to_string(conf_path(config_dir))
-        .map(|t| parse_appearance(&t))
-        .unwrap_or_default()
+        .map(|t| parse_appearance_over(base, &t))
+        .unwrap_or(base)
 }
 
 /// Poll the keys file and emit `SettingChanged` for each difference.
 pub async fn watch(shared: Arc<Shared>, conn: Connection) {
     let mut tick = tokio::time::interval(Duration::from_secs(2));
+    // Kept across a silent compositor, so the accent does not flap back.
+    let mut base = Appearance::default();
     loop {
         tick.tick().await;
-        let new = load(&shared.config_dir);
+        if let Ok(Some(now)) = tokio::task::spawn_blocking(desktop).await {
+            base = now;
+        }
+        let new = load(&shared.config_dir, base);
         let old = std::mem::replace(&mut *lock(&shared.appearance), new);
         for (ns, key, val) in settings::changes(&old, &new) {
             let Some(v) = from_val(&val) else { continue };

@@ -29,8 +29,8 @@ Steam's classes are hashed and change every release, so `steam-glass.js` keys
 on **colour values** (`#0e141b`, `#171d25`, `#23262e`, `#1a9fff`, ...): it walks
 each stylesheet and, for every rule painting one, appends a same-selector rule
 with the glass equivalent. Surface greys become smoked-glass tints and
-white-alpha steps from `docs/STYLE.md`; Steam's blue accent becomes gold,
-used for state only.
+white-alpha steps from `docs/STYLE.md`; Steam's blue accent becomes the
+desktop accent (`general.accent`, followed live), used for state only.
 
 ## The window needs blur from abyss
 

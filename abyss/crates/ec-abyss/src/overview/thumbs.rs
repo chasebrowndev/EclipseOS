@@ -209,12 +209,17 @@ pub fn commit_key(surface: &WlSurface) -> u64 {
 #[derive(Default)]
 pub struct Thumbs {
     pub store: ThumbStore,
+    /// The group popup's thumbnails, when shown (`overview::group`).
+    pub group: super::group::Group,
     retry: Option<RegistrationToken>,
 }
 
 impl std::fmt::Debug for Thumbs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Thumbs").field("store", &self.store).finish()
+        f.debug_struct("Thumbs")
+            .field("store", &self.store)
+            .field("group", &self.group)
+            .finish()
     }
 }
 

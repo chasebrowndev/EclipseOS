@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!--
+  Changing the startup look: /usr/lib/eclipse/ec-boot-apply, which accepts only
+  `apply` (three on/off lines on stdin) or `reset`, and edits limine.conf and
+  /etc/eclipse/boot.conf. auth_admin with no keep, in the active session only:
+  every change asks.
+
+  Authority-bearing: reviewed line by line, like the helper it gates (F-07 §4).
+-->
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>EclipseOS</vendor>
+  <vendor_url>https://github.com/chasebrowndev/EclipseOS</vendor_url>
+
+  <action id="org.eclipse.boot.apply">
+    <description>Change what the computer shows while starting</description>
+    <message>Authentication is required to change the startup screen</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/eclipse/ec-boot-apply</annotate>
+  </action>
+</policyconfig>

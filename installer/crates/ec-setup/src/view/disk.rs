@@ -4,7 +4,8 @@
 //! Hero: the disks themselves, as cards each carrying a proportional bar of what
 //! is on it. What is on the chosen disk in exact terms, and what this version
 //! cannot do (D-07 §4.2: the whole disk, and only the whole disk), are under
-//! "More options". With no disk to list the step says so in plain words, says
+//! "More options", along with the one choice about the disk itself: an "Encrypt
+//! this disk" tick, off until chosen. With no disk to list the step says so in plain words, says
 //! what to check and offers Rescan: it is never a dead end without a reason.
 //! The accented value: the chosen disk's card. Nothing is preselected: erasing
 //! a disk is a choice.
@@ -84,6 +85,7 @@ pub fn body(m: &Model) -> Body<'_> {
     blocks.push(cards.into());
 
     if m.more {
+        blocks.push(encrypt_tick(m.encrypt));
         if let Some(d) = m.selected_disk() {
             blocks.push(partitions(d));
         }
@@ -92,7 +94,6 @@ pub fn body(m: &Model) -> Body<'_> {
                 "alongside another system",
                 "keep existing partitions",
                 "custom layout",
-                "encryption",
                 "swap",
             ]
             .into_iter()
@@ -123,6 +124,29 @@ pub fn body(m: &Model) -> Body<'_> {
         blocks,
         scroll: true,
     }
+}
+
+/// The "Encrypt this disk" tick and its one plain line, in the Apps step's
+/// tick style (a white bar, never a second yellow).
+fn encrypt_tick<'a>(on: bool) -> El<'a, Message> {
+    let content = row![
+        parts::mono(
+            if on { "[x]" } else { "[ ]" },
+            if on { color::text() } else { color::text_tertiary() },
+        ),
+        parts::strong("Encrypt this disk"),
+    ]
+    .spacing(space::CHIP_GAP)
+    .align_y(Alignment::Center);
+    column![
+        parts::pick(content, on, false, Some(Message::ToggleEncrypt(!on))),
+        container(parts::body(
+            "The disk stays locked until you type a passphrase when the computer starts."
+        ))
+        .padding([0.0, space::CARD]),
+    ]
+    .spacing(space::CHIP_GAP)
+    .into()
 }
 
 fn disk_card(d: &Disk, selected: bool) -> El<'_, Message> {

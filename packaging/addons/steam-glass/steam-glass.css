@@ -2,11 +2,12 @@
 /* steam-glass base layer: the parts of Steam's UI that are stable enough to
    name. Everything keyed on a hashed class is done by value in steam-glass.js.
    Tokens are docs/STYLE.md: smoked glass under a light tint, hairlines not
-   shadows, gold for state only, never a glow. */
+   shadows, accent for state only, never a glow. */
 
 :root {
-  --ec-gold: #f2c33c;
-  --ec-gold-text: #f5cf5c;
+  /* Defaults; the injector appends the desktop accent. */
+  --ec-accent: #f2c33c;
+  --ec-accent-text: #f5cf5c;
   --ec-hairline: rgba(255, 255, 255, .10);
   --ec-hairline-strong: rgba(255, 255, 255, .16);
   --ec-text: #fff;
@@ -40,5 +41,5 @@
 }
 
 ::selection {
-  background: rgba(242, 195, 60, .28);
+  background: color-mix(in srgb, var(--ec-accent) 28%, transparent);
 }

@@ -5,7 +5,9 @@ use crate::draw::{DrawList, IconId, PaneState, PaneTone, Rim};
 use crate::frame::TabStyle;
 use crate::geom::{Point, Rect};
 use crate::hit::{HitTree, Layer};
-use crate::state::{UiState, WidgetId, accent_label, accent_surface, chip, label_colour, surface};
+use crate::state::{
+    UiState, WidgetId, accent_label, accent_surface, chip_over_glass, label_colour, surface,
+};
 use crate::text::{Measure, TextRun, geometry};
 use crate::tokens::{Palette, Rgba, alpha, metrics, radius, size, space};
 
@@ -238,23 +240,25 @@ pub fn draw(
     if style == TabStyle::Hidden {
         return;
     }
-    if style == TabStyle::Flat {
-        if out.glass {
-            out.glass_pane(l.strip, 0.0, PaneTone::Plain, PaneState::Rest, 1.0);
-        } else {
-            out.rect(l.strip, 0.0, pal.bar_tint, None);
-            out.rect(
-                Rect::new(
-                    l.strip.x,
-                    l.strip.bottom() - metrics::RIM_W,
-                    l.strip.w,
-                    metrics::RIM_W,
-                ),
-                0.0,
-                pal.hairline,
-                None,
-            );
-        }
+    // The strip's ground is the window's glass in glass mode, for both styles: the same
+    // compositor pane as the content, so the titlebar flows into the strip. Without a
+    // ground the window's clear shows there at window opacity, a dark band under the
+    // titlebar. Off glass, Flat paints its tint and hairline; Floating's clear is the ground.
+    if out.glass {
+        out.glass_pane(l.strip, 0.0, PaneTone::Plain, PaneState::Rest, 1.0);
+    } else if style == TabStyle::Flat {
+        out.rect(l.strip, 0.0, pal.bar_tint, None);
+        out.rect(
+            Rect::new(
+                l.strip.x,
+                l.strip.bottom() - metrics::RIM_W,
+                l.strip.w,
+                metrics::RIM_W,
+            ),
+            0.0,
+            pal.hairline,
+            None,
+        );
     }
     for c in &l.cells {
         let tab = &tabs[c.index];
@@ -269,7 +273,14 @@ pub fn draw(
         let show_bg =
             style == TabStyle::Floating || tab.active || st.hover || st.focus_kb || st.pressed;
         if show_bg {
-            chip(out, c.rect, radius::INSET, st, (fill, rim));
+            chip_over_glass(
+                out,
+                c.rect,
+                radius::INSET,
+                st,
+                (fill, rim),
+                metrics::TAB_PANE_ALPHA,
+            );
         }
         if let Some(b) = tab.badges.iter().find(|b| is_progress(**b)) {
             progress_line(c.rect, *b, pal, out);
@@ -331,7 +342,14 @@ pub fn draw(
             let cst = ui.control(c.close_id, false, false);
             if cst.hover || cst.pressed || cst.focus_kb {
                 let (cf, cr) = surface(pal, cst);
-                chip(out, c.close, radius::INSET, cst, (cf, cr));
+                chip_over_glass(
+                    out,
+                    c.close,
+                    radius::INSET,
+                    cst,
+                    (cf, cr),
+                    metrics::TAB_PANE_ALPHA,
+                );
             }
             let ic = icon_box(c.close);
             out.icon(IconId::Close, ic, label_colour(pal, cst));
@@ -340,7 +358,14 @@ pub fn draw(
     let nst = ui.control(l.new_tab_id, false, false);
     let (nf, nr) = surface(pal, nst);
     if style == TabStyle::Floating || nst.hover || nst.pressed || nst.focus_kb {
-        chip(out, l.new_tab, radius::INSET, nst, (nf, nr));
+        chip_over_glass(
+            out,
+            l.new_tab,
+            radius::INSET,
+            nst,
+            (nf, nr),
+            metrics::TAB_PANE_ALPHA,
+        );
     }
     out.icon(IconId::Plus, icon_box(l.new_tab), label_colour(pal, nst));
 }

@@ -6,8 +6,9 @@ Read the root `CLAUDE.md` first. Governing spec: ADR 0089, D-01 §3.5, §4.1.
   stands between greetd and the only way to log in.
 - `ec-greeter-apply` writes only what it serialised or encoded itself. It never
   parses a PNG from a user and never copies input bytes to disk.
-- `ec-greeter-run` must always reach regreet. Any problem falls back to the
-  shipped `/etc/eclipse/greetd` files.
+- `ec-greeter-run` runs `ec-greeter-ui` and leaves a marker if it fails; `ec-greeter-session`
+  (packaging/bin) then runs `ec-greeter-tty`, the text login (ADR 0126, amendment 2026-12-15;
+  regreet is gone). The text login logs and echoes nothing typed.
 - No dependency on a desktop crate or `ec-ui`: this package has no edge to the
   desktop packages, so removing one cannot take the login screen with it.
 - `Settings::parse` checks a layout's shape with `ec_layout::validate_shape`, so a file may

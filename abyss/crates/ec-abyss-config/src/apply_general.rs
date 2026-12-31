@@ -108,7 +108,10 @@ impl Config {
                     }
                 }
                 "drop-guide-color" => match arg(n).and_then(KdlValue::as_string).and_then(parse_color) {
-                    Some(c) => self.general.drop_guide_color = c,
+                    Some(c) => {
+                        self.general.drop_guide_color = c;
+                        self.look_set.drop_guide_color = true;
+                    }
                     None => self.reject(n, "bad color for \"drop-guide-color\""),
                 },
                 "color-scheme" => match arg(n).and_then(KdlValue::as_string) {
@@ -184,7 +187,10 @@ impl Config {
                 }
                 "col-active-border" | "col-inactive-border" => {
                     match arg(n).and_then(KdlValue::as_string).and_then(parse_color) {
-                        Some(c) if name.starts_with("col-active") => self.general.col_active = c,
+                        Some(c) if name.starts_with("col-active") => {
+                            self.general.col_active = c;
+                            self.look_set.col_active = true;
+                        }
                         Some(c) => self.general.col_inactive = c,
                         None => self.reject(n, format!("bad color for {name:?}")),
                     }

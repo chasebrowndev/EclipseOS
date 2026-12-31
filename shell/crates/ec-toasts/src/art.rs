@@ -2,18 +2,20 @@
 //! A notification's picture: the `image-data` pixels if it sent any, else its
 //! icon (a path, a `file://` URI or a theme name), else the desktop entry's
 //! icon. Resolved once when the notification arrives, never from the view:
-//! the theme lookup walks the disk.
+//! the theme lookup walks the disk. A standard icon name the shell draws
+//! itself (`dialog-warning`, `network-wireless`, ...) is answered from
+//! `ec_ui::icons` and never touches the disk; any other name is the app's own
+//! and comes from hicolor.
 
 use std::path::{Path, PathBuf};
 
 use iced::widget::{image, svg};
 
 use ec_services::notifications::Notification;
+use ec_ui::icons::Icon;
 
 /// The theme the lookup starts from; the crate follows `Inherits=`.
 const THEME: &str = "hicolor";
-/// Asked second: it ships the standard action and status icons.
-const FALLBACK_THEME: &str = "Adwaita";
 /// The size the lookup asks the theme for; the card draws it smaller.
 const LOOKUP: u16 = 64;
 
@@ -22,6 +24,8 @@ const LOOKUP: u16 = 64;
 pub enum Art {
     Raster(image::Handle),
     Svg(svg::Handle),
+    /// A standard icon name the shell draws itself.
+    Drawn(Icon),
     /// Nothing resolved: the view draws the app's initial on a glass tile.
     None,
 }
@@ -35,6 +39,9 @@ pub fn resolve(n: &Notification) -> Art {
         if img.width > 0 && img.height > 0 && want == Some(img.rgba.len()) {
             return Art::Raster(image::Handle::from_rgba(img.width, img.height, img.rgba.clone()));
         }
+    }
+    if let Some(drawn) = Icon::from_name(n.icon.as_str()) {
+        return Art::Drawn(drawn);
     }
     [n.icon.as_str(), n.desktop_entry.as_str()]
         .into_iter()
@@ -59,13 +66,11 @@ fn path_for(name: &str) -> Option<PathBuf> {
     if direct.is_absolute() {
         return direct.is_file().then(|| direct.to_path_buf());
     }
-    [THEME, FALLBACK_THEME].into_iter().find_map(|theme| {
-        freedesktop_icons::lookup(name)
-            .with_size(LOOKUP)
-            .with_theme(theme)
-            .with_cache()
-            .find()
-    })
+    freedesktop_icons::lookup(name)
+        .with_size(LOOKUP)
+        .with_theme(THEME)
+        .with_cache()
+        .find()
 }
 
 #[cfg(test)]
@@ -95,6 +100,23 @@ mod tests {
             rgba: vec![0; 8],
         });
         assert!(matches!(resolve(&n), Art::None));
+    }
+
+    #[test]
+    fn a_standard_name_is_drawn_and_an_app_name_is_not() {
+        let named = |icon: &str| Notification {
+            icon: icon.into(),
+            ..Notification::default()
+        };
+        assert!(matches!(
+            resolve(&named("dialog-warning")),
+            Art::Drawn(Icon::Warning)
+        ));
+        assert!(matches!(
+            resolve(&named("dialog-information-symbolic")),
+            Art::Drawn(Icon::Info)
+        ));
+        assert!(matches!(resolve(&named("ec-no-such-app-icon")), Art::None));
     }
 
     #[test]

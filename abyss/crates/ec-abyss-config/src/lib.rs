@@ -32,6 +32,7 @@ pub mod edit;
 pub mod gfx;
 pub mod input;
 pub mod meta;
+pub mod nightlight;
 pub mod outputs;
 pub mod schema;
 pub mod transitions;
@@ -133,6 +134,7 @@ pub struct Config {
     pub virtual_pointer: VirtualPointer,
     pub xwayland: Xwayland,
     pub idle: Idle,
+    pub night_light: nightlight::NightLight,
     pub misc: Misc,
     pub setup: Setup,
     pub launcher: Launcher,
@@ -215,6 +217,7 @@ impl Default for Config {
             virtual_pointer: VirtualPointer::default(),
             xwayland: Xwayland::default(),
             idle: Idle::default(),
+            night_light: nightlight::NightLight::default(),
             misc: Misc::default(),
             setup: Setup::default(),
             launcher: Launcher::default(),
@@ -710,6 +713,7 @@ impl Config {
                 "virtual-pointer" => self.apply_exe_allow(node, "virtual-pointer"),
                 "xwayland" => self.apply_xwayland(node),
                 "idle" => self.apply_idle(node),
+                "night-light" => self.apply_night_light(node),
                 "misc" => self.apply_misc(node),
                 "setup" => self.apply_setup(node),
                 "mode" => match arg(node).and_then(KdlValue::as_string) {

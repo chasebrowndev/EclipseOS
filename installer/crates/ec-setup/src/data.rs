@@ -672,6 +672,19 @@ pub fn machine_model() -> Option<String> {
     ec_setup_plan::model_slug(&read("sys_vendor"), &[&family, &product])
 }
 
+/// 20 bytes from the kernel's random source, for the disk recovery key. `None`
+/// when it cannot be read: the caller leaves encryption off rather than invent
+/// a key from the clock.
+pub fn urandom20() -> Option<[u8; 20]> {
+    use std::io::Read;
+    let mut b = [0u8; 20];
+    std::fs::File::open("/dev/urandom")
+        .ok()?
+        .read_exact(&mut b)
+        .ok()?;
+    Some(b)
+}
+
 /// Four random hex digits for `eclipse-<suffix>`, from the kernel's
 /// per-read random UUID. Falls back to the low bits of the clock.
 pub fn host_suffix() -> String {
@@ -742,8 +755,8 @@ mod tests {
             "mako",
         ];
         catalog.extend(APPS.iter().map(|a| a.id));
-        assert_eq!(catalog.len(), 16);
-        assert!(catalog.contains(&"app-bluetooth-ui") && catalog.contains(&"app-browser"));
+        assert_eq!(catalog.len(), 17);
+        assert!(catalog.contains(&"app-bluetooth-ui") && catalog.contains(&"app-gaming"));
 
         // Every slot choice but `none` is a catalog id, and nothing else is.
         for s in &SLOTS {
@@ -759,7 +772,7 @@ mod tests {
         ] {
             let mut c = Choices::for_profile(p);
             // Everything ticked, the last non-none choice in every slot.
-            c.apps = [true; 9];
+            c.apps = [true; 10];
             for (i, s) in SLOTS.iter().enumerate() {
                 c.slots[i] = s.choices[s.choices.len() - 2];
             }

@@ -215,10 +215,10 @@ impl Default for LensGlass {
     }
 }
 
-/// Default `frost.tint`: STYLE.md's `#1a1712` surface at 40%, straight alpha.
-pub const FROST_TINT: [f32; 4] = [0.102, 0.091, 0.071, 0.4];
+/// Default `frost.tint`: the dark theme's `frost_tint` seed `#17140f` (ec-theme) at 40%, straight alpha.
+pub const FROST_TINT: [f32; 4] = [23.0 / 255.0, 20.0 / 255.0, 15.0 / 255.0, 0.4];
 
-/// `blur { frost { tint "#1a171266" } }`.
+/// `blur { frost { tint "#17140f66" } }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrostBlur {
     /// Mixed over the blurred backdrop; its alpha is the mix amount.

@@ -50,6 +50,9 @@ pub const SETUP_PROFILES: &[&str] = &["minimal", "standard", "full", "agentic"];
 /// `mode` values (COMP-17 §2, ADR 0062).
 pub const MODES: &[&str] = &["wm", "hybrid", "de"];
 
+/// `night-light.schedule` values (ADR 0142).
+pub const NIGHT_LIGHT_SCHEDULES: &[&str] = &["off", "custom"];
+
 /// Component-slot catalog (COMP-17 §2.2). An id outside the slot's list is a
 /// parse error naming the key. Mirrors the root-owned catalog of D-07 §4.1.
 pub const COMPONENT_BARS: &[&str] = &["ec-hyperion-bar", "waybar", "quickshell", "none"];
@@ -128,20 +131,29 @@ pub const TABLE: &[Key] = &[
        (`general.hot-corners.*`). Thumbnails are drawn by the compositor and \
        never leave it; a window redacted from capture is a placeholder card \
        with a padlock and no title, and one hidden from capture altogether \
-       has no card. Entering `de` floats every tiled window where it is; \
+       has no card. The taskbar's group list gets live thumbnails of its \
+       windows the same way (`show_window_thumbs` / `hide_window_thumbs`: the \
+       bar names a slot per window and a scroll clip, the compositor draws \
+       each window into its slot above the bar, takes no input, redacts as \
+       above, and drops them after 30 s unless the bar renews them). \
+       Entering `de` floats every tiled window where it is; \
        leaving re-tiles them where they were. Under `de` the taskbar follows \
        the KDE task manager: window chips group by application (a group shows \
        the app and its window count; a click on a group of one acts as on any \
-       chip, on several it lists the windows, and a row brings that window \
-       forward; a pinned app merges with its group, and a `secret` window is \
-       never grouped nor named in the list), a right click on a chip or a \
-       list row opens the compositor's own window menu at the pointer, the \
+       chip, on several it rolls a glass drawer of cards out under the chip, one \
+       per window with its icon, title and a live thumbnail the compositor \
+       draws (a protected window shows its icon instead), and a card brings \
+       that window forward; the arrow keys move between cards, Enter raises, \
+       Delete closes, Escape dismisses; a pinned app merges with its group, \
+       and a `secret` window is never grouped nor named in a card), a right \
+       click on a chip or a card opens the compositor's own window menu at the pointer, the \
        pager is the desktop grid (`general.desktop-rows`) cut to the desktops \
        with windows on them and the active one, which is marked, a click on \
        a tile switches to it and the wheel over \
        the grid steps through the desktops, resting the pointer on a window's \
        chip for about 400 ms shows that window's hover preview (drawn by the \
-       compositor, not for a group of several windows), and the widget area \
+       compositor; a group of several windows shows live thumbnails in its \
+       drawer instead), and the widget area \
        gains a bell that opens the notification history (newest first, \
        dismiss per entry, Clear all, and the action buttons of a notification \
        still on screen; a dot means unseen history). `wm` and `hybrid` keep \
@@ -583,7 +595,10 @@ pub const TABLE: &[Key] = &[
     k(
         "general.col-active-border",
         Ty::Color,
-        Color([242.0 / 255.0, 195.0 / 255.0, 60.0 / 255.0, 115.0 / 255.0]),
+        Color(ec_style_tokens::accent::rgba(
+                ec_style_tokens::accent::FILL,
+                crate::general::COL_ACTIVE_ALPHA,
+            )),
         Abyss,
         Live,
         "Border colour of the focused window.",
@@ -607,10 +622,10 @@ pub const TABLE: &[Key] = &[
     k(
         "general.drop-guide-color",
         Ty::Color,
-        Color([0.91, 0.64, 0.24, 1.0]),
+        Color(ec_style_tokens::accent::rgba(ec_style_tokens::accent::FILL, 1.0)),
         Abyss,
         Live,
-        "Colour of the drop guides.",
+        "Colour of the drop guides. Follows the accent unless set.",
     ),
     k(
         "general.drop-edge-band",
@@ -1249,7 +1264,11 @@ pub const TABLE: &[Key] = &[
         Abyss,
         Live,
         "`glass` lens: widest the bevel band may be, logical px in from the \
-       edge; a small shape takes at most 40% of its shorter side.",
+       edge; a small shape takes at most 40% of its shorter side. This is \
+       the base for each `eclipse_glass_v1` surface: its `set_bevel_scale` \
+       (0.0..=4.0, default 1.0, ADR 0141) multiplies it for that surface's \
+       lens panes, then the 40% rule applies. Refraction, rim and dispersion \
+       are not scaled.",
     ),
     k(
         "decoration.blur.glass.lens.dispersion",
@@ -1848,6 +1867,55 @@ pub const TABLE: &[Key] = &[
         "Run `idle.lock-command` before an idle suspend and suspend only once the \
        session reports locked. A session that does not lock within 10 s is not \
        suspended (ADR 0099).",
+    ),
+    // night light (ADR 0142): read by the `ec-nightlight` user unit, not the compositor
+    k(
+        "night-light.enabled",
+        Ty::Bool,
+        Bool(false),
+        Abyss,
+        Live,
+        "Master switch for night light. With `night-light.schedule` `off` the screen is warm all the time; with `custom` only inside the scheduled window. Changes fade over a few seconds. `ec-nightlight` (a user unit) applies it through `wlr_gamma_control`; it has no effect on a nested or headless session, which refuses gamma control.",
+    ),
+    k(
+        "night-light.temperature",
+        int(1900, 6500),
+        Int(3400),
+        Abyss,
+        Live,
+        "Colour temperature in Kelvin while night light is on. 6500 is the display's own white point (no change); lower is warmer.",
+    ),
+    k(
+        "night-light.dim",
+        int(0, 70),
+        Int(0),
+        Abyss,
+        Live,
+        "Percent the screen is dimmed while night light is on, on top of the colour temperature: 0 is no dimming, 70 is the most (the screen never goes near black). Independent of `night-light.temperature`: dim only (temperature 6500), warm only (dim 0) or both. It scales the gamma ramp, which lowers contrast and brightness on the display's own output; it is not the backlight.",
+    ),
+    k(
+        "night-light.schedule",
+        Ty::Enum(NIGHT_LIGHT_SCHEDULES),
+        Str("off"),
+        Abyss,
+        Live,
+        "`off`: warm whenever `night-light.enabled` is on. `custom`: warm only between `night-light.from` and `night-light.to` in local time, and only while enabled. There is no sunrise or sunset mode: night light never uses your location (ADR 0084).",
+    ),
+    k(
+        "night-light.from",
+        Ty::Str,
+        Str("21:00"),
+        Abyss,
+        Live,
+        "Local time (24-hour `HH:MM`) the `custom` schedule starts warming. A window that ends before it starts wraps past midnight; equal times mean an empty window.",
+    ),
+    k(
+        "night-light.to",
+        Ty::Str,
+        Str("07:00"),
+        Abyss,
+        Live,
+        "Local time (24-hour `HH:MM`) the `custom` schedule stops warming.",
     ),
     // input
     k("input.kb-layout", Ty::Str, Str("us"), Abyss, Live, "XKB layout."),
@@ -3382,6 +3450,12 @@ pub fn get(c: &Config, path: &str) -> Option<Value> {
         "idle.lock-command" => s(&c.idle.lock_command),
         "idle.suspend-timeout-seconds" => n(&c.idle.suspend_timeout),
         "idle.lock-before-suspend" => V::Bool(c.idle.lock_before_suspend),
+        "night-light.enabled" => V::Bool(c.night_light.enabled),
+        "night-light.temperature" => V::Int(i64::from(c.night_light.temperature)),
+        "night-light.dim" => V::Int(i64::from(c.night_light.dim)),
+        "night-light.schedule" => V::Str(c.night_light.schedule.key().into()),
+        "night-light.from" => V::Str(crate::nightlight::format_hhmm(c.night_light.from)),
+        "night-light.to" => V::Str(crate::nightlight::format_hhmm(c.night_light.to)),
         "input.kb-layout" => V::Str(c.input.kb_layout.clone()),
         "input.kb-variant" => V::Str(c.input.kb_variant.clone()),
         "input.kb-options" => s(&c.input.kb_options),
@@ -3498,6 +3572,8 @@ mod tests {
                 // Times and theme names: validated on their own terms.
                 "general.light-from" => "06:30".into(),
                 "general.dark-from" => "20:15".into(),
+                "night-light.from" => "22:30".into(),
+                "night-light.to" => "06:15".into(),
                 "general.accent" => "#1e90ff".into(),
                 "general.theme-dark" => "dark".into(),
                 "general.theme-light" => "light".into(),

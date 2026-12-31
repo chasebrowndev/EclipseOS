@@ -191,10 +191,61 @@ pub fn activation(row: &Row) -> Activate {
     }
 }
 
+/// The row the keyboard moves to. `current` is the highlighted row's index
+/// (`None` when nothing is highlighted yet); a step from nothing lands on the
+/// first row going down and the last going up. Clamped at both ends, so the
+/// highlight never wraps under the human's hand.
+pub fn step_highlight(current: Option<usize>, delta: i32, len: usize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let last = len - 1;
+    Some(match current {
+        None if delta < 0 => last,
+        None => 0,
+        Some(i) if delta < 0 => i.saturating_sub(delta.unsigned_abs() as usize),
+        Some(i) => (i + delta as usize).min(last),
+    })
+}
+
+/// The scroll offset that brings a row into a region `view_h` tall, when it is
+/// not already wholly inside it. `row_top` is the row's top in the region's
+/// own content space and `offset` where the region is scrolled to now. `None`
+/// when the row is already visible, so nothing moves.
+pub fn scroll_for(row_top: f32, row_h: f32, offset: f32, view_h: f32) -> Option<f32> {
+    if row_top < offset {
+        Some(row_top)
+    } else if row_top + row_h > offset + view_h {
+        Some(row_top + row_h - view_h)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pins::Pinned;
+
+    #[test]
+    fn the_keyboard_starts_at_the_nearest_end_and_never_wraps() {
+        assert_eq!(step_highlight(None, 1, 4), Some(0));
+        assert_eq!(step_highlight(None, -1, 4), Some(3));
+        assert_eq!(step_highlight(Some(0), -1, 4), Some(0));
+        assert_eq!(step_highlight(Some(3), 1, 4), Some(3));
+        assert_eq!(step_highlight(Some(1), 2, 4), Some(3));
+        assert_eq!(step_highlight(Some(1), 1, 0), None);
+    }
+
+    #[test]
+    fn a_row_is_scrolled_into_view_only_when_it_is_cut_off() {
+        // Visible already: nothing moves.
+        assert_eq!(scroll_for(34.0, 34.0, 0.0, 300.0), None);
+        // Above the top edge: the region goes up to it.
+        assert_eq!(scroll_for(34.0, 34.0, 60.0, 300.0), Some(34.0));
+        // Below the bottom edge: the row's foot lands on the edge.
+        assert_eq!(scroll_for(340.0, 34.0, 0.0, 300.0), Some(74.0));
+    }
 
     fn win(handle: u64, app_id: &str, title: &str) -> Window {
         let mut w = Pinned::new("x", "t").idle;

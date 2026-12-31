@@ -15,9 +15,15 @@
 var Glass = (function () {
   const api = typeof browser !== "undefined" ? browser : chrome;
 
-  // ec-ui accents: ACCENT, CONNECTED, OK, DANGER, NEUTRAL.
+  // The desktop accent arrives from the native helper; this literal is only what
+  // shows before it has ever answered.
+  const DESKTOP = "desktop";
+  const FALLBACK_ACCENT = "#f2c33c";
+  let desktopAccent = FALLBACK_ACCENT;
+
+  // The desktop's, then ec-ui's CONNECTED, OK, DANGER, NEUTRAL.
   const ACCENTS = [
-    { id: "gold", name: "Gold", value: "#f2c33c" },
+    { id: "desktop", name: "Desktop", value: DESKTOP },
     { id: "blue", name: "Blue", value: "#4f9fe0" },
     { id: "green", name: "Green", value: "#7fae5e" },
     { id: "red", name: "Red", value: "#e0553f" },
@@ -36,7 +42,7 @@ var Glass = (function () {
     tint: "#12100b", // SURFACE_0
     strength: 35, // 0..100, glass opacity; 35 gives about 35% on the base glass
     lens: true, // ask abyss to bend the backdrop across each glass surface's bevel
-    accent: "#f2c33c",
+    accent: DESKTOP,
     regions: {
       tabstrip: { lift: 20, accent: true },
       toolbar: { lift: 45, accent: true },
@@ -86,6 +92,8 @@ var Glass = (function () {
       regions[r.id] = Object.assign({}, DEFAULTS.regions[r.id], (s.regions || {})[r.id]);
     }
     const out = Object.assign({}, DEFAULTS, s, { regions });
+    // The old default, and the old Gold swatch, meant the desktop's colour.
+    if (out.accent === FALLBACK_ACCENT) out.accent = DESKTOP;
     // Leftovers from v1 (the new-tab override is gone).
     delete out.newtab;
     delete out.searchUrl;
@@ -182,7 +190,7 @@ var Glass = (function () {
       newtab: col("base"),
       cards: col("panel"),
     };
-    const accent = s.accent;
+    const accent = resolveAccent(s);
     // ACCENT_TEXT is the accent lifted a step; on light it is darkened.
     const accentText = dark ? mix(accent, "#ffffff", 0.1) : mix(accent, INK, 0.35);
     const on = (id) => !!s.regions[id].accent;
@@ -292,8 +300,14 @@ var Glass = (function () {
 
   // ---- storage -----------------------------------------------------------
 
+  function resolveAccent(settings) {
+    return settings.accent === DESKTOP ? desktopAccent : settings.accent;
+  }
+
   async function load() {
     const got = await api.storage.sync.get("settings");
+    const local = await api.storage.local.get("desktopAccent");
+    if (/^#[0-9a-f]{6}$/i.test(local.desktopAccent)) desktopAccent = local.desktopAccent;
     return merge(got.settings);
   }
 
@@ -306,7 +320,7 @@ var Glass = (function () {
     const run = () => load().then(fn);
     run();
     api.storage.onChanged.addListener((changes, area) => {
-      if (area === "sync" && changes.settings) run();
+      if ((area === "sync" && changes.settings) || (area === "local" && changes.desktopAccent)) run();
     });
     if (window.matchMedia) {
       window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", run);
@@ -318,6 +332,7 @@ var Glass = (function () {
     REGIONS,
     DEFAULTS,
     merge,
+    resolveAccent,
     mix,
     palette,
     buildTheme,

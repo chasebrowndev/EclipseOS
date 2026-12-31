@@ -56,6 +56,7 @@ pub enum Page {
     Rounding,
     Animations,
     Graphics,
+    NightLight,
     // Desktop
     Mode,
     Components,
@@ -86,6 +87,7 @@ pub enum Page {
     // System
     Rendering,
     Xwayland,
+    Startup,
     Setup,
     General,
     Privacy,
@@ -230,6 +232,7 @@ impl Section {
                 Page::Rounding,
                 Page::Animations,
                 Page::Graphics,
+                Page::NightLight,
             ],
             Section::Desktop => &[
                 Page::Mode,
@@ -257,7 +260,13 @@ impl Section {
             Section::Bluetooth => &[Page::Bluetooth],
             Section::Input => &[Page::Keyboard, Page::Pointer, Page::Touchpad],
             Section::Session => &[Page::Session],
-            Section::System => &[Page::Rendering, Page::Xwayland, Page::Setup, Page::General],
+            Section::System => &[
+                Page::Rendering,
+                Page::Xwayland,
+                Page::Startup,
+                Page::Setup,
+                Page::General,
+            ],
             Section::Privacy => &[Page::Privacy],
             Section::Accounts => &[Page::Accounts],
             Section::Addons => &[Page::Addons],
@@ -360,9 +369,12 @@ impl Page {
         match self {
             Page::Overview => Section::Overview,
             Page::Layout | Page::Gaps | Page::Borders | Page::Focus => Section::Windows,
-            Page::Blur | Page::Shadow | Page::Rounding | Page::Animations | Page::Graphics => {
-                Section::Effects
-            }
+            Page::Blur
+            | Page::Shadow
+            | Page::Rounding
+            | Page::Animations
+            | Page::Graphics
+            | Page::NightLight => Section::Effects,
             Page::Mode | Page::Components | Page::Wallpaper | Page::LoginScreen | Page::LockScreen => {
                 Section::Desktop
             }
@@ -379,7 +391,7 @@ impl Page {
             Page::Bluetooth => Section::Bluetooth,
             Page::Keyboard | Page::Pointer | Page::Touchpad => Section::Input,
             Page::Session => Section::Session,
-            Page::Rendering | Page::Xwayland | Page::Setup | Page::General => Section::System,
+            Page::Rendering | Page::Xwayland | Page::Startup | Page::Setup | Page::General => Section::System,
             Page::Privacy => Section::Privacy,
             Page::Accounts => Section::Accounts,
             Page::Addons => Section::Addons,
@@ -411,6 +423,7 @@ impl Page {
             Page::Rounding => "Rounding & opacity",
             Page::Animations => "Animations",
             Page::Graphics => "Graphics",
+            Page::NightLight => "Night Light",
             Page::Mode => "Mode",
             Page::Components => "Components",
             Page::Wallpaper => "Wallpaper",
@@ -431,6 +444,7 @@ impl Page {
             Page::Touchpad => "Touchpad",
             Page::Rendering => "Rendering",
             Page::Xwayland => "XWayland",
+            Page::Startup => "Startup",
             Page::Setup => "Setup",
             Page::General => "General",
             Page::OeGeneral => "Model & capture",
@@ -463,6 +477,7 @@ impl Page {
             Page::Rounding => "Window corners, and how see-through windows are.",
             Page::Animations => "Whether windows move or snap into place.",
             Page::Graphics => "How much the desktop draws, matched to this computer.",
+            Page::NightLight => "Warm or dim the screen so evenings are easier on the eyes.",
             Page::Mode => "How much desktop there is around your windows.",
             Page::Components => "The programs that draw the desktop's notifications and panels.",
             Page::Wallpaper => "The picture behind everything.",
@@ -489,6 +504,7 @@ impl Page {
             Page::Session => "Idle, lock and power.",
             Page::Rendering => "The render device and direct scanout.",
             Page::Xwayland => "Running X11 apps.",
+            Page::Startup => "What this computer shows between power-on and the login screen.",
             Page::Setup => "The first-run profile.",
             Page::General => "Settings that apply across the desktop.",
             Page::Privacy => "Capture, clipboard, input methods and injected input.",
@@ -530,6 +546,7 @@ impl Page {
             Page::Shadow => Glyph::Shadow,
             Page::Rounding => Glyph::Corner,
             Page::Graphics => Glyph::Chip,
+            Page::NightLight => Glyph::Moon,
             Page::Animations | Page::BarMotion => Glyph::Motion,
             Page::Mode | Page::General | Page::Setup => Glyph::Sliders,
             Page::Components => Glyph::Dots,
@@ -537,7 +554,7 @@ impl Page {
             Page::LockScreen => Glyph::Lock,
             Page::Pointer => Glyph::Mouse,
             Page::Touchpad => Glyph::Touchpad,
-            Page::Rendering => Glyph::Chip,
+            Page::Rendering | Page::Startup => Glyph::Chip,
             Page::Xwayland => Glyph::Tiles,
             Page::OeColours => Glyph::Panes,
             other => other.section().glyph(),
@@ -583,9 +600,11 @@ impl Page {
                 | Page::BarAppearance
                 | Page::BarFolding
                 | Page::Animations
+                | Page::NightLight
                 | Page::Accounts
                 | Page::LoginScreen
                 | Page::LockScreen
+                | Page::Startup
         ) || self.is_terminal()
     }
 
@@ -836,7 +855,7 @@ mod tests {
             assert_eq!(owners, 1, "{page:?}");
             assert!(page.section().pages().contains(&page));
         }
-        assert_eq!(Page::all().count(), 52);
+        assert_eq!(Page::all().count(), 54);
     }
 
     #[test]
@@ -954,6 +973,8 @@ mod tests {
         assert_eq!(page_of("decoration.profile-governor"), Some(Page::Graphics));
         assert_eq!(Page::from_arg("effects/graphics"), Some(Page::Graphics));
         assert_eq!(Page::Graphics.path(), "effects/graphics");
+        assert_eq!(page_of("night-light.from"), Some(Page::NightLight));
+        assert_eq!(Page::NightLight.path(), "effects/night-light");
         assert_eq!(page_of("decoration.shadow.range"), Some(Page::Shadow));
         assert_eq!(page_of("decoration.glow.strength"), Some(Page::Shadow));
         assert_eq!(page_of("decoration.rounding"), Some(Page::Rounding));

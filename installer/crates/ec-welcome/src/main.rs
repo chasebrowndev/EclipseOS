@@ -80,10 +80,20 @@ enum Msg {
     Welcome(Message),
 }
 
+/// The desktop's accent, where a compositor answers.
+fn themed(welcome: Welcome) -> Welcome {
+    match ec_ipc::accent::accent() {
+        Some(a) => welcome.accent(a.fill),
+        None => welcome,
+    }
+}
+
 fn boot(args: &Args) -> (App, Task<Msg>) {
-    let mut welcome = Welcome::new(args.version.as_deref().unwrap_or(Welcome::default_version()))
-        .reduced_motion(args.reduced)
-        .ui_scale(args.scale.unwrap_or(1.0));
+    let mut welcome = themed(Welcome::new(
+        args.version.as_deref().unwrap_or(Welcome::default_version()),
+    ))
+    .reduced_motion(args.reduced)
+    .ui_scale(args.scale.unwrap_or(1.0));
     if let Some(t) = args.at {
         welcome = welcome.frozen(t, args.fade);
     }
@@ -111,9 +121,11 @@ fn subscription(app: &App) -> Subscription<Msg> {
 fn shoot(args: &Args, path: &PathBuf) -> Result<(), String> {
     let (w, h) = args.size.unwrap_or((1920.0, 1080.0));
     let scale = args.scale.unwrap_or(1.0);
-    let mut welcome = Welcome::new(args.version.as_deref().unwrap_or(Welcome::default_version()))
-        .reduced_motion(args.reduced)
-        .frozen(args.at.unwrap_or(0.0), args.fade);
+    let mut welcome = themed(Welcome::new(
+        args.version.as_deref().unwrap_or(Welcome::default_version()),
+    ))
+    .reduced_motion(args.reduced)
+    .frozen(args.at.unwrap_or(0.0), args.fade);
     let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
         Font::DEFAULT,
         Pixels(16.0),

@@ -72,8 +72,8 @@ pub(super) fn tile(
                 border: border::rounded(radius_px),
                 shadow: Shadow {
                     color: color::to_iced(pal.cell_shadow).scale_alpha(alpha),
-                    offset: Vector::new(0.0, 16.0 * k),
-                    blur_radius: 36.0 * k,
+                    offset: Vector::new(0.0, cells::CARD_SHADOW_Y * k),
+                    blur_radius: cells::CARD_SHADOW_BLUR * k,
                 },
                 ..renderer::Quad::default()
             },

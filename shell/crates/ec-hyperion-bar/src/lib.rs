@@ -15,6 +15,7 @@ pub mod clock;
 pub mod conn;
 pub mod drawer;
 pub mod eye;
+pub mod gpanel;
 pub mod group;
 pub mod history;
 pub mod hover;

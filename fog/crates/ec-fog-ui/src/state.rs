@@ -372,7 +372,23 @@ impl Browser {
             | Reply::TrashList(_)
             | Reply::PlacesList(_)
             | Reply::ConfigError { .. }
-            | Reply::ConfigReloaded { .. } => Effect::None,
+            | Reply::ConfigReloaded { .. }
+            | Reply::SearchBatch { .. }
+            | Reply::SearchDone { .. }
+            // Thumbnails: the view side is not wired yet.
+            | Reply::Thumbnail { .. }
+            | Reply::ThumbnailFailed { .. }
+            | Reply::ThumbnailsDone { .. }
+            // Quick Look: the overlay side is not wired yet.
+            | Reply::Preview { .. }
+            | Reply::PreviewFailed { .. }
+            // Open-with menus: the view side is not wired yet.
+            | Reply::OpenApps { .. }
+            | Reply::InstalledApps { .. }
+            // Removable drives: the sidebar side is not wired yet.
+            | Reply::Drives { .. }
+            | Reply::DriveDone { .. }
+            | Reply::DriveFailed { .. } => Effect::None,
         }
     }
 

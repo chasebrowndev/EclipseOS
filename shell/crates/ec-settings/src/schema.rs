@@ -576,6 +576,11 @@ impl Row {
     /// The unit a number is in, when its doc names one. Every length in the
     /// compositor's schema is documented as "logical px".
     pub fn unit(&self) -> Option<&'static str> {
+        match self.path.as_str() {
+            "night-light.temperature" => return Some("K"),
+            "night-light.dim" => return Some("%"),
+            _ => {}
+        }
         self.doc.contains("logical px").then_some("px")
     }
 }

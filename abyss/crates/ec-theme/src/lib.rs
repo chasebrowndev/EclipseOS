@@ -20,6 +20,7 @@ pub use terminal::{
     terminal_scheme, TermScheme, MIN_ANSI_BRIGHT_CONTRAST, MIN_ANSI_CONTRAST, MIN_ANSI_FLOOR,
 };
 
+use ec_style_tokens::accent;
 use std::fmt;
 
 /// Straight sRGB, each channel `0..=1`: `[r, g, b, a]`.
@@ -244,8 +245,8 @@ pub const SCHEME_LUMINANCE: f32 = 0.179;
 pub const DARK_SEEDS: Seeds = Seeds {
     base: Rgba::rgb(0x0b0906),
     ink: Rgba::rgb(0xffffff),
-    accent: Rgba::rgb(0xf2c33c),
-    accent_text: Some(Rgba::rgb(0xf5cf5c)),
+    accent: Rgba::rgb(accent::FILL),
+    accent_text: Some(Rgba::rgb(accent::TEXT)),
     frost_tint: Rgba::rgb(0x17140f),
     rim: 0.20,
 };
@@ -254,8 +255,8 @@ pub const DARK_SEEDS: Seeds = Seeds {
 pub const LIGHT_SEEDS: Seeds = Seeds {
     base: Rgba::rgb(0xfaf9f6),
     ink: Rgba::rgb(0x1a1610),
-    accent: Rgba::rgb(0xf2c33c),
-    accent_text: Some(Rgba::rgb(0x856000)),
+    accent: Rgba::rgb(accent::FILL),
+    accent_text: Some(Rgba::rgb(accent::TEXT_ON_LIGHT)),
     frost_tint: Rgba::rgb(0xfaf9f6),
     rim: 0.60,
 };
@@ -518,11 +519,11 @@ const LIGHT: Table = Table {
     glass_deep: 0.62,
     sheet_tint: 0.36,
     bar_tint: 0.30,
-    cell: [0.08, 0.12, 0.16], // ink at every state: a cell is darker than the frost it sits on, and each step darker still
-    cell_rim: [0.15, 0.21],
-    cell_rim_away: 0.04,
+    cell: [0.065, 0.105, 0.145], // ink at every state: a cell is darker than the frost it sits on, and each step darker still
+    cell_rim: [0.12, 0.18],      // the compositor's light hairline (`glass::LIGHT_RIM_*`)
+    cell_rim_away: 0.05,
     cell_focus: [0.70, 0.58, 0.46], // less white under the pointer
-    cell_focus_rim: [0.20, 0.26],
+    cell_focus_rim: [0.18, 0.24],
     shadow: Rgba::rgb(0x3c2d14),
     cell_shadow: 0.40,
     border: [0.10, 0.16],

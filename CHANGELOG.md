@@ -16,6 +16,330 @@ update. The newest release is at the top. Older releases stay below it.
 
 ---
 
+## Xanthic v0.5.0
+
+<p align="center"><img src="docs/screenshots/xanthic.png" alt="The Xanthic desktop: a black and gold eclipse wallpaper, the bar and a floating terminal" width="90%"></p>
+
+**Status:** to be released as v0.5.0. Date: 2026-12-24.
+
+Xanthic covers everything merged since v0.4.2. A v0.4.3 tag exists in the
+repository but was never published, so what it would have held is here.
+
+### Headline
+
+Xanthic means yellowish, and this release leans into it: the new default wallpapers
+are a black and gold solar eclipse, the old rainbow is gone, and the gold accent now
+sits on a picture that matches it. Around that, EclipseOS stops borrowing from
+GNOME. It has its own icon theme and its own pointer, the Adwaita packages and the
+GTK login screen are gone, and a login that cannot start the graphical screen falls
+back to a text one. The installer can encrypt the disk. The taskbar was rebuilt in
+liquid glass with joined drawers and live window thumbnails, and Bluetooth, power
+profiles, progress estimates and session restore work without being asked.
+
+### New
+
+**Look and feel**
+
+- **New default wallpapers.** A black and gold solar eclipse, dark and light, in place
+  of the old rainbow. (STYLE.md "Wallpaper")
+- **Eclipse's own icon theme.** The bar, Settings, desktop, toasts and secret prompt
+  draw 136 vector icons from one geometry in `ec-ui`, tinted from theme tokens, with
+  no theme lookup. The same icons are exported as a freedesktop theme named
+  `Eclipse`, so GTK programs such as Firefox, Thunar and zenity show them too. It
+  covers 94 of 94 symbolic names that GTK3, GTK4 and libadwaita ask for. Application
+  icons stay on hicolor. Desktop file icons are now single-colour line art. (ADR 0141,
+  `docs/ICONS.md`)
+- **The Nib pointer.** The built-in cursor is a new set drawn as sharp, pixel-snapped
+  polygons with a one-pixel rim: arrow, clickable, text beam, grab, grabbing, resize,
+  move, crosshair, busy and not-allowed. It follows your accent. The same shapes are
+  written out as an `Eclipse` Xcursor theme, regenerated when the accent changes, and
+  `abyss-session` points `XCURSOR_THEME` at it, so X11 and GTK apps match. The
+  compositor's pointer and the generated theme use the same size, and Xwayland's
+  tiny built-in arrow is drawn at full size on a scaled display. (COMP-02 §2, ADR 0141)
+- **Bigger icons.** Icons across the bar, menus, drawers and Settings are about 2 px
+  larger. Hit targets did not change.
+- **Settings is a lens sheet.** The Settings window's edge now bends the wallpaper
+  behind it instead of reading as a flat tint.
+- **Lens rim keeps the backdrop's colour.** Rims on bar cells and panes carry the
+  hue of what is behind them again, as a crisp band and never a glow.
+
+**Taskbar and launcher**
+
+- **Liquid glass bar.** The pill, its drawers and the today cell are one glass
+  material, closed, opening or open. A drawer is joined to the bar as a single
+  shape with a smooth concave round where they meet, using `eclipse_glass_v1`
+  version 3 (`set_joins`) and version 4 (`set_bevel_scale`). The launcher joins the
+  bar the same way and keeps the bar's round end. (COMP-02 §9, ADR 0130, ADR 0141)
+- **Drawers and the start menu move smoother.** They open in about 180 ms and close in
+  about 220 ms without overshoot. The start menu and a drawer now switch in one
+  press instead of two.
+- **Window groups show live thumbnails.** The popup for a grouped taskbar chip is a
+  glass drawer with a live thumbnail per window. Hover shows a close mark, arrows,
+  Enter and Delete work, and a minimised window shows a dimmed ghost. Protected
+  windows are never drawn, and redacted ones show a padlock card. (COMP-05 §7.1)
+- **"Starting <app>…".** Launching an app folds the launcher or start menu into a
+  one-row strip, or expands the pinned chip, until the window appears. Escape closes
+  it, and it gives up after 10 seconds.
+- **The launcher opens instantly.** A hidden copy is started in the background, so
+  the first open after login takes a few milliseconds instead of a cold start.
+  Long app names wrap onto a second line instead of ending in an ellipsis.
+- **Smart power management.** `power.smart` is on by default. The bar switches to
+  Performance while a Steam or gamescope window is open, to Power saver at or below
+  `power.low-battery-percent` when unplugged, and to Balanced otherwise. A manual
+  choice stands until the next change. The battery drawer's hero is slimmer.
+- **Progress with an ETA.** Jobs the bar watches (pacman, cargo, curl, copies) show
+  an estimated time left, from what the tool reported, the observed rate, or earlier
+  runs of the same command, in a squircle gauge and a job-row drawer. An estimate is
+  always shown as `~40%`, never as exact. `ec-ctl progress --eta` feeds it.
+  (ADR 0065)
+- **Hover on widgets.** Clickable bar widgets brighten their text under the pointer.
+- **Long network and device names wrap** in the Wi-Fi, Bluetooth and tray drawers.
+
+**Bluetooth, sessions and system**
+
+- **Bluetooth that just works.** `ec-bluetoothd` keeps trusted devices connected and
+  heals failures with a fixed ladder (retry, re-assert trust, audio-profile bounce,
+  rfkill unblock, service restart, re-power) with a circuit breaker. A stale bond is
+  reported, never silently deleted. Bluetooth has its own page under Devices in
+  Settings, and the bar widget lists connected devices first, with battery and
+  Disconnect. (ADR 0136)
+- **Reopen your apps after a crash.** After an unclean session end the shell offers
+  "Reopen N apps?" and relaunches them through the normal launcher and policy path.
+  Two unclean ends in a row make no offer. System toasts can ask a yes/no question
+  that apps cannot forge, and a bell on a toast silences its app for 1 hour, 24
+  hours or forever. (ADR 0131)
+- **Settings Overview is "About this device".** It shows an update card (new release
+  number, Update & reboot behind a confirmation, Changelog, a progress bar and
+  Cancel while downloading) with the device facts beneath. Cancel stops the
+  download phase only; the install phase is never interrupted. (COMP-17 §3,
+  ADR 0140)
+- **Quiet startup.** New installs go straight to the login screen with no boot menu
+  and no kernel text. Any key in the first second brings the menu back. Settings >
+  System > Startup turns the menu and messages back on, behind a polkit prompt. A
+  failed boot still shows its error. (D-01 §2)
+- **Games use the discrete GPU on hybrid laptops.** Steam, Lutris, Heroic, Bottles
+  and Prism Launcher offload to the dGPU in `hybrid` and `dedicated` modes. (ADR 0084,
+  ADR 0135)
+- **The lid waits longer.** With the lid closed, losing the last external display now
+  waits 15 s, not 3 s, before suspending, so reseating a dock cable no longer puts
+  the laptop to sleep. (COMP-01 §4.1, ADR 0108)
+- **paru ships in the box.** `eclipseos-meta` depends on paru as the AUR helper.
+  (ADR 0138)
+
+**Login and lock**
+
+- **Tile looks in the login and lock builders.** Tiles can take other looks (users as
+  a list, dropdown or avatars; password as a field or bar; power as pills, icons or a
+  menu; a clock as numeral, line or time only), plus Session and Account tiles. The
+  account picker can be dropped when the machine has exactly one account. The
+  builders in Settings draw exactly what the screens draw, and the lock has its own
+  Settings page. (ADR 0126)
+- **A session picker at login.** It lists the sessions installed in
+  `/usr/share/wayland-sessions`, with a recovery entry for the previous Abyss build.
+- **A lock-screen wallpaper.** Set `wallpaper.lock-path`, or pick one in Settings on
+  the Lock screen and Wallpaper pages. The desktop picture returns on unlock. A
+  missing or bad file falls back to the desktop picture. (ADR 0104, ADR 0129)
+- **Volume and brightness keys work on the lock and login screens** (F1 mute,
+  F2 and F3 volume, F7 and F8 brightness, with no modifier). (COMP-04 §5)
+
+**Installer**
+
+- **Full-disk encryption (optional).** One tick under More options, off by default,
+  adds a passphrase step and a generated recovery key you must confirm on Review. The
+  root partition becomes LUKS2 (argon2id) and you type the passphrase at boot. It was
+  tested end to end in a VM: the wizard with encryption, two keyslots on the root
+  partition, the unlock prompt at boot, a wrong passphrase refused and the right one
+  reaching the session. (D-07 §4.2, ADR 0141 installer encryption)
+- **A Gaming tick on the Apps step.** Off on every profile. It installs Steam,
+  gamescope, gamemode, mangohud and the 32-bit Vulkan driver for your GPU, and
+  enables `[multilib]`. It has not been run in a real install (see Known issues).
+  (D-07 §4.4, ADR 0060)
+
+**Add-ons and tools**
+
+- **Remote shell add-on.** A phone terminal in the browser over Tailscale, attached
+  to persistent Apotheosis sessions. It is off until you set it up and unlock it,
+  leases last up to an hour, and the compositor lights the eclipse eye while a
+  remote session is live. The session starts at login and your share survives a
+  reboot. (ADR 0133, ADR 0134, COMP-10 §3.6)
+- **Firefox glass lens.** Keyed glass can draw a key as a lens with a bevel and rim.
+  The Firefox add-on (signed 0.3.1) has a Lens switch, on by default. (COMP-02 §9,
+  ADR 0132)
+- **Scripting.** `ec-ctl screenshot`, `ec-ctl wait`, held keys, physical-pixel
+  coordinates, and click and key results that say what they hit, for scripted UI
+  testing. Scripted input stays off unless `misc { scripted-input }` is on.
+  (COMP-13 §2, ADR 0093)
+- **Settings.** The Animations page has a glass style picker with readable names.
+
+**Security**
+
+- **Policy gaps closed.** A capability line's quota is counted and answered with
+  `quota_exceeded`, and installs that read private content and egress outside a
+  trusted endpoint are refused. (ADR 0137)
+- **Password fields skip the input method.** Password and PIN text inputs never
+  reach the IME. (ADR 0139)
+
+### Changed
+
+- **Adwaita is gone.** EclipseOS no longer ships the Adwaita icon theme, fonts or
+  cursors. `eclipseos-icon-theme` stands in for them (see Upgrade notes).
+- **The login screen is the Abyss kiosk only, and regreet is removed.** The graphical
+  login already ran inside Abyss. Now, if it or the kiosk compositor fails to start,
+  a gold text login runs on the VT: an apology, then your user, password (not echoed)
+  and session. Nothing typed is logged. greetd runs `ec-greeter-session` instead of
+  the inline launch line. (ADR 0126 amendment, ADR 0141)
+- **Wallpaper and font-atlas tooling is Rust.** `ec-assetgen` replaces the C and
+  Python generators. (ADR 0071)
+- **Frost tint is `#17140f` at 0.4 everywhere** and light-scheme cells are 0.065 rest,
+  0.105 hover, 0.145 press. The dark change is a one-level shift.
+- **The bar sits 1 px higher and is 1 px taller.** Windows do not move.
+- **A charging battery shows a static bolt** instead of drifting particles. The bar's
+  animation clock is capped at 30 fps and the bar stays quiet when nothing on it
+  changed.
+- **A drawer's rows cut in and out** at half opacity when it folds, rather than
+  fading, because iced has no group opacity.
+- **A window's glass panes replace its backdrop** where they draw, so a transparent
+  client with tiles (the login screen) is no longer tinted and framed edge to edge.
+  (ADR 0081)
+- **The compositor holds less memory.** Large allocations go back to the system and
+  a closed window's control handle is dropped at once.
+
+### Fixed
+
+- **Black card over a folding drawer.** When a bar drawer or the start menu folded
+  away, an opaque rounded card covered the glass and shrank with it. Gone.
+- **Notch between a window and its titlebar.** A window-sized glass pane (Settings)
+  drew its own rounded top and rim under the titlebar. It now reaches up under it,
+  so only the bottom corners are round. Tight glass corners no longer show a dark
+  diagonal crease.
+- **Apotheosis tab strip.** A dark band sat between the titlebar and the tab pills,
+  and with two or more tabs the window went clear. The strip now sits on glass, and
+  the window keeps its backdrop under its tab chips. (ADR 0081)
+- **Bar glass while a drawer is open.** The bar no longer lightens, loses its top or
+  bottom rim, flickers, or kinks into a notch where the drawer joins. The rim over a
+  drawer samples the window behind it.
+- **A ghost box under the launcher.** A faint search-bar-sized box could stay after
+  the menu closed.
+- **Closing windows keep their glass look** while they animate out. This was not
+  watched on a real screen (see Known issues).
+- **Pointer size.** Over an X11 window with no cursor of its own the pointer was half
+  size on a scaled display.
+- **Small things.** The power drawer opens already populated. The Settings sidebar
+  scrollbar no longer touches the row chevrons. The pager draws full-size tiles until
+  it must wrap. Region select has square corners, no stray line at its edge, and
+  the pointer above the dim.
+- **X11 menus closed the moment they opened** in Avalonia and Qt apps (seen in
+  Ryujinx), because opening them deactivated their owner.
+- **The installed mirror list.** A fresh install wrote `\1//host/...` over every
+  `Server` line, so pacman warned on every run. (INST-02)
+- **The ISO package list.** Building the ISO stopped on a conflict between
+  `eclipseos-icon-theme` and `adwaita-icon-theme-legacy` and an unattended provider
+  prompt. The two packages are now named as explicit targets.
+- **Scripted input.** A multi-click spaces its events 40 ms apart, so double clicks
+  register, and a nested winit session gets its own control sockets, title and app id
+  instead of reaching the live compositor.
+- **Dependencies.** Lockfiles moved off yanked `serde` and `pin-project-lite` releases
+  and past RUSTSEC-2026-0620, -0649 and -0650, so `cargo deny` passes in every
+  workspace.
+
+### Upgrade notes
+
+- **The ISO.** The release ISO is how you get the installer's encryption and Gaming
+  ticks and the new defaults. Download and verify it as the README describes.
+  Secure Boot must still be off. The ISO now has a VM test harness
+  (`packaging/iso/test`) that drives a full install in QEMU, with and without
+  encryption.
+- **Next login.** The compositor, the new cursor and the new login launch line apply
+  at your next login or reboot. `ec-update` does not restart `ec-abyss`. Panes and
+  the bar pick up the new icons when they restart.
+- **Adwaita is replaced, and pacman will ask.** `eclipseos-meta` now depends on
+  `eclipseos-icon-theme`. That package provides `adwaita-icon-theme`, `adwaita-fonts`,
+  `adwaita-cursors` and `default-cursors`, and conflicts with each of them and with
+  `adwaita-icon-theme-legacy`. It does not use `replaces`, so pacman does not swap
+  them silently. On a machine with any of them installed (most have
+  `adwaita-icon-theme`, because `gtk3` and `gtk4` pull it in), `pacman -Syu` stops
+  with `eclipseos-icon-theme and adwaita-icon-theme are in conflict. Remove
+  adwaita-icon-theme? [y/N]`, once per installed package. The default is No, which
+  cancels the upgrade, and `--noconfirm` answers No too. Answer `y`. The new package
+  provides the same names, so GTK programs stay satisfied and `-Rdd` is not needed.
+  Afterwards GTK apps show Eclipse's line icons and the gold cursor. You cannot keep
+  both: the real Adwaita and `eclipseos-meta` cannot be installed together.
+- **regreet is not used any more.** `greetd-regreet` leaves the package lists. If it
+  is installed it is now an orphan you can remove. The greetd command changes to
+  `ec-greeter-session`, so the new login path starts at the next greetd start, which
+  is the next boot. Do not restart greetd under a live session.
+- **Quiet startup is the install default.** The installers reset it on new installs.
+  Whether an upgraded machine keeps its boot menu was not checked. Settings > System >
+  Startup shows and changes it.
+- **Add-ons.** The shipped Firefox `glass.xpi` is the signed 0.3.1. A rebuilt
+  `ec-remote-*` needs its units restarted, or abyss refuses every unlock.
+- **Config.** New keys: `wallpaper.lock-path`, `power.smart` and
+  `power.low-battery-percent`. Nothing you set changes. The remote shell's
+  `ui.remote-shell-indicator-color` now colours the eclipse eye, not a separate pill.
+- **Versions.** If you build from source, the workspaces and the `eclipseos` package
+  say 0.4.3 until the release commit bumps them to 0.5.0.
+
+### Known issues
+
+- **One journal line on first boot.** The installed system's journal shows
+  `ec-abyss: Failed to restore previous state. Error: Invalid argument (os error 22)`
+  once at first boot in the VM. The cause is not known, and nothing visibly failed as
+  far as seen.
+- **Encryption was tested in a VM only,** not on real hardware. It encrypts the root
+  partition. The kernel and initramfs stay unencrypted on the ESP, because Limine
+  cannot read LUKS. There is no TPM unlock, so you type the passphrase every boot.
+  TRIM is not passed through. (ADR 0141 installer encryption)
+- **The Gaming tick has not been run in a real install.** Package names were checked
+  against a synced multilib database. Steam launching was not tried.
+- **The text login has not run on a real VT under greetd.** It was exercised on a
+  pseudo-terminal against a fake greetd. The live ISO's greetd config still starts
+  the compositor directly, without the fallback.
+- **Three ADRs are numbered 0141** (no Adwaita, glass bevel scale, installer
+  encryption), and the encryption ADR is cited as 0140 in places. They need
+  renumbering.
+- **The icon theme package had never been built with `makepkg`** when it was written,
+  and `adwaita-fonts` is provided but no font ships, so GTK uses the system sans.
+  Names beyond the 94 symbolic ones fall back to hicolor, with known gaps (battery,
+  print) listed in `docs/ICONS.md`. A few icons are plain placeholders.
+- **Pointer.** The X11 root cursor was never seen. Grab, busy, not-allowed, crosshair
+  and move were checked on offline sheets only. There are no press or spin poses, and
+  a theme change needs a new session. Any tiny client cursor on a scaled display is
+  drawn as the arrow, including a core X I-beam.
+- **Glass.** Closing windows keeping their glass look, the lock screen's picture and
+  fields, and the volume and brightness keys on the lock and login screens were
+  tested headless or by unit test, not on real hardware. Screenshots of a locked
+  output are refused, so the lock cannot be captured.
+- **Bluetooth is unverified on real devices.** A DualSense Edge pairing and
+  reconnecting after sleep, earbuds with default-sink switching and a Bluetooth
+  keyboard at the login screen are still owed. Device icons are guessed from names.
+- **Remote shell on a real iPhone.** The page, soft keyboard, safe areas and Add to
+  Home Screen were not tried on one.
+- **Session restore** was unit tested but not run against a live compositor. A toast's
+  silence drawer does not close on Escape or click-away; it closes after 2 s idle.
+- **Progress estimates** can be skewed by cancelled or failed cargo and pacman runs
+  that enter the history, and pacman download parsing was not checked against real
+  piped output.
+- **Wallpaper.** How the new default looks under every app on a real machine was not
+  checked.
+- **Tiled windows can show a solid gold seam.** Between tiles over the bright corona of
+  the new wallpaper, a thick gold vertical line appeared in a headless capture. It looks
+  like a glass rim artifact and is not fixed.
+- **Light scheme, Settings.** The content cards are a flat grey where earlier releases
+  had near-white cards.
+- **Settings sidebar.** The labels "Shadow & glow" and "Rounding & opacity" are clipped
+  by the scrollbar.
+- **Glass over the bright corona** shows yellow-green fringes along the rims of the
+  launcher and toasts. It may be intended dispersion, but it is strong.
+- **Settings Overview** shows "Unable to check for updates" when offline (it needs
+  `checkupdates` from pacman-contrib and a network link).
+- **Bar chips in `de` mode** for Apotheosis show the app name, not the window title,
+  and a machine without the Apotheosis `.desktop` file and icon shows a placeholder icon.
+- **Capture and the lock.** Toasts are redacted ("Private") in screenshots by default,
+  and the lock and the trusted approval overlay cannot be captured, so their README
+  images are from an earlier release.
+
+---
+
 ## ASCENSIONISM, hotfix v0.4.2
 
 **Status:** released as v0.4.2. Date: 2026-11-23.

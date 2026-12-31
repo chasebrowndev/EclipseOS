@@ -491,6 +491,153 @@ fn hold_ms_keeps_the_button_down_until_it_is_released_or_cancelled() {
     assert!(h.state.drag_hold.is_none() && !h.state.pointer_grab_active);
 }
 
+fn ctrl_down(h: &Harness) -> bool {
+    h.state.seat.get_keyboard().unwrap().modifier_state().ctrl
+}
+
+fn key_down(h: &mut Harness, conn: u64, extra: Value) -> Result<Value, Refused> {
+    let mut p = json!({"key": "l", "modifiers": ["ctrl"], "action": "down"});
+    for (k, v) in extra.as_object().unwrap() {
+        p[k] = v.clone();
+    }
+    dispatch(&mut h.state, conn, "press_key", &p).map_err(|e| (e.code, e.message))
+}
+
+#[test]
+fn a_held_key_stays_down_until_up_and_is_not_pressed_twice() {
+    let mut h = harness();
+    assert!(!ctrl_down(&h));
+    let r = key_down(&mut h, 7, json!({})).unwrap();
+    assert_eq!(r["held"], json!(true));
+    assert!(ctrl_down(&h), "ctrl is held after down");
+    assert!(key_down(&mut h, 7, json!({})).is_err(), "no double hold");
+    let r = call(&mut h, "press_key", json!({"key": "l", "action": "up"})).unwrap();
+    assert_eq!(r["released"], json!(true));
+    assert!(!ctrl_down(&h), "ctrl is let go by up");
+    let r = call(&mut h, "press_key", json!({"key": "l", "action": "up"})).unwrap();
+    assert_eq!(r["released"], json!(false));
+    assert!(h.state.held_keys.is_empty());
+}
+
+#[test]
+fn held_keys_are_released_when_the_caller_disconnects() {
+    let mut h = harness();
+    key_down(&mut h, 7, json!({})).unwrap();
+    // Another caller's disconnect leaves it alone.
+    h.state.release_held_keys_of(8);
+    assert!(ctrl_down(&h));
+    h.state.release_held_keys_of(7);
+    assert!(!ctrl_down(&h), "nothing sticks after its owner is gone");
+    assert!(h.state.held_keys.is_empty());
+}
+
+#[test]
+fn a_held_key_is_released_when_its_timeout_passes() {
+    let mut h = harness();
+    key_down(&mut h, 7, json!({"timeout_ms": 30})).unwrap();
+    assert!(ctrl_down(&h));
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    h.dispatch();
+    assert!(!ctrl_down(&h), "the timeout let go");
+    assert!(h.state.held_keys.is_empty());
+}
+
+#[test]
+fn hold_parameters_are_validated_and_every_exit_path_releases() {
+    let mut h = harness();
+    for bad in [
+        json!({"timeout_ms": 0}),
+        json!({"timeout_ms": 120_001}),
+        json!({"action": "sideways"}),
+    ] {
+        assert!(key_down(&mut h, 7, bad.clone()).is_err(), "{bad}");
+    }
+    assert!(call(&mut h, "press_key", json!({"key": "l", "timeout_ms": 5})).is_err());
+    assert!(call(
+        &mut h,
+        "press_key",
+        json!({"key": "l", "modifiers": ["ctrl"], "action": "up"})
+    )
+    .is_err());
+    assert!(h.state.held_keys.is_empty() && !ctrl_down(&h));
+    // The disconnect and the session lock both reach the release.
+    let conns = include_str!("../ipc/mod.rs");
+    assert_eq!(
+        conns.matches("state.ipc.conns.retain(|c| c.id != id);").count(),
+        conns.matches("state.release_held_keys_of(id);").count(),
+        "every place a control connection is dropped releases its held keys"
+    );
+    assert!(include_str!("../protocols/standard/session_lock.rs").contains("release_held_keys_if"));
+}
+
+#[test]
+fn a_physical_click_lands_where_the_same_logical_one_does() {
+    let mut h = harness();
+    let mut c = Client::connect(&mut h);
+    let (_, w) = de_window(&mut h, &mut c);
+    let geo = h.state.space.element_geometry(&w).expect("mapped");
+    let out = h.state.space.outputs().next().cloned().expect("an output");
+    let o = h.state.space.output_geometry(&out).expect("in space").loc;
+    let scale = out.current_scale().fractional_scale();
+    let (lx, ly) = (geo.loc.x + geo.size.w / 2, geo.loc.y + geo.size.h / 2);
+    call(
+        &mut h,
+        "click_at",
+        json!({"x": f64::from(lx - o.x) * scale, "y": f64::from(ly - o.y) * scale,
+               "physical": true, "output": out.name()}),
+    )
+    .unwrap();
+    let at = h.state.pointer_location;
+    assert!(
+        (at.x - f64::from(lx)).abs() < 0.01 && (at.y - f64::from(ly)).abs() < 0.01,
+        "{at:?} vs {lx},{ly}"
+    );
+    assert!(call(
+        &mut h,
+        "click_at",
+        json!({"x": 1, "y": 1, "physical": true, "output": "nope"})
+    )
+    .is_err());
+}
+
+#[test]
+fn a_scripted_key_reports_the_chord_it_sent() {
+    let mut h = harness();
+    let r = call(
+        &mut h,
+        "press_key",
+        json!({"key": "l", "modifiers": ["ctrl", "shift"]}),
+    )
+    .unwrap();
+    assert_eq!(r, json!({"key": "l", "modifiers": ["ctrl", "shift"]}));
+    assert!(call(&mut h, "press_key", json!({"key": "l", "modifiers": ["hyper"]})).is_err());
+}
+
+#[test]
+fn a_scripted_click_and_scroll_name_the_window_they_land_on() {
+    let mut h = harness();
+    let mut c = Client::connect(&mut h);
+    let (_, w) = de_window(&mut h, &mut c);
+    let geo = h.state.space.element_geometry(&w).expect("mapped");
+    let mid = (
+        f64::from(geo.loc.x + geo.size.w / 2),
+        f64::from(geo.loc.y + geo.size.h / 2),
+    );
+    let r = call(&mut h, "click_at", json!({"x": mid.0, "y": mid.1})).unwrap();
+    let handle = h
+        .state
+        .ipc
+        .existing_handle(&w)
+        .expect("the report minted a handle");
+    assert_eq!(r["hit"]["window"], json!(handle), "{r}");
+    assert!(r["hit"]["surface_x"].as_f64().unwrap() > 0.0);
+    let r = call(&mut h, "scroll_at", json!({"x": mid.0, "y": mid.1, "dy": 1})).unwrap();
+    assert_eq!(r["hit"]["window"], json!(handle), "{r}");
+    // Off every window: nothing is hit, and the call still succeeds.
+    let r = call(&mut h, "click_at", json!({"x": -50, "y": -50})).unwrap();
+    assert!(r["hit"].is_null(), "{r}");
+}
+
 #[test]
 fn drag_parameters_are_validated_before_anything_moves() {
     let mut h = harness();

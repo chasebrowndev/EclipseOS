@@ -15,12 +15,12 @@
 
 use std::fmt;
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use iced::widget::{container, row, scrollable, sensor, text, text_input, Column, Row, Space};
 use iced::{Alignment, Color, Element, Length, Subscription, Task, Theme};
 
+use ec_ui::icons::Icon;
 use ec_ui::motion::{Animated, Curve, Motion};
 use ec_ui::theme;
 use ec_ui::theme::CellTone;
@@ -118,7 +118,7 @@ pub struct App {
     /// window tint, else opaque.
     blur: bool,
     /// The sheet's glyph, looked up once.
-    icon: Option<PathBuf>,
+    icon: Icon,
     /// The window height last asked for.
     height: f32,
     /// The open (content fades and rises in), the details' and More's
@@ -147,20 +147,6 @@ fn amount(open: bool) -> f32 {
     f32::from(u8::from(open))
 }
 
-/// The icon theme the sheet's glyph comes from: the set guaranteed complete
-/// for the standard symbolic names, as the bar asks it.
-const ICON_THEME: &str = "Adwaita";
-/// The lookup size; the SVG is drawn at `secret::DISC_GLYPH`.
-const ICON_SIZE: u16 = 24;
-
-fn symbolic(name: &str) -> Option<PathBuf> {
-    freedesktop_icons::lookup(&format!("{name}-symbolic"))
-        .with_size(ICON_SIZE)
-        .with_theme(ICON_THEME)
-        .with_cache()
-        .find()
-}
-
 impl App {
     pub fn new(target: Target) -> (Self, Task<Message>) {
         let (_, blur) = ec_ui::ipc::fetch_glass();
@@ -169,7 +155,7 @@ impl App {
             ec_ui::ipc::sync_surface_now();
         }
         let details = matches!(&target, Target::Terminal(t) if !t.verified);
-        let icon = symbolic(target.glyph());
+        let icon = target.glyph();
         let height = window_size(&target).height;
         let reduce = ec_ui::ipc::fetch_reduce_motion().unwrap_or(false);
         let mut entrance = Animated::new(0.0, motion(reduce, secret::IN_MS));
@@ -785,7 +771,7 @@ fn sheet(app: &App) -> Element<'_, Message, Theme> {
     let t = &app.target;
     let mut col = Column::new().align_x(Alignment::Center).width(Length::Fill);
     col = col
-        .push(glyph_disc(app.icon.clone(), secret::DISC, secret::DISC_GLYPH))
+        .push(glyph_disc(app.icon, secret::DISC, secret::DISC_GLYPH))
         .push(Space::new().height(secret::DISC_GAP))
         .push(
             text(t.heading())

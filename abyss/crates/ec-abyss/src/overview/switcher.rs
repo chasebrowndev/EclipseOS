@@ -375,6 +375,8 @@ pub(super) fn frame(state: &AbyssState) -> Option<Frame> {
             tiles: Vec::new(),
             filter: None,
             drag: None,
+            thumbs: Vec::new(),
+            thumb_radius: 0,
         },
         wanted,
     })

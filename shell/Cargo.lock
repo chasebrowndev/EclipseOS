@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "ab_glyph"
-version = "0.2.32"
+version = "0.2.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
+checksum = "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9"
 dependencies = [
  "ab_glyph_rasterizer",
  "owned_ttf_parser",
@@ -115,11 +115,11 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "apoth-action"
-version = "0.4.3"
+version = "0.5.0"
 
 [[package]]
 name = "apoth-config"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "apoth-action",
  "ec-config-schema",
@@ -952,10 +952,11 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "ec-abyss-config"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "blake3",
  "ec-config-schema",
+ "ec-style-tokens",
  "ec-theme",
  "kdl",
  "regex",
@@ -965,8 +966,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ec-boot"
+version = "0.5.0"
+dependencies = [
+ "ec-style-tokens",
+ "ec-theme",
+ "libc",
+]
+
+[[package]]
 name = "ec-cheatsheet"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-abyss-config",
  "ec-ui",
@@ -978,11 +988,11 @@ dependencies = [
 
 [[package]]
 name = "ec-config-schema"
-version = "0.4.3"
+version = "0.5.0"
 
 [[package]]
 name = "ec-console"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-console-client",
  "ec-ipc",
@@ -995,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "ec-console-client"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "serde_json",
  "wayland-backend",
@@ -1005,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "ec-desktop"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-ipc",
  "ec-services",
@@ -1019,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "ec-glance"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-layout",
  "ec-style-tokens",
@@ -1027,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "ec-glass-host"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-ipc",
  "serde_json",
@@ -1035,18 +1045,19 @@ dependencies = [
 
 [[package]]
 name = "ec-greeter"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-glance",
  "ec-layout",
  "ec-theme",
  "libc",
  "png 0.18.1",
+ "serde_json",
 ]
 
 [[package]]
 name = "ec-greeter-ui"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-glance",
  "ec-greeter",
@@ -1066,7 +1077,7 @@ dependencies = [
 
 [[package]]
 name = "ec-hyperion-bar"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-abyss-config",
  "ec-ipc",
@@ -1082,15 +1093,17 @@ dependencies = [
 
 [[package]]
 name = "ec-ipc"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
+ "ec-style-tokens",
+ "ec-theme",
  "libc",
  "serde_json",
 ]
 
 [[package]]
 name = "ec-launcher"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-ipc",
  "ec-services",
@@ -1102,11 +1115,11 @@ dependencies = [
 
 [[package]]
 name = "ec-layout"
-version = "0.4.3"
+version = "0.5.0"
 
 [[package]]
 name = "ec-lock"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-glance",
  "ec-greeter",
@@ -1122,8 +1135,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ec-nightlight"
+version = "0.5.0"
+dependencies = [
+ "ec-ipc",
+ "libc",
+ "serde_json",
+ "wayland-client",
+ "wayland-protocols-wlr",
+]
+
+[[package]]
 name = "ec-policy-viewer"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-abyss-config",
  "ec-ipc",
@@ -1134,7 +1158,7 @@ dependencies = [
 
 [[package]]
 name = "ec-protocols"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "wayland-backend",
  "wayland-client",
@@ -1144,11 +1168,10 @@ dependencies = [
 
 [[package]]
 name = "ec-secret-prompt"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-services",
  "ec-ui",
- "freedesktop-icons",
  "iced",
  "rustix 1.1.6",
  "serde",
@@ -1158,9 +1181,10 @@ dependencies = [
 
 [[package]]
 name = "ec-services"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-ipc",
+ "ec-style-tokens",
  "libc",
  "nvml-wrapper",
  "nvml-wrapper-sys",
@@ -1173,11 +1197,12 @@ dependencies = [
 
 [[package]]
 name = "ec-settings"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "apoth-action",
  "apoth-config",
  "ec-abyss-config",
+ "ec-boot",
  "ec-config-schema",
  "ec-glance",
  "ec-greeter",
@@ -1198,22 +1223,26 @@ dependencies = [
 
 [[package]]
 name = "ec-steam-glass"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
+ "ec-ipc",
  "serde_json",
 ]
 
 [[package]]
 name = "ec-style-tokens"
-version = "0.4.3"
+version = "0.5.0"
 
 [[package]]
 name = "ec-theme"
-version = "0.4.3"
+version = "0.5.0"
+dependencies = [
+ "ec-style-tokens",
+]
 
 [[package]]
 name = "ec-toasts"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-ipc",
  "ec-services",
@@ -1226,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "ec-ui"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-ipc",
  "ec-protocols",
@@ -1241,7 +1270,7 @@ dependencies = [
 
 [[package]]
 name = "ec-wallpaper"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "ec-ipc",
  "ec-ui",
@@ -1328,7 +1357,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3351,9 +3380,9 @@ dependencies = [
 
 [[package]]
 name = "owned_ttf_parser"
-version = "0.25.1"
+version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
 dependencies = [
  "ttf-parser",
 ]
@@ -4003,7 +4032,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4473,10 +4502,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5766,9 +5795,9 @@ checksum = "e01738255b5a16e78bbb83e7fbba0a1e7dd506905cfc53f4622d89015a03fbb5"
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -5801,9 +5830,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -5913,9 +5942,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant"
-version = "5.15.0"
+version = "5.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1d34c27cc6cdd1f458427519dd6b8612f7b7e3f7b9a0b2355d041dda9869147"
+checksum = "e00fd8728c81d48b67a05acc60dae50faeefd3e22affd54593d1012f6d766346"
 dependencies = [
  "endi",
  "enumflags2",
@@ -5941,9 +5970,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant_utils"
-version = "4.2.0"
+version = "4.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bad0294361a320b694a328460dc73add56c306150f5cb6bfafc44446120008a3"
+checksum = "4ffb822eb6f6c1e6270fb5b36ed350e44ac6ae864ac333f9e055d72007b507da"
 dependencies = [
  "proc-macro2",
  "quote",

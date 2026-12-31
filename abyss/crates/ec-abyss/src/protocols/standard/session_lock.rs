@@ -230,6 +230,8 @@ impl AbyssState {
         self.gesture_drag = None;
         // A scripted drag waiting on its release lets go now.
         self.cancel_drag_hold();
+        // So do scripted held keys: nothing typed at the lock may inherit one.
+        self.release_held_keys_if(|_| true);
         // Nothing behind the lock may keep focus, even for one frame.
         if let Some(keyboard) = self.seat.get_keyboard() {
             // An input-method grab receives every key whatever holds focus,

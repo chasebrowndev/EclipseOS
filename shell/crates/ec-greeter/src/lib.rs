@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The login screen's customisation (ADR 0089). **TCB.**
 //!
-//! Settings are parsed strictly and rendered over the shipped regreet files, all
-//! of it pure. [`apply`] is the root helper's half and writes only what it
+//! Settings are parsed strictly and read by the glass greeter, all of it pure. [`apply`] is the root helper's half and writes only what it
 //! serialised or encoded itself.
 
 use std::fmt;
@@ -16,6 +15,7 @@ use ec_theme::{Rgba, Seeds};
 
 /// The sessions the greeter may start, from root-owned desktop files only (ADR 0126).
 pub mod sessions;
+pub mod tty;
 
 /// The machine's choices. Root-owned; `greeter` only reads it (D-01 §4.1).
 pub const STATE_DIR: &str = "/var/lib/eclipse/greeter";
@@ -68,15 +68,6 @@ impl Clock {
 
     fn from_name(name: &str) -> Option<Clock> {
         Clock::ALL.into_iter().find(|c| c.name() == name)
-    }
-
-    fn strftime(self) -> &'static str {
-        match self {
-            Clock::Time24 => "%H:%M",
-            Clock::Time12 => "%I:%M %p",
-            Clock::Date24 => "%a %d %b  %H:%M",
-            Clock::Date12 => "%a %d %b  %I:%M %p",
-        }
     }
 }
 
@@ -281,105 +272,6 @@ impl Settings {
     }
 }
 
-fn replace_key(text: &str, key: &str, value: &str) -> Result<String, Error> {
-    let prefix = format!("{key} = ");
-    if text.lines().filter(|l| l.starts_with(&prefix)).count() != 1 {
-        return Err(Error::Shipped("config key"));
-    }
-    let lines: Vec<String> = text
-        .lines()
-        .map(|l| {
-            if l.starts_with(&prefix) {
-                format!("{prefix}{value}")
-            } else {
-                l.to_owned()
-            }
-        })
-        .collect();
-    Ok(lines.join("\n") + "\n")
-}
-
-/// `regreet.toml`: the shipped file, with what the settings change.
-pub fn render_config(shipped: &str, s: &Settings, wallpaper: Option<&Path>) -> Result<String, Error> {
-    let mut out = shipped.to_owned();
-    if let Some(path) = wallpaper {
-        let path = path
-            .to_str()
-            .filter(|p| greeting_ok(p))
-            .ok_or(Error::Invalid("path"))?;
-        out = replace_key(&out, "path", &quote(path))?;
-    }
-    if let Some(g) = &s.greeting {
-        out = replace_key(&out, "greeting_msg", &quote(g))?;
-    }
-    if let Some(c) = s.clock {
-        out += &format!("\n[widget.clock]\nformat = \"{}\"\n", c.strftime());
-    }
-    Ok(out)
-}
-
-fn css(c: Rgba) -> String {
-    let byte = |v: f32| (v * 255.0).round() as u8;
-    format!(
-        "rgba({}, {}, {}, {:.3})",
-        byte(c.0[0]),
-        byte(c.0[1]),
-        byte(c.0[2]),
-        c.0[3]
-    )
-}
-
-/// `regreet.css`: the shipped file with its colour definitions replaced. The
-/// rest is written in terms of them, so a package update to the shape still
-/// applies. The shipped wallpaper has the card's blur baked in and GTK4 has no
-/// backdrop filter, so over a chosen image the card's glass goes denser to keep
-/// its text readable.
-pub fn render_style(shipped: &str, theme: Option<Theme>, wallpaper: bool) -> Result<String, Error> {
-    let mut defines: Vec<(&str, String)> = Vec::new();
-    if let Some(theme) = theme {
-        let p = ec_theme::derive(&theme.seeds());
-        defines.extend([
-            ("base", hex(theme.base)),
-            ("raised", css(p.surface_1.with_alpha(0.94))),
-            ("accent", hex(theme.accent)),
-            ("accent_text", hex(theme.accent_text)),
-            ("on_accent", css(p.on_accent)),
-            ("ink", hex(theme.ink)),
-            ("danger", css(p.danger)),
-        ]);
-    }
-    if wallpaper {
-        defines.extend([
-            ("glass", "alpha(@base, 0.72)".to_owned()),
-            ("glass_hi", "alpha(@base, 0.80)".to_owned()),
-        ]);
-    }
-    if defines.is_empty() {
-        return Ok(shipped.to_owned());
-    }
-    let mut found = vec![false; defines.len()];
-    let mut out = String::with_capacity(shipped.len());
-    for line in shipped.lines() {
-        let name = line
-            .strip_prefix("@define-color ")
-            .and_then(|l| l.split_whitespace().next());
-        match name.and_then(|n| defines.iter().position(|(d, _)| *d == n)) {
-            Some(i) => {
-                found[i] = true;
-                out += &format!("@define-color {} {};\n", defines[i].0, defines[i].1);
-            }
-            None => {
-                out += line;
-                out.push('\n');
-            }
-        }
-    }
-    if found.contains(&false) {
-        return Err(Error::Shipped("colour definition"));
-    }
-    Ok(out)
-}
-
 /// What the helper reads from stdin: three little-endian `u32`s (settings
 /// length, width, height), the settings, then `width * height * 4` bytes of RGBA.
 /// A zero width and height means no new image.
@@ -555,30 +447,6 @@ pub fn reset(dir: &Path, owner: u32, shipped: &Path) -> Result<(), Error> {
     restore_shipped(dir, shipped)
 }
 
-/// Read and render the customised files, or `None` if nothing is customised.
-/// Returns config and style text.
-pub fn prepare(
-    dir: &Path,
-    shipped_config: &str,
-    shipped_style: &str,
-) -> Result<Option<(String, String)>, Error> {
-    let text = match fs::read_to_string(dir.join(SETTINGS_FILE)) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io("settings", e)),
-    };
-    let s = Settings::parse(&text)?;
-    let wallpaper = dir.join(WALLPAPER_FILE);
-    if s.wallpaper {
-        let bytes = fs::read(&wallpaper).map_err(|e| io("wallpaper", e))?;
-        if !png_ok(&bytes) {
-            return Err(Error::Invalid("wallpaper does not decode"));
-        }
-    }
-    let config = render_config(shipped_config, &s, s.wallpaper.then_some(wallpaper.as_path()))?;
-    Ok(Some((config, render_style(shipped_style, s.theme, s.wallpaper)?)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,8 +457,6 @@ mod tests {
         accent: 0x4ca3ff,
         accent_text: 0x7fbcff,
     };
-    const CONFIG: &str = include_str!("../../../../packaging/greetd/regreet.toml");
-    const STYLE: &str = include_str!("../../../../packaging/greetd/regreet.css");
 
     fn full() -> Settings {
         Settings {
@@ -703,42 +569,6 @@ mod tests {
     }
 
     #[test]
-    fn nothing_set_leaves_the_shipped_files_alone() {
-        let s = Settings::default();
-        assert_eq!(render_config(CONFIG, &s, None).unwrap(), CONFIG);
-        assert_eq!(render_style(STYLE, None, false).unwrap(), STYLE);
-    }
-
-    #[test]
-    fn the_config_carries_each_setting_as_toml() {
-        let out = render_config(CONFIG, &full(), Some(Path::new("/var/lib/w.png"))).unwrap();
-        assert!(out.contains("path = \"/var/lib/w.png\"\n"));
-        assert!(out.contains("greeting_msg = \"Hello \\\"you\\\" \\\\ <b>there</b>\"\n"));
-        assert!(out.ends_with("[widget.clock]\nformat = \"%a %d %b  %I:%M %p\"\n"));
-        assert!(!out.contains("greeter.png\""));
-    }
-
-    #[test]
-    fn the_style_replaces_every_definition_it_must() {
-        let out = render_style(STYLE, Some(THEME), false).unwrap();
-        assert!(out.contains("@define-color accent #4ca3ff;\n"));
-        assert!(out.contains("@define-color ink #ffffff;\n"));
-        assert!(!out.contains("#f2c33c"));
-        assert!(
-            !out.contains("242, 195, 60"),
-            "a literal accent outlives the theme"
-        );
-        assert!(!out.contains("#0b0906;\n    "));
-    }
-
-    #[test]
-    fn a_chosen_wallpaper_makes_the_glass_denser() {
-        let out = render_style(STYLE, None, true).unwrap();
-        assert!(out.contains("@define-color glass alpha(@base, 0.72);\n"));
-        assert!(out.contains("@define-color accent      #f2c33c;"));
-    }
-
-    #[test]
     fn a_frame_parses_back_to_what_went_in() {
         let settings = full();
         let input = Input::parse(frame(&settings, Some((2, 1, &[7; 8])))).unwrap();
@@ -751,13 +581,6 @@ mod tests {
         );
         let input = Input::parse(frame(&full(), None)).unwrap();
         assert_eq!(input.image, None);
-    }
-
-    #[test]
-    fn a_shipped_file_missing_a_line_is_an_error() {
-        assert!(render_style("window {}\n", Some(THEME), false).is_err());
-        assert!(render_style("window {}\n", None, true).is_err());
-        assert!(render_config("[x]\n", &full(), None).is_err());
     }
 
     #[test]
@@ -783,60 +606,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_stores_what_prepare_reads_and_reset_clears_it() {
-        let dir = tempdir("apply");
-        let ship = shipped_file("apply");
-        let image = Some((2, 1, vec![9; 8]));
-        apply(
-            &dir,
-            uid(),
-            &ship,
-            &Input {
-                settings: full(),
-                image,
-            },
-        )
-        .unwrap();
-        let (config, style) = prepare(&dir, CONFIG, STYLE).unwrap().unwrap();
-        assert!(config.contains(dir.join(WALLPAPER_FILE).to_str().unwrap()));
-        assert!(style.contains("#4ca3ff"));
-        // Keeping the stored image takes no new one.
-        apply(
-            &dir,
-            uid(),
-            &ship,
-            &Input {
-                settings: full(),
-                image: None,
-            },
-        )
-        .unwrap();
-        assert!(dir.join(WALLPAPER_FILE).exists());
-        let plain = Settings::default();
-        apply(
-            &dir,
-            uid(),
-            &ship,
-            &Input {
-                settings: plain,
-                image: None,
-            },
-        )
-        .unwrap();
-        // Not custom: the compositor's wallpaper is the shipped image again.
-        assert_eq!(fs::read(dir.join(WALLPAPER_FILE)).unwrap(), b"shipped");
-        reset(&dir, uid(), &ship).unwrap();
-        assert_eq!(prepare(&dir, CONFIG, STYLE), Ok(None));
-        assert_eq!(fs::read(dir.join(WALLPAPER_FILE)).unwrap(), b"shipped");
-        reset(&dir, uid(), Path::new("/nonexistent")).unwrap();
-        assert!(
-            !dir.join(WALLPAPER_FILE).exists(),
-            "no shipped image: plain colour"
-        );
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn apply_refuses_a_wallpaper_it_does_not_have_and_a_foreign_dir() {
         let dir = tempdir("refuse");
         let ship = shipped_file("refuse");
@@ -847,23 +616,6 @@ mod tests {
         assert!(apply(&dir, uid(), &ship, &input).is_err());
         assert!(!dir.join(SETTINGS_FILE).exists());
         assert!(apply(&dir, uid() + 1, &ship, &input).is_err());
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_broken_store_is_an_error_for_the_runner_to_fall_back_on() {
-        let dir = tempdir("broken");
-        assert_eq!(prepare(&dir, CONFIG, STYLE), Ok(None));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(SETTINGS_FILE), "garbage").unwrap();
-        assert!(prepare(&dir, CONFIG, STYLE).is_err());
-        fs::write(dir.join(SETTINGS_FILE), "wallpaper = true\n").unwrap();
-        assert!(prepare(&dir, CONFIG, STYLE).is_err(), "no image");
-        let png = encode_png(2, 1, &[9; 8]).unwrap();
-        fs::write(dir.join(WALLPAPER_FILE), &png[..png.len() / 2]).unwrap();
-        assert!(prepare(&dir, CONFIG, STYLE).is_err(), "truncated");
-        fs::write(dir.join(WALLPAPER_FILE), &png).unwrap();
-        assert!(prepare(&dir, CONFIG, STYLE).unwrap().is_some());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

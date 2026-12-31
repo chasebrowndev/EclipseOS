@@ -32,6 +32,7 @@ fn run(args: &[&str]) -> Run {
         .args(["--backend", "headless"])
         .args(args)
         .env("XDG_RUNTIME_DIR", &dir)
+        .env("EC_ABYSS_NO_CURSOR_THEME", "1")
         .env_remove("ECLIPSE_SOCKET_DIR")
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

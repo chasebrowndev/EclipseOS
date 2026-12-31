@@ -9,6 +9,7 @@
 
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -33,9 +34,19 @@ fn main() {
         None => eprintln!("ec-glass-host: no Firefox profile found; skipping css"),
     }
     let stdin = io::stdin();
-    let stdout = io::stdout();
+    std::thread::spawn(|| {
+        let mut last = None;
+        loop {
+            let now = ec_ipc::accent::accent().map(|a| a.fill);
+            // A closed stdout means the browser is gone.
+            if ec_glass_host::send_accent(&mut io::stdout(), &mut last, now).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
     let mut host = ec_glass_host::Host::new(ec_glass_host::Abyss::default());
-    if let Err(e) = host.run(&mut stdin.lock(), &mut stdout.lock()) {
+    if let Err(e) = host.run(&mut stdin.lock(), &mut io::stdout()) {
         eprintln!("ec-glass-host: {e}");
         std::process::exit(1);
     }

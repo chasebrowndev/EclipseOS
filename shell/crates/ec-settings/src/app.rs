@@ -23,9 +23,8 @@ use ec_ui::theme;
 use ec_ui::tokens::{color, font, radius, size, space};
 use ec_ui::widget::{
     color_picker, content_at, dimmed_at, dropdown, edge_note, glass_panel as panel, hairline, header,
-    list_row, list_row_at, micro_label, nav_item_with, nav_page_with, nav_section_with, pill, pill_group,
-    row_caption, sidebar_with, status_chip, subtitle, swatch_button, value as mono, Density, NumericSlider,
-    Toggle,
+    list_row, micro_label, nav_item_with, nav_page_with, nav_section_with, pill, pill_group, row_caption,
+    sidebar_with, status_chip, subtitle, swatch_button, value as mono, Density, NumericSlider, Toggle,
 };
 
 mod display;
@@ -128,6 +127,10 @@ pub enum Message {
     /// iced 0.14's `text_input` has no blur hook, so focus loss is observed
     /// at the application level instead.
     NumberBlur,
+    /// The keys are leaving a field: its pending draft is committed when it
+    /// is good (`true`) and dropped either way when it is not; `false` drops
+    /// every draft (Escape).
+    Leave(bool),
     Wire(EventKind, Value),
     /// eclipse_glass_v1: the window exists; bind its glass object.
     GlassWindow(iced::window::Id),
@@ -171,6 +174,8 @@ pub enum Message {
     /// newer toast up).
     ToastExpire(u64),
     ToastDismiss,
+    /// A local refusal's timer ran out (by serial).
+    RefusalExpire(u64),
     /// The Taskbar pane's own messages.
     Bar(crate::taskbar::Msg),
     /// The Wallpaper page's per-display pictures.
@@ -192,6 +197,7 @@ pub enum Message {
     /// The Login screen page's own messages.
     LoginScreen(crate::login_screen::Msg),
     LockScreen(crate::login_screen::lock::Msg),
+    Startup(crate::startup::Msg),
     /// The Terminal pages' own messages.
     Terminal(crate::terminal::Msg),
     /// A key on the control the ring is on (`focus.rs`).
@@ -333,7 +339,7 @@ pub struct App {
     /// Drafts `validate_config` has rejected, with the compositor's reason.
     /// Written on every keystroke so the field can say no, and why, before
     /// the user commits.
-    invalid: HashMap<String, String>,
+    pub(crate) invalid: HashMap<String, String>,
     /// The colour key whose picker is open under its row.
     picker: Option<String>,
     /// Text typed into a numeric entry, per control. Absent means "show the
@@ -352,6 +358,11 @@ pub struct App {
     scales: HashMap<u64, f64>,
     calibrating: Option<u64>,
     pub(crate) banner: Option<Problem>,
+    /// Bumped per local refusal, so an old refusal's timer leaves a newer one up.
+    pub(crate) refusal_serial: u64,
+    /// The window's width as the last `view` saw it (the canvas tiles' name
+    /// budget needs it; a `view` cannot read it any other way).
+    pub(crate) win_w: std::cell::Cell<f32>,
     restart_pending: bool,
     pub(crate) net: Net,
     /// The Bluetooth page's picture and its pending commands.
@@ -419,6 +430,8 @@ pub struct App {
     /// The Login screen page: what the machine has, and the pending choices.
     pub(crate) login: crate::login_screen::LoginScreen,
     pub(crate) lock: crate::login_screen::lock::LockScreen,
+    /// The Startup page: the boot config and the helper's run.
+    pub(crate) startup: crate::startup::Startup,
     /// The Terminal pages: `apotheosis.kdl`, loaded when one is shown.
     pub(crate) terminal: crate::terminal::Terminal,
     /// Whether the page's "Advanced" expander is open. Per visit: a new page
@@ -457,7 +470,7 @@ impl App {
     /// from the taskbar, `ec-settings desktop/wallpaper`.
     pub fn with_page(page: Page) -> Self {
         let mut conn = Conn::new();
-        let glass_radius = conn.glass_radius().unwrap_or(ec_ui::tokens::radius::CARD);
+        let glass_radius = conn.glass_radius().unwrap_or(ec_ui::tokens::radius::WINDOW);
         let blur = conn.blur().unwrap_or(false);
         let hairline_cards = conn.hairline_cards().unwrap_or(false);
         conn.sync_surface();
@@ -487,6 +500,8 @@ impl App {
             scales: HashMap::new(),
             calibrating: None,
             banner: None,
+            refusal_serial: 0,
+            win_w: std::cell::Cell::new(0.0),
             restart_pending: false,
             net: Net::default(),
             bt: Bt::default(),
@@ -504,7 +519,7 @@ impl App {
             glass_radius,
             blur,
             hairline_cards,
-            bar: crate::taskbar::Bar::with_glyphs(),
+            bar: crate::taskbar::Bar::default(),
             addons: None,
             search: crate::search_ui::Search::default(),
             cleared: None,
@@ -514,6 +529,7 @@ impl App {
             accounts: crate::accounts::Accounts::default(),
             login: crate::login_screen::LoginScreen::default(),
             lock: crate::login_screen::lock::LockScreen::default(),
+            startup: crate::startup::Startup::default(),
             terminal: crate::terminal::Terminal::default(),
             advanced: false,
             show_nav: false,
@@ -545,13 +561,16 @@ impl App {
             #[cfg(debug_assertions)]
             crate::term_open::preview_env(&mut app);
         }
-        if app.page == Page::LoginScreen {
+        if app.page == Page::LoginScreen || app.page == Page::Wallpaper {
             crate::login_screen::load(&mut app);
             #[cfg(debug_assertions)]
             crate::login_screen::preview_env(&mut app.login);
         }
         if app.page == Page::LockScreen {
             crate::login_screen::lock::load(&mut app);
+        }
+        if app.page == Page::Startup {
+            crate::startup::load(&mut app);
         }
         crate::taskbar::adopt_selection(&mut app);
         app
@@ -927,6 +946,25 @@ fn toast_timer(serial: u64) -> Task<Message> {
     )
 }
 
+/// Show a refusal this app made itself: the floating note, which expires on
+/// its own like the undo toast and is replaced by the next refusal.
+pub(crate) fn refuse(app: &mut App, detail: String) -> Task<Message> {
+    app.banner = Some(Problem::picture_refused(detail));
+    app.refusal_serial += 1;
+    let serial = app.refusal_serial;
+    let (tx, rx) = iced::futures::channel::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(ec_ui::tokens::motion::TOAST_MS));
+        let _ = tx.send(());
+    });
+    Task::perform(
+        async move {
+            let _ = rx.await;
+        },
+        move |()| Message::RefusalExpire(serial),
+    )
+}
+
 fn boot_inner(page: Page) -> (App, Task<Message>) {
     #[allow(unused_mut)]
     let mut app = App::with_page(page);
@@ -935,11 +973,28 @@ fn boot_inner(page: Page) -> (App, Task<Message>) {
     } else if page == Page::LockScreen {
         crate::login_screen::lock::reload(&mut app)
     } else if page == Page::Wallpaper {
-        crate::wallpaper::thumb_task(&mut app)
+        Task::batch([
+            crate::wallpaper::thumb_task(&mut app),
+            crate::login_screen::refresh_pictures(&mut app.login),
+        ])
     } else {
         Task::none()
     };
-    // `SETTINGS_PREVIEW_NAV=1`: open on the page list a narrow window shows.
+    #[cfg(debug_assertions)]
+    if std::env::var("SETTINGS_PREVIEW_OUTPUTS").is_ok() {
+        app.outputs = crate::output::preview_fixture();
+        app.selected = app.outputs.first().map(|o| o.id);
+        crate::wallpaper::relist(&mut app);
+    }
+    // `SETTINGS_PREVIEW_REFUSE=1`: open with a local refusal note up, so it can
+    // be screenshotted without the file chooser.
+    #[cfg(debug_assertions)]
+    if std::env::var("SETTINGS_PREVIEW_REFUSE").is_ok() {
+        app.banner = Some(Problem::picture_refused(
+            "notes.txt is not a PNG or JPEG the page can read. Nothing was changed.".into(),
+        ));
+    }
+    // `SETTINGS_PREVIEW_NAV=1`: open on the page list a navigation shows.
     #[cfg(debug_assertions)]
     if std::env::var("SETTINGS_PREVIEW_NAV").is_ok() {
         app.show_nav = true;
@@ -1109,7 +1164,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 app.terminal.reload();
                 crate::terminal::sync_theme(app);
             }
-            if app.page == Page::LoginScreen {
+            if app.page == Page::LoginScreen || app.page == Page::Wallpaper {
                 return crate::login_screen::reload(app);
             }
             if app.page == Page::LockScreen {
@@ -1117,9 +1172,13 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
         }
 
-        Message::Toggled(path, on) => app.write(&path, Value::Bool(on)),
+        Message::Toggled(path, on) => {
+            ring_to(app, &path);
+            app.write(&path, Value::Bool(on))
+        }
 
         Message::SliderMoved(path, v) => {
+            ring_to(app, &path);
             // A key its schema says needs a restart gains nothing from a
             // live write but a pile of "restart to apply" churn.
             if app.key(&path).is_some_and(|k| !k.needs_restart && !k.locked()) {
@@ -1146,9 +1205,13 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
         }
 
-        Message::Chose(path, choice) => app.write(&path, Value::String(choice)),
+        Message::Chose(path, choice) => {
+            ring_to(app, &path);
+            app.write(&path, Value::String(choice))
+        }
 
         Message::Edited(path, text) => {
+            ring_to(app, &path);
             // Validation is per keystroke so the field can refuse before the
             // write. It is a `dry_run`-shaped call: nothing is spliced.
             match app.conn.validate(&path, app.typed(&path, &text)) {
@@ -1196,6 +1259,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         },
 
         Message::NumberTyped(id, text) => {
+            if let Num::Key(path) = &id {
+                ring_to(app, path);
+            }
             app.nums.insert(id, text);
         }
         Message::NumberCommitted(id) => {
@@ -1204,6 +1270,21 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     app.commit_num(&id, v);
                 }
             }
+        }
+        Message::Leave(commit) => {
+            let drafts = std::mem::take(&mut app.drafts);
+            for (path, text) in drafts {
+                let bad = app.invalid.remove(&path).is_some();
+                let same = app.key(&path).is_some_and(|k| k.text() == text);
+                if commit && !bad && !same {
+                    let v = app.typed(&path, &text);
+                    app.write(&path, v);
+                }
+            }
+            if commit {
+                return update_inner(app, Message::NumberBlur);
+            }
+            app.nums.clear();
         }
         Message::NumberBlur => {
             // Take first: a write reloads, and a reload clears the map out
@@ -1352,6 +1433,11 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::ToastExpire(serial) => app.undo.expire(serial),
         Message::ToastDismiss => app.undo.dismiss(),
+        Message::RefusalExpire(serial) => {
+            if serial == app.refusal_serial && app.banner.as_ref().is_some_and(Problem::is_local) {
+                app.banner = None;
+            }
+        }
         Message::Bar(m) => {
             let before = app.undo.serial();
             let task = crate::taskbar::update(app, m);
@@ -1377,6 +1463,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::Terminal(m) => return crate::terminal::update(app, m),
         Message::LoginScreen(m) => return crate::login_screen::update(app, m),
         Message::LockScreen(m) => return crate::login_screen::lock::update(app, m),
+        Message::Startup(m) => return crate::startup::update(app, m),
     }
     Task::none()
 }
@@ -1401,11 +1488,14 @@ fn go(app: &mut App, page: Page) -> Task<Message> {
         return Task::none();
     }
     app.flash = None;
+    if page == Page::Startup {
+        crate::startup::load(app);
+    }
     if page.is_terminal() {
         app.terminal.reload();
         crate::terminal::sync_theme(app);
     }
-    let pictures = if page == Page::LoginScreen {
+    let pictures = if page == Page::LoginScreen || page == Page::Wallpaper {
         crate::login_screen::reload(app)
     } else if page == Page::LockScreen {
         crate::login_screen::lock::reload(app)
@@ -1652,7 +1742,10 @@ fn subscription_inner(app: &App) -> Subscription<Message> {
         subs.push(crate::search_ui::keys(&app.search));
         // While results show, the arrows, Enter and Escape are the search's.
         if !app.search.active() {
-            subs.push(crate::focus::keys(app.focus.is_some()));
+            subs.push(crate::focus::keys(
+                app.focus.is_some(),
+                !app.drafts.is_empty() || !app.nums.is_empty(),
+            ));
         }
     }
     if app.terminal.open.editing() {
@@ -1692,7 +1785,7 @@ fn subscription_inner(app: &App) -> Subscription<Message> {
         subs.push(crate::term_lists::record_keys());
     }
     if app.page == Page::Animations {
-        subs.push(iced::window::frames().map(|t| Message::Anim(crate::animations::Msg::Frame(t))));
+        subs.push(crate::animations::frames());
     }
     // The account list is re-read only while its pane shows.
     if app.page == Page::Accounts && app.accounts.polls() {
@@ -1803,6 +1896,7 @@ pub fn view(app: &App) -> Element<'_, Message, Theme> {
     // The frame is the only thing that reads the window's width; every row
     // below folds on its own.
     ec_ui::glass::root_sole(iced::widget::responsive(move |size| {
+        app.win_w.set(size.width);
         frame(
             app,
             Density::for_width(size.width),
@@ -1986,6 +2080,14 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
             let (state, measure) = crate::login_screen::lock::status(app);
             controls.push(status_chip(&state, &measure));
         }
+        _ if app.page == Page::Startup => {
+            let (state, measure) = crate::startup::status(app);
+            controls.push(status_chip(&state, &measure));
+        }
+        _ if app.page == Page::NightLight => {
+            let (state, measure) = crate::nightlight::status(app);
+            controls.push(status_chip(&state, &measure));
+        }
         _ if app.page == Page::Animations => {
             let (state, measure) = crate::animations::status(app);
             controls.push(status_chip(&state, &measure));
@@ -2010,7 +2112,9 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
         .into()
     };
     let mut blocks = vec![head];
-    if let Some(problem) = &app.banner {
+    // A refusal this app made itself floats over the top of the page (see
+    // `banner_layer`), so the controls under the pointer do not move.
+    if let Some(problem) = app.banner.as_ref().filter(|p| !p.is_local()) {
         blocks.push(banner(problem, app.glass_radius, app.hairline_cards));
     }
     match app.page {
@@ -2041,24 +2145,24 @@ fn frame(app: &App, density: Density, narrow: bool) -> Element<'_, Message, Them
             blocks.extend(crate::maximize::view(app));
         }
         Page::Animations => blocks.extend(crate::animations::blocks(app)),
+        Page::NightLight => blocks.extend(crate::nightlight::blocks(app)),
         Page::Graphics => {
             blocks.push(crate::graphics::hero(app));
             blocks.push(schema_page(app));
         }
         Page::Accounts => blocks.extend(crate::accounts::blocks(app)),
         Page::LoginScreen => blocks.extend(crate::login_screen::blocks(app)),
-        // The displays, then the picked display's card. "All displays" keeps
-        // the page's own global rows.
+        // The displays, then the picked target's card (the only place the
+        // global picture, sizing and colour are set).
         // The lock picture goes under the desktop picture, for every choice.
         Page::Wallpaper => {
             blocks.push(crate::wallpaper::hero(app));
-            match app.wall.card_for() {
-                Some(name) => blocks.push(crate::wallpaper::card(app, name)),
-                None => blocks.push(schema_page(app)),
-            }
+            blocks.push(crate::wallpaper::card(app, app.wall.card_target()));
             blocks.push(crate::wallpaper::lock_block(app));
+            blocks.push(crate::login_screen::picture_block(app));
         }
         Page::LockScreen => blocks.extend(crate::login_screen::lock::blocks(app)),
+        Page::Startup => blocks.extend(crate::startup::blocks(app)),
         p if p.is_terminal() => blocks.extend(crate::terminal::blocks(app, p)),
         p if p.section() == Section::Taskbar => blocks.extend(crate::taskbar::blocks(app, p)),
         _ => blocks.push(schema_page(app)),
@@ -2154,18 +2258,37 @@ fn narrow_list<'a>(
     .into()
 }
 
-/// The undo toast, bottom-centre of the content column, or nothing.
+/// What floats over the foot of the content column: a refusal this app made
+/// itself (above), then the undo toast, both on the toast's own ground with a
+/// crisp rim; or nothing. It never moves the page, and the space around the
+/// notes takes no clicks. A refusal expires like a toast and goes on Dismiss.
 fn toast_layer(app: &App) -> Element<'_, Message, Theme> {
-    let Some(t) = app.undo.toast() else {
-        return Space::new().into();
-    };
-    let undo = (t.undoable && app.undo.can_undo()).then(|| {
-        (
-            "Undo",
-            Message::Bar(crate::taskbar::Msg::Key(crate::taskbar::Stroke::Undo)),
+    let refusal = app.banner.as_ref().filter(|p| p.is_local()).map(|p| {
+        ec_ui::widget::toast(
+            p.detail().trim_end_matches(" Nothing was changed."),
+            None,
+            Message::Dismiss,
         )
     });
-    iced::widget::container(ec_ui::widget::toast(&t.note, undo, Message::ToastDismiss))
+    let undo = app.undo.toast().map(|t| {
+        let action = (t.undoable && app.undo.can_undo()).then(|| {
+            (
+                "Undo",
+                Message::Bar(crate::taskbar::Msg::Key(crate::taskbar::Stroke::Undo)),
+            )
+        });
+        ec_ui::widget::toast(&t.note, action, Message::ToastDismiss)
+    });
+    if refusal.is_none() && undo.is_none() {
+        return Space::new().into();
+    }
+    let mut notes = Column::new()
+        .spacing(space::CONTROL_GAP)
+        .align_x(iced::Alignment::Center);
+    for n in [refusal, undo].into_iter().flatten() {
+        notes = notes.push(n);
+    }
+    iced::widget::container(notes)
         .width(Length::Fill)
         .height(Length::Fill)
         .padding([ec_ui::tokens::canvas::TOAST_OFFSET + space::BLOCK, 0.0])
@@ -2207,6 +2330,150 @@ fn banner(problem: &Problem, radius: f32, hairline_cards: bool) -> Element<'_, M
 /// same-shaped cards is the silhouette COMPOSITION.md rules out. Groups are
 /// a hairline and a micro label inside it, and the label is dropped when the
 /// page has one group — the page title already says what it is.
+/// Whether `k` is one of the rows `schema_page` draws on the shown page.
+fn row_shown(app: &App, k: &Key) -> bool {
+    page_of(&k.path) == Some(app.page)
+        && match k.path.as_str() {
+            crate::gpu::MODE | crate::gpu::SECONDARY => app.discrete_gpu.is_some(),
+            crate::gpu::APPS => false,
+            crate::maximize::TOGGLE | crate::maximize::EXEMPT => false,
+            // The lock picture has its own block on the Wallpaper page.
+            crate::wallpaper::LOCK_PATH => false,
+            // The global picture, sizing and colour are the Wallpaper
+            // card's: one place to set them, so no second row can disagree.
+            crate::wallpaper::PATH | crate::wallpaper::MODE | crate::wallpaper::COLOR => false,
+            _ => true,
+        }
+}
+
+/// The settings the keyboard ring visits on the shown page, in reading order:
+/// the paths of the rows a person can operate. A bespoke page has none of its
+/// own, except Night Light, which names its rows.
+pub(crate) fn focus_rows(app: &App) -> Vec<String> {
+    if app.page == Page::NightLight {
+        return crate::nightlight::focus_paths(app)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+    }
+    if app.page.is_bespoke() || app.page == Page::Wallpaper {
+        return Vec::new();
+    }
+    let keys: Vec<&Key> = app.rows.iter().filter(|k| row_shown(app, k)).collect();
+    let n_advanced = keys
+        .iter()
+        .filter(|k| crate::schema::is_advanced(&k.path))
+        .count();
+    let fold = n_advanced > 0 && n_advanced < keys.len() && !app.advanced;
+    keys.into_iter()
+        .filter(|k| !k.locked() && !hidden_mirror(k))
+        .filter(|k| !(fold && crate::schema::is_advanced(&k.path)))
+        .filter(|k| !matches!(k.control, Control::List))
+        .map(|k| k.path.clone())
+        .collect()
+}
+
+/// A click or a keystroke on a setting's control puts the keyboard ring on
+/// its row, so Tab and Space carry on from where the person is.
+fn ring_to(app: &mut App, path: &str) {
+    if let Some(i) = focus_rows(app).iter().position(|p| p == path) {
+        app.focus = Some(crate::focus::Focus::Row(i));
+    }
+}
+
+/// The path the ring is on, if it is on a setting.
+pub(crate) fn ring_path(app: &App) -> Option<String> {
+    match app.focus {
+        Some(crate::focus::Focus::Row(i)) => focus_rows(app).into_iter().nth(i),
+        _ => None,
+    }
+}
+
+/// The id of a setting's typed field, so the keys can hand it the caret.
+pub(crate) fn field_id(path: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("field:{path}"))
+}
+
+/// Scroll the content column so the ringed row is in view.
+pub(crate) fn row_reveal(path: &str) -> Task<Message> {
+    iced::advanced::widget::operate(Measure::new(row_id(path))).then(|at| match at {
+        Some(y) => iced::widget::operation::scroll_to(
+            SCROLL,
+            iced::widget::scrollable::AbsoluteOffset {
+                x: None,
+                y: Some((y - space::BLOCK).max(0.0)),
+            },
+        ),
+        None => Task::none(),
+    })
+}
+
+/// Drop the caret from whichever field has it: focusing an id nothing has
+/// unfocuses them all.
+pub(crate) fn drop_caret() -> Task<Message> {
+    iced::widget::operation::focus(iced::widget::Id::new("no-field"))
+}
+
+/// Space or Enter on a ringed setting: flip a switch, step a choice to its
+/// next value, or hand a typed field the caret.
+pub(crate) fn row_press(app: &App, path: &str) -> Task<Message> {
+    let Some(key) = app.key(path) else {
+        return Task::none();
+    };
+    match &key.control {
+        Control::Toggle => Task::done(Message::Toggled(path.to_owned(), !key.as_bool())),
+        Control::Segmented(values) | Control::Dropdown(values) => {
+            let at = values.iter().position(|v| Some(v.as_str()) == key.value.as_str());
+            let next = values[at.map_or(0, |i| (i + 1) % values.len())].clone();
+            Task::done(Message::Chose(path.to_owned(), next))
+        }
+        Control::Slider { .. } | Control::Text { .. } => iced::widget::operation::focus(field_id(path)),
+        Control::List => Task::none(),
+    }
+}
+
+/// Where a slider at `cur` goes when nudged `dir` (1 or -1) by `step`: to the
+/// next multiple of `step` in that direction, so a value off the grid (3492
+/// after a drag) lands on one (3500, 3400) rather than carrying its offset.
+pub(crate) fn nudge_to(cur: f64, min: f64, max: f64, step: f64, dir: f64) -> f64 {
+    let at = cur / step;
+    let on_grid = (at - at.round()).abs() < 1e-9;
+    let n = if dir > 0.0 {
+        at.floor() + 1.0
+    } else {
+        at.ceil() - 1.0
+    };
+    let n = if on_grid { at.round() + dir } else { n };
+    (n * step).clamp(min, max)
+}
+
+/// Left or Right on a ringed setting: a slider moves a step (a hundredth of
+/// its range unless the row names one), a choice moves to its neighbour.
+pub(crate) fn row_nudge(app: &mut App, path: &str, dir: f64) {
+    let Some(key) = app.key(path) else {
+        return;
+    };
+    match &key.control {
+        Control::Slider {
+            min, max, integral, ..
+        } => {
+            let step = crate::nightlight::step(path)
+                .unwrap_or_else(|| ((max - min) / 100.0).max(if *integral { 1.0 } else { 0.01 }));
+            let to = nudge_to(app.effective(key), *min, *max, step, dir);
+            let json = app.slider_json(path, to);
+            app.write(path, json);
+        }
+        Control::Segmented(values) => {
+            let at = values.iter().position(|v| Some(v.as_str()) == key.value.as_str());
+            let to = at.map(|i| (i as f64 + dir).clamp(0.0, (values.len() - 1) as f64) as usize);
+            if let Some(v) = to.and_then(|i| values.get(i)).cloned() {
+                app.write(path, Value::String(v));
+            }
+        }
+        _ => {}
+    }
+}
+
 fn schema_page(app: &App) -> Element<'_, Message, Theme> {
     let mut groups: Vec<(&str, Vec<Element<'_, Message, Theme>>)> = Vec::new();
     let mode_path = format!("{}.mode", crate::schema::BLUR);
@@ -2222,17 +2489,7 @@ fn schema_page(app: &App) -> Element<'_, Message, Theme> {
 
     // The graphics controls mean nothing without a discrete GPU, so they are
     // not drawn (the list has its own block, under hybrid only).
-    let shown = |k: &&Key| {
-        page_of(&k.path) == Some(app.page)
-            && match k.path.as_str() {
-                crate::gpu::MODE | crate::gpu::SECONDARY => app.discrete_gpu.is_some(),
-                crate::gpu::APPS => false,
-                crate::maximize::TOGGLE | crate::maximize::EXEMPT => false,
-                // The lock picture has its own block on the Wallpaper page.
-                crate::wallpaper::LOCK_PATH => false,
-                _ => true,
-            }
-    };
+    let shown = |k: &&Key| row_shown(app, k);
     let mut keys: Vec<&Key> = app.rows.iter().filter(shown).collect();
     // The terminal command decides whether terminal apps are offered at
     // all: it goes directly above the switch it gates.
@@ -2636,22 +2893,52 @@ pub(crate) fn setting_row_at<'a>(
     key: &'a Key,
     dim: bool,
 ) -> Element<'a, Message, Theme> {
+    setting_row_with(app, label, key, dim, false, None)
+}
+
+/// [`setting_row_at`] for a row whose refusal is said by the caller (its own
+/// caption line): `quiet` leaves the compositor's message out of the row. The
+/// row also draws the keyboard ring when the keys are on it ([`focus_rows`]).
+pub(crate) fn setting_row_with<'a>(
+    app: &'a App,
+    label: &str,
+    key: &'a Key,
+    dim: bool,
+    quiet: bool,
+    lead: Option<f32>,
+) -> Element<'a, Message, Theme> {
     let lit = app.lit(&key.path);
-    let reason = app.invalid.get(&key.path).map_or("", String::as_str);
+    let ringed = ring_path(app).as_deref() == Some(key.path.as_str());
+    let said = app.invalid.get(&key.path).map(String::as_str);
+    let line = refusal(if quiet { "" } else { said.unwrap_or("") });
     iced::widget::container(column![
-        list_row_at(label, control(app, key), dim),
-        refusal(reason)
+        ec_ui::widget::list_row_lead(label, control(app, key), dim, lead),
+        line
     ])
     .id(row_id(&key.path))
     .width(Length::Fill)
-    .style(move |_t: &Theme| iced::widget::container::Style {
-        background: Some(iced::Background::Color(color::highlight().scale_alpha(lit))),
-        border: iced::Border {
-            color: color::border_strong().scale_alpha(lit),
-            width: space::HAIRLINE,
-            radius: radius::INSET.into(),
-        },
-        ..iced::widget::container::Style::default()
+    .style(move |_t: &Theme| {
+        // The keyboard ring: a brighter fill and a crisp rim, no glow.
+        if ringed {
+            return iced::widget::container::Style {
+                background: Some(iced::Background::Color(color::highlight_soft())),
+                border: iced::Border {
+                    color: color::text_secondary(),
+                    width: 2.0 * space::HAIRLINE,
+                    radius: radius::INSET.into(),
+                },
+                ..iced::widget::container::Style::default()
+            };
+        }
+        iced::widget::container::Style {
+            background: Some(iced::Background::Color(color::highlight().scale_alpha(lit))),
+            border: iced::Border {
+                color: color::border_strong().scale_alpha(lit),
+                width: space::HAIRLINE,
+                radius: radius::INSET.into(),
+            },
+            ..iced::widget::container::Style::default()
+        }
     })
     .into()
 }
@@ -2662,8 +2949,9 @@ pub(crate) fn setting_row_at<'a>(
 /// height while there is nothing to say, so the field keeps its focus and an
 /// accepted row is no taller.
 fn refusal<'a>(reason: &str) -> Element<'a, Message, Theme> {
+    let shown = reason;
     let line = iced::widget::container(
-        iced::widget::text(reason.to_owned())
+        iced::widget::text(shown.to_owned())
             .font(font::UI)
             .size(size::BODY_SMALL)
             .style(theme::text_danger),
@@ -2757,6 +3045,8 @@ pub(crate) fn control<'a>(app: &'a App, key: &'a Key) -> Element<'a, Message, Th
             .on_release(Message::SliderReleased(released))
             .on_commit(Message::NumberCommitted(id))
             .invalid(invalid)
+            .idle(crate::nightlight::idle(app, &key.path))
+            .field_id(field_id(&key.path))
             .unit(key.unit())
             .into()
         }
@@ -2770,6 +3060,8 @@ pub(crate) fn control<'a>(app: &'a App, key: &'a Key) -> Element<'a, Message, Th
                         pill(
                             if key.path == crate::schema::COLOR_SCHEME {
                                 crate::schema::scheme_label(v)
+                            } else if key.path == crate::nightlight::SCHEDULE && v == "custom" {
+                                "Custom hours"
                             } else {
                                 crate::schema::value_label(v)
                             },
@@ -2799,6 +3091,7 @@ pub(crate) fn control<'a>(app: &'a App, key: &'a Key) -> Element<'a, Message, Th
             let submit = path.clone();
             let invalid = app.invalid.contains_key(&key.path);
             let mut input = text_input(hint, &shown)
+                .id(field_id(&key.path))
                 .on_input(move |t| Message::Edited(path.clone(), t))
                 // The row label's face and size: the field is part of the
                 // row, not a different voice beside it.
@@ -2989,7 +3282,9 @@ fn scale_control(app: &App, id: u64, scale: f64) -> Element<'_, Message, Theme> 
 
 /// A row's one-line caption, inset like `list_row`'s label so it reads as
 /// that row's.
-fn caption_text<'a>(blurb: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Message, Theme> {
+pub(crate) fn caption_text<'a>(
+    blurb: impl iced::widget::text::IntoFragment<'a>,
+) -> Element<'a, Message, Theme> {
     iced::widget::container(
         iced::widget::text(blurb)
             .font(ec_ui::tokens::font::UI)
@@ -3027,6 +3322,35 @@ mod tests {
     fn shape(t: &iced::advanced::widget::Tree) -> String {
         let kids: Vec<String> = t.children.iter().map(shape).collect();
         format!("{:?}[{}]", t.tag, kids.join(","))
+    }
+
+    #[test]
+    fn a_nudge_lands_on_the_next_round_number() {
+        // Off the grid: the next multiple in the direction of travel.
+        assert_eq!(nudge_to(3492.0, 1900.0, 6500.0, 100.0, 1.0), 3500.0);
+        assert_eq!(nudge_to(3492.0, 1900.0, 6500.0, 100.0, -1.0), 3400.0);
+        // On the grid: one step.
+        assert_eq!(nudge_to(3400.0, 1900.0, 6500.0, 100.0, 1.0), 3500.0);
+        assert_eq!(nudge_to(30.0, 0.0, 70.0, 5.0, -1.0), 25.0);
+        // And never past either end.
+        assert_eq!(nudge_to(6500.0, 1900.0, 6500.0, 100.0, 1.0), 6500.0);
+        assert_eq!(nudge_to(0.0, 0.0, 70.0, 5.0, -1.0), 0.0);
+        assert_eq!(crate::nightlight::step("night-light.temperature"), Some(100.0));
+        assert_eq!(crate::nightlight::step("night-light.dim"), Some(5.0));
+        assert_eq!(crate::nightlight::step("decoration.shadow.size"), None);
+    }
+
+    #[test]
+    fn leaving_a_field_drops_a_bad_draft_and_escape_drops_every_draft() {
+        let mut app = App::new();
+        app.drafts.insert("night-light.from".into(), "25:99".into());
+        app.invalid.insert("night-light.from".into(), "bad".into());
+        let _ = update(&mut app, Message::Leave(true));
+        assert!(app.drafts.is_empty() && app.invalid.is_empty());
+
+        app.drafts.insert("night-light.to".into(), "09:45".into());
+        let _ = update(&mut app, Message::Leave(false));
+        assert!(app.drafts.is_empty());
     }
 
     #[test]

@@ -125,15 +125,6 @@ pub fn spans(out: Option<&Output>, spec: &WidgetSpec) -> Spans {
     }
 }
 
-/// The block's icon: a path if it looks like one, else a theme name.
-fn icon(name: &str) -> Option<std::path::PathBuf> {
-    if name.contains('/') {
-        Some(std::path::PathBuf::from(name))
-    } else {
-        crate::icons::symbolic(name)
-    }
-}
-
 fn msg(name: &str, f: Feed) -> Message {
     Message::Widget(Routed::Custom(name.to_owned(), f))
 }
@@ -155,7 +146,7 @@ pub fn view<'a>(out: Option<Output>, spec: &'a WidgetSpec, frame: ShellFrame) ->
         let ink = parts::hover_ink(base, lit && clickable).scale_alpha(alpha);
         let mut core = Row::new().spacing(bar::WIDGET_GAP).align_y(Alignment::Center);
         if let Some(name) = &spec.icon {
-            core = core.push(parts::mark(icon(name), bar::MARK, ink));
+            core = core.push(crate::icons::user_mark(name, bar::MARK, ink));
         }
         if !body.is_empty() {
             core = core.push(

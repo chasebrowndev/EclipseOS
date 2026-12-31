@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use apoth_proto::mux::{Decoded, RecordDecoder, ViewMsg};
+use ec_ipc::accent::Accent;
 use serde_json::{Value, json};
 use zeroize::Zeroize;
 
@@ -284,6 +285,23 @@ pub(crate) fn handle(sh: &Arc<Shared>, mut s: Stream) {
     let _ = resp.write(&mut s);
 }
 
+/// The desktop accent, or the shipped one when no compositor answers.
+fn accent() -> Accent {
+    ec_ipc::accent::accent().unwrap_or_default()
+}
+
+/// The stylesheet with the accent appended: the page's CSP rules out inline style.
+fn themed_css(a: Accent) -> String {
+    format!(
+        "{CSS}\n:root{{--accent:#{:06x}}}\n@media(prefers-color-scheme:light){{:root{{--accent:#{:06x}}}}}\n",
+        a.text_dark, a.text_light
+    )
+}
+
+fn themed_icon(a: Accent) -> String {
+    ICON.replace("#f2c33c", &format!("#{:06x}", a.fill))
+}
+
 fn route(sh: &Arc<Shared>, id: &Identity, req: Request) -> Response {
     let tok = req.cookie(COOKIE).map(str::to_owned);
     let valid = tok
@@ -291,12 +309,12 @@ fn route(sh: &Arc<Shared>, id: &Identity, req: Request) -> Response {
         .and_then(|t| sh.token_valid(t, &id.login).map(|u| (t.to_owned(), u)));
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") => Response::new(200, "text/html; charset=utf-8", INDEX),
-        ("GET", "/app.css") => Response::new(200, "text/css; charset=utf-8", CSS),
+        ("GET", "/app.css") => Response::new(200, "text/css; charset=utf-8", themed_css(accent())),
         ("GET", "/app.js") => Response::new(200, "text/javascript; charset=utf-8", JS),
         ("GET", "/manifest.webmanifest") => {
             Response::new(200, "application/manifest+json", MANIFEST)
         }
-        ("GET", "/icon.svg") => Response::new(200, "image/svg+xml", ICON),
+        ("GET", "/icon.svg") => Response::new(200, "image/svg+xml", themed_icon(accent())),
         ("GET", "/apoth_web.wasm") => match std::fs::read(sh.cfg.assets.join("apoth_web.wasm")) {
             Ok(b) => Response::new(200, "application/wasm", b),
             Err(_) => Response::text(404, "the terminal module is not installed"),

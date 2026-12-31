@@ -85,7 +85,6 @@ polkit
 
 ## greeter and session (D-01 §3)
 greetd
-greetd-regreet
 foot
 xdg-user-dirs
 xdg-utils
@@ -94,7 +93,16 @@ noto-fonts-emoji
 ttf-jetbrains-mono-nerd
 
 ## EclipseOS itself (D-01 §1) — pulls abyss and desktop; the agents add-on is per profile (ADR 0069)
+# Named explicitly so pacman resolves these as targets. As dependencies they lose
+# to the real packages of the same name: gtk asks for adwaita-icon-theme (exact name
+# in extra beats our provides, then conflicts with eclipseos-icon-theme), and
+# wayland-compositor has seven providers, so --noconfirm would take cage.
+eclipseos-abyss
+eclipseos-icon-theme
 eclipseos-meta
+# paru (a dependency of eclipseos-meta) no longer pulls this in, and an AUR helper
+# without a compiler is not ready out of the box (ADR 0138).
+base-devel
 
 # NetworkManager runs on iwd here so the live medium's saved wifi carries over.
 iwd

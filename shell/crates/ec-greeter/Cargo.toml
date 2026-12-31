@@ -20,6 +20,10 @@ path = "src/bin/ec-greeter-apply.rs"
 name = "ec-greeter-run"
 path = "src/bin/ec-greeter-run.rs"
 
+[[bin]]
+name = "ec-greeter-tty"
+path = "src/bin/ec-greeter-tty.rs"
+
 [dependencies]
 # Seeds to palette and the contrast check, shared with the session's theme.
 ec-theme = { path = "../../../abyss/crates/ec-theme" }
@@ -29,3 +33,5 @@ ec-layout = { path = "../ec-layout" }
 ec-glance = { path = "../ec-glance" }
 png = "0.18"
 libc = "0.2"
+# greetd's protocol is JSON; already in the tree.
+serde_json.workspace = true

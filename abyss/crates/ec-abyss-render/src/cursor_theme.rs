@@ -146,6 +146,7 @@ impl Env {
         self.size
             .as_deref()
             .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|s| *s > 0)
             .map_or(DEFAULT_SIZE, |s| s.clamp(MIN_SIZE, MAX_SIZE))
     }
 
@@ -228,6 +229,17 @@ impl Theme {
                 shapes: HashMap::new(),
             };
         };
+        // The generated Eclipse theme is this compositor's own art written to
+        // disk for clients. It is a snapshot of one accent, so reading it back
+        // would freeze the pointer on that accent; the built-in shapes draw the
+        // same images live.
+        if name == crate::xcursor_gen::THEME_NAME {
+            tracing::info!("XCURSOR_THEME is the generated Eclipse theme, drawing the built-in pointer");
+            return Self {
+                base: env.base_size(),
+                shapes: HashMap::new(),
+            };
+        }
         let dirs = env.search_dirs();
         let chain = inherit_chain(&dirs, &name);
         let mut shapes = HashMap::new();
@@ -254,6 +266,12 @@ impl Theme {
             );
         }
         theme
+    }
+
+    /// The logical size requested (`XCURSOR_SIZE`, default 24). The built-in
+    /// shapes scale by `base / 24` so they honour it like a theme would.
+    pub fn base_size(&self) -> u32 {
+        self.base
     }
 
     /// No shape was found; everything draws the built-in arrow.
@@ -368,6 +386,20 @@ fn read_frames(path: &Path) -> Option<Vec<Frame>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_generated_eclipse_theme_is_never_read_back() {
+        let root = std::env::temp_dir().join(format!("ec-noreadback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        crate::xcursor_gen::write_theme(&root.join("Eclipse"), 0xf2c33c).unwrap();
+        let env = Env {
+            theme: Some("Eclipse".into()),
+            path: Some(root.to_string_lossy().into_owned()),
+            ..Env::default()
+        };
+        assert!(Theme::load(&env).is_empty(), "built-ins draw it live instead");
+        let _ = std::fs::remove_dir_all(&root);
+    }
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// A scratch directory removed on drop.
@@ -458,6 +490,7 @@ mod tests {
         assert_eq!(size(None), 24);
         assert_eq!(size(Some("32")), 32);
         assert_eq!(size(Some("junk")), 24);
+        assert_eq!(size(Some("0")), 24, "zero is not a size");
         assert_eq!(size(Some("1")), 8);
         assert_eq!(size(Some("99999")), 256);
     }

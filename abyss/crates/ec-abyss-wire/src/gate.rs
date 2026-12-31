@@ -77,6 +77,13 @@ pub const TABLE: &[Entry] = &[
     // `capture::classify` and refuses under lock.
     e("show_window_preview", Kind::Command, true),
     e("hide_window_preview", Kind::Command, true),
+    // Live thumbnails the taskbar's group list asks for, one per window row.
+    // OWNER REVIEW: Command, owner only, same tier as the hover preview. No
+    // pixel leaves the compositor; each card is drawn by it at the rectangle
+    // the bar names, redacted through `capture::classify`, and refused under
+    // lock.
+    e("show_window_thumbs", Kind::Command, true),
+    e("hide_window_thumbs", Kind::Command, true),
     e("switch_workspace", Kind::Command, true),
     e("reload_config", Kind::Command, true),
     e("resize", Kind::Command, true),
@@ -157,6 +164,12 @@ pub const TABLE: &[Entry] = &[
     // OWNER REVIEW: press, move and release through the path `click_at` takes,
     // same kind and same gate as its neighbours.
     e("drag_at", Kind::ScriptedInput, true),
+    // OWNER REVIEW (TCB): a scripted capture. It renders through
+    // `capture_elements` like the Print bind, so redaction is unchanged, and
+    // is audited as `screenshot-script`. Same kind and gate as the input rows,
+    // because the scripted-input toggle is the owner's "a script drives this
+    // session" switch.
+    e("capture_screenshot", Kind::ScriptedInput, true),
 ];
 
 /// Which config file an operation names (COMP-13 §1.3). Not a path: the
@@ -529,6 +542,8 @@ mod tests {
             ("open_window_menu", Kind::Command),
             ("show_window_preview", Kind::Command),
             ("hide_window_preview", Kind::Command),
+            ("show_window_thumbs", Kind::Command),
+            ("hide_window_thumbs", Kind::Command),
         ] {
             let entry = TABLE.iter().find(|e| e.method == method).expect("row");
             assert_eq!(entry.kind, kind, "{method}");
@@ -549,6 +564,17 @@ mod tests {
         ));
         cfg.misc.scripted_input = true;
         assert_eq!(check(&owner(), 1000, &cfg, "drag_at"), Decision::Allow);
+    }
+
+    #[test]
+    fn capture_screenshot_needs_the_scripted_input_toggle() {
+        let mut cfg = Config::default();
+        assert!(matches!(
+            check(&owner(), 1000, &cfg, "capture_screenshot"),
+            Decision::Deny(_)
+        ));
+        cfg.misc.scripted_input = true;
+        assert_eq!(check(&owner(), 1000, &cfg, "capture_screenshot"), Decision::Allow);
     }
 
     #[test]

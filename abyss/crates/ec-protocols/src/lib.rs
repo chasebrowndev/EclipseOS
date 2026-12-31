@@ -53,3 +53,7 @@ pub mod protected;
 /// `eclipse_glass_manager_v1` and `eclipse_glass_surface_v1` (COMP-02 §9): a
 /// client asks the compositor to draw glass panes under parts of a surface.
 pub mod glass;
+
+/// `eclipse_lens_manager_v1` and `eclipse_lens_v1` (ADR 0141): the bevel scale
+/// of a layer surface's lens glass, beside `ext_background_effect_v1`.
+pub mod lens;

@@ -405,6 +405,47 @@ fn tab_draw_states_and_program_text() {
     assert!(!flat.dump().contains("[232.0,4.0 220.0x32.0]"));
 }
 
+/// A floating strip in glass mode sits on the window's glass pane across its whole height,
+/// as a flat strip does: no unpainted band under the titlebar (the clear would show there).
+#[test]
+fn floating_strip_has_the_window_glass_under_it() {
+    let p = dark();
+    let tabs = [tab(0, "a", true), tab(1, "b", false)];
+    let strip = Rect::new(0.0, 0.0, 800.0, 40.0);
+    let l = tabs::layout(strip, WidgetId(1), &tabs);
+    let mut glass = DrawList::with_glass(true);
+    tabs::draw(
+        &l,
+        &tabs,
+        TabStyle::Floating,
+        &UiState::default(),
+        &p,
+        &mut glass,
+    );
+    assert!(
+        glass
+            .panes()
+            .any(|c| matches!(c, Cmd::Glass { rect, .. } if *rect == strip)),
+        "a glass strip needs a glass pane under the whole strip"
+    );
+    let mut plain = DrawList::new();
+    tabs::draw(
+        &l,
+        &tabs,
+        TabStyle::Floating,
+        &UiState::default(),
+        &p,
+        &mut plain,
+    );
+    assert!(
+        !plain
+            .cmds
+            .iter()
+            .any(|c| matches!(c, Cmd::RoundedRect { rect, .. } if *rect == strip)),
+        "off glass, floating paints no strip ground: the clear is the ground"
+    );
+}
+
 #[test]
 fn every_tab_control_has_a_hover_state() {
     let p = dark();
@@ -1535,12 +1576,13 @@ fn tab_chips_are_panes_and_keep_labels_and_the_keyboard_ring() {
     let mut out = DrawList::with_glass(true);
     tabs::draw(&l, &tabs, TabStyle::Floating, &ui, &pal, &mut out);
     let panes = glass_panes_of(&out);
-    // Two tabs, the hovered close button, the new-tab button.
-    assert_eq!(panes.len(), 4, "{}", out.dump());
-    assert_eq!(panes[0].1, PaneTone::Focused);
-    assert_eq!(panes[1].1, PaneTone::Plain);
+    // The strip's own ground, then two tabs, the hovered close button, the new-tab button.
+    assert_eq!(panes.len(), 5, "{}", out.dump());
+    assert_eq!(panes[0].0, strip);
+    assert_eq!(panes[1].1, PaneTone::Focused);
+    assert_eq!(panes[2].1, PaneTone::Plain);
     assert_eq!(
-        (panes[2].0, panes[2].2),
+        (panes[3].0, panes[3].2),
         (l.cells[1].close, PaneState::Hover)
     );
     assert!(out.cmds.iter().any(|c| matches!(c, Cmd::Text { .. })));

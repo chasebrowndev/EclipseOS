@@ -16,8 +16,7 @@ pub const FIELD_RADIUS: f32 = ec_glance::cells::CELL_RADIUS;
 /// Pane padding as a share of its short side, and its bounds.
 /// The pad never exceeds this share of the pane's short side.
 /// A pane rests on the ground with a soft drop: depth, never a halo.
-pub const SHADOW_Y: f32 = 16.0;
-pub const SHADOW_BLUR: f32 = 36.0;
+pub use ec_glance::cells::{CARD_SHADOW_BLUR as SHADOW_BLUR, CARD_SHADOW_Y as SHADOW_Y};
 /// The pane's rim, as a share of the shared strong border.
 pub const RIM: f32 = 1.0;
 /// A pill's horizontal padding as a share of its radius.
@@ -33,13 +32,7 @@ pub mod cell {
 /// Motion. A pane springs up and fades in when the screen appears: a damped
 /// spring with about a tenth overshoot, a bubble and not a slide.
 pub mod motion {
-    /// Spring stiffness (1/s^2) and damping (1/s).
-    pub const STIFFNESS: f32 = 300.0;
-    pub const DAMPING: f32 = 20.0;
-    /// The delay between tiles on appearance, ms, in layout order.
-    pub const STAGGER_MS: u64 = 70;
-    /// How far a tile rises as it appears, px.
-    pub const RISE: f32 = 28.0;
+    pub use ec_glance::cells::motion::{DAMPING, RISE, STAGGER_MS, STIFFNESS};
     /// After this long a spring is at rest to the eye, ms.
     pub const SETTLE_MS: u64 = 900;
 }

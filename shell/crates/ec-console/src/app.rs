@@ -139,7 +139,7 @@ impl App {
             net: None,
             now: model::now_ms(),
             width: ec_ui::tokens::console::WINDOW_W,
-            radius: radius.unwrap_or(ec_ui::tokens::radius::CARD),
+            radius: radius.unwrap_or(ec_ui::tokens::radius::WINDOW),
             blur: blur.unwrap_or(true),
             draft: text_editor::Content::new(),
             package: None,

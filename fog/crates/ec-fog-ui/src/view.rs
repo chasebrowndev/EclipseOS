@@ -272,7 +272,7 @@ fn list_focused(app: &App) -> bool {
 /// gradients of the accent", accent tints are flat fills).
 fn cursor_style(focused: bool) -> container::Style {
     let fill = if focused {
-        color::ACCENT_FILL
+        color::accent_fill()
     } else {
         color::MARK_FILL
     };
@@ -298,7 +298,7 @@ fn tab_strip(app: &App) -> Element<'_, Message> {
             .style(move |_| {
                 pill(
                     if on {
-                        color::ACCENT
+                        color::accent()
                     } else {
                         Color::TRANSPARENT
                     },
@@ -484,7 +484,7 @@ fn place_row(name: &str, st: PlaceState) -> Element<'static, Message> {
     let bar = block(
         size::NAV_BAR_W,
         Length::Fill,
-        st.cursor.then_some(color::ACCENT),
+        st.cursor.then_some(color::accent()),
     );
     let body = row![
         parts::glyph(Glyph::Place),
@@ -538,7 +538,7 @@ fn capsule(app: &App) -> Element<'_, Message> {
 fn path_bar(app: &App) -> Element<'_, Message> {
     if let Overlay::Path(p) = &app.overlay {
         let ghost = p.ghost(app.tabs.active().show_hidden).unwrap_or_default();
-        return container(line_edit(&p.line, color::ACCENT, ghost, 1.0))
+        return container(line_edit(&p.line, color::accent(), ghost, 1.0))
             .padding([0.0, size::CRUMB_X])
             .into();
     }
@@ -916,7 +916,7 @@ fn list_row(
     let glyph = parts::glyph(if is_dir { Glyph::Folder } else { Glyph::File });
     let name: Element<'static, Message> = match extra.edit {
         // The caret is the gold while a name is typed; the row idles.
-        Some(line) => line_edit(line, color::ACCENT, String::new(), 1.0),
+        Some(line) => line_edit(line, color::accent(), String::new(), 1.0),
         None => elide(shown)
             .size(size::TEXT)
             .font(if cursor == Cursor::Focused {
@@ -925,7 +925,7 @@ fn list_row(
                 font::UI
             })
             .color(if cursor == Cursor::Focused {
-                color::ACCENT_TEXT
+                color::accent_text()
             } else {
                 color::TEXT
             })
@@ -1296,7 +1296,7 @@ fn tray<'a>(app: &'a App, jobs: &'a [Job], k: f32) -> Element<'a, Message> {
 
 fn job_row(j: &Job, cursor: bool, now: Instant, k: f32) -> Element<'static, Message> {
     let kind_fg = if cursor {
-        color::ACCENT_TEXT
+        color::accent_text()
     } else {
         color::TEXT_SECONDARY
     };
@@ -1464,7 +1464,7 @@ fn choice(
 ) -> Element<'static, Message> {
     let danger = fg == color::DANGER;
     let fg = if on && !danger {
-        color::ACCENT_TEXT
+        color::accent_text()
     } else {
         fg
     };
@@ -1746,7 +1746,7 @@ fn name_sheet(n: &NameEntry, k: f32) -> Element<'_, Message> {
     container(
         column![
             caption(what, size::CAPTION, fade(color::TEXT_TERTIARY, k)),
-            field(line_edit(&n.line, color::ACCENT, String::new(), k), k),
+            field(line_edit(&n.line, color::accent(), String::new(), k), k),
             caption(hint, size::TEXT_SMALL, fade(hint_fg, k)),
         ]
         .spacing(size::PILL_X),
@@ -1819,7 +1819,7 @@ fn palette<'a>(app: &'a App, p: &'a Palette, k: f32) -> Element<'a, Message> {
             }
         };
         let fg = if on {
-            color::ACCENT_TEXT
+            color::accent_text()
         } else {
             color::TEXT_SECONDARY
         };

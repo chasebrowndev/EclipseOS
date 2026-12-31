@@ -190,6 +190,9 @@ check "session: --previous without a kept build runs the current one" logis "cur
 printf '#!/bin/sh\necho "current $*" >>"$LOG"\nexit 1\n' >"$S/bin/ec-abyss"
 if sess; then st=0; else st=$?; fi
 check "session: a crashing compositor exits non-zero, nothing else starts" [ "$st" -eq 1 ] && logis "current --backend drm --session"
+printf '#!/bin/sh\necho "theme=$XCURSOR_THEME" >>"$LOG"\n' >"$S/bin/ec-abyss"
+sess
+check "session: exports the Eclipse pointer theme to the compositor and its children" logis "theme=Eclipse"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -89,6 +89,8 @@ private key. TPM sealing is a later option.
   Secure Boot, so `arch-chroot` plus `eclipseos-sb-seal` is the rescue. The two
   renames that publish a new config and stub are not atomic; a power cut between
   them leaves a mismatch the rescue repairs.
+- `ec-boot-apply` (the startup settings) re-seals after editing `limine.conf`,
+  and restores the old text if sealing fails.
 - The old `95-limine-esp.hook` (copied Limine over `BOOTX64.EFI`) is gone: it
   would overwrite shim.
 - The medium grows by Fedora's kernel and modules (~165 MB packaged).

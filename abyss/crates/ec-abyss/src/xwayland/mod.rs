@@ -61,6 +61,8 @@ pub struct XWaylandState {
     pub stacking: Vec<u32>,
     /// Client-side scale currently advertised through XSETTINGS.
     pub advertised_scale: Option<i32>,
+    /// What the X root cursor was last drawn with: `(accent, size in px)`.
+    pub root_cursor: Option<(u32, i32)>,
     /// The `client_scale` handed to smithay for the XWayland client: X pixels
     /// per logical pixel. `None` (read as 1.0) in compositor mode. Set once
     /// when the X server comes up; reload semantics are `restart`, so live
@@ -326,6 +328,10 @@ pub fn apply_scale(state: &mut AbyssState) {
         ),
         ("Gdk/UnscaledDPI".to_string(), Value::Integer(96 * 1024)),
         ("Gtk/CursorThemeSize".to_string(), Value::Integer(cursor)),
+        (
+            "Gtk/CursorThemeName".to_string(),
+            Value::String(CURSOR_THEME.to_string()),
+        ),
     ];
     if let Err(e) = wm.set_xsettings(settings.into_iter()) {
         tracing::warn!(error = %e, "could not publish XSETTINGS");
@@ -336,21 +342,92 @@ pub fn apply_scale(state: &mut AbyssState) {
     if let Some(dpy) = state.xwayland.display {
         publish_resource_manager(dpy, dpi, cursor);
     }
+    set_root_cursor(state, ec_abyss_render::cursor::accent(), cursor);
+}
+
+/// The xcursor theme the compositor generates (`cursor_sync`) and tells X
+/// clients to use.
+const CURSOR_THEME: &str = ec_abyss_render::xcursor_gen::THEME_NAME;
+
+/// Draw the X root cursor (what X windows show where they set none) as the
+/// Nib arrow in `accent`, `px` being the X cursor size. smithay's default is
+/// the core font arrow. The pixels are the premultiplied BGRA the renderer
+/// produces: that is the byte order of a little-endian 32-bit ARGB X pixmap,
+/// which is what `X11Wm::set_cursor` uploads (its doc says "rgba", but it is a
+/// plain Z-pixmap `put_image` into a Render ARGB32 picture). One blocking X
+/// round trip, taken only at start, on a scale change or on an accent change.
+fn set_root_cursor(state: &mut AbyssState, accent: u32, px: i32) {
+    use ec_abyss_render::{
+        cursor::fill_rgb_for,
+        nib::{render, unit_px_for_nominal, Shape},
+    };
+    if state.xwayland.root_cursor == Some((accent, px)) {
+        return;
+    }
+    let Some(wm) = state.xwayland.wm.as_mut() else {
+        return;
+    };
+    // Size `px` is an xcursor nominal size, drawn exactly as the generated
+    // theme's frame of that size and as the compositor's own pointer.
+    let img = render(
+        Shape::Default,
+        unit_px_for_nominal(px.max(1) as u32),
+        fill_rgb_for(accent),
+    );
+    let (Ok(w), Ok(h), Ok(hx), Ok(hy)) = (
+        u16::try_from(img.width),
+        u16::try_from(img.height),
+        u16::try_from(img.hot.0),
+        u16::try_from(img.hot.1),
+    ) else {
+        return;
+    };
+    match wm.set_cursor(&img.bgra, (w, h).into(), (hx, hy).into()) {
+        Ok(()) => state.xwayland.root_cursor = Some((accent, px)),
+        Err(e) => tracing::warn!(error = %e, "could not set the X root cursor"),
+    }
+}
+
+/// The accent changed: redraw the X root cursor if the X server is up.
+pub fn refresh_root_cursor(state: &mut AbyssState, accent: u32) {
+    if let Some((_, px)) = state.xwayland.root_cursor {
+        set_root_cursor(state, accent, px);
+    }
 }
 
 /// X cursor size in pixels: the session's `XCURSOR_SIZE` (24 if unset or
-/// unparsable) times the client scale.
+/// unparsable, clamped as the compositor's own pointer clamps it) times the
+/// client scale. X pixels are device pixels here, so this is the nominal size
+/// whose generated frame is the pointer the compositor draws at that scale.
 fn cursor_size(base: Option<&str>, scale: f64) -> i32 {
-    let base = base
-        .and_then(|v| v.trim().parse::<i32>().ok())
-        .filter(|v| *v > 0)
-        .unwrap_or(24);
+    let base = ec_abyss_render::cursor_theme::Env {
+        size: base.map(str::to_owned),
+        ..Default::default()
+    }
+    .base_size();
     (f64::from(base) * scale).round().max(1.0) as i32
 }
 
-/// The `RESOURCE_MANAGER` text libXcursor and Chromium/CEF read.
+/// The resources we own on the X root: libXcursor and Chromium/CEF read them.
 fn resource_manager(dpi: i32, cursor: i32) -> String {
-    format!("Xft.dpi:\t{dpi}\nXcursor.size:\t{cursor}\n")
+    format!("Xft.dpi:\t{dpi}\nXcursor.size:\t{cursor}\nXcursor.theme:\t{CURSOR_THEME}\n")
+}
+
+/// `existing` (the root's current `RESOURCE_MANAGER`) with our three resources
+/// replaced by `ours`, everything else kept: an `xrdb -merge` by a user or a
+/// client must not be wiped by a scale change.
+fn merge_resources(existing: &str, ours: &str) -> String {
+    let owned = |l: &str| {
+        let key = l.split(':').next().unwrap_or("").trim();
+        matches!(key, "Xft.dpi" | "Xcursor.size" | "Xcursor.theme")
+    };
+    let mut out: String = existing
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !owned(l))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    out.push_str(ours);
+    out
 }
 
 /// Write `RESOURCE_MANAGER` on the X root. smithay keeps its X connection
@@ -360,12 +437,23 @@ fn publish_resource_manager(dpy: u32, dpi: i32, cursor: i32) {
     std::thread::spawn(move || {
         use x11rb::{
             connection::Connection,
-            protocol::xproto::{AtomEnum, PropMode},
+            protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode},
             wrapper::ConnectionExt,
         };
         let run = || -> Result<(), Box<dyn std::error::Error>> {
             let (conn, screen) = x11rb::connect(Some(&format!(":{dpy}")))?;
             let root = conn.setup().roots[screen].root;
+            let current = conn
+                .get_property(
+                    false,
+                    root,
+                    AtomEnum::RESOURCE_MANAGER,
+                    AtomEnum::STRING,
+                    0,
+                    1 << 16,
+                )?
+                .reply()?;
+            let text = merge_resources(&String::from_utf8_lossy(&current.value), &text);
             conn.change_property8(
                 PropMode::REPLACE,
                 root,
@@ -432,7 +520,36 @@ mod scale_tests {
     }
 
     #[test]
+    fn cursor_size_matches_the_compositors_own_clamping() {
+        assert_eq!(cursor_size(Some("1"), 1.0), 8);
+        assert_eq!(cursor_size(Some("99999"), 1.0), 256);
+        // 24 * scale is the nominal size whose generated frame is the pointer
+        // the compositor draws at that scale (see `xcursor_gen`).
+        for scale in [1.0, 1.25, 1.5, 1.898_438, 2.0, 2.5, 3.0] {
+            let n = cursor_size(None, scale);
+            let want = ec_abyss_render::nib::unit_px(scale as f32);
+            let got = ec_abyss_render::nib::unit_px_for_nominal(n as u32);
+            assert!((want - got).abs() / want < 0.03, "{scale}: {n}");
+        }
+    }
+
+    #[test]
+    fn our_resources_replace_ours_and_keep_everyone_elses() {
+        let ours = resource_manager(182, 46);
+        let existing = "Xft.dpi:\t96\nXterm*faceName:\tmono\n\nXcursor.size:\t24\nXcursor.theme:\tAdwaita\n";
+        assert_eq!(
+            merge_resources(existing, &ours),
+            "Xterm*faceName:\tmono\nXft.dpi:\t182\nXcursor.size:\t46\nXcursor.theme:\tEclipse\n"
+        );
+        assert_eq!(merge_resources("", &ours), ours);
+        assert_eq!(merge_resources(&ours, &ours), ours, "idempotent");
+    }
+
+    #[test]
     fn resource_manager_text() {
-        assert_eq!(resource_manager(182, 46), "Xft.dpi:\t182\nXcursor.size:\t46\n");
+        assert_eq!(
+            resource_manager(182, 46),
+            "Xft.dpi:\t182\nXcursor.size:\t46\nXcursor.theme:\tEclipse\n"
+        );
     }
 }

@@ -324,30 +324,57 @@ fn socket() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("oracle-eyes").join("eye.sock"))
 }
 
+/// Whether the bar has told the eye "off" since the daemon last spoke, so the
+/// retry loop says it once.
+#[derive(Default)]
+struct OffNotice {
+    said: bool,
+}
+
+impl OffNotice {
+    /// The daemon sent a line: the next loss is news again.
+    fn spoke(&mut self) {
+        self.said = false;
+    }
+
+    /// The connection is down: whether to announce it now.
+    fn due(&mut self) -> bool {
+        !std::mem::replace(&mut self.said, true)
+    }
+}
+
 /// The beacon's words as messages, for as long as `bar.eye` keeps this
 /// subscription alive.
 pub fn watch() -> Subscription<Message> {
     Subscription::run(|| {
         iced::stream::channel(8, async move |mut sender| {
-            std::thread::spawn(move || loop {
-                if let Some(path) = socket() {
-                    if let Ok(stream) = UnixStream::connect(&path) {
-                        for line in BufReader::new(stream).lines() {
-                            let Ok(line) = line else { break };
-                            if !crate::app::send(&mut sender, {
-                                let (debug, eye) = Eye::parse_line(&line);
-                                Message::Eye(debug, eye)
-                            }) {
-                                return;
+            std::thread::spawn(move || {
+                let mut off = OffNotice::default();
+                loop {
+                    if let Some(path) = socket() {
+                        if let Ok(stream) = UnixStream::connect(&path) {
+                            for line in BufReader::new(stream).lines() {
+                                let Ok(line) = line else { break };
+                                off.spoke();
+                                if !crate::app::send(&mut sender, {
+                                    let (debug, eye) = Eye::parse_line(&line);
+                                    Message::Eye(debug, eye)
+                                }) {
+                                    return;
+                                }
                             }
                         }
                     }
+                    // Lost, refused or absent: the eclipse goes back to a ring.
+                    // Said once, not on every retry: with no daemon (the add-on
+                    // is off by default) the retry was a message, and so a
+                    // present and a compositor frame, every two seconds for
+                    // good.
+                    if off.due() && !crate::app::send(&mut sender, Message::Eye(false, Eye::Off)) {
+                        return;
+                    }
+                    std::thread::sleep(RETRY);
                 }
-                // Lost, refused or absent: the eclipse goes back to a ring.
-                if !crate::app::send(&mut sender, Message::Eye(false, Eye::Off)) {
-                    return;
-                }
-                std::thread::sleep(RETRY);
             });
         })
     })
@@ -356,6 +383,18 @@ pub fn watch() -> Subscription<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_daemon_is_announced_once_not_on_every_retry() {
+        let mut off = OffNotice::default();
+        assert!(off.due(), "the first failure sets the eye off");
+        for _ in 0..5 {
+            assert!(!off.due(), "a retry that fails again says nothing");
+        }
+        off.spoke();
+        assert!(off.due(), "a daemon that spoke and went away is news");
+        assert!(!off.due());
+    }
 
     fn settle(iris: &mut Iris, mut now: Instant) -> Instant {
         while iris.animating() {

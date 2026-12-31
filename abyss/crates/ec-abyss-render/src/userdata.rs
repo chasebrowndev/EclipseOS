@@ -37,6 +37,9 @@ pub struct Keys {
     /// glass with the window's own optics over them instead of the flat key
     /// tint; the key's `opacity` still applies. `false` is today's flat key.
     pub lens: [bool; 4],
+    /// Per key: the multiplier on the global lens bevel band for that key's
+    /// lens (ADR 0141), clamped to 0..=4. Default 1.0. Only a lens key reads it.
+    pub bevel_scale: [f32; 4],
 }
 
 impl Keys {
@@ -48,6 +51,15 @@ impl Keys {
     /// Whether any live key is drawn as a lens (ADR 0132).
     pub fn any_lens(&self) -> bool {
         (0..self.n as usize).any(|i| self.lens[i])
+    }
+
+    /// The bevel scale of the window's lens (ADR 0141). A window's lens is one
+    /// region drawn with one bevel, so it takes the scale of its first live
+    /// lens key; with no lens key it is 1.0.
+    pub fn lens_bevel_scale(&self) -> f32 {
+        (0..self.n as usize)
+            .find(|&i| self.lens[i])
+            .map_or(1.0, |i| self.bevel_scale[i])
     }
 
     /// The same keys with every lens flag cleared: what a window draws when no
@@ -76,6 +88,7 @@ impl Keys {
             opacity: [1.0; 4],
             everywhere: [false; 4],
             lens: [false; 4],
+            bevel_scale: [1.0; 4],
         };
         keys.rgb[0] = rgb;
         keys.opacity[0] = opacity;

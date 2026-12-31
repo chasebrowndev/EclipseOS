@@ -4,11 +4,16 @@
 //! namespace derived from Eclipse's tokens and an optional keys file.
 
 use crate::val::Val;
+use ec_style_tokens::accent;
 
 pub const APPEARANCE_NS: &str = "org.freedesktop.appearance";
 
-/// Gold accent `#f2c33c` (ec-ui token), as sRGB components in 0..=1.
-pub const GOLD: (f64, f64, f64) = (242.0 / 255.0, 195.0 / 255.0, 60.0 / 255.0);
+/// The default accent, as sRGB components in 0..=1.
+pub const ACCENT: (f64, f64, f64) = (
+    ((accent::FILL >> 16) & 0xff) as f64 / 255.0,
+    ((accent::FILL >> 8) & 0xff) as f64 / 255.0,
+    (accent::FILL & 0xff) as f64 / 255.0,
+);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Appearance {
@@ -23,7 +28,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Appearance {
             color_scheme: 1,
-            accent: GOLD,
+            accent: ACCENT,
             contrast: 0,
         }
     }
@@ -40,7 +45,11 @@ impl Default for Appearance {
 ///
 /// Unknown keys and malformed values are ignored (the default stays).
 pub fn parse_appearance(text: &str) -> Appearance {
-    let mut a = Appearance::default();
+    parse_appearance_over(Appearance::default(), text)
+}
+
+/// As [`parse_appearance`], with `a` supplying whatever the file leaves unset.
+pub fn parse_appearance_over(mut a: Appearance, text: &str) -> Appearance {
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -154,7 +163,7 @@ mod tests {
         let a = Appearance::default();
         assert_eq!(a.color_scheme, 1);
         assert_eq!(a.get(APPEARANCE_NS, "color-scheme"), Some(Val::U32(1)));
-        assert_eq!(parse_hex("#f2c33c"), Some(GOLD));
+        assert_eq!(parse_hex("#f2c33c"), Some(ACCENT));
         assert_eq!(a.get("other", "color-scheme"), None);
         assert_eq!(a.get(APPEARANCE_NS, "nope"), None);
     }

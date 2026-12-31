@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! `wallpapers`: the procedural EclipseOS wallpapers, corona rings over colour.
+//! `wallpapers`: the procedural EclipseOS wallpapers, a solar eclipse in black
+//! and gold (v0.5.0 "Xanthic").
 //!
-//! Port of the former `gen-eclipse.py`, with the same composition, variants and
-//! flags. The image is rendered once at 3840x2160 and the 1920x1080
-//! size is a box-filtered downscale, so both have one composition. Dither is a
-//! faint monochrome grain from numpy's `default_rng(7)` (see `rng.rs`), added
-//! before the 8-bit quantisation. Shapes are evaluated per pixel in the same
-//! order the Python applied them, in f32, as numpy did.
+//! One hue only. Dark scheme: a black ground, the moon a black disc, and gold
+//! the only colour (a hot rim, a corona that falls off into black). Light
+//! scheme: a warm paper-white ground that keeps the same contrast: the same
+//! black disc and the corona laid on the paper in gold, with no outlines. No
+//! rainbow hues anywhere: every stop of both ramps sits between 35 and 48
+//! degrees of hue.
 //!
-//! The PNG encoder differs (the `png` crate, not ffmpeg), so the bytes differ
-//! from the Python output; the pixels are what must match.
+//! The picture is low frequency on purpose: the compositor's blur and the lens
+//! glass panes read it, so it is a few large bright regions and large black
+//! ones, not detail. Every length is a fraction of the screen height, so every
+//! size is the same picture.
+//!
+//! The image is rendered once at 3840x2160 and the 1920x1080 size is a
+//! box-filtered downscale, so both have one composition. A faint monochrome
+//! grain (a seeded PCG, `rng.rs`) is added before the 8-bit quantisation so
+//! the long dark gradients do not band. Output is deterministic.
 
 use crate::rng::Pcg64;
 use anyhow::{bail, Context, Result};
@@ -19,544 +27,212 @@ use std::path::{Path, PathBuf};
 
 const W: usize = 3840;
 const H: usize = 2160;
-/// The light scheme's rim lines: near-black, under an orange glow.
-const INK: [f64; 3] = [16.0, 13.0, 26.0];
-const GLOW: [f64; 3] = [255.0, 132.0, 62.0];
-const DARK_GROUND: [f64; 3] = [14.0, 16.0, 40.0];
-const LIGHT_GROUND: [f64; 3] = [214.0, 214.0, 238.0];
 
-const fn rgb(r: u32, g: u32, b: u32) -> [f64; 3] {
-    [r as f64, g as f64, b as f64]
-}
+/// The moon on the light scheme: warm ink, never blue-black. Nothing else uses it.
+const INK: [f32; 3] = [22.0, 17.0, 9.0];
 
-fn smooth(a: f64, b: f64, x: f32) -> f32 {
-    let t = ((x - a as f32) / ((b - a) as f32)).clamp(0.0, 1.0);
+/// Gold ramp on black: `t` (0 black .. 1 hot rim) to colour, sRGB 0..255. Gold
+/// (#f2c33c) sits at 0.70; only the top stops go towards cream.
+const DARK_RAMP: [(f32, [f32; 3]); 7] = [
+    (0.00, [7.0, 5.0, 2.0]),
+    (0.12, [26.0, 17.0, 4.0]),
+    (0.30, [78.0, 54.0, 9.0]),
+    (0.50, [160.0, 114.0, 22.0]),
+    (0.70, [242.0, 195.0, 60.0]),
+    (0.88, [255.0, 226.0, 140.0]),
+    (1.00, [255.0, 244.0, 208.0]),
+];
+
+/// The same corona on paper: from paper white (#faf9f6) up to gold. It never
+/// goes darker than gold, so nothing reads as a dark edge beside the moon.
+const LIGHT_RAMP: [(f32, [f32; 3]); 6] = [
+    (0.00, [250.0, 249.0, 246.0]),
+    (0.18, [252.0, 240.0, 204.0]),
+    (0.42, [250.0, 222.0, 134.0]),
+    (0.70, [242.0, 195.0, 60.0]),
+    (0.88, [246.0, 192.0, 52.0]),
+    (1.00, [250.0, 204.0, 84.0]),
+];
+
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The light-scheme twin of a dark-ground colour: the same hue, lifted.
-fn pastel(c: [f64; 3]) -> [f32; 3] {
-    c.map(|v| (v * 0.86 + 255.0 * 0.14).min(255.0) as f32)
+fn ramp(stops: &[(f32, [f32; 3])], t: f32) -> [f32; 3] {
+    let t = t.clamp(0.0, 1.0);
+    for pair in stops.windows(2) {
+        let ((t0, c0), (t1, c1)) = (pair[0], pair[1]);
+        if t <= t1 {
+            let f = (t - t0) / (t1 - t0);
+            return std::array::from_fn(|i| c0[i] + (c1[i] - c0[i]) * f);
+        }
+    }
+    stops[stops.len() - 1].1
 }
 
-/// Shape centre and ellipse, in screen fractions: x of the width, y and every
-/// length of the height.
+/// A broad soft glow of gold at a screen fraction, to keep the black from
+/// going flat far from the moon.
 #[derive(Clone, Copy)]
-struct Geo {
-    cx: f64,
-    cy: f64,
-    ax: f64,
-    ay: f64,
-    rot: f64,
+struct Wash {
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    amp: f32,
 }
 
-impl Geo {
-    fn at(cx: f64, cy: f64) -> Self {
-        Geo {
-            cx,
-            cy,
-            ax: 1.0,
-            ay: 1.0,
-            rot: 0.0,
-        }
-    }
-
-    fn ellipse(self, ax: f64, ay: f64, rot: f64) -> Self {
-        Geo { ax, ay, rot, ..self }
-    }
-}
-
-/// Distance from a shape's centre, in units of the screen height.
-fn dist_fn(g: Geo, w: f32, h: f32) -> impl Fn(f32, f32) -> f32 {
-    move |x, y| {
-        let mut dx = (x - (g.cx * w as f64) as f32) / h;
-        let mut dy = (y - (g.cy * h as f64) as f32) / h;
-        if g.rot != 0.0 {
-            let (c, s) = (g.rot.cos() as f32, g.rot.sin() as f32);
-            let (ndx, ndy) = (c * dx + s * dy, -s * dx + c * dy);
-            dx = ndx;
-            dy = ndy;
-        }
-        let (ax, ay) = (g.ax as f32, g.ay as f32);
-        ((dx / ax) * (dx / ax) + (dy / ay) * (dy / ay)).sqrt()
-    }
-}
-
-/// How a shape is inked: its colour and strength, and on the light scheme its
-/// own colour and strength when given.
+/// One composition. Lengths are fractions of the screen height; centres are
+/// screen fractions (x of the width, y of the height).
 #[derive(Clone, Copy)]
-struct Ink {
-    col: [f64; 3],
-    k: f64,
-    lcol: Option<[f64; 3]>,
-    lk: Option<f64>,
+struct Scene {
+    /// The glow's centre: the sun.
+    sun: (f32, f32),
+    /// Radius of a lit sun disc, 0 for a total eclipse (the moon is the sun).
+    sun_r: f32,
+    /// The moon's centre, as an offset from the sun in screen heights.
+    moon_off: (f32, f32),
+    moon_r: f32,
+    /// Vertical reach of the corona relative to the horizontal (> 1 squeezes it flat).
+    squash: f32,
+    /// Corona: bright inner part and wide outer part (amplitude, e-fold length).
+    inner: (f32, f32),
+    outer: (f32, f32),
+    /// Strength of the hot rim at the moon's edge (total eclipse only).
+    rim: f32,
+    /// A bead of light on the rim (diamond ring): angle and strength, 0 for none.
+    bead: (f32, f32),
+    washes: &'static [Wash],
 }
 
-impl Ink {
-    fn new(col: [f64; 3], k: f64) -> Self {
-        Ink {
-            col,
-            k,
-            lcol: None,
-            lk: None,
+impl Scene {
+    fn moon_centre(&self, w: f32, h: f32) -> (f32, f32) {
+        (
+            self.sun.0 * w + self.moon_off.0 * h,
+            self.sun.1 * h + self.moon_off.1 * h,
+        )
+    }
+
+    /// How much light (unbounded, 0 is black) a pixel carries on the dark
+    /// scheme, and how much of it the moon covers.
+    fn sample(&self, x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
+        let (sx, sy) = (self.sun.0 * w, self.sun.1 * h);
+        let (dx, dy) = ((x - sx) / h, (y - sy) / h);
+        let ds = dx.hypot(dy);
+        let glow_r = if self.sun_r > 0.0 { self.sun_r } else { self.moon_r };
+        // The corona stretches along the horizontal, like the equatorial streamers.
+        let vert = if ds > 1e-6 { dy * dy / (ds * ds) } else { 0.0 };
+        let u = (ds - glow_r).max(0.0) * (1.0 + (self.squash - 1.0) * vert);
+        let mut light = self.inner.0 * (-u / self.inner.1).exp() + self.outer.0 * (-u / self.outer.1).exp();
+        if self.sun_r > 0.0 {
+            light += 0.45 * (1.0 - smooth(self.sun_r - 0.004, self.sun_r + 0.004, ds));
         }
-    }
-
-    fn lit(self, lcol: [f64; 3], lk: f64) -> Self {
-        Ink {
-            lcol: Some(lcol),
-            lk: Some(lk),
-            ..self
+        for g in self.washes {
+            let d = ((x - g.cx * w).hypot(y - g.cy * h) / h / g.radius).min(1.0);
+            light += g.amp * (1.0 - d).powf(1.8);
         }
-    }
-
-    fn lk(self, lk: f64) -> Self {
-        Ink { lk: Some(lk), ..self }
-    }
-}
-
-/// The frame: the image so far, in 0..255 units, and which scheme it is.
-struct Canvas {
-    w: usize,
-    h: usize,
-    light: bool,
-    img: Vec<[f32; 3]>,
-}
-
-impl Canvas {
-    fn new(w: usize, h: usize, light: bool) -> Self {
-        Canvas {
-            w,
-            h,
-            light,
-            img: vec![[0.0; 3]; w * h],
-        }
-    }
-
-    fn ground(&mut self, dark: [f64; 3], light: [f64; 3]) {
-        let (w, h, is_light) = (self.w, self.h as f32, self.light);
-        let (d, l) = (dark.map(|v| v as f32), light.map(|v| v as f32));
-        for (i, px) in self.img.iter_mut().enumerate() {
-            let yn = (i / w) as f32 / h;
-            *px = if is_light {
-                [l[0] + 14.0 * yn, l[1] + 12.0 * yn, l[2] - 4.0 * yn]
-            } else {
-                [d[0] + 10.0 * yn, d[1] + 14.0 * yn, d[2] + 30.0 * yn]
-            };
-        }
-    }
-
-    /// Dark: add light. Light: lay colour over the ground.
-    fn put(&mut self, mask: impl Fn(f32, f32) -> f32, ink: Ink) {
-        let w = self.w;
-        if self.light {
-            let c = match ink.lcol {
-                Some(l) => l.map(|v| v as f32),
-                None => pastel(ink.col),
-            };
-            let lk = ink.lk.unwrap_or(ink.k) as f32;
-            for (i, px) in self.img.iter_mut().enumerate() {
-                let a = (mask((i % w) as f32, (i / w) as f32) * lk).clamp(0.0, 1.0);
-                for (p, cv) in px.iter_mut().zip(c) {
-                    *p = *p * (1.0 - a) + cv * a;
-                }
+        // The moon.
+        let (mx, my) = self.moon_centre(w, h);
+        let dm = ((x - mx) / h).hypot((y - my) / h);
+        let cover = 1.0 - smooth(self.moon_r - 0.0012, self.moon_r + 0.0012, dm);
+        if self.rim > 0.0 {
+            let e = (dm - self.moon_r - 0.0016) / 0.0075;
+            let mut k = self.rim;
+            if self.bead.1 > 0.0 {
+                // Brighter on the bead's side of the ring.
+                let a = ((y - my) / h).atan2((x - mx) / h) - self.bead.0;
+                k *= 0.62 + 0.38 * a.cos().max(0.0).powi(2);
+                let bx = mx / h + self.moon_r * self.bead.0.cos();
+                let by = my / h + self.moon_r * self.bead.0.sin();
+                let bd = (x / h - bx).hypot(y / h - by) / 0.030;
+                light += self.bead.1 * (-(bd * bd.sqrt())).exp();
             }
-        } else {
-            let col = ink.col.map(|v| v as f32);
-            let k = ink.k as f32;
-            for (i, px) in self.img.iter_mut().enumerate() {
-                let m = mask((i % w) as f32, (i / w) as f32);
-                for (p, cv) in px.iter_mut().zip(col) {
-                    *p += m * cv * k;
-                }
-            }
+            light += k * (-(e * e)).exp();
         }
-    }
-
-    /// Replace the ground under `mask`: `lcol` on the light scheme when given.
-    fn cover(&mut self, mask: impl Fn(f32, f32) -> f32, col: [f64; 3], lcol: Option<[f64; 3]>, k: f64) {
-        let w = self.w;
-        let c = match (self.light, lcol) {
-            (true, Some(l)) => l,
-            _ => col,
-        }
-        .map(|v| v as f32);
-        let k = k as f32;
-        for (i, px) in self.img.iter_mut().enumerate() {
-            let a = (mask((i % w) as f32, (i / w) as f32) * k).clamp(0.0, 1.0);
-            for (p, cv) in px.iter_mut().zip(c) {
-                *p = *p * (1.0 - a) + cv * a;
-            }
-        }
-    }
-
-    fn dist(&self, g: Geo) -> impl Fn(f32, f32) -> f32 {
-        dist_fn(g, self.w as f32, self.h as f32)
-    }
-
-    fn glow(&mut self, g: Geo, r: f64, ink: Ink) {
-        let d = self.dist(g);
-        let r = r as f32;
-        self.put(move |x, y| (1.0 - d(x, y) / r).clamp(0.0, 1.0).powf(1.6), ink);
-    }
-
-    fn ring(&mut self, g: Geo, rad: f64, w: f64, ink: Ink) {
-        let d = self.dist(g);
-        let (rad, w) = (rad as f32, w as f32);
-        self.put(
-            move |x, y| {
-                let t = (d(x, y) - rad) / w;
-                (-(t * t)).exp()
-            },
-            ink,
-        );
-    }
-
-    fn disc(&mut self, g: Geo, rad: f64, soft: f64, ink: Ink) {
-        let d = self.dist(g);
-        self.put(move |x, y| 1.0 - smooth(rad - soft, rad + soft, d(x, y)), ink);
-    }
-
-    /// A small bright point with a faint horizontal streak, at a screen fraction.
-    fn diamond(&mut self, px: f64, py: f64, size: f64) {
-        let h = self.h as f32;
-        let (sx, sy) = ((px * self.w as f64) as f32, (py * self.h as f64) as f32);
-        let size = size as f32;
-        self.put(
-            move |x, y| {
-                let d = (x - sx).hypot(y - sy) / h;
-                let dia =
-                    (-((d / size).powf(1.2))).exp() * 3.0 + 0.6 * (-((d / (size * 6.5)).powf(1.1))).exp();
-                let streak =
-                    (-((y - sy).abs()) / (0.0018 * h)).exp() * (-((x - sx).abs()) / (0.40 * h)).exp();
-                dia + 0.5 * streak
-            },
-            Ink::new(rgb(255, 240, 215), 1.0).lit(rgb(255, 252, 240), 0.9),
-        );
-    }
-
-    fn done(self) -> Vec<[f32; 3]> {
-        self.img
-            .into_iter()
-            .map(|p| p.map(|v| (v / 255.0).clamp(0.0, 1.0)))
-            .collect()
+        (light, cover)
     }
 }
 
-type Variant = fn(&mut Canvas);
+const TOTALITY: Scene = Scene {
+    sun: (0.665, 0.47),
+    sun_r: 0.0,
+    moon_off: (0.0, 0.0),
+    moon_r: 0.25,
+    squash: 1.45,
+    inner: (1.45, 0.040),
+    outer: (0.85, 0.30),
+    rim: 1.5,
+    bead: (-0.78, 2.4),
+    washes: &[Wash {
+        cx: 0.10,
+        cy: 0.95,
+        radius: 0.75,
+        amp: 0.20,
+    }],
+};
 
-fn v_arc(c: &mut Canvas) {
-    c.ground(DARK_GROUND, LIGHT_GROUND);
-    c.glow(
-        Geo::at(0.729, 0.25),
-        0.75,
-        Ink::new(rgb(255, 170, 40), 0.9).lk(0.85),
-    );
-    c.glow(Geo::at(0.156, 0.75), 0.667, Ink::new(rgb(40, 140, 255), 0.8));
-    c.glow(
-        Geo::at(0.5, 0.0),
-        0.583,
-        Ink::new(rgb(255, 70, 140), 0.6).lk(0.65),
-    );
-    c.ring(
-        Geo::at(0.5, 0.75),
-        0.7833,
-        0.0333,
-        Ink::new(rgb(255, 120, 60), 0.7).lit(rgb(255, 132, 62), 0.85),
-    );
-    c.ring(
-        Geo::at(0.5, 0.75),
-        0.7333,
-        0.0117,
-        Ink::new(rgb(255, 225, 150), 1.0).lit(INK, 0.95),
-    );
-}
+/// The moon's limb across the bottom of the screen: gold sky above the arc.
+const HORIZON: Scene = Scene {
+    sun: (0.5, 1.62),
+    sun_r: 0.0,
+    moon_off: (0.0, 0.0),
+    moon_r: 1.02,
+    squash: 1.0,
+    inner: (1.5, 0.050),
+    outer: (0.78, 0.30),
+    rim: 1.6,
+    bead: (-1.22, 2.6),
+    washes: &[],
+};
 
-/// The arc, with the ring holding a second colour.
-fn v_fill(c: &mut Canvas) {
-    c.ground(rgb(10, 12, 34), LIGHT_GROUND);
-    c.glow(
-        Geo::at(0.729, 0.25),
-        0.75,
-        Ink::new(rgb(255, 170, 40), 0.7).lk(0.7),
-    );
-    c.glow(
-        Geo::at(0.5, 0.0),
-        0.583,
-        Ink::new(rgb(255, 70, 140), 0.5).lk(0.55),
-    );
-    c.disc(
-        Geo::at(0.5, 0.75),
-        0.7333,
-        0.05,
-        Ink::new(rgb(70, 50, 190), 0.80).lit(rgb(150, 128, 238), 0.62),
-    );
-    c.glow(
-        Geo::at(0.156, 0.75),
-        0.667,
-        Ink::new(rgb(40, 160, 255), 0.7).lk(0.7),
-    );
-    c.ring(
-        Geo::at(0.5, 0.75),
-        0.7833,
-        0.0333,
-        Ink::new(rgb(255, 120, 60), 0.7).lit(rgb(255, 132, 62), 0.85),
-    );
-    c.ring(
-        Geo::at(0.5, 0.75),
-        0.7333,
-        0.0117,
-        Ink::new(rgb(255, 225, 150), 1.0).lit(INK, 0.95),
-    );
-}
+/// A partial eclipse: a lit sun with the moon biting it, a gold crescent.
+const CRESCENT: Scene = Scene {
+    sun: (0.40, 0.50),
+    sun_r: 0.31,
+    moon_off: (0.115, -0.085),
+    moon_r: 0.31,
+    squash: 1.25,
+    inner: (0.95, 0.050),
+    outer: (0.50, 0.24),
+    rim: 0.0,
+    bead: (0.0, 0.0),
+    washes: &[],
+};
 
-/// A moon right of centre with its corona.
-fn v_totality(c: &mut Canvas) {
-    c.ground(rgb(8, 10, 30), LIGHT_GROUND);
-    c.glow(
-        Geo::at(0.70, 0.42),
-        0.75,
-        Ink::new(rgb(255, 150, 50), 0.80).lk(0.8),
-    );
-    c.glow(Geo::at(0.12, 0.85), 0.60, Ink::new(rgb(40, 130, 255), 0.75));
-    c.glow(
-        Geo::at(0.40, 0.0),
-        0.50,
-        Ink::new(rgb(255, 70, 150), 0.55).lk(0.6),
-    );
-    c.ring(
-        Geo::at(0.70, 0.42),
-        0.235,
-        0.040,
-        Ink::new(rgb(255, 130, 60), 0.85).lit(rgb(255, 138, 70), 0.85),
-    );
-    c.ring(
-        Geo::at(0.70, 0.42),
-        0.205,
-        0.008,
-        Ink::new(rgb(255, 235, 170), 1.2).lit(INK, 0.95),
-    );
-    let moon = c.dist(Geo::at(0.70, 0.42));
-    c.cover(
-        move |x, y| 1.0 - smooth(0.199, 0.205, moon(x, y)),
-        rgb(4, 5, 16),
-        Some(rgb(34, 28, 80)),
-        1.0,
-    );
-    let (w, h) = (c.w as f64, c.h as f64);
-    c.diamond(
-        0.70 + 0.205 * (-0.75f64).cos() * h / w,
-        0.42 + 0.205 * (-0.75f64).sin(),
-        0.012,
-    );
-}
-
-fn v_crescent(c: &mut Canvas) {
-    c.ground(rgb(10, 10, 30), LIGHT_GROUND);
-    c.glow(
-        Geo::at(0.27, 0.58),
-        0.85,
-        Ink::new(rgb(255, 140, 40), 0.55).lk(0.7),
-    );
-    c.glow(Geo::at(0.85, 0.20), 0.60, Ink::new(rgb(80, 90, 255), 0.7));
-    c.glow(
-        Geo::at(0.70, 0.95),
-        0.60,
-        Ink::new(rgb(255, 70, 140), 0.55).lk(0.6),
-    );
-    let a = c.dist(Geo::at(0.30, 0.55));
-    let b = c.dist(Geo::at(0.35, 0.50));
-    let b2 = c.dist(Geo::at(0.35, 0.50));
-    c.put(
-        move |x, y| {
-            ((1.0 - smooth(0.329, 0.341, a(x, y))) - (1.0 - smooth(0.329, 0.341, b(x, y)))).clamp(0.0, 1.0)
-        },
-        Ink::new(rgb(255, 215, 140), 1.5).lit(rgb(226, 140, 30), 0.95),
-    );
-    c.ring(
-        Geo::at(0.30, 0.55),
-        0.352,
-        0.030,
-        Ink::new(rgb(255, 140, 70), 0.35).lit(rgb(255, 138, 70), 0.6),
-    );
-    c.cover(
-        move |x, y| 1.0 - smooth(0.329, 0.341, b2(x, y)),
-        rgb(6, 7, 22),
-        Some(rgb(56, 48, 110)),
-        0.92,
-    );
-}
-
-fn v_twin(c: &mut Canvas) {
-    c.ground(rgb(12, 10, 36), LIGHT_GROUND);
-    c.glow(Geo::at(0.5, 0.5), 0.85, Ink::new(rgb(150, 70, 240), 0.55).lk(0.6));
-    c.glow(
-        Geo::at(0.15, 0.1),
-        0.55,
-        Ink::new(rgb(255, 80, 140), 0.55).lk(0.6),
-    );
-    c.glow(Geo::at(0.90, 0.95), 0.55, Ink::new(rgb(40, 170, 220), 0.60));
-    let a = c.dist(Geo::at(0.405, 0.5));
-    let b = c.dist(Geo::at(0.595, 0.5));
-    c.put(
-        move |x, y| (1.0 - smooth(0.33, 0.345, a(x, y))) * (1.0 - smooth(0.33, 0.345, b(x, y))),
-        Ink::new(rgb(255, 255, 255), 0.30).lit(rgb(255, 255, 255), 0.45),
-    );
-    c.ring(
-        Geo::at(0.405, 0.5),
-        0.34,
-        0.009,
-        Ink::new(rgb(255, 200, 110), 1.0).lit(INK, 0.95),
-    );
-    c.ring(
-        Geo::at(0.595, 0.5),
-        0.34,
-        0.009,
-        Ink::new(rgb(120, 190, 255), 1.0).lit(rgb(60, 90, 215), 0.95),
-    );
-    c.ring(
-        Geo::at(0.405, 0.5),
-        0.37,
-        0.030,
-        Ink::new(rgb(255, 140, 60), 0.45).lit(rgb(255, 138, 70), 0.65),
-    );
-    c.ring(
-        Geo::at(0.595, 0.5),
-        0.37,
-        0.030,
-        Ink::new(rgb(70, 150, 255), 0.45).lit(rgb(120, 160, 255), 0.4),
-    );
-}
-
-fn v_orbit(c: &mut Canvas) {
-    c.ground(rgb(10, 12, 34), LIGHT_GROUND);
-    c.glow(
-        Geo::at(0.95, 0.95),
-        0.95,
-        Ink::new(rgb(255, 160, 50), 0.85).lk(0.85),
-    );
-    c.glow(Geo::at(0.10, 0.15), 0.60, Ink::new(rgb(80, 100, 255), 0.65));
-    c.glow(
-        Geo::at(0.45, 0.0),
-        0.50,
-        Ink::new(rgb(255, 70, 150), 0.45).lk(0.55),
-    );
-    let rings = [
-        (0.20, 0.006, rgb(255, 235, 170), INK),
-        (0.38, 0.012, rgb(255, 150, 70), INK),
-        (0.60, 0.006, rgb(255, 110, 170), rgb(225, 100, 150)),
-        (0.86, 0.020, rgb(120, 130, 255), rgb(110, 110, 230)),
-        (1.20, 0.008, rgb(255, 235, 170), INK),
-    ];
-    for (r, w, col, lc) in rings {
-        c.ring(Geo::at(1.0, 1.0), r, w, Ink::new(col, 1.0).lit(lc, 0.9));
-        let halo = if lc == INK { GLOW } else { lc };
-        c.ring(
-            Geo::at(1.0, 1.0),
-            r + 0.035,
-            w * 4.0,
-            Ink::new(col, 0.25).lit(halo, 0.55),
-        );
-    }
-}
-
-fn v_horizon(c: &mut Canvas) {
-    c.ground(rgb(8, 10, 34), LIGHT_GROUND);
-    c.glow(
-        Geo::at(0.5, 0.62),
-        0.80,
-        Ink::new(rgb(255, 140, 40), 0.85).lk(0.85),
-    );
-    c.glow(Geo::at(0.15, 0.10), 0.60, Ink::new(rgb(70, 100, 255), 0.65));
-    c.glow(
-        Geo::at(0.90, 0.05),
-        0.55,
-        Ink::new(rgb(255, 70, 150), 0.55).lk(0.6),
-    );
-    c.disc(
-        Geo::at(0.5, 1.55),
-        1.0,
-        0.09,
-        Ink::new(rgb(255, 170, 60), 0.55).lit(rgb(255, 200, 120), 0.6),
-    );
-    c.ring(
-        Geo::at(0.5, 1.55),
-        1.045,
-        0.040,
-        Ink::new(rgb(255, 110, 60), 0.7).lit(rgb(255, 132, 62), 0.8),
-    );
-    c.ring(
-        Geo::at(0.5, 1.55),
-        1.0,
-        0.010,
-        Ink::new(rgb(255, 235, 175), 1.2).lit(INK, 0.95),
-    );
-    let (w, h) = (c.w as f64, c.h as f64);
-    c.diamond(0.5 + (-1.2f64).cos() * h / w, 1.55 + (-1.2f64).sin(), 0.010);
-}
-
-fn v_tilt(c: &mut Canvas) {
-    c.ground(rgb(8, 10, 32), LIGHT_GROUND);
-    c.glow(
-        Geo::at(0.55, 0.45),
-        0.80,
-        Ink::new(rgb(255, 150, 50), 0.60).lk(0.65),
-    );
-    c.glow(Geo::at(0.10, 0.90), 0.60, Ink::new(rgb(40, 190, 200), 0.70));
-    c.glow(
-        Geo::at(0.90, 0.12),
-        0.55,
-        Ink::new(rgb(255, 70, 150), 0.60).lk(0.65),
-    );
-    let rot = -0.42;
-    let e = Geo::at(0.55, 0.50).ellipse(1.55, 0.50, rot);
-    c.ring(
-        e,
-        0.48,
-        0.050,
-        Ink::new(rgb(255, 130, 60), 0.50).lit(rgb(255, 138, 70), 0.75),
-    );
-    c.ring(e, 0.48, 0.0105, Ink::new(rgb(255, 232, 165), 1.2).lit(INK, 0.95));
-    c.ring(
-        e.ellipse(1.55, 0.50, rot),
-        0.34,
-        0.006,
-        Ink::new(rgb(120, 190, 255), 0.9).lit(rgb(70, 110, 225), 0.8),
-    );
-    let core = c.dist(Geo::at(0.55, 0.50));
-    c.cover(
-        move |x, y| 1.0 - smooth(0.099, 0.105, core(x, y)),
-        rgb(6, 7, 22),
-        Some(rgb(40, 34, 96)),
-        1.0,
-    );
-    c.ring(
-        Geo::at(0.55, 0.50),
-        0.105,
-        0.007,
-        Ink::new(rgb(255, 232, 165), 1.0).lit(INK, 0.9),
-    );
-}
-
-/// Name, then the composition, in the order the Python listed them.
-const VARIANTS: [(&str, Variant); 8] = [
-    ("arc", v_arc),
-    ("fill", v_fill),
-    ("totality", v_totality),
-    ("crescent", v_crescent),
-    ("twin", v_twin),
-    ("orbit", v_orbit),
-    ("horizon", v_horizon),
-    ("tilt", v_tilt),
+/// Name and composition. The first is the default; the rest are alternates
+/// written by `--all` and not packaged.
+const VARIANTS: [(&str, Scene); 3] = [
+    ("totality", TOTALITY),
+    ("horizon", HORIZON),
+    ("crescent", CRESCENT),
 ];
 
-fn render(light: bool, variant: Variant, w: usize, h: usize) -> Vec<[f32; 3]> {
-    let mut c = Canvas::new(w, h, light);
-    variant(&mut c);
-    c.done()
+fn shade(scene: &Scene, light: bool, x: f32, y: f32, w: f32, h: f32) -> [f32; 3] {
+    let (l, cover) = scene.sample(x, y, w, h);
+    // Tone-map the unbounded light onto the ramp: soft shoulder, no clipping.
+    let t = 1.0 - (-l * 0.92).exp();
+    if !light {
+        let c = ramp(&DARK_RAMP, t);
+        let black = DARK_RAMP[0].1;
+        return std::array::from_fn(|i| c[i] * (1.0 - cover) + black[i] * 0.6 * cover);
+    }
+    let c = ramp(&LIGHT_RAMP, t);
+    // The moon is the only ink: no outline or dark halo around the gold rim.
+    std::array::from_fn(|i| c[i] * (1.0 - cover) + INK[i] * cover)
 }
 
-/// Box-filter a full-size image to half size, as `reshape(...).mean(axis=(1, 3))`.
+fn render(light: bool, scene: &Scene, w: usize, h: usize) -> Vec<[f32; 3]> {
+    let (wf, hf) = (w as f32, h as f32);
+    let mut img = Vec::with_capacity(w * h);
+    for yi in 0..h {
+        for xi in 0..w {
+            let c = shade(scene, light, xi as f32 + 0.5, yi as f32 + 0.5, wf, hf);
+            img.push(c.map(|v| (v / 255.0).clamp(0.0, 1.0)));
+        }
+    }
+    img
+}
+
+/// Box-filter a full-size image to half size.
 fn downscale(big: &[[f32; 3]], w: usize, h: usize) -> Vec<[f32; 3]> {
     let (sw, sh) = (w / 2, h / 2);
     let mut out = vec![[0.0f32; 3]; sw * sh];
@@ -570,21 +246,23 @@ fn downscale(big: &[[f32; 3]], w: usize, h: usize) -> Vec<[f32; 3]> {
     out
 }
 
-/// Quantise with the grain, and write an 8-bit RGB PNG.
-fn encode(img: &[[f32; 3]], w: usize, h: usize, path: &Path) -> Result<()> {
+/// Quantise to 8 bits with a monochrome grain: one grey value per pixel, the
+/// same on all three channels, spread over about one 8-bit step (triangular,
+/// so the mean error is zero). That breaks the bands a smooth dark gradient makes.
+fn quantise(img: &[[f32; 3]]) -> Vec<u8> {
     let mut rng = Pcg64::seeded(7);
-    // One grey grain value per pixel, applied to all channels, on a third of
-    // the pixels: enough to break 8-bit banding, cheap for deflate.
-    let grain: Vec<f32> = (0..w * h).map(|_| rng.next_f32() - 0.5).collect();
-    let sel: Vec<bool> = (0..w * h).map(|_| rng.next_f64() < 0.03).collect();
-    let mut rgb8 = Vec::with_capacity(w * h * 3);
-    for (i, px) in img.iter().enumerate() {
-        let n = if sel[i] { grain[i] * 2.0 } else { 0.0 };
+    let mut rgb8 = Vec::with_capacity(img.len() * 3);
+    for px in img {
+        let n = rng.next_f32() + rng.next_f32() - 1.0;
         for v in px {
-            let q = (v * 255.0 + 0.5 + n).floor().clamp(0.0, 255.0);
-            rgb8.push(q as u8);
+            rgb8.push((v * 255.0 + 0.5 + n * 0.75).floor().clamp(0.0, 255.0) as u8);
         }
     }
+    rgb8
+}
+
+fn encode(img: &[[f32; 3]], w: usize, h: usize, path: &Path) -> Result<()> {
+    let rgb8 = quantise(img);
     let file = File::create(path).with_context(|| format!("cannot write {}", path.display()))?;
     let mut enc = png::Encoder::new(BufWriter::new(file), w as u32, h as u32);
     enc.set_color(png::ColorType::Rgb);
@@ -604,6 +282,10 @@ fn default_out() -> PathBuf {
 }
 
 /// `ec-assetgen wallpapers [OUT_DIR] [--all] [--preview]`.
+///
+/// Default: the totality pair, `eclipse-{dark,light}-{3840x2160,1920x1080}.png`.
+/// `--all` also writes the other variants as `eclipse-<variant>-*`. `--preview`
+/// writes every variant at 1920x1080 only (rendered directly, not downscaled).
 pub fn run(argv: &[String]) -> Result<i32> {
     let mut all = false;
     let mut preview = false;
@@ -624,9 +306,9 @@ pub fn run(argv: &[String]) -> Result<i32> {
     std::fs::create_dir_all(&out).with_context(|| format!("cannot create {}", out.display()))?;
 
     if preview {
-        for (name, variant) in VARIANTS {
+        for (name, scene) in &VARIANTS {
             for (tag, light) in [("dark", false), ("light", true)] {
-                let img = render(light, variant, 1920, 1080);
+                let img = render(light, scene, 1920, 1080);
                 encode(
                     &img,
                     1920,
@@ -638,19 +320,17 @@ pub fn run(argv: &[String]) -> Result<i32> {
         return Ok(0);
     }
 
-    let chosen: Vec<(&str, Variant)> = if all {
-        VARIANTS.to_vec()
-    } else {
-        VARIANTS.iter().copied().filter(|(n, _)| *n == "arc").collect()
-    };
-    for (name, variant) in chosen {
-        let tag_base = if name == "arc" {
+    for (i, (name, scene)) in VARIANTS.iter().enumerate() {
+        if i > 0 && !all {
+            break;
+        }
+        let tag_base = if i == 0 {
             "eclipse".to_string()
         } else {
             format!("eclipse-{name}")
         };
         for (tag, light) in [("dark", false), ("light", true)] {
-            let big = render(light, variant, W, H);
+            let big = render(light, scene, W, H);
             encode(&big, W, H, &out.join(format!("{tag_base}-{tag}-3840x2160.png")))?;
             let small = downscale(&big, W, H);
             encode(
@@ -662,4 +342,175 @@ pub fn run(argv: &[String]) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hue_deg(c: [f32; 3]) -> Option<f32> {
+        let (r, g, b) = (c[0], c[1], c[2]);
+        let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+        if mx - mn < 6.0 {
+            return None; // grey: no hue
+        }
+        let d = mx - mn;
+        let h = if mx == r {
+            60.0 * ((g - b) / d)
+        } else if mx == g {
+            60.0 * ((b - r) / d + 2.0)
+        } else {
+            60.0 * ((r - g) / d + 4.0)
+        };
+        Some(h.rem_euclid(360.0))
+    }
+
+    #[test]
+    fn ramps_are_monotone_gold() {
+        for stops in [DARK_RAMP.as_slice(), LIGHT_RAMP.as_slice()] {
+            for s in stops.windows(2) {
+                assert!(s[0].0 < s[1].0);
+            }
+            for (_, c) in stops {
+                if let Some(h) = hue_deg(*c) {
+                    assert!((35.0..=48.0).contains(&h), "stop {c:?} has hue {h}");
+                }
+            }
+        }
+        // Gold is the accent #f2c33c.
+        assert_eq!(ramp(&DARK_RAMP, 0.70), [242.0, 195.0, 60.0]);
+        assert_eq!(ramp(&LIGHT_RAMP, 0.70), [242.0, 195.0, 60.0]);
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for s in DARK_RAMP.windows(2) {
+            assert!(luma(s[0].1) < luma(s[1].1));
+        }
+    }
+
+    #[test]
+    fn every_pixel_is_black_and_gold_only() {
+        for (name, scene) in &VARIANTS {
+            for light in [false, true] {
+                let img = render(light, scene, 192, 108);
+                for px in &img {
+                    let c = px.map(|v| v * 255.0);
+                    assert!(
+                        c[0] >= c[1] - 0.01 && c[1] >= c[2] - 0.01,
+                        "{name} light={light}: {c:?} is not warm"
+                    );
+                    if let Some(h) = hue_deg(c) {
+                        assert!(
+                            (34.0..=50.0).contains(&h),
+                            "{name} light={light}: hue {h} at {c:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dark_has_black_and_gold_regions() {
+        for (name, scene) in &VARIANTS {
+            let img = render(false, scene, 192, 108);
+            let luma = |c: &[f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            let dark = img.iter().filter(|c| luma(c) < 0.06).count() as f32 / img.len() as f32;
+            let bright = img.iter().filter(|c| luma(c) > 0.55).count() as f32 / img.len() as f32;
+            assert!(dark > 0.18, "{name}: only {dark} of the frame is black");
+            assert!(bright > 0.01, "{name}: only {bright} of the frame is bright gold");
+        }
+    }
+
+    #[test]
+    fn moon_is_black_on_both_schemes() {
+        let (w, h) = (480.0f32, 270.0f32);
+        let (x, y) = (TOTALITY.sun.0 * w, TOTALITY.sun.1 * h);
+        let dark = shade(&TOTALITY, false, x, y, w, h);
+        let light = shade(&TOTALITY, true, x, y, w, h);
+        assert!(dark.iter().all(|v| *v < 8.0), "{dark:?}");
+        assert!(light.iter().all(|v| *v < 30.0), "{light:?}");
+        // The far corners: black on dark, paper on light.
+        let corner = shade(&TOTALITY, true, 2.0, 2.0, w, h);
+        assert!(corner.iter().all(|v| *v > 225.0), "{corner:?}");
+        let corner = shade(&TOTALITY, false, 2.0, 2.0, w, h);
+        assert!(corner.iter().all(|v| *v < 40.0), "{corner:?}");
+    }
+
+    #[test]
+    fn light_has_no_dark_outline_beside_the_moon() {
+        // Walk outwards from the limb along many angles: every pixel past the
+        // moon's antialiased edge is gold or paper, never ink or dark amber.
+        let (w, h) = (1920.0f32, 1080.0f32);
+        for (name, s) in &VARIANTS {
+            let (mx, my) = s.moon_centre(w, h);
+            for k in 0..48 {
+                let a = k as f32 * std::f32::consts::TAU / 48.0;
+                for i in 0..80 {
+                    let r = (s.moon_r + 0.004 + i as f32 * 0.0015) * h;
+                    let (x, y) = (mx + r * a.cos(), my + r * a.sin());
+                    if !(0.0..w).contains(&x) || !(0.0..h).contains(&y) {
+                        continue;
+                    }
+                    if s.sample(x, y, w, h).1 > 0.0 {
+                        continue; // under another disc (crescent)
+                    }
+                    let c = shade(s, true, x, y, w, h);
+                    assert!(
+                        c[1] > 170.0 && c[2] > 40.0,
+                        "{name}: dark pixel {c:?} at angle {k}, step {i}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn render_is_deterministic_and_pinned() {
+        let a = render(false, &TOTALITY, 96, 54);
+        assert_eq!(a, render(false, &TOTALITY, 96, 54));
+        // Pinned pixels (8-bit, before the grain) of the default dark composition
+        // at 96x54: the moon, the rim, the corona and the far ground.
+        let px = |x: usize, y: usize| a[y * 96 + x].map(|v| (v * 255.0).round() as u32);
+        let got = [px(64, 25), px(64, 10), px(80, 25), px(2, 2)];
+        assert_eq!(got, PINS);
+    }
+
+    /// Moon, rim, corona, far ground.
+    const PINS: [[u32; 3]; 4] = [[4, 3, 1], [242, 195, 61], [207, 160, 44], [11, 8, 2]];
+
+    #[test]
+    fn grain_breaks_banding_and_is_grey() {
+        // A slow ramp over three 8-bit steps: without grain every step is one
+        // long run; with it the runs are broken up and the grain is grey.
+        let n = 600;
+        let img: Vec<[f32; 3]> = (0..n)
+            .map(|i| {
+                let v = (10.0 + 3.0 * i as f32 / n as f32) / 255.0;
+                [v, v, v]
+            })
+            .collect();
+        let q = quantise(&img);
+        let mut flips = 0;
+        for i in 1..n {
+            if q[3 * i] != q[3 * (i - 1)] {
+                flips += 1;
+            }
+            assert_eq!(q[3 * i], q[3 * i + 1]);
+            assert_eq!(q[3 * i], q[3 * i + 2]);
+        }
+        assert!(flips > 20, "only {flips} transitions: banded");
+        for i in 0..n {
+            let want = 10.0 + 3.0 * i as f32 / n as f32;
+            assert!((q[3 * i] as f32 - want).abs() <= 1.6, "pixel {i}");
+        }
+    }
+
+    #[test]
+    fn downscale_is_a_box_mean() {
+        let big = vec![[0.0, 0.2, 1.0], [0.4, 0.2, 1.0], [0.4, 0.6, 0.0], [0.0, 0.6, 0.0]];
+        let small = downscale(&big, 2, 2);
+        assert_eq!(small.len(), 1);
+        assert!((small[0][0] - 0.2).abs() < 1e-6);
+        assert!((small[0][1] - 0.4).abs() < 1e-6);
+        assert!((small[0][2] - 0.5).abs() < 1e-6);
+    }
 }

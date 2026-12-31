@@ -1,10 +1,10 @@
 # Fog — Specification
 
-Sep 25, 2026 · Kiel
+Sep 25, 2026 · Kiel · amended Dec 30, 2026 (everyday tools, accessibility, opt-in search index, picker look, Finder and Explorer style navigation)
 
 ## Overview
 
-Fog is EclipseOS's native file manager and system file picker. It is a Rust daemon plus an iced UI, dark glass by default, keyboard-first, and configured entirely in KDL. With the fog-activity add-on installed it also shows, at a glance, which files agents are working on.
+Fog is EclipseOS's native file manager and system file picker. It is a Rust daemon plus an iced UI, dark glass by default, equally at home with a mouse or the keyboard, and configured entirely in KDL. With the fog-activity add-on installed it also shows, at a glance, which files agents are working on.
 
 **Goals**
 
@@ -17,7 +17,7 @@ Fog is EclipseOS's native file manager and system file picker. It is a Rust daem
 **Non-goals (v1)**
 
 - Desktop icons or wallpaper management.
-- A persistent full-text search index.
+- A search index that is on without the user's choice. The index is opt-in (see Search index).
 - Cross-platform support. Fog targets EclipseOS (Linux, Wayland, the EclipseOS compositor).
 - Plugin loading of arbitrary native code.
 - Reviewing, diffing or reverting agent edits. Fog shows where agents are working, nothing more.
@@ -39,13 +39,14 @@ fog/
     fog-portal/     # xdg-desktop-portal FileChooser backend
     fog-pub/        # eclipse_semantic_v1 publisher
     fog-elevate/    # polkit-spawned root helper (minimal, audited)
+    ec-fog-remote/  # one worker process per remote connection: sftp, smb, mtp
     fog-activity/   # agent views; always built, inert until the activity-lens hook is on
     fog-activityd/  # the fog-activity add-on: agentd subscription, replay log, fog.* MCP bridge
     ec-fog-bench/      # latency and frame-time benchmarks
   config/fog.default.kdl
 ```
 
-**Features**: `gio` (remote backends). Base builds must compile and pass tests without it. Agent integration is not a feature: it is the fog-activity add-on (ADR 0066), a separate package.
+**Features**: `mtp` (phones, after release). Base builds must compile and pass tests without it. SFTP and SMB are pure Rust and always built. Agent integration is not a feature: it is the fog-activity add-on (ADR 0066), a separate package.
 
 **Invariants (never violate)**
 
@@ -77,7 +78,7 @@ flowchart LR
   P[fog-portal<br/>FileChooser backend] --> D
   AG[agentd] --> FA[fog-activityd<br/>MCP bridge + activity] --> D
   D[ec-fogd] --> FS[Local FS<br/>getdents64 / statx / io_uring]
-  D --> G[GIO/GVfs<br/>smb, sftp, mtp]
+  D --> G[ec-fog-remote workers<br/>sftp, smb, mtp]
   D --> W[inotify]
   D --> T[Thumbnailer pool]
   UI --> PUB[fog-pub<br/>eclipse_semantic_v1]
@@ -105,11 +106,11 @@ Agents never talk to `ec-fogd` directly. `agentd` passes their MCP calls, and st
 
 ## Filesystem backend
 
-Local paths go through pure Rust and raw syscalls. Only non-local URIs go through GIO/GVfs.
+Local paths go through pure Rust and raw syscalls. Remote URIs go through pure-Rust protocol crates in worker processes. No GLib, GVfs or KIO: those were studied as prior art, not used (owner decision, Dec 30, 2026: avoid system package dependencies; crate dependencies are fine).
 
 **Backend trait**
 
-All access goes through a `Backend` trait (`list`, `stat`, `read_range`, `copy`, `move`, `trash`, `watch`) with two implementations. Requests are routed by URI scheme: `file://` goes to `LocalBackend`, everything else to `GioBackend`.
+All access goes through a `Backend` trait (`list`, `stat`, `read_range`, `copy`, `move`, `trash`, `watch`) with two implementations. Requests are routed by URI scheme: `file://` goes to `LocalBackend`; `sftp://`, `smb://` and (after release) `mtp://` go to `RemoteBackend`.
 
 **LocalBackend**
 
@@ -118,19 +119,23 @@ All access goes through a `Backend` trait (`list`, `stat`, `read_range`, `copy`,
 - Copies with `copy_file_range`, which reflinks on btrfs/XFS where supported, and falls back to a buffered copy. Sparse files are preserved with `SEEK_DATA`/`SEEK_HOLE`.
 - Renames with `renameat2` and `RENAME_NOREPLACE`, so a race never silently overwrites a file.
 
-**GioBackend**
+**RemoteBackend**
 
-- Runs GLib's main loop on a dedicated thread inside `ec-fogd`. Requests cross via channels, so tokio never blocks on GLib.
-- Covers SMB, sftp, WebDAV, MTP, and anything else GVfs mounts.
-- Optional at build time (`--features gio`). Without it, remote URIs are unavailable and local access works unchanged.
+- One worker process per connection, `ec-fog-remote`, started and supervised by `ec-fogd` (from KIO's protocol workers): a hung or crashing share never stalls or takes down the daemon, and its jobs fail with a clear message instead.
+- SFTP (before release): `russh` and `russh-sftp`. Logins by password, key or the SSH agent. A new host key is shown once for the user to accept and then kept in `~/.ssh/known_hosts`; a changed key is refused with a plain warning.
+- SMB (before release): the pure-Rust `smb` crate (smb-rs): SMB 2 and 3, NTLM and Kerberos logins, encryption. It may be adopted only once its licence passes `cargo deny`. Users connect by address (`smb://nas/share`) from the sidebar's Connect to server; finding shares on the network automatically comes later.
+- Phones (after release, `mtp` feature): the pure-Rust `mtp-rs` crate over `nusb`. Fog ships its own udev rule so the person at the machine can reach a plugged-in phone. libmtp's per-device quirk list is the reference for phones that bend the protocol.
+- Passwords: asked in a Fog sheet with a Remember switch, and saved only to the system keyring through the Secret Service, never to a file (from GVfs's mount operation: the backend asks the app, the app asks the user).
+- Opening a remote file in another app: `ec-fogd` copies it to a private cache, opens the copy, and if the app saves it, uploads the change back after asking once (KIO's approach). Fog's own preview and Quick Look read remote files directly.
+- Connected servers appear in the sidebar's Drives section with a disconnect button, and are reconnected on demand.
 
 **Trash**
 
-Implemented in-house per the freedesktop Trash spec: `~/.local/share/Trash` for the home filesystem and `$topdir/.Trash-$uid` on other mounts. The `.trashinfo` file is written before the file moves. Remote locations use GIO's trash where the backend supports it. Where it doesn't, delete requires confirmation.
+Implemented in-house per the freedesktop Trash spec: `~/.local/share/Trash` for the home filesystem and `$topdir/.Trash-$uid` on other mounts. The `.trashinfo` file is written before the file moves. Remote locations have no trash: deleting there says so and requires confirmation.
 
 **Mounts**
 
-Removable drives are handled via udisks2 over D-Bus (`zbus`): list, mount, unmount and eject, with events pushed to clients.
+Removable drives are handled via udisks2 over D-Bus (`zbus`): list, mount, unmount and eject, with events pushed to clients. udisks2 is the one system package Fog depends on (owner decision, Dec 30, 2026): mounting needs root, and a well-tested privileged service is safer than a mount helper of Fog's own. Fog never mounts anything itself. Drives mount under `/run/media/$USER`, and a plugged-in drive appears in the sidebar at once.
 
 ## File operations
 
@@ -152,7 +157,7 @@ stateDiagram-v2
 
 **Queue**
 
-- Job types: copy, move, rename, trash, permanent delete, mkdir, create file, restore from trash. Extract/compress come later.
+- Job types: copy, move, rename, batch rename, trash, permanent delete, mkdir, create file, restore from trash, compress, extract, set permissions, set tags.
 - Concurrency: one running job per destination device by default. Jobs on independent devices run in parallel.
 - Progress (bytes, files, current path, ETA) streams to all subscribers. The UI shows it in a glass tray.
 - Pause and cancel take effect between chunks (default chunk 8 MiB) and between files.
@@ -173,13 +178,45 @@ Copy everything, `fsync` the destination, verify sizes, then remove the sources.
 - Permanent delete and replace-on-conflict can't be undone, and always require confirmation from a human (see Agent and scripting interface).
 - Undo refuses if the target changed since the operation (mtime/inode check), and explains why.
 
+**Batch rename**
+
+- Selecting two or more items and pressing Rename (F2, the context menu or the palette) opens a batch rename sheet instead of the inline field.
+- Modes: find and replace (plain text, with an optional regular expression switch), a new name with a number (`Holiday {n}`, start and padding set in the sheet), add text before or after, and change case. Extensions are kept unless the user unticks "Keep extensions".
+- The sheet shows every old and new name side by side before anything changes. Names that collide, are empty or contain `/` are marked and the Rename button stays off until none are left.
+- It runs as one job with one undo entry. Every rename still uses `RENAME_NOREPLACE`; a name taken by another process mid-job pauses the job in `Conflict`.
+
+**Archives**
+
+- Compress: the context menu offers Compress, which makes `name.zip` beside the selection (one item) or `Archive.zip` (several). The sheet lets the user pick `.zip` or `.tar.zst` instead. Never overwrites: a taken name gets ` (2)`.
+- Extract: opening an archive offers Extract here, which unpacks into a new folder named after the archive, so loose files never spill into the current folder. Formats: `.zip`, `.tar`, `.tar.gz`, `.tar.xz`, `.tar.zst`, `.tar.bz2`, `.7z`. Encrypted archives ask for the password in a Fog sheet; it is never logged or stored.
+- Browse: Space (Quick Look) on an archive lists its contents without extracting.
+- Safety: entries with absolute paths, `..` components or links pointing outside the target are refused and named in the job's result (no zip-slip). Extraction respects free space and stops with a clear message when the disk is full.
+- Both are jobs with progress in the tray, cancellable between entries, and undoable (undo trashes the archive or the extracted folder, after the usual mtime/inode check).
+
+**Properties**
+
+- A Properties panel (context menu, `alt+enter`, or the palette) shows, for one item: name, kind, size, location, created, modified and accessed times, owner and group, permissions, link target for a symlink, and the app that opens it (with a Change button that opens the Open with chooser). For a folder, its total size and item count are counted by `ec-fogd` in the background and fill in as they arrive.
+- For several items it shows the count, the total size and the shared values, and lets the user change what they share.
+- Permissions are shown in plain words (Owner can read and write; Others can read) with an Advanced toggle for the full read/write/execute grid. Changing them is a job and undoable. Items the user doesn't own show permissions read-only, with an Unlock button (see Privileged access).
+- The panel is a floating glass sheet on the right of the window, so the list stays visible and the panel follows the selection while open.
+
+**Tags and stars**
+
+- Any file or folder can be starred. Starred items appear together in a Starred place in the sidebar.
+- Tags: named colour tags the user creates (a few ship as examples: Red, Orange, Green, Blue, Purple). A file can carry several. Tags show as small dots on the row, and each tag can be pinned to the sidebar as a place.
+- Storage: the freedesktop `user.xdg.tags` extended attribute where the filesystem supports it, so tags move with the file; otherwise Fog's own store in `$XDG_STATE_HOME/fog/tags`, keyed by device and inode. Stars are the tag `starred`.
+- Adding or removing a tag is a job and undoable. Search and the search index can filter by tag.
+
 ## Privileged access
 
 Anything the user's own credentials can't read or write requires authentication, every time, for every caller: UI, CLI, picker or agent.
 
-- `ec-fogd` runs as the user and never holds privileges. A directory that returns `EACCES` shows a locked state with an Authenticate action, not an error.
+The password unlock ships in v1 (owner decision, Dec 30, 2026), so a folder only an admin can open is never a dead end.
+
+- `ec-fogd` runs as the user and never holds privileges. A directory that returns `EACCES` shows a locked state with an Unlock button, not an error.
 - Authentication goes through polkit (`os.eclipse.fog.elevate`, `auth_admin`, never `auth_admin_keep`).
 - A successful prompt opens one **elevated tab**. It ends when the tab closes or after 5 minutes idle. Every destructive operation inside it (move, trash, delete, replace, permission change) prompts again.
+- `fog-elevate` is trusted computing base: every change to it gets the owner's line-by-line review (F-07 §4), the same as the TCB paths in the root `CLAUDE.md`, and it is never delegated to a subagent.
 - Elevated work runs in `fog-elevate`, a short-lived root helper started via polkit. It exposes only list, stat, read, copy, move, trash, delete and chmod/chown, over a pipe to that one tab, and exits with it.
 - Elevated tabs are visually distinct: red-tinted glass and a lock badge in the path bar.
 - Agents can request elevation, but a human must answer the polkit prompt. The `fog` CLI never accepts a password.
@@ -215,39 +252,76 @@ Fog never blocks a frame and always has something to draw: cached state first, t
 6. **Virtualized views.** Only visible rows or tiles (plus one screen of overscan) exist as widgets. If the pinned iced version has no suitable virtual list, Fog ships its own in `ec-fog-widgets`.
 7. **Sorting.** Natural sort (`file2` before `file10`), computed in `ec-fogd` off the UI thread. Results arrive as index permutations.
 8. **Motion hides latency.** Transitions (spring-based, 120–200 ms) start on input, not when the data arrives.
-9. **Quick Look.** Space previews the selection. `ec-fogd` renders previews (images, text with syntax highlighting, first page of a PDF, poster frame for audio and video) and caches them.
+9. **Quick Look.** Space previews the selection in a floating glass overlay; arrow keys move through the selection while it is open, and Space or `Esc` closes it. A toolbar button turns on the preview pane, which shows the same preview beside the list. `ec-fogd` renders previews (images, text with syntax highlighting, first page of a PDF, poster frame for audio and video) and caches them.
 
 **Benchmarks in CI**: a `ec-fog-bench` suite measures cold and warm listing of 1k, 10k and 100k-entry directories, and frame times while scrolling. A regression over 10% fails the build.
 
 ## UI and navigation
 
-Keyboard-first, one window per task, with tabs and an optional split pane. Every action has a key binding and a command-palette entry.
+Usable by mouse and keyboard alike, modelled on Finder and File Explorer: every common action is on screen (toolbar, right-click menu, sidebar) and also has a key binding and a command-palette entry. One window per task, with tabs. No split pane (owner decision, Dec 30, 2026): two Fog windows side by side do that job. Menus show each action's shortcut beside it, so the keyboard is learned by using the mouse.
 
 **Layout**
 
-- Sidebar: places (XDG dirs, bookmarks), mounts, trash. Collapsible.
-- Main area: one or two panes (split toggled with a key), each with tabs.
+- Toolbar, at the top of the window: Back, Forward and Up buttons, then the path bar, then the search field, then a view switch (list, grid) and a New folder button. Buttons have hover states and tooltips with their shortcut.
+- Sidebar, in sections: **Favourites** (Home, Desktop, Documents, Downloads, Pictures, Music, Videos, and folders the user pins by dragging them in), **Starred**, **Recent**, **Drives** (each removable drive with an eject button beside it; network locations when connected), **Tags** (pinned tags), and **Trash**. Collapsible, and each section can be folded.
+- Main area: one pane with tabs.
 - Path bar: breadcrumbs by default. Typing `/` or `~`, or pressing `Ctrl+L`, turns it into an editable path with completion.
 - Preview pane: optional, on the right, fed by the Quick Look renderer.
 - Status line: item count, selection size, free space, active jobs.
+- Undo bar: after any file operation (copy, move, rename, trash, compress, tag change), a small glass bar at the bottom says what happened ("Moved 3 items to Documents") with an Undo button. It fades after a few seconds or on the next action; `Ctrl+Z` still works after it is gone.
+
+**Back, Forward and Up**
+
+- Each tab keeps its own history of visited folders. Back returns to the previous folder; Forward is enabled after Back and steps forward again, through as many Backs as were taken, back to where the user started. Navigating somewhere new after going Back clears the Forward list, as in a browser.
+- Holding or right-clicking Back or Forward shows the history as a list to jump to.
+- Up goes to the parent folder (from `/boot` to `/`). It is disabled at `/`.
+- Keys: Back is `Alt+Left` and `Backspace`; Forward is `Alt+Right`; Up is `Alt+Up` (and `h`/`Left` in the list). Mouse side buttons go Back and Forward.
+
+**Right-click menus**
+
+- On a file or selection: Open, Open with (the default app first, then other apps, then Choose another app), Cut, Copy, Paste, Rename, Duplicate, Compress, Extract here (archives), Move to Trash, Star, Tags, Copy path, custom actions, and Properties last.
+- On empty space: New folder, New file, Paste, Sort by, View, Show hidden files, and Open in terminal (when a terminal custom action exists).
+- On a sidebar place: Open in new tab, Remove from Favourites (pinned folders), Eject (drives), Empty Trash (Trash).
+- Menus are floating glass, open at the pointer, and close on `Esc` or a click outside. The menu key and `Shift+F10` open the menu for the selection.
+
+**Mouse selection**
+
+- Click selects one item; `Ctrl`-click adds or removes one; `Shift`-click selects a range.
+- Dragging from empty space draws a selection box, and the list scrolls when the box reaches an edge.
+- Double-click or `Enter` opens.
 
 **Views** (remembered per folder, default from config)
 
 | View | Use |
 | --- | --- |
 | List | The default. Sortable columns (name, size, modified, type) |
-| Grid | Media folders. Adjustable thumbnail size |
-| Columns (Miller) | Deep hierarchies. Each column is a virtualized list |
+| Grid | Media folders. Thumbnails, adjustable size. Folders that are mostly images or videos open in grid the first time |
+| Columns (Miller) | Later, after v1. Deep hierarchies, as in Finder's column view. Each column is a virtualized list |
 
 **Keyboard model**
 
-- Movement: arrows and `h j k l`. `Enter`/`l` opens, `Backspace`/`h` goes up.
-- Type-to-filter: typing filters the current folder live (fuzzy). `Esc` clears.
+- Movement: arrows and `h j k l`. `Enter`/`l` opens, `h`/`Left` goes up, `Backspace` goes back (see Back, Forward and Up).
+- Type-to-filter: typing puts the text in the toolbar's search field and filters the current folder live (fuzzy). `Esc` clears.
 - Command palette (`Ctrl+P` / `:`): every action by name, including custom actions.
 - Selection: `Space` toggles Quick Look, `v` enters visual/range select, `Ctrl+A` selects all.
 - All bindings are defined in config. The only hard-coded key is `Esc`.
 
-**Search**: live filter in the current folder, plus a recursive search (`/` in the palette) that walks with `ignore`-style rules and streams results. No persistent index in v1.
+**Search**: the search field is always visible in the toolbar (`Ctrl+F` focuses it). It is a live filter in the current folder, with a one-click "Search everything below" that runs a recursive search; results show each item's folder. The same recursive search is also on `/` in the palette, and walks with `ignore`-style rules and streams results. With the search index on, the same search also returns matches from the index at once, across every indexed folder.
+
+**Search index (opt-in)**
+
+- Off by default. Fog offers it once, the first time it opens, in one sheet: what it does, roughly how much disk it uses, and two buttons, Turn on and Not now. The same choice is a switch in Settings (Fog's section) and the `search.index` key. Not now is remembered and never asked again.
+- What it covers: names, kinds, sizes, dates and tags of the user's home folder, plus any folders the user adds. Hidden folders, caches and build output are skipped by default. File contents are a second, separate opt-in (`search.contents`), off even when the index is on.
+- How it runs: inside `ec-fogd`, as the user, never with privileges, at idle CPU and I/O priority. It pauses while the system is busy or on battery below 20%, and keeps up through the same inotify watching Fog already uses.
+- Where it lives: `$XDG_CACHE_HOME/fog/index`. Turning the index off deletes it. Nothing about the index leaves the machine.
+- Elevated tabs and root-only files are never indexed.
+
+**Accessibility and languages**
+
+- Screen readers: every control, row and dialog exposes its role, name and state through AccessKit (AT-SPI on Linux). Rows announce name, kind, size and selection; jobs announce progress at milestones and completion.
+- Keyboard: every action stays reachable without a mouse, focus is always visible, and focus order follows the layout.
+- Text size follows the system text scale, and layouts reflow instead of clipping. High-contrast and larger-text modes follow the EclipseOS accessibility settings.
+- Languages: every user-facing string goes through a message catalog (Fluent), with English as the source. Layout mirrors for right-to-left languages. Dates, numbers and sizes follow the user's locale.
 
 **Window behavior**: Fog sets an app-id (`os.eclipse.fog`) and window hints so Radiant priorities and zones can target it (for example, picker windows float and center).
 
@@ -277,11 +351,20 @@ Glass comes from two sources: the compositor blurs what is behind the window (ex
 
 - Registered via `~/.local/share/xdg-desktop-portal/portals/fog.portal` and `portals.conf` (`org.freedesktop.impl.portal.FileChooser=fog`), both shipped by EclipseOS.
 - Methods: `OpenFile` (single, multiple, directory mode), `SaveFile`, `SaveFiles`. Honors `filters`, `current_filter`, `current_folder`, `current_name`, `choices` and `modal`.
-- Picker window: the same UI in a reduced mode, with no split pane and a filter dropdown and confirm bar at the bottom. It floats centered over the calling app's window (Radiant rule).
+- Picker window: the same UI in a reduced mode, with a filter dropdown and confirm bar at the bottom. It floats centered over the calling app's window (Radiant rule).
 - Parent window: `xdg-foreign` makes the picker a transient of the calling app's window.
 - The picker opens from the daemon's cache, so it is as fast as the main window.
 - Returns `file://` URIs. For sandboxed apps, the portal frontend handles document-portal exports.
 - Fallback: if `ec-fogd` is unreachable, `fog-portal` exits with an error so xdg-desktop-portal falls back to the next configured backend (GTK).
+
+**Picker look and search**
+
+The picker is the same base as the Fog window (sidebar, list, glass, keys), but it must look like a dialog at a glance, so nobody mistakes it for a Fog window or the other way round.
+
+- A header row names the request in plain words ("Open a file for Firefox", "Save as"), with the folder's breadcrumbs under it. No tab strip and no job tray.
+- A search field sits in the header, always visible, to the right of the title. Typing anywhere in the picker types into it; `Ctrl+F` focuses it. It searches the current folder and everything below it, and the search index too when it is on, with results streaming into the list.
+- The bottom confirm bar carries the file name field (Save), the filter dropdown and the accept and cancel buttons. Accept is the only accented control.
+- The picker uses a distinct sheet treatment: a slightly deeper tint than the Fog window, a fixed comfortable size centred on the parent, and no window controls besides close.
 
 ## Agent and scripting interface
 
@@ -383,6 +466,11 @@ view {
     sort "name" natural=#true dirs-first=#true
 }
 
+search {
+    index #false      // opt-in; offered once on first open
+    contents #false   // separate opt-in, only when index is on
+}
+
 performance {
     cache-dirs 256
     cache-mib 64
@@ -393,7 +481,6 @@ performance {
 keys {
     bind "ctrl+p" "palette"
     bind "space" "quick-look"
-    bind "ctrl+backslash" "split-toggle"
 }
 
 // Agent job policy. Can only tighten the built-in floor.
@@ -441,14 +528,21 @@ Build the daemon and the fast path first. The glass and the picker come after th
 | M1 — Daily driver | Job queue, conflicts, trash, undo journal, watching, keyboard model, config | Used as the only file manager for 2 weeks without data loss |
 | M2 — Glass | Floating glass layers, theming from the EclipseOS theme, thumbnails, Quick Look | Contrast floor passes; scrolling holds 60 fps with blur on |
 | M3 — Picker | `fog-portal`, reduced picker mode, xdg-foreign parenting | Firefox, a GTK4 app, a Qt6 app and a Flatpak all open and save through Fog |
-| M4 — Semantic + CLI | `fog` CLI, `fog-pub` over `eclipse_semantic_v1`, custom actions, elevated tabs | Fog's tree visible via the semantic protocol; CLI covers all job types |
-| M5 — Remote | GioBackend, udisks2 mounts, MTP | An SMB share and a phone browse and copy correctly |
+| M4 — Semantic + CLI | `fog` CLI, `fog-pub` over `eclipse_semantic_v1`, custom actions | Fog's tree visible via the semantic protocol; CLI covers all job types |
+| M5 — Remote | udisks2 USB mounts, SFTP and SMB in `ec-fog-remote` workers, keyring passwords, open-in-other-app via cache | A USB drive mounts and ejects; an SFTP server and an SMB share browse, copy and open files correctly |
+| M9 — Phones (after release) | MTP via `mtp-rs`, udev rule | An Android phone in file-transfer mode browses and copies correctly |
+| M7 — Everyday tools | Toolbar with Back, Forward and Up, right-click menus, toolbar search field, sectioned sidebar, undo bar, mouse selection; properties panel, batch rename, archives, tags and stars; elevated tabs (password unlock, `fog-elevate`) | A new user copies, moves, finds and restores files with the mouse alone; each tool works from the right-click menu and the palette, is a job and undoes cleanly |
+| M8 — Reach | Accessibility (screen reader, text scale, contrast), translations, opt-in search index with first-open offer | Orca reads every control and row; one non-English locale ships complete; turning the index on and off leaves no data behind |
 | M6 — Agents (blocked on `agentd` + ADR 0063) | `fog.*` MCP tools via `agentd`; `fog-activity` add-on: lens pills, Map/Files/Graph/Detail, replay | An agent can find, reveal, move and undo via MCP; a live task's activity shows in every view within one frame |
+
+M7 and M8 come before M6 in build order; M6 waits on `agentd`.
 
 **Open questions**
 
 - [ ] Does the iced version in use have a virtual list that handles 100k rows, or does `ec-fog-widgets` need its own?
-- [ ] Split pane: in v1 or deferred? Radiant can already tile two Fog windows side by side.
 - [ ] Should `ec-fog-ui` stay resident (hidden) for instant opens, and what does that cost in memory?
 - [ ] ADR 0063: check whether the kernel reports create/delete/rename on fanotify mount marks, and confirm `agentd` holds `CAP_SYS_ADMIN`.
 - [ ] The agent colour (VOL1 L4573) must be decided before M6 visuals ship.
+- [ ] SMB: does the `smb` crate's licence pass `cargo deny`? If not, SMB waits until a crate that does exists.
+- [ ] Archives: is a `.rar` reader with a licence `cargo deny` accepts available, or is `.rar` left out?
+- [ ] Accessibility: does the pinned iced expose AccessKit, or does M8 wait on an iced bump (its own PR and ADR)?

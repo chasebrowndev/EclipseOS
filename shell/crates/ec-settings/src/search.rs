@@ -366,6 +366,26 @@ pub fn bespoke() -> Vec<SearchEntry> {
             ],
         ),
         (
+            "system.startup",
+            "Startup",
+            "System",
+            "What this computer shows between power-on and the login screen.",
+            &[
+                "boot",
+                "boot menu",
+                "startup",
+                "splash",
+                "startup messages",
+                "console colours",
+                "console colors",
+                "grub",
+                "limine",
+                "bootloader",
+                "power on",
+                "quiet",
+            ],
+        ),
+        (
             "accounts",
             "Accounts",
             "Accounts",
@@ -539,6 +559,10 @@ pub const SYNONYMS: &[(&[&str], &[&str])] = &[
     (&["copy paste", "paste", "clipboard manager"], &["clipboard"]),
     (&["x11", "xorg", "x server", "legacy apps"], &["xwayland"]),
     (&["gpu", "graphics card", "video card"], &["render device"]),
+    (
+        &["blue light", "warm", "evening", "eye strain", "flux"],
+        &["night light"],
+    ),
     (&["time", "date", "24 hour", "12 hour", "am pm"], &["clock"]),
     (
         &["system tray", "status icons", "applets", "indicators"],

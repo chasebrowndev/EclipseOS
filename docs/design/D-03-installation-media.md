@@ -72,14 +72,14 @@ and `eclipseos-meta`, which pulls `abyss`, the desktop and `policyd`.
 
 ``noto-fonts-cjk` is on the live medium only (the wizard shows language names in their own script); the helper adds it to the target only for a ja/zh/ko locale.
 
-`archinstall` is on the medium too, as the guided alternative (§4).
+`archinstall` was on the medium as the guided alternative (§4) until v0.5.0, when it left to keep the ISO under GitHub's 2 GiB asset limit; `install-eclipseos.sh` and the graphical installer are the supported routes.
 
 ### 2.1 One list, two jobs
 
 `airootfs/root/eclipseos-packages.txt` is `packages.x86_64` minus the
 archiso-only entries (`mkinitcpio-archiso`, `mkinitcpio-nfs-utils`, `syslinux`,
-`edk2-shell`, `memtest86+-efi`, `archinstall`). The installer pacstraps that
-file. The property worth having is that **what you booted is what you install**:
+`edk2-shell`, `memtest86+-efi`), plus `base-devel`, which paru no longer pulls
+in and the live medium does not need. The installer pacstraps that file. The property worth having is that **what you booted is what you install**:
 if the live session drives the panel, the installed system has the same set of
 packages driving it, and a "works on the ISO, dead after reboot" gap has one
 fewer place to live.

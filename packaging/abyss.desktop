@@ -1,5 +1,5 @@
 # Wayland session entry for Abyss, the EclipseOS compositor.
-# Install to /usr/share/wayland-sessions/abyss.desktop — greetd/regreet and
+# Install to /usr/share/wayland-sessions/abyss.desktop — greetd and
 # other display managers read that directory to build their session list.
 [Desktop Entry]
 Name=Abyss

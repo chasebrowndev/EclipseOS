@@ -141,6 +141,11 @@ Owed before this leaves `proposed`:
 - A lensed key reads brighter than the flat tint did (see Status).
 - Forbidden: a client-supplied lens strength, bevel or dispersion. The lens
   takes them only from `decoration.blur.glass.lens.*`.
+  *(amended ADR 0141, 2026-12-16)* One exception, and only a bounded
+  multiplier of the global bevel band: a key may carry `bevel_scale`
+  (0.0..=4.0, default 1.0; non-finite is 1.0). The lens strength, dispersion
+  and rim stay the global settings. A lens with no `bevel_scale` is drawn as
+  before.
 
 ## Revisit when
 - The distance pass is more than a few percent of a frame on a keyed window

@@ -20,7 +20,7 @@ use ec_abyss_render::overview::Body;
 
 use super::{
     corners::{Arm, Corners},
-    frame, preview, switcher,
+    frame, group, preview, switcher,
     thumbs::{self, Face},
     Frame,
 };
@@ -1356,4 +1356,270 @@ fn a_panic_in_the_dwell_timer_callback_is_contained_through_a_real_loop_dispatch
     assert!(!h.state.overview.is_open());
     h.dispatch();
     h.dispatch();
+}
+
+// ----------------------------------------------------------- group thumbnails
+
+fn slot(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
+    Rectangle::new((x, y).into(), (w, h).into())
+}
+
+fn out_id(h: &Harness) -> u64 {
+    h.state.outputs.focused().expect("output").id
+}
+
+fn thumbs_params(cards: &[(u64, i32, i32, i32, i32)]) -> Value {
+    let list: Vec<Value> = cards
+        .iter()
+        .map(|(id, x, y, w, hh)| json!({"handle": id, "x": x, "y": y, "width": w, "height": hh}))
+        .collect();
+    json!({ "cards": list })
+}
+
+fn thumb_frame(h: &Harness) -> Frame {
+    super::group::merge(&h.state, out_id(h), None).expect("thumbnails are shown")
+}
+
+#[test]
+fn a_group_showing_replaces_the_set_and_fits_each_slot_keeping_aspect() {
+    let (mut h, mut c) = de();
+    let (_, a) = win_sized(&mut h, &mut c, "a", (400, 200));
+    let (_, b) = win_sized(&mut h, &mut c, "b", (200, 400));
+    let (ha, hb) = (handle(&mut h, &a), handle(&mut h, &b));
+    let s1 = slot(100, 500, 160, 100);
+    let s2 = slot(300, 500, 160, 100);
+    let drawn = group::show(
+        &mut h.state,
+        &[(a.clone(), ha, s1, 0.0), (b.clone(), hb, s2, 0.0)],
+        None,
+    )
+    .unwrap();
+    assert_eq!(drawn, [ha, hb]);
+    let f = thumb_frame(&h);
+    assert_eq!(f.view.thumbs.len(), 2);
+    for (v, s) in f.view.thumbs.iter().zip([s1, s2]) {
+        assert!(s.contains_rect(v.rect), "{:?} inside {:?}", v.rect, s);
+    }
+    // 400x200 into 160x100: width-bound, 160x80, centred vertically.
+    assert_eq!(f.view.thumbs[0].rect, slot(100, 510, 160, 80));
+    // 200x400 into 160x100: height-bound, 50x100, centred horizontally.
+    assert_eq!(f.view.thumbs[1].rect, slot(355, 500, 50, 100));
+    assert_eq!(f.view.thumbs[0].id, group::KEY | ha);
+    assert_eq!(f.wanted.len(), 2);
+    // The next call replaces the whole set.
+    group::show(&mut h.state, &[(b.clone(), hb, s2, 0.0)], None).unwrap();
+    assert_eq!(h.state.thumbs.group.handles(), [hb]);
+    assert_eq!(thumb_frame(&h).view.thumbs.len(), 1);
+}
+
+#[test]
+fn the_clip_reaches_every_card_and_an_unclipped_showing_has_none() {
+    let (mut h, mut c) = de();
+    let (_, a) = win(&mut h, &mut c, "a");
+    let ha = handle(&mut h, &a);
+    let clip = slot(0, 500, 90, 100);
+    group::show(
+        &mut h.state,
+        &[(a.clone(), ha, slot(50, 500, 160, 100), 0.0)],
+        Some(clip),
+    )
+    .unwrap();
+    assert_eq!(h.state.thumbs.group.clip(), Some(clip));
+    assert_eq!(thumb_frame(&h).view.thumbs[0].clip, Some(clip));
+    group::show(&mut h.state, &[(a, ha, slot(50, 500, 160, 100), 0.0)], None).unwrap();
+    assert_eq!(thumb_frame(&h).view.thumbs[0].clip, None);
+}
+
+#[test]
+fn a_redacted_window_is_drawn_as_a_blank_card_with_no_pixels_and_no_title() {
+    let (mut h, mut c, s, p) = secret_and_plain("sensitive");
+    let (hs, hp) = (handle(&mut h, &s), handle(&mut h, &p));
+    let cards = [
+        (s.clone(), hs, slot(100, 500, 160, 100), 0.0),
+        (p.clone(), hp, slot(300, 500, 160, 100), 0.0),
+    ];
+    let drawn = group::show(&mut h.state, &cards, None).unwrap();
+    assert_eq!(drawn, [hs, hp], "a redacted window is in `drawn`");
+    let f = thumb_frame(&h);
+    let by = |id: u64| f.view.thumbs.iter().find(|t| t.id == group::KEY | id).unwrap();
+    assert!(by(hs).hidden && !by(hp).hidden);
+    let (draw, drop) = thumbs::split(&f.wanted);
+    assert!(
+        !draw.iter().any(|w| w.handle == group::KEY | hs),
+        "never handed to the GPU"
+    );
+    assert!(drop.contains(&(group::KEY | hs)));
+    assert!(!drawn_text(&f).contains("TOP-SECRET-LEDGER"));
+    let _ = &mut c;
+}
+
+#[test]
+fn group_thumbs_are_denied_outside_de_under_the_lock_and_with_the_switcher_open() {
+    let (mut h, mut c) = de();
+    let (_, a) = win(&mut h, &mut c, "a");
+    let ha = handle(&mut h, &a);
+    let cards = [(a.clone(), ha, slot(100, 500, 160, 100), 0.0)];
+    h.state.engage_lock();
+    assert!(group::show(&mut h.state, &cards, None).is_err());
+    h.state.lock.locked = false;
+    assert!(switcher::open(&mut h.state, false));
+    assert!(group::show(&mut h.state, &cards, None).is_err());
+    super::close(&mut h.state);
+    flip(&mut h, Mode::Hybrid);
+    assert!(group::show(&mut h.state, &cards, None).is_err());
+    assert!(!h.state.thumbs.group.is_open());
+}
+
+#[test]
+fn group_thumbs_end_with_a_window_closing_the_lock_the_overlays_and_leaving_de() {
+    let (mut h, mut c) = de();
+    let (_, a) = win(&mut h, &mut c, "a");
+    let (tb, b) = win(&mut h, &mut c, "b");
+    let (ha, hb) = (handle(&mut h, &a), handle(&mut h, &b));
+    let cards = [
+        (a.clone(), ha, slot(100, 500, 160, 100), 0.0),
+        (b.clone(), hb, slot(300, 500, 160, 100), 0.0),
+    ];
+    // A window closing drops its card; the last one takes the set with it.
+    group::show(&mut h.state, &cards, None).unwrap();
+    tb.toplevel.destroy();
+    tb.xdg.destroy();
+    tb.surface.destroy();
+    c.pump(&mut h);
+    super::validate(&mut h.state);
+    assert_eq!(h.state.thumbs.group.handles(), [ha]);
+    // The lock.
+    h.state.engage_lock();
+    assert!(!h.state.thumbs.group.is_open());
+    h.state.lock.locked = false;
+    // The overview and the switcher opening.
+    group::show(&mut h.state, &cards[..1], None).unwrap();
+    assert!(super::open(&mut h.state));
+    assert!(!h.state.thumbs.group.is_open());
+    super::close(&mut h.state);
+    group::show(&mut h.state, &cards[..1], None).unwrap();
+    assert!(switcher::open(&mut h.state, false));
+    assert!(!h.state.thumbs.group.is_open());
+    super::close(&mut h.state);
+    // Leaving de.
+    group::show(&mut h.state, &cards[..1], None).unwrap();
+    flip(&mut h, Mode::Hybrid);
+    super::validate(&mut h.state);
+    assert!(!h.state.thumbs.group.is_open());
+}
+
+#[test]
+fn a_hover_preview_may_be_shown_over_group_thumbs_and_neither_closes_the_other() {
+    let (mut h, mut c) = de();
+    let (_, a) = win(&mut h, &mut c, "a");
+    let ha = handle(&mut h, &a);
+    group::show(
+        &mut h.state,
+        &[(a.clone(), ha, slot(100, 500, 160, 100), 0.0)],
+        None,
+    )
+    .unwrap();
+    let anchor = slot(300, 560, 120, 30);
+    assert_eq!(preview::show(&mut h.state, &a, anchor), Ok(true));
+    assert!(h.state.thumbs.group.is_open());
+    let f = super::group::merge(&h.state, out_id(&h), frame(&h.state)).unwrap();
+    assert_eq!((f.view.cards.len(), f.view.thumbs.len()), (1, 1));
+    assert!(preview::hide(&mut h.state));
+    assert!(h.state.thumbs.group.is_open());
+    assert!(group::hide(&mut h.state));
+    assert!(!group::hide(&mut h.state), "nothing left to hide");
+    assert!(!super::any_open(&h.state));
+}
+
+#[test]
+fn group_thumbs_have_a_30s_safety_timer_each_showing_renews() {
+    let (mut h, mut c) = de();
+    let (_, a) = win(&mut h, &mut c, "a");
+    let ha = handle(&mut h, &a);
+    let cards = [(a.clone(), ha, slot(100, 500, 160, 100), 0.0)];
+    assert_eq!(group::IDLE, Duration::from_secs(30));
+    group::show(&mut h.state, &cards, None).unwrap();
+    let first = h.state.thumbs.group.serial();
+    group::show(&mut h.state, &cards, None).unwrap();
+    let second = h.state.thumbs.group.serial();
+    assert_ne!(first, second);
+    group::idle_expired(&mut h.state, first);
+    assert!(
+        h.state.thumbs.group.is_open(),
+        "an earlier showing's timer is stale"
+    );
+    group::idle_expired(&mut h.state, second);
+    assert!(!h.state.thumbs.group.is_open());
+}
+
+#[test]
+fn the_group_thumb_methods_validate_their_parameters_and_answer_through_the_handler() {
+    let (mut h, mut c) = de();
+    let (_, a) = win(&mut h, &mut c, "a");
+    let ha = handle(&mut h, &a);
+    let call = |h: &mut Harness, m: &str, p: Value| {
+        dispatch(&mut h.state, 0, m, &p).map_err(|e| (e.code, e.message))
+    };
+    let ok = call(
+        &mut h,
+        "show_window_thumbs",
+        thumbs_params(&[(ha, 100, 500, 160, 100)]),
+    )
+    .expect("shown");
+    assert_eq!(ok, json!({"ok": true, "drawn": [ha]}));
+    let mut with_clip = thumbs_params(&[(ha, 100, 500, 160, 100)]);
+    with_clip["clip"] = json!({"x": 0, "y": 480, "width": 300, "height": 90});
+    call(&mut h, "show_window_thumbs", with_clip).expect("clipped");
+    assert_eq!(h.state.thumbs.group.clip(), Some(slot(0, 480, 300, 90)));
+    let many: Vec<_> = (0..17).map(|_| (ha, 0, 0, 10, 10)).collect();
+    let mut bad = vec![
+        json!({"cards": []}),
+        json!({}),
+        thumbs_params(&many),
+        thumbs_params(&[(9999, 1, 1, 5, 5)]),
+        thumbs_params(&[(ha, 1, 1, 0, 5)]),
+        thumbs_params(&[(ha, 1, 1, 5, 5), (ha, 1, 1, 5, 5)]),
+        json!({"cards": [{"handle": ha, "x": 1, "y": 1, "width": 5, "height": 5, "extra": 1}]}),
+        json!({"cards": [{"handle": ha, "x": 1, "y": 1, "width": 5}]}),
+    ];
+    let mut unknown = thumbs_params(&[(ha, 1, 1, 5, 5)]);
+    unknown["extra"] = json!(1);
+    bad.push(unknown);
+    let mut bad_clip = thumbs_params(&[(ha, 1, 1, 5, 5)]);
+    bad_clip["clip"] = json!({"x": 0, "y": 0, "width": 0, "height": 5});
+    bad.push(bad_clip);
+    for p in bad {
+        assert!(call(&mut h, "show_window_thumbs", p.clone()).is_err(), "{p}");
+    }
+    assert_eq!(
+        call(&mut h, "hide_window_thumbs", Value::Null).expect("hidden"),
+        json!({"ok": true, "hidden": true})
+    );
+    assert_eq!(
+        call(&mut h, "hide_window_thumbs", Value::Null).expect("still ok"),
+        json!({"ok": true, "hidden": false})
+    );
+    assert!(call(&mut h, "hide_window_thumbs", json!({"x": 1})).is_err());
+    h.state.engage_lock();
+    assert!(call(&mut h, "show_window_thumbs", thumbs_params(&[(ha, 1, 1, 5, 5)])).is_err());
+    h.state.lock.locked = false;
+    flip(&mut h, Mode::Hybrid);
+    assert!(call(&mut h, "show_window_thumbs", thumbs_params(&[(ha, 1, 1, 5, 5)])).is_err());
+}
+
+#[test]
+fn a_cards_dim_reaches_its_view_and_is_validated() {
+    let (mut h, mut c) = de();
+    let (_, a) = win(&mut h, &mut c, "a");
+    let ha = handle(&mut h, &a);
+    let call = |h: &mut Harness, p: Value| dispatch(&mut h.state, 0, "show_window_thumbs", &p).is_ok();
+    let card = |dim: Value| json!({"cards": [{"handle": ha, "x": 100, "y": 500, "width": 160, "height": 100, "dim": dim}]});
+    assert!(call(&mut h, card(json!(0.4))));
+    assert_eq!(thumb_frame(&h).view.thumbs[0].dim, 0.4);
+    assert!(call(&mut h, thumbs_params(&[(ha, 100, 500, 160, 100)])));
+    assert_eq!(thumb_frame(&h).view.thumbs[0].dim, 0.0, "default");
+    for bad in [json!(-0.1), json!(1.5), json!("x")] {
+        assert!(!call(&mut h, card(bad.clone())), "{bad}");
+    }
+    assert!(call(&mut h, card(json!(1.0))));
 }

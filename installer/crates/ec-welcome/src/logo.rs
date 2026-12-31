@@ -90,6 +90,20 @@ pub struct LogoSource {
     pub aspect: f32,
 }
 
+/// The S, the ring and the glow in `assets/gen_logo.py`'s own colour.
+const ART_GOLD: [f32; 3] = [245.0, 191.0, 60.0];
+
+/// Every art pixel is a mix of gold with white or black, so its red-to-blue
+/// spread says how much gold is in it; that much is swapped for the accent.
+fn recolour(p: &mut Rgba<u8>, accent: u32) {
+    let spread = f32::from(p.0[0]) - f32::from(p.0[2]);
+    let t = (spread / (ART_GOLD[0] - ART_GOLD[2])).clamp(0.0, 1.0);
+    let to = [accent >> 16, accent >> 8, accent].map(|c| (c & 0xff) as f32);
+    for ((c, to), from) in p.0.iter_mut().zip(to).zip(ART_GOLD) {
+        *c = (f32::from(*c) + t * (to - from)).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
 fn dist_from_o(x: u32, y: u32) -> f32 {
     (x as f32 + 0.5 - O_CENTRE.0).hypot(y as f32 + 0.5 - O_CENTRE.1)
 }
@@ -112,9 +126,13 @@ fn halo_at(halo: &[f32], r: f32) -> f32 {
 }
 
 impl LogoSource {
-    pub fn decode(png: &[u8]) -> Option<LogoSource> {
+    /// `accent` (`0xrrggbb`) repaints the art's gold; `None` keeps the asset.
+    pub fn decode(png: &[u8], accent: Option<u32>) -> Option<LogoSource> {
         let img = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
-        let rgba = img.to_rgba8();
+        let mut rgba = img.to_rgba8();
+        if let Some(accent) = accent {
+            rgba.pixels_mut().for_each(|p| recolour(p, accent));
+        }
         let (w, h) = rgba.dimensions();
         if (w as f32, h as f32) != (SRC_W, SRC_H) {
             return None;
@@ -148,7 +166,8 @@ impl LogoSource {
         let gold = if ring_n > 0.0 {
             ring_sum.map(|s| s / ring_n)
         } else {
-            [1.0, 0.75, 0.24]
+            let [r, g, b, _] = ec_style_tokens::accent::rgba(ec_style_tokens::accent::FILL, 1.0);
+            [r, g, b]
         };
 
         let mut body = Premul::new(w, h);
@@ -288,7 +307,7 @@ mod tests {
     const PNG: &[u8] = include_bytes!("../assets/eclipseos-logo.png");
 
     fn logo() -> LogoSource {
-        LogoSource::decode(PNG).unwrap()
+        LogoSource::decode(PNG, None).unwrap()
     }
 
     #[test]
@@ -383,5 +402,17 @@ mod tests {
         assert!((d - 110.0).abs() < 1e-3);
         let (c, d) = o_box(0.0, 0.0, 1592.0, 288.0);
         assert!((c.0 - 1203.5).abs() < 0.1 && (d - 262.2).abs() < 0.1);
+    }
+
+    #[test]
+    fn recolouring_swaps_the_gold_and_leaves_white_and_black() {
+        let paint = |px: [u8; 4]| {
+            let mut p = Rgba(px);
+            recolour(&mut p, 0x4f9fe0);
+            p.0
+        };
+        assert_eq!(paint([245, 191, 60, 255]), [0x4f, 0x9f, 0xe0, 255]);
+        assert_eq!(paint([255, 255, 255, 128]), [255, 255, 255, 128]);
+        assert_eq!(paint([0, 0, 0, 255]), [0, 0, 0, 255]);
     }
 }
