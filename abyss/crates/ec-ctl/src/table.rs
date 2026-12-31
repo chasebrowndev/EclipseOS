@@ -50,7 +50,14 @@ pub struct Cmd {
     pub mutates: bool,
     /// What exit 1 means beyond "refused or failed".
     pub exit_1: &'static str,
+    /// The program that runs this command instead of ec-ctl; empty for none.
+    pub forward: &'static str,
 }
+
+/// The Settings app's command-line half.
+pub const SETTINGS: &str = "ec-settingsctl";
+/// The secrets broker's owner CLI.
+pub const SECRET: &str = "ec-secret";
 
 /// Accepted by every command.
 pub const GLOBAL_FLAGS: &[Flag] = &[
@@ -92,6 +99,7 @@ const NONE: Cmd = Cmd {
     examples: &[],
     mutates: false,
     exit_1: "",
+    forward: "",
 };
 
 pub static COMMANDS: &[Cmd] = &[
@@ -571,6 +579,7 @@ pub static COMMANDS: &[Cmd] = &[
         ],
         mutates: true,
         exit_1: "refused, or a dry run with valid:false",
+        ..NONE
     },
     Cmd {
         path: &["config", "add"],
@@ -607,6 +616,7 @@ pub static COMMANDS: &[Cmd] = &[
         examples: &["unset decoration.rounding", "config unset mode --dry-run"],
         mutates: true,
         exit_1: "refused, or a dry run with valid:false",
+        ..NONE
     },
     Cmd {
         path: &["config", "validate"],
@@ -802,7 +812,619 @@ pub static COMMANDS: &[Cmd] = &[
         examples: &["help config set", "help --json"],
         ..NONE
     },
+    Cmd {
+        path: &["bluetooth", "list"],
+        usage: "bluetooth list",
+        summary: "The radio and every known or nearby device (needs ec-bluetoothd)",
+        flags: &[],
+        examples: &["bluetooth list --json"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["bluetooth", "on"],
+        usage: "bluetooth on",
+        summary: "Power the Bluetooth radio on",
+        flags: &[DRY_RUN],
+        examples: &["bluetooth on"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["bluetooth", "off"],
+        usage: "bluetooth off",
+        summary: "Power the Bluetooth radio off",
+        flags: &[DRY_RUN],
+        examples: &["bluetooth off"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["bluetooth", "scan"],
+        usage: "bluetooth scan [--seconds N]",
+        summary: "Look for nearby devices (default 10 s, at most 120), then list",
+        flags: &[DRY_RUN, valued("--seconds", "N", "how long to scan")],
+        examples: &["bluetooth scan --seconds 15"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["bluetooth", "pair"],
+        usage: "bluetooth pair ADDR",
+        summary: "Pair, trust and connect. A device that wants a PIN needs a person at the screen",
+        flags: &[DRY_RUN],
+        examples: &["bluetooth pair AA:BB:CC:DD:EE:FF"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["bluetooth", "connect"],
+        usage: "bluetooth connect ADDR",
+        summary: "Connect a paired device",
+        flags: &[DRY_RUN],
+        examples: &["bluetooth connect AA:BB:CC:DD:EE:FF"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["bluetooth", "disconnect"],
+        usage: "bluetooth disconnect ADDR",
+        summary: "Disconnect a device and do not reconnect it",
+        flags: &[DRY_RUN],
+        examples: &["bluetooth disconnect AA:BB:CC:DD:EE:FF"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["bluetooth", "forget"],
+        usage: "bluetooth forget ADDR",
+        summary: "Remove a device and its pairing",
+        flags: &[DRY_RUN],
+        examples: &["bluetooth forget AA:BB:CC:DD:EE:FF"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["network", "wifi", "list"],
+        usage: "network wifi list",
+        summary: "Saved wifi networks and the current link",
+        flags: &[],
+        examples: &["network wifi list --json"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["network", "wifi", "show"],
+        usage: "network wifi show SSID",
+        summary: "One saved network, with the link's readings if it is the current one",
+        flags: &[],
+        examples: &["network wifi show HomeNet"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["network", "wifi", "forget"],
+        usage: "network wifi forget SSID",
+        summary: "Delete a saved wifi network",
+        flags: &[DRY_RUN],
+        examples: &["network wifi forget HomeNet"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["boot", "get"],
+        usage: "boot get",
+        summary: "The startup screen's settings",
+        flags: &[],
+        examples: &["boot get"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["boot", "set"],
+        usage: "boot set KEY=VALUE...",
+        summary: "Set menu, messages or palette to on or off (polkit prompt)",
+        flags: &[DRY_RUN],
+        examples: &["boot set menu=on messages=off"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["boot", "reset"],
+        usage: "boot reset",
+        summary: "Startup settings back to the default (polkit prompt)",
+        flags: &[DRY_RUN],
+        examples: &["boot reset"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["login", "get"],
+        usage: "login get",
+        summary: "The login screen's settings",
+        flags: &[],
+        examples: &["login get --json"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["login", "set"],
+        usage: "login set KEY=VALUE...",
+        summary: "wallpaper=PATH|none, theme=current|none, greeting=TEXT, clock=24h|12h|24h-date|12h-date|default, layout=FILE|-|default (polkit prompt)",
+        flags: &[DRY_RUN],
+        examples: &["login set clock=24h greeting=Welcome"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["login", "reset"],
+        usage: "login reset",
+        summary: "The shipped login screen (polkit prompt)",
+        flags: &[DRY_RUN],
+        examples: &["login reset"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["lock-layout", "get"],
+        usage: "lock-layout get",
+        summary: "Where the tiles sit on the lock screen",
+        flags: &[],
+        examples: &["lock-layout get"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["lock-layout", "set"],
+        usage: "lock-layout set FILE|-",
+        summary: "Store a lock screen layout from a file or stdin",
+        flags: &[DRY_RUN],
+        examples: &["lock-layout set layout.txt"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["lock-layout", "reset"],
+        usage: "lock-layout reset",
+        summary: "The built-in lock screen layout",
+        flags: &[DRY_RUN],
+        examples: &["lock-layout reset"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["updates", "check"],
+        usage: "updates check",
+        summary: "Ask the package database what is pending",
+        flags: &[],
+        examples: &["updates check --json"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["updates", "apply"],
+        usage: "updates apply --reboot",
+        summary: "Upgrade all packages, then reboot (polkit prompt). Save your work first",
+        flags: &[DRY_RUN, switch("--reboot", "required: the machine reboots after the upgrade")],
+        examples: &["updates apply --reboot"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["updates", "status"],
+        usage: "updates status",
+        summary: "This build's version and whether an upgrade is running",
+        flags: &[],
+        examples: &["updates status"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["history", "clear"],
+        usage: "history clear",
+        summary: "Forget what the launcher and settings search remember",
+        flags: &[DRY_RUN],
+        examples: &["history clear"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["animations", "list"],
+        usage: "animations list",
+        summary: "The preset, pack presets and overridden events",
+        flags: &[],
+        examples: &["animations list"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["animations", "preset"],
+        usage: "animations preset NAME",
+        summary: "Choose a preset and clear every per-event override",
+        flags: &[DRY_RUN],
+        examples: &["animations preset lively"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["animations", "pack"],
+        usage: "animations pack NAME",
+        summary: "Choose an add-on pack's preset",
+        flags: &[DRY_RUN],
+        examples: &["animations pack mypack"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["animations", "reset"],
+        usage: "animations reset [EVENT|--all]",
+        summary: "Remove one event's override, or all of them",
+        flags: &[DRY_RUN, switch("--all", "every event override")],
+        examples: &["animations reset window-open"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "bind", "list"],
+        usage: "terminal bind list [--table T]",
+        summary: "Key binds, numbered for set, rm and mv",
+        flags: &[valued("--table", "T", "key table (default: the root binds)")],
+        examples: &["terminal bind list"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "bind", "add"],
+        usage: "terminal bind add [--table T] CHORD ACTION... [--mode M] [--no-repeat] [--release] [--global] [--performable] [--unbind]",
+        summary: "Add a bind; each ACTION is one quoted argument",
+        flags: &[DRY_RUN, valued("--table", "T", "key table (default: the root binds)"), valued("--mode", "M", "terminal mode the bind applies in"), switch("--no-repeat", "do not repeat while held"), switch("--release", "fire on key release"), switch("--global", "global bind"), switch("--performable", "only consume the key if the action can run"), switch("--unbind", "unbind the chord")],
+        examples: &["terminal bind add ctrl+shift+t tab.new"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "bind", "set"],
+        usage: "terminal bind set [--table T] INDEX [--chord C] [--action A]... [--mode M] [--repeat on|off] [--release on|off] [--global on|off] [--performable on|off] [--unbind on|off]",
+        summary: "Change a bind; --action replaces all its actions",
+        flags: &[DRY_RUN, valued("--table", "T", "key table (default: the root binds)"), valued("--chord", "C", "new key chord"), valued("--action", "A", "action; repeat for several"), valued("--mode", "M", "terminal mode the bind applies in"), valued("--repeat", "on|off", "repeat while held"), valued("--release", "on|off", "fire on key release"), valued("--global", "on|off", "global bind"), valued("--performable", "on|off", "only consume the key if the action can run"), valued("--unbind", "on|off", "unbind the chord")],
+        examples: &["terminal bind set 0 --chord ctrl+shift+y"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "bind", "rm"],
+        usage: "terminal bind rm [--table T] INDEX",
+        summary: "Remove a bind",
+        flags: &[DRY_RUN, valued("--table", "T", "key table (default: the root binds)")],
+        examples: &["terminal bind rm 0"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "bind", "mv"],
+        usage: "terminal bind mv [--table T] INDEX up|down",
+        summary: "Move a bind one place",
+        flags: &[DRY_RUN, valued("--table", "T", "key table (default: the root binds)")],
+        examples: &["terminal bind mv 1 up"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "table", "list"],
+        usage: "terminal table list",
+        summary: "Key tables",
+        flags: &[],
+        examples: &["terminal table list"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "table", "add"],
+        usage: "terminal table add NAME",
+        summary: "Add an empty key table",
+        flags: &[DRY_RUN],
+        examples: &["terminal table add leader"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "table", "rm"],
+        usage: "terminal table rm NAME",
+        summary: "Remove a key table and its binds",
+        flags: &[DRY_RUN],
+        examples: &["terminal table rm leader"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "rule", "list"],
+        usage: "terminal rule list",
+        summary: "Rules, in the order they run",
+        flags: &[],
+        examples: &["terminal rule list"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "rule", "add"],
+        usage: "terminal rule add NAME --on EVENT [--where EXPR] --do ACTION... [--allow-input] [--allow-spawn]",
+        summary: "Add a rule",
+        flags: &[DRY_RUN, valued("--on", "EVENT", "what triggers the rule"), valued("--where", "EXPR", "condition on the event"), valued("--do", "ACTION...", "what to do; repeat for several"), switch("--allow-input", "let the rule send input"), switch("--allow-spawn", "let the rule start programs")],
+        examples: &["terminal rule add bell-note --on bell --do 'notify title=ding'"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "rule", "set"],
+        usage: "terminal rule set NAME [--name NEW] [--on EVENT] [--where EXPR] [--do ACTION]... [--allow-input on|off] [--allow-spawn on|off]",
+        summary: "Change a rule; --do replaces all its actions",
+        flags: &[DRY_RUN, valued("--name", "NEW", "new name"), valued("--on", "EVENT", "what triggers the rule"), valued("--where", "EXPR", "condition on the event"), valued("--do", "ACTION", "what to do; repeat for several"), valued("--allow-input", "on|off", "let the rule send input"), valued("--allow-spawn", "on|off", "let the rule start programs")],
+        examples: &["terminal rule set bell-note --on bell"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "rule", "rm"],
+        usage: "terminal rule rm NAME",
+        summary: "Remove a rule",
+        flags: &[DRY_RUN],
+        examples: &["terminal rule rm bell-note"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "rule", "mv"],
+        usage: "terminal rule mv NAME up|down",
+        summary: "Move a rule one place",
+        flags: &[DRY_RUN],
+        examples: &["terminal rule mv bell-note up"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "profile", "list"],
+        usage: "terminal profile list",
+        summary: "Profiles in the user file",
+        flags: &[],
+        examples: &["terminal profile list"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "profile", "add"],
+        usage: "terminal profile add NAME [--inherits P] [--sticky] [--match JSON]... [--key PATH=VALUE]...",
+        summary: "Add a profile. A match is JSON with host, job, user, path",
+        flags: &[DRY_RUN, valued("--inherits", "P", "parent profile"), switch("--sticky", "keep the profile once matched"), valued("--match", "JSON", "match condition; repeat for several"), valued("--key", "PATH=VALUE", "setting the profile overrides")],
+        examples: &["terminal profile add work --match '{\"host\":\"*.corp\"}'"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "profile", "set"],
+        usage: "terminal profile set NAME [--inherits P] [--sticky on|off] [--match JSON]... [--no-match] [--key PATH=VALUE]... [--unset-key PATH]...",
+        summary: "Change a profile; --match replaces all matches, --inherits '' clears the parent",
+        flags: &[DRY_RUN, valued("--inherits", "P", "parent profile"), valued("--sticky", "on|off", "keep the profile once matched"), valued("--match", "JSON", "match condition; repeat for several"), switch("--no-match", "remove all match conditions"), valued("--key", "PATH=VALUE", "setting the profile overrides"), valued("--unset-key", "PATH", "drop an override")],
+        examples: &["terminal profile set work --sticky on"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "profile", "rm"],
+        usage: "terminal profile rm NAME",
+        summary: "Remove a profile",
+        flags: &[DRY_RUN],
+        examples: &["terminal profile rm work"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "profile", "mv"],
+        usage: "terminal profile mv NAME up|down",
+        summary: "Move a profile one place",
+        flags: &[DRY_RUN],
+        examples: &["terminal profile mv work up"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "open", "list"],
+        usage: "terminal open list",
+        summary: "Open-with rules",
+        flags: &[],
+        examples: &["terminal open list"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "open", "apps"],
+        usage: "terminal open apps [MIME]",
+        summary: "Installed apps and the types they declare",
+        flags: &[],
+        examples: &["terminal open apps image/png"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "open", "add"],
+        usage: "terminal open add MIME HANDLER [PLACEMENT]",
+        summary: "HANDLER is apoth-icat, apoth-play, opener or a .desktop id; PLACEMENT float, inline or window",
+        flags: &[DRY_RUN],
+        examples: &["terminal open add 'image/*' apoth-icat float"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "open", "set"],
+        usage: "terminal open set MIME [--mime NEW] [--handler H] [--placement P]",
+        summary: "Change an open-with rule",
+        flags: &[DRY_RUN, valued("--mime", "NEW", "new MIME type"), valued("--handler", "H", "program that opens it"), valued("--placement", "P", "float, inline or window")],
+        examples: &["terminal open set 'image/*' --placement window"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "open", "rm"],
+        usage: "terminal open rm MIME",
+        summary: "Remove an open-with rule",
+        flags: &[DRY_RUN],
+        examples: &["terminal open rm 'image/*'"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "get"],
+        usage: "terminal get KEY",
+        summary: "A plain terminal setting (`apoth config get`)",
+        flags: &[],
+        examples: &["terminal get font.size"],
+        mutates: false,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "set"],
+        usage: "terminal set KEY=VALUE...",
+        summary: "Write plain terminal settings (`apoth config set`)",
+        flags: &[DRY_RUN],
+        examples: &["terminal set font.size=13"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "unset"],
+        usage: "terminal unset KEY",
+        summary: "Back to the default (`apoth config unset`)",
+        flags: &[DRY_RUN],
+        examples: &["terminal unset font.size"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "add"],
+        usage: "terminal add KEY ITEM",
+        summary: "Add to a list setting (`apoth config add`)",
+        flags: &[DRY_RUN],
+        examples: &["terminal add font.fallback Iosevka"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["terminal", "remove"],
+        usage: "terminal remove KEY ITEM",
+        summary: "Remove from a list setting (`apoth config remove`)",
+        flags: &[DRY_RUN],
+        examples: &["terminal remove font.fallback Iosevka"],
+        mutates: true,
+        forward: SETTINGS,
+        ..NONE
+    },
+    Cmd {
+        path: &["account", "list"],
+        usage: "account list [--json]",
+        summary: "Claude accounts and their kind (never values)",
+        details: "Runs `ec-secret account`. There is no --dry-run.",
+        flags: &[],
+        examples: &["account list --json"],
+        mutates: false,
+        forward: SECRET,
+        ..NONE
+    },
+    Cmd {
+        path: &["account", "login"],
+        usage: "account login NAME [--json]",
+        summary: "sign an account in; asks for the code on the terminal",
+        details: "Runs `ec-secret account`. There is no --dry-run.",
+        flags: &[],
+        examples: &["account login work"],
+        mutates: true,
+        forward: SECRET,
+        ..NONE
+    },
+    Cmd {
+        path: &["account", "add-key"],
+        usage: "account add-key NAME [--stdin]",
+        summary: "store an API key, read from the terminal or stdin, never argv",
+        details: "Runs `ec-secret account`. There is no --dry-run.",
+        flags: &[switch("--stdin", "read the key from standard input")],
+        examples: &["account add-key work --stdin"],
+        mutates: true,
+        forward: SECRET,
+        ..NONE
+    },
+    Cmd {
+        path: &["account", "remove"],
+        usage: "account remove NAME --kind claude-code|api-key [--json]",
+        summary: "remove an account",
+        details: "Runs `ec-secret account`. There is no --dry-run.",
+        flags: &[valued("--kind", "claude-code|api-key", "which credential")],
+        examples: &["account remove work --kind api-key"],
+        mutates: true,
+        forward: SECRET,
+        ..NONE
+    },
 ];
+
+/// The program that runs the group `word`, if ec-ctl does not itself.
+pub fn forwarder(word: &str) -> Option<&'static str> {
+    COMMANDS
+        .iter()
+        .find(|c| !c.forward.is_empty() && c.path.first() == Some(&word))
+        .map(|c| c.forward)
+}
 
 /// How many of `words` it takes to spell out `path`, if they do. A `*` in the
 /// path matches any one word.
@@ -1011,6 +1633,12 @@ schema, so quoting only has to satisfy your shell.
 Lists can also be edited by item: `ec-ctl config add KEY ITEM...` and
 `ec-ctl config remove KEY ITEM...`. Several `KEY=VALUE` pairs in one `set` are
 one atomic write. A value that looks like a flag goes after `--`.
+
+**Forwarded groups.** `bluetooth`, `network`, `boot`, `login`, `lock-layout`,
+`updates`, `history`, `animations` and `terminal` run `ec-settingsctl`, the
+Settings app's own code; `account` runs `ec-secret`. The program must be on
+`PATH`. Commands that change system files still raise a polkit prompt, which
+needs a person.
 
 **Reset** to the default: `ec-ctl unset KEY...`.
 

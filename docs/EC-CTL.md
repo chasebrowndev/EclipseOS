@@ -33,6 +33,12 @@ Lists can also be edited by item: `ec-ctl config add KEY ITEM...` and
 `ec-ctl config remove KEY ITEM...`. Several `KEY=VALUE` pairs in one `set` are
 one atomic write. A value that looks like a flag goes after `--`.
 
+**Forwarded groups.** `bluetooth`, `network`, `boot`, `login`, `lock-layout`,
+`updates`, `history`, `animations` and `terminal` run `ec-settingsctl`, the
+Settings app's own code; `account` runs `ec-secret`. The program must be on
+`PATH`. Commands that change system files still raise a polkit prompt, which
+needs a person.
+
 **Reset** to the default: `ec-ctl unset KEY...`.
 
 **Dry run.** Add `--dry-run` to a command that lists it. Nothing is written;
@@ -1204,3 +1210,982 @@ ec-ctl help --json
 ```
 
 Changes something: no.
+
+### `bluetooth list`
+
+```
+ec-ctl bluetooth list
+```
+
+The radio and every known or nearby device (needs ec-bluetoothd).
+
+```sh
+ec-ctl bluetooth list --json
+```
+
+Changes something: no.
+
+### `bluetooth on`
+
+```
+ec-ctl bluetooth on
+```
+
+Power the Bluetooth radio on.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl bluetooth on
+```
+
+Changes something: yes.
+
+### `bluetooth off`
+
+```
+ec-ctl bluetooth off
+```
+
+Power the Bluetooth radio off.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl bluetooth off
+```
+
+Changes something: yes.
+
+### `bluetooth scan`
+
+```
+ec-ctl bluetooth scan [--seconds N]
+```
+
+Look for nearby devices (default 10 s, at most 120), then list.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+- `--seconds N`: how long to scan
+
+```sh
+ec-ctl bluetooth scan --seconds 15
+```
+
+Changes something: yes.
+
+### `bluetooth pair`
+
+```
+ec-ctl bluetooth pair ADDR
+```
+
+Pair, trust and connect. A device that wants a PIN needs a person at the screen.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl bluetooth pair AA:BB:CC:DD:EE:FF
+```
+
+Changes something: yes.
+
+### `bluetooth connect`
+
+```
+ec-ctl bluetooth connect ADDR
+```
+
+Connect a paired device.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl bluetooth connect AA:BB:CC:DD:EE:FF
+```
+
+Changes something: yes.
+
+### `bluetooth disconnect`
+
+```
+ec-ctl bluetooth disconnect ADDR
+```
+
+Disconnect a device and do not reconnect it.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl bluetooth disconnect AA:BB:CC:DD:EE:FF
+```
+
+Changes something: yes.
+
+### `bluetooth forget`
+
+```
+ec-ctl bluetooth forget ADDR
+```
+
+Remove a device and its pairing.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl bluetooth forget AA:BB:CC:DD:EE:FF
+```
+
+Changes something: yes.
+
+### `network wifi list`
+
+```
+ec-ctl network wifi list
+```
+
+Saved wifi networks and the current link.
+
+```sh
+ec-ctl network wifi list --json
+```
+
+Changes something: no.
+
+### `network wifi show`
+
+```
+ec-ctl network wifi show SSID
+```
+
+One saved network, with the link's readings if it is the current one.
+
+```sh
+ec-ctl network wifi show HomeNet
+```
+
+Changes something: no.
+
+### `network wifi forget`
+
+```
+ec-ctl network wifi forget SSID
+```
+
+Delete a saved wifi network.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl network wifi forget HomeNet
+```
+
+Changes something: yes.
+
+### `boot get`
+
+```
+ec-ctl boot get
+```
+
+The startup screen's settings.
+
+```sh
+ec-ctl boot get
+```
+
+Changes something: no.
+
+### `boot set`
+
+```
+ec-ctl boot set KEY=VALUE...
+```
+
+Set menu, messages or palette to on or off (polkit prompt).
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl boot set menu=on messages=off
+```
+
+Changes something: yes.
+
+### `boot reset`
+
+```
+ec-ctl boot reset
+```
+
+Startup settings back to the default (polkit prompt).
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl boot reset
+```
+
+Changes something: yes.
+
+### `login get`
+
+```
+ec-ctl login get
+```
+
+The login screen's settings.
+
+```sh
+ec-ctl login get --json
+```
+
+Changes something: no.
+
+### `login set`
+
+```
+ec-ctl login set KEY=VALUE...
+```
+
+wallpaper=PATH|none, theme=current|none, greeting=TEXT, clock=24h|12h|24h-date|12h-date|default, layout=FILE|-|default (polkit prompt).
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl login set clock=24h greeting=Welcome
+```
+
+Changes something: yes.
+
+### `login reset`
+
+```
+ec-ctl login reset
+```
+
+The shipped login screen (polkit prompt).
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl login reset
+```
+
+Changes something: yes.
+
+### `lock-layout get`
+
+```
+ec-ctl lock-layout get
+```
+
+Where the tiles sit on the lock screen.
+
+```sh
+ec-ctl lock-layout get
+```
+
+Changes something: no.
+
+### `lock-layout set`
+
+```
+ec-ctl lock-layout set FILE|-
+```
+
+Store a lock screen layout from a file or stdin.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl lock-layout set layout.txt
+```
+
+Changes something: yes.
+
+### `lock-layout reset`
+
+```
+ec-ctl lock-layout reset
+```
+
+The built-in lock screen layout.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl lock-layout reset
+```
+
+Changes something: yes.
+
+### `updates check`
+
+```
+ec-ctl updates check
+```
+
+Ask the package database what is pending.
+
+```sh
+ec-ctl updates check --json
+```
+
+Changes something: no.
+
+### `updates apply`
+
+```
+ec-ctl updates apply --reboot
+```
+
+Upgrade all packages, then reboot (polkit prompt). Save your work first.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+- `--reboot`: required: the machine reboots after the upgrade
+
+```sh
+ec-ctl updates apply --reboot
+```
+
+Changes something: yes.
+
+### `updates status`
+
+```
+ec-ctl updates status
+```
+
+This build's version and whether an upgrade is running.
+
+```sh
+ec-ctl updates status
+```
+
+Changes something: no.
+
+### `history clear`
+
+```
+ec-ctl history clear
+```
+
+Forget what the launcher and settings search remember.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl history clear
+```
+
+Changes something: yes.
+
+### `animations list`
+
+```
+ec-ctl animations list
+```
+
+The preset, pack presets and overridden events.
+
+```sh
+ec-ctl animations list
+```
+
+Changes something: no.
+
+### `animations preset`
+
+```
+ec-ctl animations preset NAME
+```
+
+Choose a preset and clear every per-event override.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl animations preset lively
+```
+
+Changes something: yes.
+
+### `animations pack`
+
+```
+ec-ctl animations pack NAME
+```
+
+Choose an add-on pack's preset.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl animations pack mypack
+```
+
+Changes something: yes.
+
+### `animations reset`
+
+```
+ec-ctl animations reset [EVENT|--all]
+```
+
+Remove one event's override, or all of them.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+- `--all`: every event override
+
+```sh
+ec-ctl animations reset window-open
+```
+
+Changes something: yes.
+
+### `terminal bind list`
+
+```
+ec-ctl terminal bind list [--table T]
+```
+
+Key binds, numbered for set, rm and mv.
+
+- `--table T`: key table (default: the root binds)
+
+```sh
+ec-ctl terminal bind list
+```
+
+Changes something: no.
+
+### `terminal bind add`
+
+```
+ec-ctl terminal bind add [--table T] CHORD ACTION... [--mode M] [--no-repeat] [--release] [--global] [--performable] [--unbind]
+```
+
+Add a bind; each ACTION is one quoted argument.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+- `--table T`: key table (default: the root binds)
+- `--mode M`: terminal mode the bind applies in
+- `--no-repeat`: do not repeat while held
+- `--release`: fire on key release
+- `--global`: global bind
+- `--performable`: only consume the key if the action can run
+- `--unbind`: unbind the chord
+
+```sh
+ec-ctl terminal bind add ctrl+shift+t tab.new
+```
+
+Changes something: yes.
+
+### `terminal bind set`
+
+```
+ec-ctl terminal bind set [--table T] INDEX [--chord C] [--action A]... [--mode M] [--repeat on|off] [--release on|off] [--global on|off] [--performable on|off] [--unbind on|off]
+```
+
+Change a bind; --action replaces all its actions.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+- `--table T`: key table (default: the root binds)
+- `--chord C`: new key chord
+- `--action A`: action; repeat for several
+- `--mode M`: terminal mode the bind applies in
+- `--repeat on|off`: repeat while held
+- `--release on|off`: fire on key release
+- `--global on|off`: global bind
+- `--performable on|off`: only consume the key if the action can run
+- `--unbind on|off`: unbind the chord
+
+```sh
+ec-ctl terminal bind set 0 --chord ctrl+shift+y
+```
+
+Changes something: yes.
+
+### `terminal bind rm`
+
+```
+ec-ctl terminal bind rm [--table T] INDEX
+```
+
+Remove a bind.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+- `--table T`: key table (default: the root binds)
+
+```sh
+ec-ctl terminal bind rm 0
+```
+
+Changes something: yes.
+
+### `terminal bind mv`
+
+```
+ec-ctl terminal bind mv [--table T] INDEX up|down
+```
+
+Move a bind one place.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+- `--table T`: key table (default: the root binds)
+
+```sh
+ec-ctl terminal bind mv 1 up
+```
+
+Changes something: yes.
+
+### `terminal table list`
+
+```
+ec-ctl terminal table list
+```
+
+Key tables.
+
+```sh
+ec-ctl terminal table list
+```
+
+Changes something: no.
+
+### `terminal table add`
+
+```
+ec-ctl terminal table add NAME
+```
+
+Add an empty key table.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl terminal table add leader
+```
+
+Changes something: yes.
+
+### `terminal table rm`
+
+```
+ec-ctl terminal table rm NAME
+```
+
+Remove a key table and its binds.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl terminal table rm leader
+```
+
+Changes something: yes.
+
+### `terminal rule list`
+
+```
+ec-ctl terminal rule list
+```
+
+Rules, in the order they run.
+
+```sh
+ec-ctl terminal rule list
+```
+
+Changes something: no.
+
+### `terminal rule add`
+
+```
+ec-ctl terminal rule add NAME --on EVENT [--where EXPR] --do ACTION... [--allow-input] [--allow-spawn]
+```
+
+Add a rule.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+- `--on EVENT`: what triggers the rule
+- `--where EXPR`: condition on the event
+- `--do ACTION...`: what to do; repeat for several
+- `--allow-input`: let the rule send input
+- `--allow-spawn`: let the rule start programs
+
+```sh
+ec-ctl terminal rule add bell-note --on bell --do 'notify title=ding'
+```
+
+Changes something: yes.
+
+### `terminal rule set`
+
+```
+ec-ctl terminal rule set NAME [--name NEW] [--on EVENT] [--where EXPR] [--do ACTION]... [--allow-input on|off] [--allow-spawn on|off]
+```
+
+Change a rule; --do replaces all its actions.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+- `--name NEW`: new name
+- `--on EVENT`: what triggers the rule
+- `--where EXPR`: condition on the event
+- `--do ACTION`: what to do; repeat for several
+- `--allow-input on|off`: let the rule send input
+- `--allow-spawn on|off`: let the rule start programs
+
+```sh
+ec-ctl terminal rule set bell-note --on bell
+```
+
+Changes something: yes.
+
+### `terminal rule rm`
+
+```
+ec-ctl terminal rule rm NAME
+```
+
+Remove a rule.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl terminal rule rm bell-note
+```
+
+Changes something: yes.
+
+### `terminal rule mv`
+
+```
+ec-ctl terminal rule mv NAME up|down
+```
+
+Move a rule one place.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl terminal rule mv bell-note up
+```
+
+Changes something: yes.
+
+### `terminal profile list`
+
+```
+ec-ctl terminal profile list
+```
+
+Profiles in the user file.
+
+```sh
+ec-ctl terminal profile list
+```
+
+Changes something: no.
+
+### `terminal profile add`
+
+```
+ec-ctl terminal profile add NAME [--inherits P] [--sticky] [--match JSON]... [--key PATH=VALUE]...
+```
+
+Add a profile. A match is JSON with host, job, user, path.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+- `--inherits P`: parent profile
+- `--sticky`: keep the profile once matched
+- `--match JSON`: match condition; repeat for several
+- `--key PATH=VALUE`: setting the profile overrides
+
+```sh
+ec-ctl terminal profile add work --match '{"host":"*.corp"}'
+```
+
+Changes something: yes.
+
+### `terminal profile set`
+
+```
+ec-ctl terminal profile set NAME [--inherits P] [--sticky on|off] [--match JSON]... [--no-match] [--key PATH=VALUE]... [--unset-key PATH]...
+```
+
+Change a profile; --match replaces all matches, --inherits '' clears the parent.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+- `--inherits P`: parent profile
+- `--sticky on|off`: keep the profile once matched
+- `--match JSON`: match condition; repeat for several
+- `--no-match`: remove all match conditions
+- `--key PATH=VALUE`: setting the profile overrides
+- `--unset-key PATH`: drop an override
+
+```sh
+ec-ctl terminal profile set work --sticky on
+```
+
+Changes something: yes.
+
+### `terminal profile rm`
+
+```
+ec-ctl terminal profile rm NAME
+```
+
+Remove a profile.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl terminal profile rm work
+```
+
+Changes something: yes.
+
+### `terminal profile mv`
+
+```
+ec-ctl terminal profile mv NAME up|down
+```
+
+Move a profile one place.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl terminal profile mv work up
+```
+
+Changes something: yes.
+
+### `terminal open list`
+
+```
+ec-ctl terminal open list
+```
+
+Open-with rules.
+
+```sh
+ec-ctl terminal open list
+```
+
+Changes something: no.
+
+### `terminal open apps`
+
+```
+ec-ctl terminal open apps [MIME]
+```
+
+Installed apps and the types they declare.
+
+```sh
+ec-ctl terminal open apps image/png
+```
+
+Changes something: no.
+
+### `terminal open add`
+
+```
+ec-ctl terminal open add MIME HANDLER [PLACEMENT]
+```
+
+HANDLER is apoth-icat, apoth-play, opener or a .desktop id; PLACEMENT float, inline or window.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl terminal open add 'image/*' apoth-icat float
+```
+
+Changes something: yes.
+
+### `terminal open set`
+
+```
+ec-ctl terminal open set MIME [--mime NEW] [--handler H] [--placement P]
+```
+
+Change an open-with rule.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+- `--mime NEW`: new MIME type
+- `--handler H`: program that opens it
+- `--placement P`: float, inline or window
+
+```sh
+ec-ctl terminal open set 'image/*' --placement window
+```
+
+Changes something: yes.
+
+### `terminal open rm`
+
+```
+ec-ctl terminal open rm MIME
+```
+
+Remove an open-with rule.
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl terminal open rm 'image/*'
+```
+
+Changes something: yes.
+
+### `terminal get`
+
+```
+ec-ctl terminal get KEY
+```
+
+A plain terminal setting (`apoth config get`).
+
+```sh
+ec-ctl terminal get font.size
+```
+
+Changes something: no.
+
+### `terminal set`
+
+```
+ec-ctl terminal set KEY=VALUE...
+```
+
+Write plain terminal settings (`apoth config set`).
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl terminal set font.size=13
+```
+
+Changes something: yes.
+
+### `terminal unset`
+
+```
+ec-ctl terminal unset KEY
+```
+
+Back to the default (`apoth config unset`).
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl terminal unset font.size
+```
+
+Changes something: yes.
+
+### `terminal add`
+
+```
+ec-ctl terminal add KEY ITEM
+```
+
+Add to a list setting (`apoth config add`).
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl terminal add font.fallback Iosevka
+```
+
+Changes something: yes.
+
+### `terminal remove`
+
+```
+ec-ctl terminal remove KEY ITEM
+```
+
+Remove from a list setting (`apoth config remove`).
+
+- `--dry-run`: report what would happen and write nothing; exit 1 if the result would be invalid
+
+```sh
+ec-ctl terminal remove font.fallback Iosevka
+```
+
+Changes something: yes.
+
+### `account list`
+
+```
+ec-ctl account list [--json]
+```
+
+Claude accounts and their kind (never values).
+
+Runs `ec-secret account`. There is no --dry-run.
+
+```sh
+ec-ctl account list --json
+```
+
+Changes something: no.
+
+### `account login`
+
+```
+ec-ctl account login NAME [--json]
+```
+
+sign an account in; asks for the code on the terminal.
+
+Runs `ec-secret account`. There is no --dry-run.
+
+```sh
+ec-ctl account login work
+```
+
+Changes something: yes.
+
+### `account add-key`
+
+```
+ec-ctl account add-key NAME [--stdin]
+```
+
+store an API key, read from the terminal or stdin, never argv.
+
+Runs `ec-secret account`. There is no --dry-run.
+
+- `--stdin`: read the key from standard input
+
+```sh
+ec-ctl account add-key work --stdin
+```
+
+Changes something: yes.
+
+### `account remove`
+
+```
+ec-ctl account remove NAME --kind claude-code|api-key [--json]
+```
+
+remove an account.
+
+Runs `ec-secret account`. There is no --dry-run.
+
+- `--kind claude-code|api-key`: which credential
+
+```sh
+ec-ctl account remove work --kind api-key
+```
+
+Changes something: yes.

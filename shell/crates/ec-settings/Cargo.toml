@@ -18,6 +18,11 @@ path = "src/lib.rs"
 name = "ec-settings"
 path = "src/main.rs"
 
+# The app's actions on the command line (`ec-ctl` forwards its groups here).
+[[bin]]
+name = "ec-settingsctl"
+path = "src/bin/ec-settingsctl/main.rs"
+
 [dependencies]
 # Pinned to match ec-ui exactly. `wayland` and `thread-pool` are both
 # load-bearing: without the first, winit does not compile at all; without a
