@@ -376,7 +376,7 @@ impl LoginScreen {
         }
     }
     /// Set the controls from `s`.
-    fn adopt(&mut self, s: Option<Settings>) {
+    pub fn adopt(&mut self, s: Option<Settings>) {
         let s = s.unwrap_or_default();
         self.use_theme = s.theme.is_some();
         self.greeting = s.greeting.clone().unwrap_or_default();
@@ -439,18 +439,26 @@ fn msg(m: Msg) -> Message {
     Message::LoginScreen(m)
 }
 
+/// The machine's login screen settings file (world-readable).
+pub fn settings_file() -> PathBuf {
+    Path::new(ec_greeter::STATE_DIR).join(ec_greeter::SETTINGS_FILE)
+}
+
+/// The compositor's active theme as the login screen takes it, if it passes.
+pub fn active_theme(conn: &mut crate::conn::Conn) -> Option<LoginTheme> {
+    conn.call("get_theme", serde_json::json!({}))
+        .ok()
+        .and_then(|v| ec_ui::ipc::parse_theme(&v))
+        .and_then(|info| login_theme(&info.seeds))
+}
+
 /// Read the machine's current settings and the active theme. Call when the
 /// page opens. Discards unsent edits.
 pub fn load(app: &mut App) {
-    let current = std::fs::read_to_string(Path::new(ec_greeter::STATE_DIR).join(ec_greeter::SETTINGS_FILE))
+    let current = std::fs::read_to_string(settings_file())
         .ok()
         .and_then(|t| Settings::parse(&t).ok());
-    let theme = app
-        .conn
-        .call("get_theme", serde_json::json!({}))
-        .ok()
-        .and_then(|v| ec_ui::ipc::parse_theme(&v))
-        .and_then(|info| login_theme(&info.seeds));
+    let theme = active_theme(&mut app.conn);
     let p = &mut app.login;
     p.accounts = login_accounts();
     p.theme = theme;
@@ -464,7 +472,7 @@ pub fn load(app: &mut App) {
 
 /// The accounts a greeter on this machine offers: the greeter's own rule
 /// (`ec_greeter_ui::greetd::login_users`) over the same passwd file.
-fn login_accounts() -> usize {
+pub fn login_accounts() -> usize {
     std::fs::read_to_string("/etc/passwd")
         .map(|t| ec_greeter_ui::greetd::login_users(&t).len())
         .unwrap_or(0)
@@ -575,7 +583,7 @@ fn set_picture(p: &mut LoginScreen, image: Option<Image>, runner: Arc<Runner>) -
 /// The runner the page uses: pkexec. A debug build can swap in one that
 /// succeeds without running anything (`SETTINGS_STUB_RUNNER=1`), so a
 /// screenshot session can press Apply without a polkit prompt.
-fn runner() -> Arc<Runner> {
+pub fn runner() -> Arc<Runner> {
     #[cfg(debug_assertions)]
     if std::env::var_os("SETTINGS_STUB_RUNNER").is_some() {
         return Arc::new(|_, _| Ok(Some(0)));

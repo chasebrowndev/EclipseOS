@@ -9,9 +9,12 @@ use super::*;
 /// bar reads it back over the control socket.
 #[derive(Debug, Clone)]
 pub struct Bar {
-    /// Shrink the taskbar to a thin strip on outputs the pointer is not on.
+    /// Fold the taskbar on outputs the pointer is not on.
     pub fold_when_inactive: bool,
-    /// Height in logical px of that folded strip.
+    /// `"slide"` moves a folded taskbar fully off the screen; `"strip"`
+    /// shrinks it to a thin line.
+    pub fold_style: String,
+    /// Height in logical px of the `strip` style's line.
     pub fold_height: u32,
     /// Corner radius in logical px for the taskbar's own blur backdrop. The
     /// bar draws a pill at a different radius than every other pane's glass
@@ -27,8 +30,10 @@ pub struct Bar {
     /// How long the fold slide takes. Height and exclusive zone animate together
     /// so tiled windows reflow with the bar; zero snaps.
     pub fold_duration_ms: u32,
-    /// Easing for that slide, one of `EASING_CURVES`.
+    /// Easing for that slide, one of `BAR_FOLD_CURVES`.
     pub fold_curve: String,
+    /// How far the `spring` curve overshoots, 0 (none) to 100.
+    pub fold_bounce: u32,
     /// Which edge of every output the bar is anchored to. The layer surface's
     /// anchor is chosen once, at surface creation (COMP-13 §1.1's `restart`
     /// reload class), so a running bar keeps its old edge until relaunched.
@@ -589,12 +594,14 @@ impl Default for Bar {
     fn default() -> Self {
         Self {
             fold_when_inactive: false,
+            fold_style: "slide".to_owned(),
             fold_height: 4,
             rounding: 20,
             fold_when_idle: false,
             idle_seconds: 30,
-            fold_duration_ms: 150,
-            fold_curve: "ease-out".to_owned(),
+            fold_duration_ms: 350,
+            fold_curve: "spring".to_owned(),
+            fold_bounce: 30,
             position: BarPosition::Top,
             tray: BarTray::default(),
             pinned_apps: Vec::new(),

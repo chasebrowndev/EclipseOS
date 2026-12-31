@@ -62,6 +62,15 @@ fn shader_run(state: &mut AbyssState, kind: RunKind, travel: (f64, f64)) -> Opti
         .start(&state.config.animations, kind, Instant::now(), shed, travel, 0.0)
 }
 
+/// The event `window`'s close plays.
+fn close_event(window: &Window) -> Event {
+    if ec_abyss_render::userdata::is_prompt_window(window) {
+        Event::PromptClose
+    } else {
+        Event::WindowClose
+    }
+}
+
 fn centre(r: &Rectangle<i32, Logical>) -> (f64, f64) {
     (
         r.loc.x as f64 + r.size.w as f64 / 2.0,
@@ -174,12 +183,12 @@ fn push_live(
     });
 }
 
-/// `window-close`: keep the window's last frame and play it out. Call while
+/// `window-close` (`prompt-close` for a prompt): keep the window's last frame and play it out. Call while
 /// the window is still in the space and its buffer still held — before
 /// `on_commit_buffer_handler` drops it on a null-buffer commit, or before the
 /// unmap on destroy.
 pub fn close(state: &mut AbyssState, window: &Window) {
-    if resolve(state, Event::WindowClose).is_none() {
+    if resolve(state, close_event(window)).is_none() {
         return;
     }
     if let Some(frame) = capture(state, window) {
@@ -193,20 +202,22 @@ pub fn close(state: &mut AbyssState, window: &Window) {
 /// The ghost names `window`, so [`super::unmap_window`] can hold its tiled
 /// neighbours where they are until it is done.
 pub fn close_frame(state: &mut AbyssState, frame: Frame, window: &Window) {
-    let Some((leg, style)) = resolve(state, Event::WindowClose) else {
+    let event = close_event(window);
+    let Some((leg, style)) = resolve(state, event) else {
         return;
     };
     // An add-on style sets the length; the built-in it falls back to runs on
     // the same leg.
-    let run = shader_run(state, RunKind::Close, (0.0, 0.0));
+    let run = (event == Event::WindowClose)
+        .then(|| shader_run(state, RunKind::Close, (0.0, 0.0)))
+        .flatten();
     let leg = run.as_ref().map_or(leg, |r| r.leg);
-    push_snapshot(
-        state,
-        frame,
-        Track::leave(leg, anim::close_to(style)),
-        run,
-        Some(window.clone()),
-    );
+    let output = state
+        .space
+        .output_geometry(&frame.output)
+        .unwrap_or(frame.geometry);
+    let end = anim::close_to(style, frame.geometry, output);
+    push_snapshot(state, frame, Track::leave(leg, end), run, Some(window.clone()));
 }
 
 /// `layer-close`: keep a layer surface's last frame and play it out, leaving
@@ -645,6 +656,28 @@ mod tests {
         let anims = h.state.config.animations.clone();
         h.state.borders.anim.sync(&h.state.space, &anims, None);
         assert!(h.state.borders.anim.ghosts.is_empty());
+    }
+
+    #[test]
+    fn a_prompt_window_closes_under_prompt_close() {
+        let (mut h, _c, _t, w) = mapped();
+        crate::shell::rules::mark_prompt(&w, "ec-secret-prompt");
+        h.state.config.animations.overrides.insert(
+            Event::WindowClose,
+            crate::config::animations::Override {
+                style: Some("none".into()),
+                ..Default::default()
+            },
+        );
+        let f = frame(&h, &w);
+        let geometry = f.geometry;
+        let output = h.state.space.output_geometry(&f.output).expect("output");
+        close_frame(&mut h.state, f, &w);
+        let ghost = h.state.borders.anim.ghosts.first().expect("swiped");
+        // `swipe-down`: ends below the output, still opaque.
+        let end = ghost.track().end;
+        assert!(geometry.loc.y as f64 + end.dy > (output.loc.y + output.size.h) as f64);
+        assert_eq!(end.alpha, 0.0);
     }
 
     #[test]

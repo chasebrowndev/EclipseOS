@@ -885,7 +885,6 @@ dependencies = [
 name = "ecl-portal-ui"
 version = "0.5.0"
 dependencies = [
- "ec-ipc",
  "ec-ui",
  "ecl-portal-core",
  "ecl-portal-proto",

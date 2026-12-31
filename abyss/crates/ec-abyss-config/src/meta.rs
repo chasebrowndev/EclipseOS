@@ -383,6 +383,7 @@ pub const META: &[Meta] = &[
         "folding",
     )
     .pane("Fold when inactive"),
+    m("bar.fold-style", "Fold style", "taskbar/folding", "folding").pane("Fold style"),
     m("bar.fold-height", "Fold height", "taskbar/folding", "folding").pane("Folded height"),
     m(
         "bar.fold-when-idle",
@@ -400,6 +401,7 @@ pub const META: &[Meta] = &[
     )
     .pane("Fold duration, ms"),
     m("bar.fold-curve", "Fold curve", "taskbar/folding", "folding").pane("Fold curve"),
+    m("bar.fold-bounce", "Fold bounce", "taskbar/folding", "folding").pane("Fold bounce"),
     m("bar.position", "Position", "taskbar/appearance", "appearance").pane("Position"),
     m("bar.tray.pinned", "Pinned", "taskbar/tray", "tray"),
     m(
@@ -967,6 +969,42 @@ pub const META: &[Meta] = &[
         "effects/animations",
         "animations",
     ),
+    m(
+        "animations.prompt-open.style",
+        "Style",
+        "effects/animations",
+        "animations",
+    ),
+    m(
+        "animations.prompt-open.duration-ms",
+        "Duration ms",
+        "effects/animations",
+        "animations",
+    ),
+    m(
+        "animations.prompt-open.curve",
+        "Curve",
+        "effects/animations",
+        "animations",
+    ),
+    m(
+        "animations.prompt-close.style",
+        "Style",
+        "effects/animations",
+        "animations",
+    ),
+    m(
+        "animations.prompt-close.duration-ms",
+        "Duration ms",
+        "effects/animations",
+        "animations",
+    ),
+    m(
+        "animations.prompt-close.curve",
+        "Curve",
+        "effects/animations",
+        "animations",
+    ),
     // xwayland
     m(
         "xwayland.enable",
@@ -1271,6 +1309,12 @@ pub const META: &[Meta] = &[
         "system/rendering",
         "graphics",
     ),
+    // updates
+    Meta {
+        pane_label: None,
+        caption: Some("New EclipseOS releases and security fixes are announced at once"),
+        ..m("updates.notify", "Update reminders", "system/general", "general")
+    },
     m(
         "misc.terminal-command",
         "Terminal command",
@@ -1365,9 +1409,11 @@ mod tests {
             ("bar.fold-when-inactive", "Fold when inactive"),
             ("bar.fold-when-idle", "Fold when idle"),
             ("bar.idle-seconds", "Idle after, s"),
+            ("bar.fold-style", "Fold style"),
             ("bar.fold-height", "Folded height"),
             ("bar.fold-duration-ms", "Fold duration, ms"),
             ("bar.fold-curve", "Fold curve"),
+            ("bar.fold-bounce", "Fold bounce"),
             ("bar.widgets.now-playing.art", "Album art"),
             ("bar.widgets.now-playing.visualizer", "Visualizer"),
             ("bar.widgets.now-playing.remote-art", "Fetch remote art"),

@@ -1072,3 +1072,64 @@ fn undo_is_broadcast_as_a_job() {
     assert_eq!(h.undo().unwrap_err(), "nothing to undo");
     assert!(rx.try_recv().is_err());
 }
+
+/// Run `spec`; returns the journal broadcast for it (if any) and its end
+/// state, checking that the broadcast came before the end state.
+fn journal_note(h: &mut H, spec: JobSpec) -> (Option<bool>, JobStatus) {
+    let mut rx = h.jobs.subscribe();
+    let id = h.submit(spec);
+    let st = h.end(id);
+    let (mut note, mut ended) = (None, false);
+    while let Ok(r) = rx.try_recv() {
+        match r {
+            Reply::Journaled { id: i, undoable } if i == id => {
+                assert!(!ended, "journaled after the end state");
+                note = Some(undoable);
+            }
+            Reply::JobState {
+                id: i,
+                state: JobStatus::Done | JobStatus::Failed { .. } | JobStatus::Cancelled,
+            } if i == id => ended = true,
+            _ => {}
+        }
+    }
+    (note, st)
+}
+
+#[test]
+fn journaled_says_whether_undo_can_reverse_the_job() {
+    let mut h = h();
+    fs::write(h.w("a"), b"A").unwrap();
+    let ren = JobSpec::Rename {
+        path: b(&h.w("a")),
+        new_name: b"b".to_vec(),
+        on_conflict: P::Fail,
+    };
+    assert_eq!(journal_note(&mut h, ren), (Some(true), JobStatus::Done));
+
+    // A replace destroys the old file: journaled, but never undoable.
+    fs::create_dir(h.w("dest")).unwrap();
+    fs::write(h.w("dest/b"), b"OLD").unwrap();
+    let src = h.w("b");
+    let replace = copy(&[&src], &h.w("dest"), P::Replace);
+    assert_eq!(
+        journal_note(&mut h, replace),
+        (Some(false), JobStatus::Done)
+    );
+
+    // A permanent delete is never undoable.
+    let del = JobSpec::Delete {
+        paths: vec![b(&h.w("b"))],
+        on_conflict: P::Fail,
+    };
+    assert_eq!(journal_note(&mut h, del), (Some(false), JobStatus::Done));
+
+    // A rename to its own name changes nothing and journals nothing.
+    fs::write(h.w("c"), b"C").unwrap();
+    let same = JobSpec::Rename {
+        path: b(&h.w("c")),
+        new_name: b"c".to_vec(),
+        on_conflict: P::Fail,
+    };
+    assert_eq!(journal_note(&mut h, same), (None, JobStatus::Done));
+}

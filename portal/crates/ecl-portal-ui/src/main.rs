@@ -30,6 +30,8 @@ fn main() -> iced::Result {
         }
     };
 
+    // Start on the compositor's theme and accent (ADR 0084).
+    ec_ui::ipc::sync_theme_now();
     let opened = Pane::open(request, app::system_identity(), app::start_color());
     let (w, h, _) = opened.pane.window();
     let size = iced::Size::new(w, h);

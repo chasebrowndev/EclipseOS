@@ -229,7 +229,7 @@ fn installed(root: &Path) -> bool {
     root.join(ec_boot::HELPER.trim_start_matches('/')).exists()
 }
 
-fn runner() -> Arc<Runner> {
+pub fn runner() -> Arc<Runner> {
     #[cfg(debug_assertions)]
     if std::env::var_os("SETTINGS_STUB_RUNNER").is_some() {
         return Arc::new(|_, _| Ok(Some(0)));

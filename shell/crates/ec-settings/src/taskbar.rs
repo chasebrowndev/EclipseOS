@@ -72,13 +72,15 @@ const APPEARANCE: [&str; 5] = [
     "bar.eye",
     "bar.popup-anchor",
 ];
-const FOLDING: [&str; 6] = [
+const FOLDING: [&str; 8] = [
     "bar.fold-when-inactive",
     "bar.fold-when-idle",
     "bar.idle-seconds",
+    "bar.fold-style",
     "bar.fold-height",
     "bar.fold-duration-ms",
     "bar.fold-curve",
+    "bar.fold-bounce",
 ];
 
 /// The corner radius every widget on the bar wears; 17 is the full capsule.
@@ -173,14 +175,16 @@ pub fn stand_in(rows: &mut Vec<Key>) {
     let e = |p: &str, d: &str, values: &[&str]| json!({ "path": p, "type": "enum", "default": d, "value": d, "constraints": { "values": values } });
     let s = |p: &str, d: &str| json!({ "path": p, "type": "string", "default": d, "value": d });
     let l = |p: &str, d: Value| json!({ "path": p, "type": "string-list", "default": d.clone(), "value": d });
-    const FOLD_CURVES: [&str; 4] = ["linear", "ease-in", "ease-out", "ease-in-out"];
+    const FOLD_CURVES: [&str; 5] = ["linear", "ease-in", "ease-out", "ease-in-out", "spring"];
     let wanted = [
         b("bar.fold-when-inactive", false),
+        e("bar.fold-style", "slide", &["slide", "strip"]),
         i("bar.fold-height", 4, 2, 16),
         b("bar.fold-when-idle", false),
         i("bar.idle-seconds", 30, 5, 600),
-        i("bar.fold-duration-ms", 150, 0, 1000),
-        e("bar.fold-curve", "ease-out", &FOLD_CURVES),
+        i("bar.fold-duration-ms", 350, 0, 1000),
+        e("bar.fold-curve", "spring", &FOLD_CURVES),
+        i("bar.fold-bounce", 30, 0, 100),
         e("bar.position", "top", &["top", "bottom"]),
         l("bar.tray.pinned", Value::Null),
         l("bar.tray.hidden", json!([])),

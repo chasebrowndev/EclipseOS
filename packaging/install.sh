@@ -31,7 +31,7 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/.." && pwd)
 
 BINS='ec-abyss ec-hyperion-bar ec-toasts ec-wallpaper ec-desktop ec-launcher
-      ec-settings ec-policy-viewer ec-console ec-cheatsheet ec-ctl ec-screensaver ec-secret-prompt
+      ec-settings ec-settingsctl ec-policy-viewer ec-console ec-cheatsheet ec-ctl ec-screensaver ec-secret-prompt
       ec-pairing ec-bluetoothd ec-polkit-agent ec-portal ec-lock ec-lock-trigger ec-nightlight'
 UNITS='ec-hyperion-bar.service ec-toasts.service ec-screensaver.service ec-pairing.service ec-bluetoothd.service ec-polkit-agent.service ec-lock-trigger.service ec-nightlight.service'
 # Installed but never enabled: abyss starts ec-desktop only under mode "de" (no

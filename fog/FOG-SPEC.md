@@ -34,7 +34,7 @@ fog/
     ec-fog-proto/      # IPC message types, versioned; no I/O
     ec-fog-daemon/     # ec-fogd binary: backends, cache, watch, jobs, journal, thumbnails
     ec-fog-ui/         # iced app: windows, views, input, animation
-    ec-fog-widgets/    # virtual list, glass shader, reusable widgets
+    ec-fog-widgets/    # virtual list, spring, drag and elide widgets
     fog-cli/        # `fog` binary
     fog-portal/     # xdg-desktop-portal FileChooser backend
     fog-pub/        # eclipse_semantic_v1 publisher
@@ -327,21 +327,20 @@ Usable by mouse and keyboard alike, modelled on Finder and File Explorer: every 
 
 ## Visual design
 
-Glass comes from two sources: the compositor blurs what is behind the window (existing EclipseOS blur), and Fog blurs its own layers in shaders.
+Glass is the compositor's, and Fog draws none of its own. The window is one lens pane (`ec_ui::glass::root_sole(..).lens(..)`, the same shape as Settings), and the floating surfaces are ec-ui glass panes. Where the compositor draws no glass (blur off, or the session predates it), every ground is solid: an opaque window and opaque sheets with a hairline.
 
 **Layers** (back to front)
 
-1. Window background: translucent tint over compositor blur. Fog requests blur through the same mechanism other EclipseOS UI elements use.
-2. Content: file list or grid, mostly opaque text on the tinted glass for legibility.
-3. Floating glass: sidebar, path bar, job tray, Quick Look, palette. These blur the content beneath them with an iced custom shader (dual-Kawase, radius from the theme).
-4. Overlays: tooltips, drag ghosts, focus rings.
+1. Window ground: the compositor's lens pane (no client tint over it). Opaque `base` when glass is off.
+2. Content: the listing, bare on the window's glass; mostly opaque text, so legibility needs no contrast floor of Fog's own.
+3. Floating glass: the places column (ec-ui `sidebar`) and the job tray (`glass_panel`). Sheets (palette, dialogs, name sheet), menus and the drag ghost sit over Fog's own content, which compositor glass cannot blur, so they use ec-ui's near-opaque menu material over a light scrim.
+4. Overlays: drag ghost and focus rings, drawn in the same tokens.
 
 **Theming**
 
-- Colors, corner radii, blur radius, tint opacity, noise grain and font come from the global EclipseOS theme (KDL). Fog adds only file-manager-specific tokens (row height, selection glow, icon size).
-- Dark by default. A light variant exists for accessibility, not as a headline mode.
-- Contrast floor: text over glass must meet WCAG AA (4.5:1) against the worst-case backdrop. Tint opacity rises automatically if needed.
-- `reduce-motion` and `reduce-transparency` flags in config disable springs and blur respectively.
+- Palette, faces and accent are ec-ui's live theme (ADR 0084), read at draw time, so a theme change reaches the next frame and light mode works. Fog's own tokens are sizes only (row height, column widths, the cursor's inset).
+- Corner radius, blur on or off, and the compositor's reduce-motion come from the desktop, read over the control socket (`ec_ui::ipc`). Fog's `appearance` keys (`reduce-motion`, `reduce-transparency`) sit over them: either one snaps the springs, and `reduce-transparency` turns the material off.
+- Dark by default. A light variant follows the live theme.
 
 **Icons**: follows the freedesktop icon theme spec, so the system icon set applies. An EclipseOS icon theme ships as the default.
 

@@ -1,36 +1,40 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! State, messages and view.
 //!
-//! Every target is one glass sheet, centred: a glyph disc, one sentence and
-//! what it is for, then (Terminal only) a provenance chip with folded details,
-//! then the starred field (or, for the yes/no and display modes, the code
-//! itself) and the pills. The window is fitted to the sheet's measured height
-//! on every change (min == max), so there is no dead space and nothing is cut.
+//! Every target is one glass sheet, centred: a glyph disc, a title, at most
+//! one short line (the network, the device, or the command a terminal will
+//! run), then the starred field (or the code itself) and the pills. A Terminal
+//! request that cannot be trusted as usual adds one warning chip. A quiet
+//! "Details" link under the pills, folded at first, opens the request's two
+//! blocks (ADR 0053): what Apotheosis verified, and what the program claims.
+//! When the parent check failed there is one block, labelled unverified. The
+//! window is fitted to the sheet's measured height (min == max). Nothing moves on the
+//! client's side: the compositor animates the window in, and a glass pane that
+//! moved under it would land apart from its content.
 //!
 //! Accent ledger: the one yellow is the committing pill ("Connect" / "Pair" /
 //! "Save" / "Allow"). A `Show` window commits nothing, so there it moves to
-//! the code the human has to type; an unchecked Terminal request spends it on
-//! its "Not from Apotheosis" chip and leaves the pill plain. A refusal is
-//! `DANGER`, which is not the accent.
+//! the code the human has to type; a flagged Terminal request spends it on its
+//! warning chip and leaves the pill plain. A refusal is `DANGER`, which is not
+//! the accent.
 
 use std::fmt;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use iced::widget::{container, row, scrollable, sensor, text, text_input, Column, Row, Space};
-use iced::{Alignment, Color, Element, Length, Subscription, Task, Theme};
+use iced::widget::{column, container, row, scrollable, sensor, text, text_input, Column, Space};
+use iced::{Alignment, Element, Length, Subscription, Task, Theme};
 
 use ec_ui::icons::Icon;
-use ec_ui::motion::{Animated, Curve, Motion};
 use ec_ui::theme;
 use ec_ui::theme::CellTone;
-use ec_ui::tokens::{font, radius, secret, size, space};
+use ec_ui::tokens::{font, prompt, radius, secret, size, space};
 use ec_ui::widget::{
     disclosure, glass_card, glyph_disc, mono_words, provenance_chip, secret_field_pane, sheet_pill,
-    starred_input, Fade, FieldState, Reveal,
+    starred_input, FieldState,
 };
 
-use crate::terminal::TerminalAsk;
+use crate::terminal::{TerminalAsk, UNVERIFIED_NOTE};
 use crate::{clean, clean_tail, service, Buffer, Target};
 
 const FIELD: &str = "secret";
@@ -46,6 +50,9 @@ const STORED: &str = "stored";
 /// How long a stored API key's window says so before it closes: long
 /// enough to read one word, short enough not to be a second dialog.
 const SAVED_FOR: std::time::Duration = std::time::Duration::from_millis(900);
+/// New size limits are double-buffered: long enough for the frame that
+/// commits them.
+const PIN_SETTLE: Duration = Duration::from_millis(60);
 
 #[derive(Clone)]
 pub enum Message {
@@ -62,18 +69,17 @@ pub enum Message {
     /// The service's verdict on the one attempt in flight.
     Done(Result<(), String>),
     Cancel,
+    /// Open or fold a Terminal sheet's details.
+    Details,
     /// The success note has been read; the window goes.
     Close,
-    /// Open or fold a Terminal sheet's details, or their second level.
-    Details,
-    More,
     /// The sheet's natural size: the window is fitted to it.
     Measured(iced::Size),
+    /// The new size limits have been committed.
+    Pinned,
     /// Bind compositor glass to the window, and its answer.
     GlassWindow(iced::window::Id),
     GlassReady(bool),
-    /// A frame while something moves.
-    Frame(Instant),
 }
 
 impl fmt::Debug for Message {
@@ -84,14 +90,13 @@ impl fmt::Debug for Message {
             Message::Done(r) => write!(f, "Done({r:?})"),
             Message::Cancel => f.write_str("Cancel"),
             Message::Close => f.write_str("Close"),
+            Message::Details => f.write_str("Details"),
             Message::ThemeChanged => f.write_str("ThemeChanged"),
             Message::GlassCapability => f.write_str("GlassCapability"),
-            Message::Details => f.write_str("Details"),
-            Message::More => f.write_str("More"),
             Message::Measured(s) => write!(f, "Measured({s:?})"),
+            Message::Pinned => f.write_str("Pinned"),
             Message::GlassWindow(id) => write!(f, "GlassWindow({id:?})"),
             Message::GlassReady(on) => write!(f, "GlassReady({on})"),
-            Message::Frame(_) => f.write_str("Frame"),
         }
     }
 }
@@ -110,70 +115,41 @@ pub struct App {
     /// The service took it. Only an API key window lingers on this (the
     /// key has no other visible effect); the rest close at once.
     saved: bool,
-    /// A Terminal sheet's details are open (from the start when unchecked),
-    /// and their second level (pids, uids, the pane's titles).
+    /// A Terminal sheet's details are open. Folded at first.
     details: bool,
-    more: bool,
     /// The compositor draws its blur behind the window: the ground is the live
     /// window tint, else opaque.
     blur: bool,
+    /// The compositor's live corner radius, so the sheet's own pane is
+    /// concentric with the window's.
+    rounding: f32,
     /// The sheet's glyph, looked up once.
     icon: Icon,
     /// The window height last asked for.
     height: f32,
-    /// The open (content fades and rises in), the details' and More's
-    /// unfold: `0.0..=1.0`, eased. Snap under reduce-motion.
-    entrance: Animated,
-    unfold: Animated,
-    unfold_more: Animated,
     /// How long a cell's hover and press take; zero under reduce-motion.
     hover: Duration,
 }
 
-/// `ms` of ease-out, or a snap when Abyss asks for reduced motion.
-fn motion(reduce: bool, ms: u64) -> Motion {
-    if reduce {
-        Motion::SNAP
-    } else {
-        Motion {
-            enabled: true,
-            curve: Curve::EaseOut,
-            duration: Duration::from_millis(ms),
-        }
-    }
-}
-
-fn amount(open: bool) -> f32 {
-    f32::from(u8::from(open))
-}
-
 impl App {
     pub fn new(target: Target) -> (Self, Task<Message>) {
-        let (_, blur) = ec_ui::ipc::fetch_glass();
+        let (rounding, blur) = ec_ui::ipc::fetch_glass();
         let blur = blur.unwrap_or(false);
         if blur {
             ec_ui::ipc::sync_surface_now();
         }
-        let details = matches!(&target, Target::Terminal(t) if !t.verified);
         let icon = target.glyph();
         let height = window_size(&target).height;
         let reduce = ec_ui::ipc::fetch_reduce_motion().unwrap_or(false);
-        let mut entrance = Animated::new(0.0, motion(reduce, secret::IN_MS));
-        entrance.set_target(1.0, Instant::now());
-        let unfold_motion = motion(reduce, secret::UNFOLD_MS);
         #[allow(unused_mut)]
         let mut app = Self {
-            entrance,
-            unfold: Animated::new(amount(details), unfold_motion),
-            unfold_more: Animated::new(0.0, unfold_motion),
             hover: if reduce {
                 Duration::ZERO
             } else {
                 Duration::from_millis(secret::HOVER_MS)
             },
-            details,
-            more: false,
             blur,
+            rounding: rounding.unwrap_or(radius::WINDOW),
             icon,
             height,
             target,
@@ -182,6 +158,7 @@ impl App {
             full: false,
             pending: false,
             saved: false,
+            details: false,
         };
         // Debug-build fixture: open already waiting on the service, so the
         // pending state can be looked at without sending anything anywhere.
@@ -195,15 +172,6 @@ impl App {
             Ok("full") => {
                 app.typed.replace("x".repeat(crate::terminal::MAX_SECRET));
                 app.full = true;
-            }
-            Ok("details") => {
-                app.details = true;
-                app.unfold.snap(1.0);
-            }
-            Ok("more") => {
-                (app.details, app.more) = (true, true);
-                app.unfold.snap(1.0);
-                app.unfold_more.snap(1.0);
             }
             Ok("refused") => app.problem = Some("The secret store is locked. Unlock it first.".to_owned()),
             _ => {}
@@ -256,21 +224,13 @@ fn preview_shot(path: String) -> Task<Message> {
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
     match message {
         Message::ThemeChanged | Message::GlassCapability => return Task::none(),
-        Message::Details => {
-            app.details = !app.details;
-            app.unfold.set_target(amount(app.details), Instant::now());
-        }
-        Message::More => {
-            app.more = !app.more;
-            app.unfold_more.set_target(amount(app.more), Instant::now());
-        }
         Message::GlassWindow(id) => return ec_ui::glass::attach_window(id).map(Message::GlassReady),
         // Any update redraws, and that frame carries the panes.
         Message::GlassReady(_) => {}
-        Message::Frame(now) => {
-            app.entrance.tick(now);
-            app.unfold.tick(now);
-            app.unfold_more.tick(now);
+        Message::Details => {
+            app.details = !app.details;
+            // The press took focus from the field; the field keeps the keys.
+            return iced::widget::operation::focus(FIELD);
         }
         Message::Measured(natural) => {
             let h = (natural.height + 2.0 * space::PANE_Y)
@@ -281,6 +241,11 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             app.height = h;
             return fit(iced::Size::new(secret::SHEET_W, h));
+        }
+        // `unset_maximized` changes nothing about an unmaximized window, but
+        // it is answered with a configure, held to the limits just pinned.
+        Message::Pinned => {
+            return iced::window::latest().and_then(|id| iced::window::maximize(id, false));
         }
         Message::Typed(new) => {
             if app.target.admits(&new) {
@@ -349,35 +314,74 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
     Task::none()
 }
 
-/// The size the window opens at, before the sheet is first measured.
+/// The size the window opens at: matched to the sheet's measured height, so
+/// the first fit changes nothing and no pane is ever laid out in a window the
+/// wrong size for it.
 pub fn window_size(target: &Target) -> iced::Size {
-    let h = match target {
-        Target::Terminal(t) if !t.verified => secret::SHEET_H_EST_OPEN,
-        Target::Terminal(_) => secret::SHEET_H_EST_CHIP,
-        _ => secret::SHEET_H_EST,
-    };
+    let mut h = prompt::FIELD_H;
+    match target {
+        // A name is set in the UI face, a little taller than a command.
+        Target::Wifi { .. } | Target::ApiKey { .. } => h = prompt::NAMED_H,
+        Target::Terminal(t) => {
+            h += prompt::DETAILS_LINK_H;
+            if warning(t).is_some() {
+                h += prompt::CHIP_ROW_H;
+            }
+            match purpose(t) {
+                Some((_, cmd)) => {
+                    let lines = cmd.chars().count().div_ceil(prompt::LINE_CHARS).max(1);
+                    h += (lines - 1) as f32 * prompt::CMD_LINE_H;
+                }
+                None => h -= prompt::SECOND_LINE_H,
+            }
+        }
+        Target::Bluetooth { .. } if !target.takes_input() => {
+            h = match target.shown() {
+                Some(_) => prompt::CODE_H,
+                None => prompt::YES_NO_H,
+            };
+        }
+        _ => {}
+    }
     iced::Size::new(secret::SHEET_W, h)
 }
 
-/// Resize the window to `size` and pin it there (min == max), so it is never
-/// user-resizable and abyss keeps floating it. A snap: a stepped resize would
-/// be one configure round-trip per frame, each re-laying the whole sheet.
+/// Pin the window to `size` (min == max), so it is never user-resizable and
+/// abyss keeps floating it, then ask for the configure that carries the new
+/// size. Never `window::resize`: on Wayland it applies without a `Resized`
+/// event, so iced keeps drawing at the old size and the buffer is stretched.
 fn fit(size: iced::Size) -> Task<Message> {
     use iced::window;
-    window::latest().and_then(move |id| {
+    let pin = window::latest().and_then(move |id| {
         window::set_min_size(id, None)
             .chain(window::set_max_size(id, None))
-            .chain(window::resize(id, size))
             .chain(window::set_min_size(id, Some(size)))
             .chain(window::set_max_size(id, Some(size)))
-    })
+    });
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        std::thread::sleep(PIN_SETTLE);
+        let _ = tx.send(());
+    });
+    Task::batch([
+        pin,
+        Task::perform(async move { rx.await.ok() }, |_| Message::Pinned),
+    ])
 }
 
 pub fn view(app: &App) -> Element<'_, Message, Theme> {
     // The sheet is measured at its natural height inside a scroller, so the
-    // measure never depends on the window it sizes; past the cap it scrolls.
-    // Panes inside follow the scroll and are cut to it.
-    let measured = sensor(sheet(app)).on_resize(Message::Measured);
+    // measure never depends on the window it sizes. In a window taller than
+    // that (tiled) it sits in the middle; in a shorter one it scrolls, and
+    // its panes follow the scroll and are cut to it.
+    // The side padding is inside the scroller, so its bar runs beside the
+    // content and never over a card.
+    let padded = container(sheet(app))
+        .padding([0.0, space::PANE_X])
+        .center_x(Length::Fill);
+    let measured = sensor(padded)
+        .on_show(Message::Measured)
+        .on_resize(Message::Measured);
     let body = ec_ui::glass::scroll_region(
         scrollable(measured)
             .direction(scrollable::Direction::Vertical(
@@ -385,52 +389,34 @@ pub fn view(app: &App) -> Element<'_, Message, Theme> {
                     .width(space::SCROLLBAR_W)
                     .scroller_width(space::SCROLLBAR_W),
             ))
-            .style(theme::eclipse_scrollable)
-            .height(Length::Fill),
+            .style(theme::eclipse_scrollable),
     );
-    let shown = app.entrance.value();
-    // The content rises into place; the window's ground is not moved.
-    let body = Fade::new(body, shown, secret::RISE, Color::TRANSPARENT);
     // The ground: a compositor glass pane when abyss draws one; else, with
     // blur on, the live window tint over the compositor's blur (its corner
     // mask rounds it), with blur off the opaque base.
-    let blur = app.blur;
+    let (blur, rounding) = (app.blur, app.rounding);
     let sheet = glass_card(
         container(body)
-            .padding([space::PANE_Y, space::PANE_X])
+            .padding([space::PANE_Y, 0.0])
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(move |th: &Theme| theme::bare_container_if_glass(ground(blur)(th))),
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(move |th: &Theme| theme::bare_container_if_glass(ground(blur, rounding)(th))),
         CellTone::Plain,
-        radius::WINDOW,
+        rounding,
     );
-    // The whole sheet fades in under a wash of its own ground, so nothing
-    // darker than the ground shows at an edge.
-    ec_ui::glass::root_sole(Fade::new(sheet, shown, 0.0, wash(blur))).into()
+    ec_ui::glass::root_sole(sheet).into()
 }
 
 /// The window's ground style.
-fn ground(blur: bool) -> impl Fn(&Theme) -> iced::widget::container::Style {
+fn ground(blur: bool, rounding: f32) -> impl Fn(&Theme) -> iced::widget::container::Style {
     move |th: &Theme| {
         if blur {
             theme::window_pane(true)(th)
         } else {
-            theme::window(radius::WINDOW)(th)
+            theme::window(rounding)(th)
         }
-    }
-}
-
-/// The ground's colour, for a fade to wash its content with — only for the
-/// client-drawn fallback. On compositor glass the sheet is translucent and
-/// a wash would flash an opaque slab; there the fade is the panes' and the
-/// compositor's own open animation.
-fn wash(blur: bool) -> Color {
-    if ec_ui::glass::available() {
-        return Color::TRANSPARENT;
-    }
-    match ground(blur)(&Theme::Dark).background {
-        Some(iced::Background::Color(c)) => c,
-        _ => Color::TRANSPARENT,
     }
 }
 
@@ -443,51 +429,54 @@ fn hint(app: &App) -> &'static str {
     }
 }
 
-/// The note left of the pills (only when something needs saying), then the
-/// pills.
+/// The note above the pills (only when something needs saying), then the
+/// pills, centred.
 fn actions(app: &App) -> Element<'_, Message, Theme> {
     let t = &app.target;
-    let small = |s: String, ink: fn(&Theme) -> text::Style| -> Element<'_, Message, Theme> {
-        text(s).size(size::BODY_SMALL).style(ink).into()
-    };
-    let note: Element<'_, Message, Theme> = match &app.problem {
-        Some(p) => small(p.clone(), theme::text_danger),
-        None if app.full => small(FULL.to_owned(), theme::text_secondary),
-        None => Space::new().into(),
-    };
-
     let verb = if app.pending { t.working() } else { t.verb() };
-    // An unchecked Terminal request spends the yellow on its chip, not here.
-    let lit = !matches!(t, Target::Terminal(a) if !a.verified);
+    // A flagged Terminal request spends the yellow on its chip, not here.
+    let lit = !matches!(t, Target::Terminal(a) if warning(a).is_some());
     // Nothing to send yet (or already sent): the default action's label dims.
     let ready = !app.pending && t.ready(app.typed.as_str());
-    let mut actions = row![container(note).width(Length::Fill)]
-        .spacing(space::CONTROL_GAP)
-        .align_y(Alignment::Center);
-    if app.saved {
+    let pills = if app.saved {
         // Done is the only thing left to say; the window is already going.
-        actions = actions.push(sheet_pill("Done", false, Some(Message::Close), app.hover));
+        row![sheet_pill("Done", false, Some(Message::Close), app.hover)]
     } else if t.answers() {
-        actions = actions
-            .push(sheet_pill("Cancel", false, Some(Message::Cancel), app.hover))
-            .push(sheet_pill(verb, lit, ready.then_some(Message::Submit), app.hover));
+        row![
+            sheet_pill("Cancel", false, Some(Message::Cancel), app.hover),
+            sheet_pill(verb, lit, ready.then_some(Message::Submit), app.hover),
+        ]
     } else {
-        actions = actions.push(sheet_pill(verb, false, Some(Message::Submit), app.hover));
+        row![sheet_pill(verb, false, Some(Message::Submit), app.hover)]
     }
-    actions.into()
+    .spacing(space::CONTROL_GAP);
+
+    let note: Option<(String, Ink)> = match &app.problem {
+        Some(p) => Some((p.clone(), theme::text_danger)),
+        None if app.full => Some((FULL.to_owned(), theme::text_secondary)),
+        None => None,
+    };
+    match note {
+        Some((note, ink)) => column![text(note).size(size::BODY_SMALL).style(ink).center(), pills]
+            .spacing(secret::DISC_GAP)
+            .align_x(Alignment::Center)
+            .into(),
+        None => pills.into(),
+    }
 }
 
-// Text caps, in characters, sized to the fixed sheet (`secret::SHEET_W`) so an
-// unbroken token can never widen a line past it.
-/// The command or host after the heading's "to run" / "for".
-const PURPOSE_MAX: usize = 38;
-/// A pane title in the chip.
+/// A text style from the theme.
+type Ink = fn(&Theme) -> text::Style;
+
+/// The longest command (or host) the line shows.
+const COMMAND_MAX: usize = 150;
+/// A user name in "as …".
+const USER_MAX: usize = 24;
+/// A pane title, a detail's value, the full command line, and the pids shown
+/// of the ancestry.
 const PANE_MAX: usize = 18;
-/// A detail's value.
 const VALUE_MAX: usize = 32;
-/// The full command line in the details, wrapped.
 const ARGV_MAX: usize = 150;
-/// Pids shown in the ancestry.
 const CHAIN_MAX: usize = 6;
 
 /// `sudo` options that take a value, so the command after them can be found.
@@ -553,35 +542,65 @@ fn command_line(argv: &[String], max: usize) -> String {
     clean(&words.join(" "), max)
 }
 
-/// The heading's second line: what the password is for. `("for", host)` for a
-/// host, else `("to run", command)`; `None` when the program said neither.
-fn purpose(ask: &TerminalAsk) -> Option<(&'static str, String)> {
+/// The user `sudo` was told to become, when it is not root (`-u name`,
+/// `--user=name`; program text, cleaned and capped).
+fn target_user(argv: &[String]) -> Option<String> {
+    if argv.first()?.rsplit('/').next() != Some("sudo") {
+        return None;
+    }
+    let mut it = argv.iter().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--" || !a.starts_with('-') {
+            break;
+        }
+        let named = match a.as_str() {
+            "-u" | "--user" => it.next().cloned(),
+            _ => a
+                .strip_prefix("--user=")
+                .or_else(|| a.strip_prefix("-u"))
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned),
+        };
+        if let Some(u) = named {
+            return Some(clean(&u, USER_MAX)).filter(|u| u != "root" && !u.is_empty());
+        }
+    }
+    None
+}
+
+/// The one line under a Terminal heading: the host, else the command the
+/// password is for. `sudo`'s own options are skipped (its target user, when
+/// not root, leads the line); any other program's command is its whole argv.
+/// `None` when the program said neither.
+fn purpose(ask: &TerminalAsk) -> Option<(Option<String>, String)> {
     let c = &ask.claims;
     if let Some(host) = c
         .host
         .as_deref()
-        .map(|h| clean(h, PURPOSE_MAX))
+        .map(|h| clean(h, COMMAND_MAX))
         .filter(|h| !h.is_empty())
     {
-        return Some(("for", host));
+        return Some((None, host));
     }
-    let cmd = command_line(command_after_program(&c.argv), PURPOSE_MAX);
-    (!cmd.is_empty()).then_some(("to run", cmd))
+    let sudo = c.argv.first().and_then(|a| a.rsplit('/').next()) == Some("sudo");
+    let argv = if sudo {
+        command_after_program(&c.argv)
+    } else {
+        &c.argv[..]
+    };
+    let cmd = command_line(argv, COMMAND_MAX);
+    (!cmd.is_empty()).then(|| (target_user(&c.argv).map(|u| format!("as {u}")), cmd))
 }
 
-/// The chip's line: which pane the request came from.
-fn provenance(ask: &TerminalAsk) -> String {
-    let f = &ask.facts;
-    if f.pane_id.is_none() {
-        return "From an Apotheosis link".to_owned();
-    }
-    let title = [&f.pane, &f.tab]
-        .into_iter()
-        .map(|t| clean(t, PANE_MAX))
-        .find(|t| !t.is_empty());
-    match title {
-        Some(t) => format!("From your {t} pane"),
-        None => "From your terminal".to_owned(),
+/// What a Terminal request must be flagged for, if anything: facts that did
+/// not come from Apotheosis, or a requester that is not in the foreground.
+fn warning(ask: &TerminalAsk) -> Option<&'static str> {
+    if !ask.verified {
+        Some("Unverified request")
+    } else if !ask.facts.in_foreground {
+        Some("Background process")
+    } else {
+        None
     }
 }
 
@@ -611,145 +630,156 @@ fn user_name(uid: u32) -> String {
         .unwrap_or_else(|| uid.to_string())
 }
 
-/// Who the program will run as. For `sudo`, its target user when the command
-/// names one (`-u name`, `--user=name`; program text, cleaned and capped),
-/// else the effective uid's account.
-fn runs_as(ask: &TerminalAsk) -> String {
-    let argv = &ask.claims.argv;
-    if argv.first().and_then(|a| a.rsplit('/').next()) == Some("sudo") {
-        let mut it = argv.iter().skip(1);
-        while let Some(a) = it.next() {
-            if a == "--" || !a.starts_with('-') {
-                break;
-            }
-            let named = match a.as_str() {
-                "-u" | "--user" => it.next().cloned(),
-                _ => a
-                    .strip_prefix("--user=")
-                    .or_else(|| a.strip_prefix("-u"))
-                    .filter(|v| !v.is_empty())
-                    .map(str::to_owned),
-            };
-            if let Some(u) = named {
-                return clean(&u, VALUE_MAX);
-            }
-        }
-    }
-    user_name(ask.facts.euid)
-}
-
-/// One detail: what it is, and its value. `Warn` reads as a caution, `Mono`
-/// is the command itself (the one monospace line).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Ink {
+/// How a detail's value is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
     Plain,
+    /// A caution.
     Warn,
-    Mono,
+    /// The command line, in mono.
+    Command,
 }
 
-/// The details a person decides by, then (with `more`) the ones a person
-/// checks by.
-fn facts(ask: &TerminalAsk, more: bool) -> Vec<(&'static str, String, Ink)> {
+type Fact = (&'static str, String, Tone);
+
+/// One labelled block of the details.
+struct Block {
+    title: &'static str,
+    note: Option<&'static str>,
+    rows: Vec<Fact>,
+}
+
+const VERIFIED: &str = "Verified by Apotheosis";
+const CLAIMED: &str = "Unverified: the program's claims";
+const UNCHECKED: &str = "Unverified";
+
+/// What Apotheosis read from the kernel.
+fn kernel_facts(ask: &TerminalAsk) -> Vec<Fact> {
     let f = &ask.facts;
-    let c = &ask.claims;
     let mut rows = Vec::new();
-    if !c.argv.is_empty() {
-        rows.push(("Command", command_line(&c.argv, ARGV_MAX), Ink::Mono));
+    let titles: Vec<String> = [&f.window, &f.tab, &f.pane]
+        .into_iter()
+        .map(|t| clean(t, PANE_MAX))
+        .filter(|t| !t.is_empty())
+        .collect();
+    if f.pane_id.is_none() {
+        rows.push(("Pane", "None (a link)".to_owned(), Tone::Plain));
+    } else if !titles.is_empty() {
+        rows.push(("Pane", titles.join(" › "), Tone::Plain));
     }
-    let program = match (&f.exe, ask.verified) {
-        (Some(exe), true) => clean_tail(exe, VALUE_MAX),
-        _ => clean(ask.program(), VALUE_MAX),
-    };
-    rows.push(("Program", program, Ink::Plain));
-    rows.push(("Runs as", runs_as(ask), Ink::Plain));
     rows.push(if f.in_foreground {
-        ("Foreground", "Yes".to_owned(), Ink::Plain)
+        ("Foreground", "Yes".to_owned(), Tone::Plain)
     } else {
-        ("Foreground", "No, in the background".to_owned(), Ink::Warn)
+        ("Foreground", "No, in the background".to_owned(), Tone::Warn)
     });
-    if let Some(cwd) = c.cwd.as_deref().filter(|d| !d.is_empty()) {
-        rows.push(("Folder", clean_tail(&tilde(cwd), VALUE_MAX), Ink::Plain));
+    if let Some(exe) = &f.exe {
+        rows.push(("Program", clean_tail(exe, VALUE_MAX), Tone::Plain));
     }
-    let prompt = clean(&c.prompt, VALUE_MAX);
-    if !prompt.is_empty() {
-        rows.push(("Prompt", prompt, Ink::Plain));
+    // With `sudo -u name` the target is the program's word, not the euid's.
+    if target_user(&ask.claims.argv).is_none() {
+        rows.push(("Runs as", user_name(f.euid), Tone::Plain));
     }
-    if more {
-        let titles: Vec<String> = [&f.window, &f.tab, &f.pane]
-            .into_iter()
-            .map(|t| clean(t, PANE_MAX))
-            .filter(|t| !t.is_empty())
-            .collect();
-        if !titles.is_empty() {
-            rows.push(("Pane", clean(&titles.join(" › "), VALUE_MAX), Ink::Plain));
+    rows.push(("Process", format!("pid {}", f.pid), Tone::Plain));
+    rows.push((
+        "User ids",
+        format!("uid {} · euid {}", f.uid, f.euid),
+        Tone::Plain,
+    ));
+    if !f.ancestry.is_empty() {
+        let mut chain: Vec<String> = f.ancestry.iter().take(CHAIN_MAX).map(u32::to_string).collect();
+        if f.ancestry.len() > CHAIN_MAX {
+            chain.push("…".to_owned());
         }
-        rows.push(("Process", format!("pid {}", f.pid), Ink::Plain));
-        rows.push(("User ids", format!("uid {} · euid {}", f.uid, f.euid), Ink::Plain));
-        if !f.ancestry.is_empty() {
-            let mut chain: Vec<String> = f.ancestry.iter().take(CHAIN_MAX).map(u32::to_string).collect();
-            if f.ancestry.len() > CHAIN_MAX {
-                chain.push("…".to_owned());
-            }
-            rows.push(("Parents", chain.join(" ← "), Ink::Plain));
-        }
+        rows.push(("Parents", chain.join(" ← "), Tone::Plain));
     }
     rows
 }
 
-/// The open details: a quiet inset of label / value lines, then the second
-/// level's disclosure.
-fn details<'a>(app: &'a App, ask: &'a TerminalAsk) -> Element<'a, Message, Theme> {
-    let row_of = |(label, value, ink): (&'static str, String, Ink)| -> Element<'a, Message, Theme> {
-        let v: Element<'a, Message, Theme> = match ink {
-            Ink::Plain => text(value)
-                .size(size::BODY_SMALL)
-                .style(theme::text_secondary)
-                .wrapping(text::Wrapping::None)
-                .into(),
-            Ink::Warn => text(value)
-                .size(size::BODY_SMALL)
-                .style(theme::text_danger)
-                .wrapping(text::Wrapping::None)
-                .into(),
-            // The command breaks between its words, inside one only when it
-            // is longer than the line.
-            Ink::Mono => mono_words(&value, theme::text_secondary),
+/// What the program says about itself.
+fn program_claims(ask: &TerminalAsk) -> Vec<Fact> {
+    let c = &ask.claims;
+    let mut rows = Vec::new();
+    if !c.argv.is_empty() {
+        rows.push(("Command", command_line(&c.argv, ARGV_MAX), Tone::Command));
+    }
+    // No readable executable (setuid `sudo`): the name is the program's own.
+    if let (None, Some(a)) = (&ask.facts.exe, c.argv.first()) {
+        let name = a.rsplit('/').next().unwrap_or(a);
+        rows.push(("Program", clean(name, VALUE_MAX), Tone::Plain));
+    }
+    if let Some(u) = target_user(&c.argv) {
+        rows.push(("Runs as", u, Tone::Plain));
+    }
+    if let Some(cwd) = c.cwd.as_deref().filter(|d| !d.is_empty()) {
+        rows.push(("Folder", clean_tail(&tilde(cwd), VALUE_MAX), Tone::Plain));
+    }
+    let prompt = clean(&c.prompt, VALUE_MAX);
+    if !prompt.is_empty() {
+        rows.push(("Prompt", prompt, Tone::Plain));
+    }
+    if let Some(host) = c
+        .host
+        .as_deref()
+        .map(|h| clean(h, ARGV_MAX))
+        .filter(|h| !h.is_empty())
+    {
+        rows.push(("Host", host, Tone::Plain));
+    }
+    rows
+}
+
+/// The details' blocks (ADR 0053). Nothing is called verified unless the
+/// parent check passed; a failed check puts everything in one block.
+fn blocks(ask: &TerminalAsk) -> Vec<Block> {
+    let block = |title, note, rows| Block { title, note, rows };
+    if ask.verified {
+        vec![
+            block(VERIFIED, None, kernel_facts(ask)),
+            block(CLAIMED, None, program_claims(ask)),
+        ]
+    } else {
+        let mut rows = program_claims(ask);
+        rows.extend(kernel_facts(ask));
+        vec![block(UNCHECKED, Some(UNVERIFIED_NOTE), rows)]
+    }
+}
+
+/// One block as a quiet inset: its label, its note, then label / value lines.
+/// Every value wraps; the sheet scrolls when the whole outgrows the window.
+fn block_card<'a>(block: Block) -> Element<'a, Message, Theme> {
+    let mut list = Column::new().spacing(secret::DETAILS_ROW_GAP).push(
+        text(block.title)
+            .font(font::UI_SEMIBOLD)
+            .size(size::BODY_SMALL)
+            .style(theme::text_primary),
+    );
+    if let Some(note) = block.note {
+        list = list.push(text(note).size(size::BODY_SMALL).style(theme::text_secondary));
+    }
+    for (label, value, tone) in block.rows {
+        let ink: Ink = if tone == Tone::Warn {
+            theme::text_danger
+        } else {
+            theme::text_secondary
         };
-        row![
+        let value: Element<'a, Message, Theme> = if tone == Tone::Command {
+            mono_words(&value, ink, Alignment::Start)
+        } else {
+            text(value)
+                .size(size::BODY_SMALL)
+                .style(ink)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .width(Length::Fill)
+                .into()
+        };
+        list = list.push(row![
             text(label)
                 .size(size::BODY_SMALL)
                 .style(theme::text_tertiary)
                 .width(Length::Fixed(secret::FACT_LABEL_W)),
-            container(v).width(Length::Fill),
-        ]
-        .align_y(Alignment::Start)
-        .into()
-    };
-    let base = facts(ask, false);
-    let n = base.len();
-    let mut list = Column::new().spacing(secret::DETAILS_ROW_GAP);
-    for f in base {
-        list = list.push(row_of(f));
+            container(value).width(Length::Fill),
+        ]);
     }
-    // The second level unfolds inside the first, and stays laid out until
-    // its fold has played.
-    let more = app.unfold_more.value();
-    if app.more || more > 0.0 {
-        let mut extra = Column::new().spacing(secret::DETAILS_ROW_GAP);
-        for f in facts(ask, true).into_iter().skip(n) {
-            extra = extra.push(row_of(f));
-        }
-        list = list.push(Reveal::new(Fade::new(extra, more, 0.0, wash(app.blur)), more));
-    }
-    list = list.push(row![
-        Space::new().width(Length::Fixed(secret::FACT_LABEL_W)),
-        disclosure(
-            if app.more { "Less" } else { "More" },
-            more,
-            Message::More,
-            app.hover
-        ),
-    ]);
     glass_card(
         container(list)
             .padding(secret::DETAILS_PAD)
@@ -760,16 +790,48 @@ fn details<'a>(app: &'a App, ask: &'a TerminalAsk) -> Element<'a, Message, Theme
     )
 }
 
-/// The sheet: the glyph disc, one sentence and what it is for, the Terminal
-/// provenance chip and details, the field or the code, the pills. Natural
-/// height: the window is fitted to it.
+/// The second line: quiet, one line when it fits, wrapped between words when a
+/// command is longer than that.
+fn second_line<'a>(app: &'a App) -> Option<Element<'a, Message, Theme>> {
+    let t = &app.target;
+    let (lead, what, mono) = match t {
+        Target::Terminal(ask) => {
+            let (lead, what) = purpose(ask)?;
+            (lead, what, true)
+        }
+        Target::Bluetooth { .. } => (None, t.subject()?, true),
+        _ => (None, t.subject()?, false),
+    };
+    let full = match lead {
+        Some(l) => format!("{l}: {what}"),
+        None => what,
+    };
+    if mono && full.chars().count() > prompt::LINE_CHARS {
+        return Some(mono_words(&full, theme::text_secondary, Alignment::Center));
+    }
+    let line = text(full)
+        .style(theme::text_secondary)
+        .wrapping(text::Wrapping::None);
+    Some(if mono {
+        line.font(font::DATA).size(size::MONO).into()
+    } else {
+        line.size(size::BODY).into()
+    })
+}
+
+/// The sheet: the glyph disc, the title, its one line, a Terminal warning, the
+/// field or the code, the pills, then (Terminal only) the Details link and its
+/// blocks, so opening them moves nothing above. Natural height: the window is
+/// fitted to it.
 ///
-/// Silhouettes: a disc, centred text, (a capsule row, a quiet inset), the glass
-/// field or a magnitude, the pill row. A Terminal heading and every detail are
-/// program text, cleaned and capped.
+/// Silhouettes: a disc, centred text, the glass field or a magnitude, the pill
+/// row. A Terminal heading and command are program text, cleaned and capped.
 fn sheet(app: &App) -> Element<'_, Message, Theme> {
     let t = &app.target;
-    let mut col = Column::new().align_x(Alignment::Center).width(Length::Fill);
+    let mut col = Column::new()
+        .align_x(Alignment::Center)
+        .width(Length::Fill)
+        .max_width(secret::SHEET_W - 2.0 * space::PANE_X);
     col = col
         .push(glyph_disc(app.icon, secret::DISC, secret::DISC_GLYPH))
         .push(Space::new().height(secret::DISC_GAP))
@@ -778,56 +840,18 @@ fn sheet(app: &App) -> Element<'_, Message, Theme> {
                 .font(font::UI_SEMIBOLD)
                 .size(size::PROMPT)
                 .style(theme::text_primary)
-                .wrapping(text::Wrapping::None),
+                .center(),
         );
 
-    // The second line. Mono only for machine text: the command a terminal
-    // will run, a device address.
-    let (second, mono) = match t {
-        Target::Terminal(ask) => (purpose(ask), true),
-        Target::Bluetooth { .. } => (t.subject(), true),
-        _ => (t.subject(), false),
-    };
-    if let Some((lead, what)) = second {
-        let what = text(what)
-            .style(theme::text_secondary)
-            .wrapping(text::Wrapping::None);
-        let what = if mono {
-            what.font(font::DATA).size(size::MONO)
-        } else {
-            what.font(font::UI_MEDIUM).size(size::BODY)
-        };
-        col = col.push(Space::new().height(secret::TITLE_GAP)).push(
-            Row::new()
-                .push(text(lead).size(size::BODY).style(theme::text_secondary))
-                .push(what)
-                .spacing(space::KEY_GAP)
-                .align_y(Alignment::Center),
-        );
+    if let Some(line) = second_line(app) {
+        col = col.push(Space::new().height(secret::TITLE_GAP)).push(line);
     }
 
     if let Target::Terminal(ask) = t {
-        let chip = if ask.verified {
-            provenance_chip("\u{2713}", &provenance(ask), false, app.hover)
-        } else {
-            provenance_chip("", "Not from Apotheosis", true, app.hover)
-        };
-        col = col.push(Space::new().height(secret::GROUP_GAP)).push(
-            row![
-                chip,
-                disclosure("Details", app.unfold.value(), Message::Details, app.hover)
-            ]
-            .spacing(space::CHIP_GAP)
-            .align_y(Alignment::Center),
-        );
-        // Open, the window refits at once and the panel unfolds into the
-        // room (height and opacity); folding plays before the room goes.
-        let open = app.unfold.value();
-        if app.details || open > 0.0 {
-            col = col.push(Space::new().height(secret::DISC_GAP)).push(Reveal::new(
-                Fade::new(details(app, ask), open, 0.0, wash(app.blur)),
-                open,
-            ));
+        if let Some(w) = warning(ask) {
+            col = col
+                .push(Space::new().height(secret::GROUP_GAP))
+                .push(provenance_chip("", w, true, app.hover));
         }
     }
 
@@ -863,34 +887,39 @@ fn sheet(app: &App) -> Element<'_, Message, Theme> {
             .push(secret_field_pane(state, MARKER, stars, None));
     }
 
-    // A bare yes/no has nothing between its sentence and the pills: give it
-    // the field's air so the pills do not crowd the address.
-    let bare = t.shown().is_none() && !t.takes_input() && !matches!(t, Target::Terminal(_));
-    col.push(Space::new().height(if bare {
-        secret::FIELD_GAP
-    } else {
-        secret::GROUP_GAP
-    }))
-    .push(actions(app))
-    .into()
+    col = col
+        .push(Space::new().height(secret::FIELD_GAP))
+        .push(actions(app));
+
+    if let Target::Terminal(ask) = t {
+        let turn = if app.details { 1.0 } else { 0.0 };
+        col = col.push(Space::new().height(secret::DISC_GAP)).push(disclosure(
+            "Details",
+            turn,
+            Message::Details,
+            app.hover,
+        ));
+        if app.details {
+            for block in blocks(ask) {
+                col = col
+                    .push(Space::new().height(secret::DISC_GAP))
+                    .push(block_card(block));
+            }
+        }
+    }
+    col.into()
 }
 
 /// Escape cancels. The field captures Escape to unfocus itself, so it is read
 /// regardless of capture status; nothing else about a key is looked at, and
 /// nothing about one is logged.
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let moving = app.entrance.animating() || app.unfold.animating() || app.unfold_more.animating();
     Subscription::batch([
         subscription_inner(app),
         // Keep the palette on the compositor's theme (ADR 0084).
         ec_ui::ipc::theme_subscription(|| Message::ThemeChanged),
         ec_ui::glass::capability_changes(|| Message::GlassCapability),
         ec_ui::glass::xdg_window().map(Message::GlassWindow),
-        if moving {
-            iced::window::frames().map(Message::Frame)
-        } else {
-            Subscription::none()
-        },
     ])
 }
 
@@ -940,5 +969,94 @@ mod tests {
         );
         assert_eq!(command_after_program(&v(&["git", "push"])), v(&["push"]));
         assert!(command_after_program(&[]).is_empty());
+    }
+
+    fn ask(argv: &[&str], verified: bool, foreground: bool) -> TerminalAsk {
+        let json = format!(
+            r#"{{"v":1,"via":"askpass","verified":{{"window":"","tab":"","pane":"","pane_id":1,"in_foreground":{foreground},"ancestry":[],"pid":1,"exe":null,"uid":1000,"euid":0}},"unverified":{{"argv":[],"cwd":null,"prompt":"","host":null}}}}"#
+        );
+        let mut a = TerminalAsk::parse(json.as_bytes(), verified).unwrap();
+        a.claims.argv = v(argv);
+        a
+    }
+
+    #[test]
+    fn the_line_names_a_non_root_target_and_a_whole_other_command() {
+        let p = |a: &[&str]| purpose(&ask(a, true, true));
+        assert_eq!(p(&["sudo", "-A", "id"]), Some((None, "id".to_owned())));
+        assert_eq!(p(&["sudo", "-u", "root", "id"]), Some((None, "id".to_owned())));
+        assert_eq!(
+            p(&["sudo", "--user=bob", "id"]),
+            Some((Some("as bob".to_owned()), "id".to_owned()))
+        );
+        assert_eq!(p(&["git", "push"]), Some((None, "git push".to_owned())));
+    }
+
+    #[test]
+    fn unchecked_and_background_requests_are_flagged() {
+        assert_eq!(warning(&ask(&["sudo"], true, true)), None);
+        assert_eq!(warning(&ask(&["sudo"], false, true)), Some("Unverified request"));
+        assert_eq!(warning(&ask(&["sudo"], true, false)), Some("Background process"));
+    }
+
+    fn labels(b: &Block) -> Vec<&'static str> {
+        b.rows.iter().map(|(l, _, _)| *l).collect()
+    }
+
+    #[test]
+    fn a_checked_request_keeps_facts_and_claims_apart() {
+        let mut a = ask(&["sudo", "-A", "id"], true, true);
+        a.claims.cwd = Some("/srv".to_owned());
+        a.claims.prompt = "[sudo] password:".to_owned();
+        a.claims.host = Some("build-01".to_owned());
+        a.facts.exe = Some("/usr/bin/sudo".to_owned());
+        a.facts.ancestry = vec![3, 2];
+        a.facts.pane = "zsh".to_owned();
+        let b = blocks(&a);
+        assert_eq!(b.len(), 2);
+        assert_eq!((b[0].title, b[1].title), (VERIFIED, CLAIMED));
+        assert_eq!(
+            labels(&b[0]),
+            [
+                "Pane",
+                "Foreground",
+                "Program",
+                "Runs as",
+                "Process",
+                "User ids",
+                "Parents"
+            ]
+        );
+        assert_eq!(labels(&b[1]), ["Command", "Folder", "Prompt", "Host"]);
+    }
+
+    #[test]
+    fn a_failed_check_never_shows_a_verified_label() {
+        for foreground in [true, false] {
+            let mut a = ask(&["sudo", "-u", "bob", "id"], false, foreground);
+            a.facts.exe = Some("/usr/bin/sudo".to_owned());
+            let b = blocks(&a);
+            assert_eq!(b.len(), 1);
+            assert_eq!(b[0].title, UNCHECKED);
+            assert_eq!(b[0].note, Some(UNVERIFIED_NOTE));
+            assert!(b
+                .iter()
+                .all(|b| b.title != VERIFIED && !b.title.starts_with("Verified")));
+            let l = labels(&b[0]);
+            assert!(l.contains(&"Command") && l.contains(&"User ids"));
+            assert_eq!(l.iter().filter(|l| **l == "Runs as").count(), 1);
+        }
+    }
+
+    #[test]
+    fn detail_values_stay_cleaned_and_capped() {
+        let long = "x".repeat(4000);
+        let mut a = ask(&["sh", &long, "\u{1b}[31mred"], true, true);
+        a.claims.cwd = Some(format!("/{long}/end"));
+        a.claims.prompt = format!("\u{202E}{long}");
+        for (_, v, _) in blocks(&a).into_iter().flat_map(|b| b.rows) {
+            assert!(v.chars().count() <= ARGV_MAX, "{}", v.len());
+            assert!(!v.contains(['\u{1b}', '\u{202E}']));
+        }
     }
 }
