@@ -16,7 +16,7 @@ mod reflow;
 pub use image::{ImageError, ScreenMeta};
 pub use reflow::{ReflowOpts, Reflowed};
 #[cfg(test)]
-pub(crate) use reflow::{fast_rows_taken, set_fast_path_off};
+pub(crate) use reflow::{fast_rows_taken, kept_pages_taken, set_fast_path_off, set_keep_off};
 
 use crate::cell::{Cell, Semantic, Tag, Wide};
 use crate::page::{
@@ -50,6 +50,13 @@ impl PagePool {
         if let Some(i) = self.free.iter().position(|b| b.len() == want) {
             self.hits += 1;
             let buf = self.free.swap_remove(i);
+            return Page::with_buffer(spec, serial, buf);
+        }
+        // Any other recycled buffer, reshaped: its first-touch cost is already paid, and a
+        // reflow hands over the pages of the old width this way (see `reflow_rebuild`).
+        if let Some(mut buf) = self.free.pop() {
+            self.hits += 1;
+            Page::reshape_buffer(&mut buf, &spec);
             return Page::with_buffer(spec, serial, buf);
         }
         self.misses += 1;
@@ -203,7 +210,10 @@ fn open_row(
     serial: &mut u64,
     wrap_width: u16,
 ) -> usize {
-    if pages.last().is_none_or(Page::is_full) {
+    if pages
+        .last()
+        .is_none_or(|p| p.is_full() || p.cols() != spec.cols)
+    {
         let mut p = pool.acquire(spec, *serial);
         *serial += 1;
         p.set_wrap_width(wrap_width);
@@ -445,7 +455,7 @@ impl Screen {
     }
 
     fn page_logical_bytes(&self, p: &Page) -> usize {
-        p.rows_cap() * (self.cols * 8 + ROW_HEADER_BYTES)
+        p.rows_cap() * (p.cols() * 8 + ROW_HEADER_BYTES)
     }
 
     pub(crate) fn loc_abs(&self, abs: usize) -> Option<(usize, usize)> {
@@ -1323,7 +1333,11 @@ impl Screen {
     fn append_row(&mut self, bg: Color) {
         let seq = self.bump();
         let mut opened = false;
-        if self.pages.last().is_none_or(Page::is_full) {
+        if self
+            .pages
+            .last()
+            .is_none_or(|p| p.is_full() || p.cols() != self.cols)
+        {
             self.adapt_style_cap();
             let serial = self.next_serial;
             self.next_serial += 1;

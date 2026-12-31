@@ -356,6 +356,17 @@ impl Term {
         self.m.sync.is_some()
     }
 
+    /// Bumped on every size change. Positions a view took before a change (search hits, hint
+    /// labels) are stale once it moves.
+    pub fn layout_epoch(&self) -> u64 {
+        self.m.layout
+    }
+
+    /// `scrollback.reflow`, live: applies to the next resize.
+    pub fn set_reflow(&mut self, on: bool) {
+        self.m.cfg.reflow = on;
+    }
+
     /// Resize; returns the (clamped) size now in force.
     pub fn resize(&mut self, rows: usize, cols: usize) -> (usize, usize) {
         self.m.resize(rows, cols)

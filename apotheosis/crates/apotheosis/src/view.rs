@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use apoth_action::enums::{BlockTarget, Motion};
 use apoth_grid::{
-    Attrs, ExtractOpts, FrameSnapshot, LineScratch, Pin, SelKind, Selection, Side, SnapCell,
-    SnapRow, Style, Underline, Wide, WordChars, flags,
+    Attrs, ExtractOpts, FrameSnapshot, LineScratch, Pin, PinId, PinKind, SelKind, Selection, Side,
+    SnapCell, SnapRow, Style, Underline, Wide, WordChars, flags,
 };
 use apoth_render::colour::Rgb;
 use apoth_render::scene::Highlight;
@@ -482,8 +482,11 @@ pub(crate) struct View {
     opts: ExtractOpts,
     preedit: Option<Preedit>,
     /// The row at the top of a scrolled-back view: it keeps the same text on screen while
-    /// output grows the history or evicts the oldest pages.
-    anchor: Option<Pin>,
+    /// output grows the history, evicts the oldest pages, or a resize re-wraps the screen.
+    /// A tracked pin, so the grid moves it with its cells (see [`View::set_anchor`]).
+    anchor: Option<PinId>,
+    /// The terminal's layout epoch when this view last looked (a column resize bumps it).
+    layout_seen: u64,
     last_alt: bool,
     /// The composed snapshot is stale.
     dirty: bool,
@@ -517,6 +520,7 @@ impl View {
             opts: ExtractOpts::default(),
             preedit: None,
             anchor: None,
+            layout_seen: 0,
             last_alt: false,
             dirty: true,
             was_composed: false,
@@ -782,7 +786,7 @@ impl View {
                 let new = usize::try_from(want.clamp(0, hist as i64)).unwrap_or(0);
                 if new != self.offset {
                     self.offset = new;
-                    self.anchor = None;
+                    self.set_anchor(t, None);
                     self.dirty = true;
                 }
             }
@@ -1026,7 +1030,7 @@ impl View {
                     let new = hist.saturating_sub(r.min(hist));
                     if new != self.offset {
                         self.offset = new;
-                        self.anchor = None;
+                        self.set_anchor(t, None);
                         self.dirty = true;
                     }
                 }
@@ -1035,8 +1039,17 @@ impl View {
         None
     }
 
+    /// Point the scroll anchor at absolute row `row` (`None` drops it). The anchor is a tracked
+    /// pin, so it follows its row through a reflow; the previous pin is released.
+    fn set_anchor(&mut self, t: &mut Term, row: Option<usize>) {
+        if let Some(old) = self.anchor.take() {
+            t.grid_mut().untrack_pin(old);
+        }
+        self.anchor = row.and_then(|r| t.grid_mut().track_abs(r, 0, PinKind::Viewport));
+    }
+
     /// Scroll so absolute row `abs` is visible; `center` puts it mid-view when it moves.
-    fn show_row(&mut self, t: &Term, abs: usize, center: bool) {
+    fn show_row(&mut self, t: &mut Term, abs: usize, center: bool) {
         let hist = t.grid().history_rows();
         let rows = t.rows().max(1);
         let top = hist.saturating_sub(self.offset);
@@ -1053,7 +1066,7 @@ impl View {
         let new = hist.saturating_sub(new_top.min(hist));
         if new != self.offset {
             self.offset = new;
-            self.anchor = None;
+            self.set_anchor(t, None);
             self.dirty = true;
         }
     }
@@ -1145,12 +1158,33 @@ impl View {
 
     /// Bring the view in line with the term for one frame. `live` is the snapshot
     /// `snapshot_dirty` just updated; `output` says that call reported any change.
-    pub(crate) fn sync(&mut self, t: &Term, live: &FrameSnapshot, output: bool) -> Source {
+    pub(crate) fn sync(&mut self, t: &mut Term, live: &FrameSnapshot, output: bool) -> Source {
         let alt = t.on_alternate();
         if alt != self.last_alt {
             self.last_alt = alt;
             self.offset = 0;
-            self.anchor = None;
+            self.set_anchor(t, None);
+            self.dirty = true;
+            if let Some(r) = self.search.as_mut() {
+                *r = Run::new(r.query.clone(), alt);
+            }
+            if self.hints.take().is_some() {
+                self.out.push(NavMsg::HintsEnded);
+            }
+            if self.copy.take().is_some() {
+                self.out.push(NavMsg::CopyModeEnded);
+            }
+            if self.hover.take().is_some() {
+                self.out.push(NavMsg::Link(None));
+            }
+        }
+        let epoch = t.layout_epoch();
+        if epoch != self.layout_seen {
+            // A column resize re-wrapped or truncated the screen: the search hits, the hint
+            // labels, copy mode's cursor and the hover are positions from before it, so they
+            // start over (copy mode and hints end). The scroll anchor and the selection are
+            // tracked pins and move with their text.
+            self.layout_seen = epoch;
             self.dirty = true;
             if let Some(r) = self.search.as_mut() {
                 *r = Run::new(r.query.clone(), alt);
@@ -1169,11 +1203,15 @@ impl View {
         if self.offset > 0
             && let Some(a) = self.anchor
         {
-            // Keep the same text on screen: follow the anchor row through history growth and
-            // head-page eviction. An evicted anchor leaves the view at the oldest retained row.
-            let moved = match t.grid().pin_abs(&a) {
+            // Keep the same text on screen: follow the anchor row through history growth,
+            // head-page eviction and reflow. An evicted anchor leaves the view at the oldest
+            // retained row.
+            let moved = match t.grid().pin_pos(a) {
                 Some((abs, _)) => hist.saturating_sub(abs),
-                None => hist,
+                None => {
+                    self.set_anchor(t, None);
+                    hist
+                }
             };
             if moved != self.offset {
                 self.offset = moved;
@@ -1182,11 +1220,11 @@ impl View {
         }
         self.drive_search(t, output);
         self.offset = self.offset.min(hist);
-        self.anchor = if self.offset > 0 {
-            t.grid().pin_at(hist - self.offset, 0)
-        } else {
-            None
-        };
+        if self.offset == 0 {
+            self.set_anchor(t, None);
+        } else if self.anchor.is_none() {
+            self.set_anchor(t, Some(hist - self.offset));
+        }
 
         std::mem::swap(&mut self.highlights, &mut self.prev_highlights);
         self.highlights.clear();
@@ -1285,7 +1323,7 @@ impl View {
     }
 
     /// Advance the search one slice and follow its first match.
-    fn drive_search(&mut self, t: &Term, output: bool) {
+    fn drive_search(&mut self, t: &mut Term, output: bool) {
         self.busy = false;
         let alt = t.on_alternate();
         let Some(r) = self.search.as_mut() else {
@@ -1548,7 +1586,7 @@ mod tests {
         );
         assert_eq!(copy(&mut v, &mut t).as_deref(), Some("hello"));
         let l = live(&mut t);
-        v.sync(&t, &l, false);
+        v.sync(&mut t, &l, false);
         assert_eq!(v.highlights().len(), 1);
         assert_eq!((v.highlights()[0].start, v.highlights()[0].end), (0, 5));
     }
@@ -1681,10 +1719,10 @@ mod tests {
         let mut t = term(4, 10, &numbered(30));
         let mut v = View::new();
         let l = live(&mut t);
-        assert_eq!(v.sync(&t, &l, false), Source::Live);
+        assert_eq!(v.sync(&mut t, &l, false), Source::Live);
         v.apply(&mut t, ViewCmd::Scroll(ScrollBy::Lines(5)));
         assert_eq!(v.offset(), 5);
-        let src = v.sync(&t, &l, false);
+        let src = v.sync(&mut t, &l, false);
         assert_eq!(src, Source::Composed { full: true });
         let shown = rows_text(&v.composed().rows);
         let live_text = rows_text(&l.rows);
@@ -1700,8 +1738,8 @@ mod tests {
         v.apply(&mut t, ViewCmd::Scroll(ScrollBy::Bottom));
         assert_eq!(v.offset(), 0);
         // Leaving the scrolled view redraws everything from the live rows once.
-        assert_eq!(v.sync(&t, &l, false), Source::LiveFull);
-        assert_eq!(v.sync(&t, &l, false), Source::Live);
+        assert_eq!(v.sync(&mut t, &l, false), Source::LiveFull);
+        assert_eq!(v.sync(&mut t, &l, false), Source::Live);
     }
 
     #[test]
@@ -1709,15 +1747,44 @@ mod tests {
         let mut t = term(4, 10, &numbered(30));
         let mut v = View::new();
         let l = live(&mut t);
-        v.sync(&t, &l, false);
+        v.sync(&mut t, &l, false);
         v.apply(&mut t, ViewCmd::Scroll(ScrollBy::Lines(3)));
-        v.sync(&t, &l, false);
+        v.sync(&mut t, &l, false);
         let before = rows_text(&v.composed().rows);
         t.feed(numbered(5).as_bytes(), Instant::now());
         let l = live(&mut t);
-        v.sync(&t, &l, true);
+        v.sync(&mut t, &l, true);
         assert_eq!(rows_text(&v.composed().rows), before);
         assert_eq!(v.offset(), 3 + 5);
+    }
+
+    #[test]
+    fn scrolled_view_keeps_its_text_through_a_reflow() {
+        // A wrapped line above the viewport shrinks from three rows to two on widening. The
+        // history shrinks by the same row, so the anchor (a tracked pin) keeps the offset and
+        // the text on screen.
+        let mut t = Term::new(TermConfig {
+            rows: 4,
+            cols: 10,
+            ..TermConfig::default()
+        });
+        t.feed(b"0123456789ABCDEFGHIJKLMNOPQRST\r\n", Instant::now());
+        for n in 0..12 {
+            t.feed(format!("row{n}\r\n").as_bytes(), Instant::now());
+        }
+        let mut v = View::new();
+        let l = live(&mut t);
+        v.sync(&mut t, &l, false);
+        v.apply(&mut t, ViewCmd::Scroll(ScrollBy::Lines(5)));
+        let l = live(&mut t);
+        v.sync(&mut t, &l, false);
+        let (off, before) = (v.offset(), rows_text(&v.composed().rows));
+        assert!(off > 0);
+        t.resize(4, 20);
+        let l = live(&mut t);
+        v.sync(&mut t, &l, false);
+        assert_eq!(v.offset(), off);
+        assert_eq!(rows_text(&v.composed().rows), before);
     }
 
     #[test]
@@ -1742,16 +1809,16 @@ mod tests {
         }
         let mut v = View::new();
         let l = live(&mut t);
-        v.sync(&t, &l, false);
+        v.sync(&mut t, &l, false);
         v.apply(&mut t, ViewCmd::Scroll(ScrollBy::Lines(3)));
-        v.sync(&t, &l, false);
+        v.sync(&mut t, &l, false);
         let before = rows_text(&v.composed().rows);
         let mut evicted = t.grid().stats().evicted_pages;
         let mut followed = 0;
         for _ in 0..60_000 {
             line(&mut t, &mut n);
             let l = live(&mut t);
-            v.sync(&t, &l, true);
+            v.sync(&mut t, &l, true);
             // The anchor row is only a few rows old: the text must not move, whatever the
             // history count did.
             assert_eq!(rows_text(&v.composed().rows), before);
@@ -1785,11 +1852,11 @@ mod tests {
             },
         );
         let l = live(&mut t);
-        v.sync(&t, &l, false);
+        v.sync(&mut t, &l, false);
         let rows: Vec<usize> = v.highlights().iter().map(|h| h.row).collect();
         assert_eq!(rows, vec![2]);
         v.apply(&mut t, ViewCmd::Scroll(ScrollBy::Lines(1)));
-        v.sync(&t, &l, false);
+        v.sync(&mut t, &l, false);
         let rows: Vec<usize> = v.highlights().iter().map(|h| h.row).collect();
         assert_eq!(rows, vec![3]);
         assert_eq!(v.changed_rows(), vec![2, 3]);
@@ -1809,7 +1876,7 @@ mod tests {
                 end: 2,
             })),
         );
-        let src = v.sync(&t, &l, false);
+        let src = v.sync(&mut t, &l, false);
         assert_eq!(src, Source::Composed { full: true });
         let row = &v.composed().rows[0];
         assert_eq!(row.cells[2].cp, 'x' as u32);
@@ -1821,8 +1888,8 @@ mod tests {
         assert_eq!(l.rows[0].cells[2].cp, 0);
         assert_eq!(t.row_text(0).trim_end(), "ab");
         v.apply(&mut t, ViewCmd::Preedit(None));
-        assert_eq!(v.sync(&t, &l, false), Source::LiveFull);
-        assert_eq!(v.sync(&t, &l, false), Source::Live);
+        assert_eq!(v.sync(&mut t, &l, false), Source::LiveFull);
+        assert_eq!(v.sync(&mut t, &l, false), Source::Live);
     }
 
     #[test]
@@ -1838,7 +1905,7 @@ mod tests {
                 end: -1,
             })),
         );
-        v.sync(&t, &l, false);
+        v.sync(&mut t, &l, false);
         let row = &v.composed().rows[0];
         assert_eq!(row.cells[3].wide, Wide::Wide);
         assert_eq!(row.cells[4].wide, Wide::SpacerTail);
@@ -1883,7 +1950,7 @@ mod tests {
         let mut done = false;
         for _ in 0..1000 {
             let l = live(&mut t);
-            v.sync(&t, &l, false);
+            v.sync(&mut t, &l, false);
             if !v.busy() {
                 done = true;
                 break;
@@ -1899,7 +1966,7 @@ mod tests {
         assert_eq!((st.count, st.current, st.done), (1, Some(1), true));
         assert!(v.offset() > 0, "the view scrolled back to the match");
         let l = live(&mut t);
-        v.sync(&t, &l, false);
+        v.sync(&mut t, &l, false);
         let cur = kinds(&v, hl::CURRENT);
         assert_eq!(cur.len(), 1);
         assert_eq!((cur[0].1, cur[0].2), (0, 6));
@@ -1909,7 +1976,7 @@ mod tests {
         );
         v.apply(&mut t, ViewCmd::Search(None));
         let l = live(&mut t);
-        v.sync(&t, &l, false);
+        v.sync(&mut t, &l, false);
         assert!(kinds(&v, hl::CURRENT).is_empty());
     }
 
@@ -1921,7 +1988,7 @@ mod tests {
         v.apply(&mut t, ViewCmd::CopyEnter);
         assert!(v.in_copy_mode());
         let l = live(&mut t);
-        v.sync(&t, &l, false);
+        v.sync(&mut t, &l, false);
         assert_eq!(
             kinds(&v, hl::CURSOR),
             vec![(2, 2, 3)],
@@ -1967,7 +2034,7 @@ mod tests {
             },
         );
         let l = live(&mut t);
-        v.sync(&t, &l, false);
+        v.sync(&mut t, &l, false);
         let rows = rows_text(&v.composed().rows);
         let first = rows.lines().next().unwrap().to_string();
         // Two matches, labels `a` and `b`; the newest (rightmost) gets the first label.
@@ -2011,7 +2078,7 @@ mod tests {
             vec![NavMsg::Link(Some("https://e.example/".into()))]
         );
         let l = live(&mut t);
-        assert!(matches!(v.sync(&t, &l, false), Source::Composed { .. }));
+        assert!(matches!(v.sync(&mut t, &l, false), Source::Composed { .. }));
         let row = &v.composed().rows[0];
         let under: Vec<usize> = (0..row.cells.len())
             .filter(|&x| row.cells[x].style.underline == Underline::Single)

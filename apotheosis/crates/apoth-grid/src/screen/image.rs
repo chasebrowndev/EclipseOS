@@ -116,7 +116,7 @@ impl Screen {
         let mut serials = std::collections::HashSet::with_capacity(pages.len());
         for buf in pages {
             let p = Page::from_bytes(buf).map_err(|_| ImageError::Page)?;
-            if p.cols() != cols
+            if p.cols() > cols
                 || p.used_rows() == 0
                 || p.serial() >= next_serial
                 || !serials.insert(p.serial())

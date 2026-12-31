@@ -5599,6 +5599,7 @@ impl App {
         let f = flags_of(a);
         let old_padding = self.settings.padding;
         let compose_changed = self.settings.compose != settings.compose;
+        let old_reflow = self.settings.term.reflow;
         self.settings = settings;
         if compose_changed {
             self.compose_gen += 1;
@@ -5633,6 +5634,16 @@ impl App {
             self.send_view_settings(id);
             // A session-daemon pane keeps the server's word (it rode in the snapshot).
             self.refresh_pane_words(id);
+            if self.settings.term.reflow != old_reflow
+                && let Some(p) = self.panes.get(&id)
+                && p.remote.is_none()
+            {
+                p.shared
+                    .post_term_op(crate::pane::TermOp::SetReflow(self.settings.term.reflow));
+                if let Some(io) = &p.io {
+                    let _ = rustix::io::write(&io.wake, &[crate::pane::WAKE_TERM_OP]);
+                }
+            }
         }
         if f.title {
             let title = self.window_title_now();
@@ -5651,8 +5662,9 @@ impl App {
             }
         }
         if f.term {
-            // The running Terms take scrollback and the graphics toggles above. OSC 52, the
-            // default cursor and the sync timeout in the io thread still apply to new panes.
+            // The running Terms take scrollback and the graphics toggles above, and
+            // `scrollback.reflow` below. OSC 52, the default cursor and the sync timeout in
+            // the io thread still apply to new panes.
             tracing::debug!("term-owned keys changed; some apply to new panes");
         }
         let mut new_restart = false;

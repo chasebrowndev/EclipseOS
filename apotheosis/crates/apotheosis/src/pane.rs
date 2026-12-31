@@ -47,6 +47,8 @@ pub(crate) enum TermOp {
     ClearScrollback,
     /// `panes.remain-on-exit`: the banner a kept pane shows, with how its process ended.
     Exited(ExitStatus),
+    /// `scrollback.reflow`, live: whether the next column resize re-wraps the primary screen.
+    SetReflow(bool),
 }
 
 /// The banner a kept pane shows once its process has ended (`panes.remain-on-exit`). It is
@@ -67,6 +69,10 @@ impl TermOp {
             TermOp::ClearScreen => t.clear_screen(),
             TermOp::ClearScrollback => t.clear_scrollback(),
             TermOp::Exited(st) => t.feed(exit_banner(st).as_bytes(), Instant::now()),
+            TermOp::SetReflow(on) => {
+                t.set_reflow(on);
+                apoth_term::Wake::default()
+            }
         }
     }
 }

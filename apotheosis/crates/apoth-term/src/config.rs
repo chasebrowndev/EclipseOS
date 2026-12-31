@@ -83,6 +83,9 @@ pub struct TermConfig {
     pub cell_px: (u32, u32),
     /// Scrollback limits of the primary screen.
     pub scrollback: Limits,
+    /// `scrollback.reflow`: re-wrap the primary screen's wrapped lines on a column resize
+    /// (T-02 §3). `false` truncates or pads instead.
+    pub reflow: bool,
     /// Title stack depth (spec gap; xterm's 10).
     pub title_stack_max: usize,
     /// Default foreground, background, cursor colour.
@@ -129,6 +132,7 @@ impl Default for TermConfig {
             graphics: crate::graphics::GraphicsConfig::default(),
             cell_px: (8, 16),
             scrollback: Limits::default(),
+            reflow: true,
             title_stack_max: 10,
             fg: (0xe5, 0xe5, 0xe5),
             bg: (0, 0, 0),
