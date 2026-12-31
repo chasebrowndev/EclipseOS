@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Maintainer: chase <chase.brown.dev@gmail.com>
+#
+# What the install medium boots under Secure Boot with no enrollment (ADR 0144).
+# shim trusts Fedora's CA, so Fedora's signed GRUB and kernel load without a
+# prompt; our initramfs and squashfs are not verified by Secure Boot and stay
+# ours. The medium therefore runs a Fedora kernel; the *installed* system runs
+# Arch's, sealed with the machine's own key. Medium only: never in
+# eclipseos-packages.txt.
+#
+# The kernel is the live environment's, so it needs the GPU and network drivers
+# the installer UI uses (kernel-modules). NVIDIA's module cannot load under the
+# lockdown this kernel enforces, which the live environment does not need.
+
+pkgname=eclipseos-live-boot
+_kver=7.3.8-300.fc45
+_grub=2.12-83.fc45
+pkgver=7.3.8.300
+pkgrel=1
+pkgdesc="Fedora-signed GRUB and kernel for booting the EclipseOS install medium with Secure Boot on"
+arch=(x86_64)
+url="https://koji.fedoraproject.org/koji/packageinfo?packageID=kernel"
+license=(GPL-2.0-only GPL-3.0-or-later)
+makedepends=(kmod)
+options=(!strip !debug)
+_k=https://kojipkgs.fedoraproject.org/packages
+source=("kernel-core-$_kver.x86_64.rpm::$_k/kernel/7.3.8/300.fc45/x86_64/kernel-core-$_kver.x86_64.rpm"
+        "kernel-modules-core-$_kver.x86_64.rpm::$_k/kernel/7.3.8/300.fc45/x86_64/kernel-modules-core-$_kver.x86_64.rpm"
+        "kernel-modules-$_kver.x86_64.rpm::$_k/kernel/7.3.8/300.fc45/x86_64/kernel-modules-$_kver.x86_64.rpm"
+        "grub2-efi-x64-$_grub.x86_64.rpm::$_k/grub2/2.12/83.fc45/x86_64/grub2-efi-x64-$_grub.x86_64.rpm")
+noextract=("${source[@]%%::*}")
+sha256sums=('e60025d611b6ad3b2cbca425e06a8f6fa0fd99f0f78925239b1bf74ae646c0cc'
+            'd20a1fa581903f01a9be2c3cc454e692874ff71f9673355013a88a95d564bbbf'
+            '1753446c175d1ec7571274dcda74550f1e3d40e1e3e0cef7a970b4b80306466f'
+            'c209688186d403237f479b666931f8778cfb3b0700ab30dd99bf47f3961b5aec')
+
+prepare() {
+  mkdir -p rpm
+  local r
+  for r in "${noextract[@]}"; do bsdtar -xf "$r" -C rpm; done
+}
+
+package() {
+  local m="$pkgdir/usr/lib/modules/$_kver.x86_64"
+  install -d "$pkgdir/usr/lib"
+  cp -a rpm/lib/modules "$pkgdir/usr/lib/"
+  # The pacman mkinitcpio hook builds an initramfs for every kernel that has a
+  # pkgbase, and copies its vmlinuz to /boot/vmlinuz-<pkgbase>.
+  echo eclipseos-fedora >"$m/pkgbase"
+  # The rpm leaves modules.dep to a scriptlet.
+  depmod -b "$pkgdir/usr" "$_kver.x86_64"
+  local g
+  g="$(find rpm/usr/lib/efi/grub2 -name grubx64.efi | head -n1)"
+  install -Dm0644 "$g" "$pkgdir/usr/share/eclipseos/live-boot/grubx64.efi"
+}

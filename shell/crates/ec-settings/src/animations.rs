@@ -47,7 +47,7 @@ const FIELDS: [&str; 3] = ["style", "duration-ms", "curve"];
 
 /// The event rows, in the groups the pane shows them in, each with the name
 /// it goes by under its group's heading.
-const GROUPS: [(&str, &[(Event, &str)]); 4] = [
+const GROUPS: [(&str, &[(Event, &str)]); 5] = [
     (
         "windows",
         &[
@@ -74,6 +74,10 @@ const GROUPS: [(&str, &[(Event, &str)]); 4] = [
             (Event::LayerClose, "Close"),
             (Event::Toast, "Notification"),
         ],
+    ),
+    (
+        "prompts",
+        &[(Event::PromptOpen, "Open"), (Event::PromptClose, "Close")],
     ),
     (
         "taskbar",
@@ -144,10 +148,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 app.write(&path(ev, "duration-ms"), json!(ms));
             }
         }
-        Msg::Reset(ev) => {
-            let edits: Vec<_> = FIELDS.iter().map(|f| (path(ev, f), Value::Null)).collect();
-            app.write_many(&edits);
-        }
+        Msg::Reset(ev) => app.write_many(&reset_edits(ev)),
         Msg::Frame(now) => {
             for (_, p) in &mut app.anim.cards {
                 p.tick(now);
@@ -160,9 +161,14 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     Task::none()
 }
 
+/// The batch an event row's reset writes: its override removed.
+pub fn reset_edits(ev: Event) -> Vec<(String, Value)> {
+    FIELDS.iter().map(|f| (path(ev, f), Value::Null)).collect()
+}
+
 /// The one batch a preset card writes: the preset, every current override
 /// cleared, then each of `styles` set as its event's style.
-fn preset_edits(m: &Animations, preset: Preset, styles: &[(Event, String)]) -> Vec<(String, Value)> {
+pub fn preset_edits(m: &Animations, preset: Preset, styles: &[(Event, String)]) -> Vec<(String, Value)> {
     let mut edits = vec![(PRESET.to_owned(), json!(preset.key()))];
     for ev in m.overrides.keys() {
         for f in FIELDS {
@@ -192,7 +198,12 @@ pub struct PackPreset {
 /// The pack presets the compositor listed; none while no pack is installed
 /// or the add-on hook is off. Entries it cannot read are skipped.
 fn pack_presets(app: &App) -> Vec<PackPreset> {
-    let Some(list) = app.conn.animations["pack_presets"].as_array() else {
+    pack_presets_in(&app.conn.animations)
+}
+
+/// [`pack_presets`] from `get_config.animations`.
+pub fn pack_presets_in(animations: &Value) -> Vec<PackPreset> {
+    let Some(list) = animations["pack_presets"].as_array() else {
         return Vec::new();
     };
     list.iter()
@@ -250,7 +261,13 @@ pub fn row_of(target: &str) -> String {
 /// The config as the rows report it, with a held speed slider's position in
 /// place of the written speed, so the cards follow the knob.
 fn model(app: &App) -> Animations {
-    let v = |p: &str| app.key(p).map(|k| &k.value);
+    model_from(&app.rows, app.live.get(SPEED).copied())
+}
+
+/// The animations config the schema rows report; `held_speed` stands in for
+/// the written speed.
+pub fn model_from(rows: &[crate::schema::Row], held_speed: Option<f64>) -> Animations {
+    let v = |p: &str| rows.iter().find(|r| r.path == p).map(|r| &r.value);
     let s = |p: &str| v(p).and_then(Value::as_str).map(str::to_owned);
     let fallback = Animations::default();
     let mut overrides = BTreeMap::new();
@@ -271,10 +288,7 @@ fn model(app: &App) -> Animations {
             .as_deref()
             .and_then(Preset::parse)
             .unwrap_or(fallback.preset),
-        speed: app
-            .live
-            .get(SPEED)
-            .copied()
+        speed: held_speed
             .or_else(|| v(SPEED).and_then(Value::as_f64))
             .unwrap_or(fallback.speed),
         reduce_motion: v(REDUCE)
@@ -518,8 +532,16 @@ fn at(x: f32) -> StageFrame {
     }
 }
 
+/// The stage `y` that puts a full-size mark just past the bottom edge, or the
+/// top one, for a stage and window of these heights.
+fn past_edge(stage_h: f32, win_h: f32, below: bool) -> f32 {
+    let edge = if below { stage_h } else { -win_h };
+    edge / (stage_h - win_h)
+}
+
 /// Where a window is before it appears, or after it goes, under `style`.
-fn gone(ev: Event, style: &str, rest: StageFrame) -> StageFrame {
+/// `stage_h` and `win_h` size the stage it is drawn on.
+fn gone(ev: Event, style: &str, rest: StageFrame, (stage_h, win_h): (f32, f32)) -> StageFrame {
     let scaled = |s: f32| StageFrame {
         scale_x: rest.scale_x * s,
         scale_y: rest.scale_y * s,
@@ -529,6 +551,15 @@ fn gone(ev: Event, style: &str, rest: StageFrame) -> StageFrame {
     match style {
         "pop" => scaled(0.85),
         "zoom" => scaled(0.4),
+        // Whole travel, never faded: the window leaves the screen.
+        "rise" | "swipe-down" => StageFrame {
+            y: past_edge(stage_h, win_h, true),
+            ..rest
+        },
+        "drop" | "swipe-up" => StageFrame {
+            y: past_edge(stage_h, win_h, false),
+            ..rest
+        },
         "slide" if matches!(ev, Event::LayerOpen | Event::LayerClose) => StageFrame {
             y: 0.0,
             alpha: 0.0,
@@ -585,18 +616,28 @@ fn fade_swap(a: StageFrame, b: StageFrame, m: Motion, hold: Duration) -> [Leg; 3
     ]
 }
 
+/// The heights [`gone`] works from: an event row's stage and its window.
+const ROW: (f32, f32) = (canvas::STAGE_ROW_H, canvas::STAGE_ROW_WIN_H);
+/// The same for a preset card.
+const CARD: (f32, f32) = (canvas::STAGE_H, canvas::STAGE_WIN_H);
+
 /// One event's loop on its row's stage.
 fn event_legs(ev: Event, r: &Resolved) -> Vec<Leg> {
     let m = motion(r);
     let style = style(ev, r);
     let rest_at = StageFrame::REST;
     match ev {
-        Event::WindowOpen | Event::Unminimize | Event::LayerOpen | Event::Toast | Event::ChipAdd => {
-            let g = gone(ev, style, rest_at);
+        Event::WindowOpen
+        | Event::Unminimize
+        | Event::LayerOpen
+        | Event::Toast
+        | Event::ChipAdd
+        | Event::PromptOpen => {
+            let g = gone(ev, style, rest_at, ROW);
             vec![leg(g, rest_at, m, hold()), leg(rest_at, g, Motion::SNAP, rest())]
         }
-        Event::WindowClose | Event::Minimize | Event::LayerClose | Event::ChipRemove => {
-            let g = gone(ev, style, rest_at);
+        Event::WindowClose | Event::Minimize | Event::LayerClose | Event::ChipRemove | Event::PromptClose => {
+            let g = gone(ev, style, rest_at, ROW);
             vec![leg(rest_at, g, m, rest()), leg(g, rest_at, Motion::SNAP, hold())]
         }
         Event::Focus => {
@@ -659,8 +700,8 @@ fn card_legs(source: &Animations) -> Vec<Leg> {
         },
         _ => at(0.9),
     };
-    let born = gone(Event::WindowOpen, style(Event::WindowOpen, &open), left);
-    let died = gone(Event::WindowClose, style(Event::WindowClose, &close), right);
+    let born = gone(Event::WindowOpen, style(Event::WindowOpen, &open), left, CARD);
+    let died = gone(Event::WindowClose, style(Event::WindowClose, &close), right, CARD);
     vec![
         leg(born, left, motion(&open), hold()),
         leg(left, right, motion(&mv), hold()),
@@ -1030,6 +1071,22 @@ mod tests {
             .collect();
         for ev in Event::ALL {
             assert_eq!(shown.iter().filter(|e| **e == ev).count(), 1, "{}", ev.key());
+        }
+    }
+
+    #[test]
+    fn a_full_travel_style_leaves_the_stage_opaque() {
+        let (stage, win) = ROW;
+        let top = |style| {
+            let g = gone(Event::PromptClose, style, StageFrame::REST, ROW);
+            assert_eq!(g.alpha, 1.0, "{style}");
+            (stage - win) * g.y
+        };
+        for style in ["rise", "swipe-down"] {
+            assert!(top(style) >= stage - 0.01, "{style}");
+        }
+        for style in ["drop", "swipe-up"] {
+            assert!(top(style) + win <= 0.01, "{style}");
         }
     }
 

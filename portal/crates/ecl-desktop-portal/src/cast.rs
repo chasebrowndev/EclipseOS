@@ -2,8 +2,8 @@
 
 //! The real ScreenCast / Screenshot backend (ADR 0097, D-08 §3/§6).
 //!
-//! `Start` runs: chooser pane (outputs only) -> `portal.sock` capture confirm
-//! (abyss draws it) -> on `Granted`, a capture stream publishing a PipeWire
+//! `Start` runs: chooser pane (outputs only, and only when there is more than
+//! one) -> `portal.sock` capture confirm (abyss draws it) -> on `Granted`, a capture stream publishing a PipeWire
 //! node. The grant lives exactly as long as its `portal.sock` connection, so
 //! each running stream owns that connection and closing the stream (Close,
 //! peer exit, daemon exit) drops it, which revokes the grant. Nothing is ever
@@ -353,9 +353,15 @@ impl CastBackend {
         if outs.is_empty() {
             return Reply::other();
         }
-        let picked = match self.choose(&call.requester, &outs, sel.multiple).await {
-            Ok(p) => p,
-            Err(r) => return r,
+        // One output is no choice to make. The consent is the confirm below,
+        // which abyss draws either way.
+        let picked = if outs.len() == 1 {
+            outs.clone()
+        } else {
+            match self.choose(&call.requester, &outs, sel.multiple).await {
+                Ok(p) => p,
+                Err(r) => return r,
+            }
         };
         let mut streams = Vec::new();
         let mut active = Vec::new();
@@ -826,7 +832,13 @@ mod tests {
     #[tokio::test]
     async fn cancelled_chooser_is_response_one_and_never_asks_abyss() {
         let ch: Arc<dyn Chooser> = Arc::new(Pick(Mutex::new(Some(PaneReply::Cancelled))));
-        let h = harness(ch, Ok(1), Arc::new(Sinks), vec![out("DP-1")], None);
+        let h = harness(
+            ch,
+            Ok(1),
+            Arc::new(Sinks),
+            vec![out("DP-1"), out("DP-2")],
+            None,
+        );
         ready(&h).await;
         assert_eq!(h.be.start(call("/s")).await.response, Response::Cancelled);
         assert!(h.asked.lock().unwrap().is_empty());
@@ -837,7 +849,13 @@ mod tests {
     #[tokio::test]
     async fn pane_failure_and_bogus_picks_are_denials() {
         let none: Arc<dyn Chooser> = Arc::new(Pick(Mutex::new(None)));
-        let h = harness(none, Ok(1), Arc::new(Sinks), vec![out("DP-1")], None);
+        let h = harness(
+            none,
+            Ok(1),
+            Arc::new(Sinks),
+            vec![out("DP-1"), out("DP-2")],
+            None,
+        );
         ready(&h).await;
         assert_eq!(h.be.start(call("/s")).await.response, Response::Other);
         // A pane naming an output the daemon never listed gets nothing.
@@ -845,7 +863,7 @@ mod tests {
             chosen("HDMI-9"),
             Ok(1),
             Arc::new(Sinks),
-            vec![out("DP-1")],
+            vec![out("DP-1"), out("DP-2")],
             None,
         );
         ready(&h).await;
@@ -861,10 +879,50 @@ mod tests {
             audio: false,
             remember: false,
         }))));
-        let h = harness(win, Ok(1), Arc::new(Sinks), vec![out("DP-1")], None);
+        let h = harness(
+            win,
+            Ok(1),
+            Arc::new(Sinks),
+            vec![out("DP-1"), out("DP-2")],
+            None,
+        );
         ready(&h).await;
         assert_eq!(h.be.start(call("/s")).await.response, Response::Other);
         assert!(h.asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_output_skips_the_chooser_but_not_the_confirm() {
+        // A chooser that would hang forever proves it is never asked.
+        let h = harness(
+            Arc::new(Hang),
+            Ok(7),
+            Arc::new(Sinks),
+            vec![out("DP-1")],
+            None,
+        );
+        ready(&h).await;
+        let r = tokio::time::timeout(Duration::from_secs(2), h.be.start(call("/s")))
+            .await
+            .expect("no chooser round trip");
+        assert_eq!(r.response, Response::Success);
+        let asked = h.asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].target, out("DP-1"));
+    }
+
+    #[tokio::test]
+    async fn one_output_still_shares_nothing_when_the_confirm_is_denied() {
+        let h = harness(
+            Arc::new(Hang),
+            Err(GrantError::Denied),
+            Arc::new(Sinks),
+            vec![out("DP-1")],
+            None,
+        );
+        ready(&h).await;
+        assert_eq!(h.be.start(call("/s")).await.response, Response::Other);
+        assert_eq!(h.live.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -894,7 +952,7 @@ mod tests {
             Arc::new(Hang),
             Ok(1),
             Arc::new(Sinks),
-            vec![out("DP-1")],
+            vec![out("DP-1"), out("DP-2")],
             None,
         );
         ready(&h).await;

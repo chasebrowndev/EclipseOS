@@ -156,6 +156,18 @@ fn progress(m: &mut Model, stage: Stage, pct: u8, msg: &str, failed: bool) {
         pct,
         msg: msg.into(),
         failed,
+        enroll_code: None,
+    })));
+}
+
+/// The closing line as the real helper sends it: with the Secure Boot code.
+fn done(m: &mut Model) {
+    m.update(Message::Helper(HelperEvent::Progress(Progress {
+        stage: Stage::Done,
+        pct: 100,
+        msg: "installed".into(),
+        failed: false,
+        enroll_code: Some("k7m2x9qa".into()),
     })));
 }
 
@@ -348,7 +360,7 @@ pub fn fixture(name: &str) -> Option<Model> {
                     "waiting for confirmation on the trusted screen",
                     false,
                 ),
-                "install-done" => progress(&mut m, Stage::Done, 100, "installed", false),
+                "install-done" => done(&mut m),
                 "install-failed" => progress(&mut m, Stage::Pacstrap, 44, "package download failed", true),
                 "install-failed-refused" => {
                     progress(&mut m, Stage::Pacstrap, 44, "package download failed", true);
@@ -356,7 +368,7 @@ pub fn fixture(name: &str) -> Option<Model> {
                     m.update(Message::Restarted(Err("the restart was refused".into())));
                 }
                 "install-done-refused" => {
-                    progress(&mut m, Stage::Done, 100, "installed", false);
+                    done(&mut m);
                     drop(m.update(Message::Restart));
                     m.update(Message::Restarted(Err("the restart was refused".into())));
                 }

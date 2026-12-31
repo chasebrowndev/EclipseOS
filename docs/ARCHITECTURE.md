@@ -28,7 +28,7 @@ abyss/          compositor + system daemons (AGPL; protocol crates Apache-2.0)
   crates/ec-config-schema/    schema types shared with Apotheosis (Ty, Key, Meta, Value)
   crates/ec-style-tokens/     non-colour STYLE.md tokens (radii, spacing, sizes)
   crates/ec-theme/            seed colours → derived palette, contrast checks (ADR 0084)
-  crates/ec-ipc/ ec-ctl/      control-socket client and CLI
+  crates/ec-ipc/ ec-ctl/      control-socket client and CLI (commands: docs/EC-CTL.md)
   crates/ec-protocols/        eclipse_agent_v1 XML + bindings (Apache-2.0)
   crates/ec-policyd/ ec-policy-eval/   policy daemon + shared evaluator [TCB]
   crates/ec-agentd/           agent gateway; sandbox.rs [TCB]
@@ -54,6 +54,9 @@ browser/        firefox-glass extension (no Cargo.toml)
 packaging/      session, units, PKGBUILD, repo, ISO, /etc defaults (no Cargo.toml)
 docs/           specs, this file, STATUS, KNOWNBUGS, CONFIG, STYLE, design/, decisions/ (ADRs)
 ```
+
+Every `ec-ctl` command, with how to read and write settings from a script or an
+agent, is in [EC-CTL.md](EC-CTL.md).
 
 ## Licensing split (F-05 §3, ADR 0005)
 
@@ -182,13 +185,13 @@ Scanning stays on; `Handle::set_scanning` remains for a host that wants it off.
 ## System update and power (`ec_services::updates`, ADR 0085)
 
 The taskbar's power widget offers "Update & reboot" / "Update & power off" only
-while an Eclipse package is pending (`checkupdates`, every 30 min and on
+while an Eclipse package is pending (a private-database `pacman -Sy`, every 30 min and on
 `refresh`). Running it is always a full upgrade (`pacman -Syu`) of every pending
 package; the count shown is all of them. It runs through `pkexec` on polkit action
 `org.eclipse.update.apply`, whose helper `/usr/lib/eclipse/ec-update-apply`
 accepts exactly `all`. Progress reports as feed job `eclipse-update`. Only pacman
 exit 0 leads to logind's Reboot or PowerOff; any other outcome leaves the machine
-running. Without `checkupdates` the item is never offered (ADR 0085).
+running. If the check cannot run the item is never offered (ADR 0085, which also covers the update notifications).
 
 Every upgrade of `/usr/bin/ec-abyss`, from the widget or a hand-typed pacman,
 first runs the `eclipseos-abyss-keep.hook` PreTransaction hook

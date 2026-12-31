@@ -38,6 +38,8 @@ pub enum Tool {
     Efibootmgr,
     Sync,
     Findmnt,
+    /// ADR 0144: writes the machine's Secure Boot key into the target.
+    SbKeygen,
     Cryptsetup,
 }
 
@@ -65,6 +67,7 @@ impl Tool {
             Tool::Efibootmgr => "/usr/bin/efibootmgr",
             Tool::Sync => "/usr/bin/sync",
             Tool::Findmnt => "/usr/bin/findmnt",
+            Tool::SbKeygen => "/usr/bin/eclipseos-sb-keygen",
             Tool::Cryptsetup => "/usr/bin/cryptsetup",
         }
     }
@@ -92,6 +95,7 @@ impl Tool {
             Tool::Efibootmgr => "efibootmgr",
             Tool::Sync => "sync",
             Tool::Findmnt => "findmnt",
+            Tool::SbKeygen => "eclipseos-sb-keygen",
             Tool::Cryptsetup => "cryptsetup",
         }
     }
@@ -116,6 +120,7 @@ impl Tool {
                 | Tool::Pacstrap
                 | Tool::Genfstab
                 | Tool::ArchChroot
+                | Tool::SbKeygen
         )
     }
 }

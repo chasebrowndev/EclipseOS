@@ -26,8 +26,6 @@ pub enum Nav {
     Escape,
     /// `a`: the audio switch.
     Audio,
-    /// `r`: the remember switch.
-    Remember,
 }
 
 /// Requester-supplied text, made safe to lay out: control characters and
@@ -96,7 +94,6 @@ pub struct Chooser {
     /// Keyboard position, within the current tab's visible list.
     cursor: usize,
     pub audio: bool,
-    pub remember: bool,
     allow_multiple: bool,
     allow_audio: bool,
 }
@@ -135,12 +132,11 @@ impl Chooser {
             selected: Vec::new(),
             cursor: 0,
             audio: false,
-            remember: false,
             allow_multiple,
             allow_audio,
         };
-        // The remembered choice is offered, selected, never taken: the human
-        // still presses Share.
+        // The remembered choice is offered under the cursor, never taken: the
+        // human still picks it.
         if let Some(i) = remembered.and_then(|r| me.sources.iter().position(|s| s == r)) {
             me.selected.push(i);
             me.tab = Tab::of(&me.sources[i]);
@@ -155,6 +151,19 @@ impl Chooser {
 
     pub fn tabs(&self) -> &[Tab] {
         &self.tabs
+    }
+
+    pub fn allow_multiple(&self) -> bool {
+        self.allow_multiple
+    }
+
+    /// The most sources any one tab holds: what the grid is sized for.
+    pub fn widest_tab(&self) -> usize {
+        self.tabs
+            .iter()
+            .map(|t| self.sources.iter().filter(|s| Tab::of(s) == *t).count())
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn allow_audio(&self) -> bool {
@@ -236,6 +245,22 @@ impl Chooser {
         }
     }
 
+    /// A press on tile `i`. With one choice allowed it is the whole answer
+    /// (the compositor still asks before anything is shared); with several it
+    /// toggles, and Share sends them.
+    pub fn pick(&mut self, i: usize) -> Option<PaneReply> {
+        if i >= self.sources.len() {
+            return None;
+        }
+        if self.allow_multiple {
+            self.toggle(i);
+            return None;
+        }
+        self.selected.clear();
+        self.toggle(i);
+        Some(self.reply())
+    }
+
     pub fn set_audio(&mut self, on: bool) {
         self.audio = on && self.allow_audio;
     }
@@ -267,23 +292,23 @@ impl Chooser {
                 .map(|i| self.sources[*i].clone())
                 .collect(),
             audio: self.audio && self.allow_audio,
-            remember: self.remember,
+            // Nothing is remembered: the compositor asks every time.
+            remember: false,
         }
     }
 
-    /// Enter selects the tile under the cursor when nothing is picked yet, and
-    /// shares what is picked otherwise: so the keyboard path is
-    /// arrows, Enter, Enter, and Share is never one stray key.
+    /// With one choice allowed, Enter or Space takes the tile under the
+    /// cursor. With several, Space toggles it, and Enter shares what is picked
+    /// (or picks the first, so Share is never one stray key).
     pub fn key(&mut self, nav: Nav) -> Option<PaneReply> {
         match nav {
             Nav::Escape => return Some(PaneReply::Cancelled),
             Nav::Left | Nav::Right | Nav::Up | Nav::Down => self.move_cursor(nav),
             Nav::Next => self.cycle_tab(false),
             Nav::Prev => self.cycle_tab(true),
-            Nav::Space => {
-                if let Some(i) = self.cursor_source() {
-                    self.toggle(i);
-                }
+            Nav::Space => return self.cursor_source().and_then(|i| self.pick(i)),
+            Nav::Enter if !self.allow_multiple => {
+                return self.cursor_source().and_then(|i| self.pick(i));
             }
             Nav::Enter => {
                 if self.can_share() {
@@ -294,7 +319,6 @@ impl Chooser {
                 }
             }
             Nav::Audio => self.set_audio(!self.audio),
-            Nav::Remember => self.remember = !self.remember,
         }
         None
     }
@@ -313,38 +337,31 @@ pub enum Choice {
 #[derive(Debug, Clone)]
 pub struct Confirm {
     pub focus: Choice,
-    pub remember: bool,
-    allow_remember: bool,
+}
+
+impl Default for Confirm {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Stay,
-    Decide { allow: bool, remember: bool },
+    Decide { allow: bool },
     Cancel,
 }
 
 impl Confirm {
-    pub fn new(allow_remember: bool) -> Self {
+    pub fn new() -> Self {
         Self {
             focus: Choice::Deny,
-            remember: false,
-            allow_remember,
         }
-    }
-
-    pub fn allow_remember(&self) -> bool {
-        self.allow_remember
-    }
-
-    pub fn set_remember(&mut self, on: bool) {
-        self.remember = on && self.allow_remember;
     }
 
     pub fn decide(&self, choice: Choice) -> Verdict {
         Verdict::Decide {
             allow: choice == Choice::Allow,
-            remember: self.remember && self.allow_remember,
         }
     }
 
@@ -359,7 +376,6 @@ impl Confirm {
                     Choice::Allow => Choice::Deny,
                 }
             }
-            Nav::Remember => self.set_remember(!self.remember),
             Nav::Enter => return self.decide(self.focus),
             _ => {}
         }
@@ -601,14 +617,15 @@ impl Pane {
                 interface,
                 title,
                 detail,
-                allow_remember,
+                // No switch: the daemon keeps no answer to this pane.
+                allow_remember: _,
             } => Opened {
                 requester,
                 pane: Pane::Permission {
                     interface: clean(&interface, metrics::MAX_TITLE),
                     title: clean(&title, metrics::MAX_TITLE),
                     detail: clean(&detail, metrics::MAX_DETAIL),
-                    confirm: Confirm::new(allow_remember),
+                    confirm: Confirm::new(),
                 },
             },
             PaneRequest::ScreenshotMode { requester } => Opened {
@@ -636,7 +653,7 @@ impl Pane {
                         .iter()
                         .map(|a| clean(a, metrics::MAX_ADDRESS))
                         .collect(),
-                    confirm: Confirm::new(false),
+                    confirm: Confirm::new(),
                 },
             },
         }
@@ -652,14 +669,15 @@ impl Pane {
             Pane::Permission { confirm, .. } => match confirm.key(nav) {
                 Verdict::Stay => None,
                 Verdict::Cancel => Some(PaneReply::Cancelled),
-                Verdict::Decide { allow, remember } => {
-                    Some(PaneReply::Permission { allow, remember })
-                }
+                Verdict::Decide { allow } => Some(PaneReply::Permission {
+                    allow,
+                    remember: false,
+                }),
             },
             Pane::Email { confirm, .. } => match confirm.key(nav) {
                 Verdict::Stay => None,
                 Verdict::Cancel => Some(PaneReply::Cancelled),
-                Verdict::Decide { allow, .. } => Some(PaneReply::Email { send: allow }),
+                Verdict::Decide { allow } => Some(PaneReply::Email { send: allow }),
             },
         }
     }
@@ -667,16 +685,21 @@ impl Pane {
     /// Window size and title for this pane.
     pub fn window(&self) -> (f32, f32, &'static str) {
         match self {
-            Pane::Source(_) => (metrics::SOURCE_W, metrics::SOURCE_H, "Choose what to share"),
+            Pane::Source(c) => {
+                let (w, h) = metrics::chooser_size(c.widest_tab(), c.tabs().len() > 1, {
+                    c.allow_audio() || c.allow_multiple()
+                });
+                (w, h, "Choose what to share")
+            }
             Pane::Permission { .. } => (metrics::SHEET_W, metrics::SHEET_H, "Permission request"),
             Pane::Shot(_) => (metrics::SHOT_W, metrics::SHOT_H, "Take a screenshot"),
             Pane::Color(_) => (metrics::COLOR_W, metrics::COLOR_H, "Pick a colour"),
             Pane::Account { .. } => (
-                metrics::ACCOUNT_W,
+                metrics::SHEET_W,
                 metrics::ACCOUNT_H,
                 "Share account details",
             ),
-            Pane::Email { .. } => (metrics::SHEET_W, metrics::SHEET_H, "Open your mail app"),
+            Pane::Email { .. } => (metrics::SHEET_W, metrics::EMAIL_H, "Open your mail app"),
         }
     }
 }
@@ -817,12 +840,29 @@ mod tests {
     }
 
     #[test]
-    fn enter_selects_then_shares_and_never_shares_nothing() {
+    fn one_press_is_the_answer_when_one_is_allowed() {
         let mut c = chooser(false);
-        assert_eq!(c.key(Nav::Enter), None);
-        assert!(c.is_selected(0));
-        let r = c.key(Nav::Enter).expect("second enter shares");
+        assert_eq!(chosen(&c.pick(1).expect("picked")), vec![out("HDMI-A-1")]);
+        let r = chooser(false)
+            .key(Nav::Enter)
+            .expect("enter takes the cursor");
         assert_eq!(chosen(&r), vec![out("DP-1")]);
+        let r = chooser(false).key(Nav::Space).expect("so does space");
+        assert_eq!(chosen(&r), vec![out("DP-1")]);
+        assert_eq!(chooser(false).pick(99), None);
+    }
+
+    #[test]
+    fn several_are_toggled_then_shared_and_never_shares_nothing() {
+        let mut c = chooser(true);
+        assert_eq!(c.pick(1), None);
+        assert_eq!(c.pick(1), None);
+        assert!(!c.can_share());
+        assert_eq!(c.key(Nav::Enter), None);
+        // The cursor followed the last press.
+        assert!(c.is_selected(1));
+        let r = c.key(Nav::Enter).expect("second enter shares");
+        assert_eq!(chosen(&r), vec![out("HDMI-A-1")]);
     }
 
     #[test]
@@ -840,7 +880,7 @@ mod tests {
     #[test]
     fn escape_cancels_everywhere() {
         assert_eq!(chooser(false).key(Nav::Escape), Some(PaneReply::Cancelled));
-        assert_eq!(Confirm::new(true).key(Nav::Escape), Verdict::Cancel);
+        assert_eq!(Confirm::new().key(Nav::Escape), Verdict::Cancel);
         assert_eq!(
             ShotPicker::new().key(Nav::Escape),
             Some(PaneReply::Cancelled)
@@ -856,15 +896,14 @@ mod tests {
     }
 
     #[test]
-    fn audio_and_remember_map_into_the_reply() {
+    fn audio_maps_into_the_reply_and_nothing_is_remembered() {
         let mut c = chooser(false);
         c.toggle(0);
         c.key(Nav::Audio);
-        c.key(Nav::Remember);
         match c.reply() {
             PaneReply::Sources {
                 audio, remember, ..
-            } => assert!(audio && remember),
+            } => assert!(audio && !remember),
             other => panic!("{other:?}"),
         }
         // A request that did not offer audio cannot carry audio out.
@@ -879,29 +918,16 @@ mod tests {
 
     #[test]
     fn deny_holds_focus_and_enter_alone_never_allows() {
-        let mut c = Confirm::new(true);
+        let mut c = Confirm::new();
         assert_eq!(c.focus, Choice::Deny);
-        assert_eq!(
-            c.key(Nav::Enter),
-            Verdict::Decide {
-                allow: false,
-                remember: false
-            }
-        );
+        assert_eq!(c.key(Nav::Enter), Verdict::Decide { allow: false });
     }
 
     #[test]
     fn allow_takes_a_deliberate_move_then_enter() {
-        let mut c = Confirm::new(true);
+        let mut c = Confirm::new();
         assert_eq!(c.key(Nav::Right), Verdict::Stay);
-        assert_eq!(c.key(Nav::Remember), Verdict::Stay);
-        assert_eq!(
-            c.key(Nav::Enter),
-            Verdict::Decide {
-                allow: true,
-                remember: true
-            }
-        );
+        assert_eq!(c.key(Nav::Enter), Verdict::Decide { allow: true });
         c.key(Nav::Next);
         assert_eq!(c.focus, Choice::Deny);
         c.key(Nav::Prev);
@@ -909,30 +935,15 @@ mod tests {
     }
 
     #[test]
-    fn remember_is_ignored_when_the_request_does_not_offer_it() {
-        let mut c = Confirm::new(false);
-        c.key(Nav::Remember);
-        assert!(!c.remember);
-        c.set_remember(true);
-        assert_eq!(
-            c.decide(Choice::Allow),
-            Verdict::Decide {
-                allow: true,
-                remember: false
-            }
-        );
-    }
-
-    #[test]
     fn permission_and_email_replies_map_the_verdict() {
-        let req = |allow_remember| PaneRequest::Permission {
+        let req = PaneRequest::Permission {
             requester: requester(),
             interface: "org.freedesktop.impl.portal.Location".into(),
             title: "Location".into(),
             detail: "d".into(),
-            allow_remember,
+            allow_remember: true,
         };
-        let mut p = Pane::open(req(true), ident(), [0; 3]).pane;
+        let mut p = Pane::open(req, ident(), [0; 3]).pane;
         assert_eq!(
             p.key(Nav::Enter),
             Some(PaneReply::Permission {
@@ -941,12 +952,11 @@ mod tests {
             })
         );
         p.key(Nav::Right);
-        p.key(Nav::Remember);
         assert_eq!(
             p.key(Nav::Enter),
             Some(PaneReply::Permission {
                 allow: true,
-                remember: true
+                remember: false
             })
         );
         let mut e = Pane::open(

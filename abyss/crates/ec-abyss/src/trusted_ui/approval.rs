@@ -43,11 +43,10 @@ const ALTERED_BODY: &str = "Accept the alteration, or revert to the original.";
 const NEW_BODY: &str = "This is not a premade widget. It runs this command as you. \
                         EclipseOS is not responsible for what it does.";
 const WELL: &str = "Taskbar widget and the command it runs";
-const MODEL_BODY: &str = "Oracle Eyes' model command was changed. It runs this command as you, \
-                          on the text Oracle Eyes reads. EclipseOS is not responsible for what it does.";
+const MODEL_BODY: &str =
+    "Runs as you, on the text Oracle Eyes reads. EclipseOS is not responsible for what it does.";
 const MODEL_WELL: &str = "Oracle Eyes model command";
-const QUICK_BODY: &str = "This quick action runs this command as you when you press it. \
-                          EclipseOS is not responsible for what it does.";
+const QUICK_BODY: &str = "Runs as you when pressed. EclipseOS is not responsible for what it does.";
 const QUICK_WELL: &str = "Taskbar quick action and the command it runs";
 const WELL_CUT: &str = "Too long to show whole, so it cannot be allowed here:";
 

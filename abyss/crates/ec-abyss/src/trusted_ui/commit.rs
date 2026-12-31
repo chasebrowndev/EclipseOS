@@ -871,6 +871,7 @@ fn rasterize(
         y,
         inner - 2 * modal::WELL_PAD,
         phrase,
+        p.phrase_ground,
         p,
     );
     y += modal::PHRASE_H + 8;

@@ -150,7 +150,7 @@ pub fn answer_of(button: usize) -> Answer {
     BUTTONS.get(button).map_or(Answer::Deny, |(a, _)| *a)
 }
 
-const HEADING: &str = "An agent is asking to act";
+const HEADING: &str = "Allow this action?";
 const UNTRUSTED: &str = "Part of this action's input came from an untrusted source.";
 const WELL: &str = "Agent's note (untrusted):";
 
@@ -172,18 +172,21 @@ pub fn modal(token: u64, ask: &Ask) -> Option<Modal> {
     let category = ask
         .category
         .as_ref()
-        .map(|(id, _)| format!("{id} (irreversible)"))
-        .unwrap_or_else(|| "routine".into());
-    let source = ask.untrusted_source.as_deref().unwrap_or("none");
-    let m = m.with_facts(&[
-        ("Agent", &ask.principal),
+        .map(|(id, _)| format!("{id} (irreversible)"));
+    let mut facts = vec![
+        ("Agent", ask.principal.as_str()),
         ("Wants to", &ask.action),
         ("In", &ask.app),
         ("Window", &ask.window),
         ("Task", &ask.task),
-        ("Category", &category),
-        ("Untrusted input", source),
-    ]);
+    ];
+    if let Some(category) = category.as_deref() {
+        facts.push(("Category", category));
+    }
+    if let Some(source) = ask.untrusted_source.as_deref() {
+        facts.push(("Untrusted input", source));
+    }
+    let m = m.with_facts(&facts);
     // The scopes are shown whole or not at all: a prompt that could not show
     // exactly what it grants is not built, and the request is denied.
     let m = m
@@ -605,7 +608,10 @@ mod tests {
         a.untrusted_source = None;
         let m = modal(1, &a).unwrap();
         let shown = format!("{m:?}");
-        assert!(shown.contains("accent: false") && shown.contains("routine"));
+        assert!(
+            shown.contains("accent: false") && !shown.contains("(irreversible)"),
+            "{shown}"
+        );
         let m = modal(1, &ask()).unwrap();
         assert!(format!("{m:?}").contains("accent: true"));
     }

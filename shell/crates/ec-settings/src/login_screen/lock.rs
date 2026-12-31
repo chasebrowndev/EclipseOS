@@ -108,7 +108,7 @@ pub fn config_path(xdg: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
     Some(root.join("eclipse").join("lock-layout"))
 }
 
-fn path() -> Option<PathBuf> {
+pub fn path() -> Option<PathBuf> {
     config_path(
         std::env::var("XDG_CONFIG_HOME").ok().as_deref(),
         std::env::var("HOME").ok().as_deref(),
@@ -120,21 +120,26 @@ fn path() -> Option<PathBuf> {
 /// lock does not draw (a Users or Power tile an older file named) are dropped,
 /// so the next write is a file the editor itself would have made.
 pub fn from_text(text: &str) -> Layout {
-    match Layout::from_lines(text) {
-        Ok(mut l)
-            if validate_with(&l, &LOCK_REQUIRED).is_ok()
-                && l.tiles.iter().all(|t| !t.kind.needs_session()) =>
-        {
-            l.tiles.retain(|t| LOCK_KINDS.contains(&t.kind));
-            normalized_for(Screen::Lock, l)
-        }
-        _ => Layout::lock_default(),
+    parse_text(text).unwrap_or_else(|_| Layout::lock_default())
+}
+
+/// [`from_text`], saying why the lock would not use the text.
+pub fn parse_text(text: &str) -> Result<Layout, String> {
+    if text.len() > MAX_LINES_BYTES {
+        return Err(format!("a lock layout is at most {MAX_LINES_BYTES} bytes"));
     }
+    let mut l = Layout::from_lines(text).map_err(|e| format!("not a layout: {e:?}"))?;
+    validate_with(&l, &LOCK_REQUIRED).map_err(|e| format!("not a lock layout: {e:?}"))?;
+    if l.tiles.iter().any(|t| t.kind.needs_session()) {
+        return Err("the lock screen cannot show a tile that needs a session".to_owned());
+    }
+    l.tiles.retain(|t| LOCK_KINDS.contains(&t.kind));
+    Ok(normalized_for(Screen::Lock, l))
 }
 
 /// The file's layout, or the built-in one. Never errors: a file the lock would
 /// not use is not one the page should pretend it does.
-fn read(path: &Path) -> Layout {
+pub fn read(path: &Path) -> Layout {
     let ok = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_LINES_BYTES as u64);
     if !ok {
         return Layout::lock_default();

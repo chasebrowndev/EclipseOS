@@ -115,8 +115,7 @@ package_eclipseos-hyperion() {
   # eclipseos-desktop carries ec-secret-prompt, spawned for wifi passphrases.
   depends=(eclipseos-abyss eclipseos-desktop wayland libxkbcommon mesa networkmanager bluez bluez-utils upower power-profiles-daemon)
   optdepends=('curl: Now Playing album art from https URLs (ADR 0065)'
-              'foot: click actions of the premade widgets (ADR 0067)'
-              'pacman-contrib: pending-update check for the power widget (ADR 0085)')
+              'foot: click actions of the premade widgets (ADR 0067)')
 
   _bin ec-hyperion-bar
   _unit ec-hyperion-bar.service
@@ -190,7 +189,7 @@ package_eclipseos-desktop() {
   # ec-console is here, not in eclipseos-agents, because Super+/ is a
   # shipped default bind and every one names an installed binary; without
   # agentd it shows the agents as unavailable (A-08 §12).
-  for b in ec-settings ec-policy-viewer ec-console ec-cheatsheet ec-screensaver ec-welcome ec-portal; do _bin "$b"; done
+  for b in ec-settings ec-settingsctl ec-policy-viewer ec-console ec-cheatsheet ec-screensaver ec-welcome ec-portal; do _bin "$b"; done
   # The Bluetooth pairing agent and the prompt it and the taskbar spawn by name
   # from PATH for pairing PINs and wifi passphrases (ADR 0053). Here, not in the
   # taskbar's package, so pairing works with no taskbar (ADR 0066).

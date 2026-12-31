@@ -1,26 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The panes' pictures. All state and behaviour live in [`crate::model`].
 //!
-//! These are ordinary dialogs of a session client. They do not borrow the
-//! look of the compositor's own confirmation (ADR 0009): no centred modal on
-//! a dimmed screen, no fixed-text consent wording. Whatever the requester
-//! wrote is shown as a quoted claim, cleaned, and the identity hint beside
-//! the header says how the name was derived.
+//! Every pane is one glass sheet, centred, the same shape as the password
+//! sheet: a glyph disc, a title, one short line naming who asks, the controls,
+//! the pills. Nothing moves on the client's side; the compositor animates the
+//! window in.
 //!
-//! Accent ledger, per pane: the source chooser and the screenshot cards spend
-//! the one yellow on the selected tile's caption; every other pane spends it
-//! on the one phrase in the header that says what is being asked for.
+//! These are ordinary dialogs of a session client. They do not borrow the
+//! look of the compositor's own confirmation (ADR 0009). The requester's name
+//! is a claim: it is cleaned, quoted, and marked unverified unless a sandbox
+//! vouched for where it came from.
+//!
+//! Accent ledger: the one yellow is what Enter takes. In the source chooser
+//! and the screenshot cards that is the tile's name; on every other sheet it
+//! is the focused or committing pill.
 
-use iced::widget::{button, column, container, row, scrollable, svg, text, text_input, Space};
-use iced::{Alignment, Background, Border, Element, Length, Padding, Theme};
+use iced::widget::{column, container, row, scrollable, svg, text, text_input, Space};
+use iced::{Alignment, Background, Border, Element, Length, Theme};
 
 use ecl_portal_proto::{IdentitySource, Requester, ScreenshotMode, Source};
 
-use ec_ui::theme;
-use ec_ui::tokens::{color, font, radius, size, space};
+use ec_ui::icons::Icon;
+use ec_ui::theme::{self, CellTone};
+use ec_ui::tokens::{color, font, radius, secret, size, space};
 use ec_ui::widget::{
-    badge, big_value, color_picker, edge_note, inset, inset_list, key_hints, pick_pill, pill_group,
-    prompt_band, status_chip, status_grid, subtitle, value, Toggle,
+    color_picker, glass_card, glyph_disc, inset, pick_pill, pill_group, prompt_band, sheet_pill,
+    status_grid, value, Toggle,
 };
 
 use crate::app::{App, Message};
@@ -36,197 +41,125 @@ pub fn view(app: &App) -> El<'_> {
         Pane::Permission {
             title,
             detail,
-            interface,
             confirm,
-        } => permission(app, title, detail, interface, confirm),
+            ..
+        } => permission(app, title, detail, confirm),
         Pane::Shot(s) => shot(app, s.mode),
         Pane::Color(p) => colour(app, p),
-        Pane::Account { reason, form } => account(app, reason, form),
+        Pane::Account { form, .. } => account(app, form),
         Pane::Email { addresses, confirm } => email(app, addresses, confirm),
     };
 
-    // The content settles in from slightly above its resting place.
-    let drop = (1.0 - app.enter.value()).clamp(0.0, 1.0) * metrics::ENTER_DROP;
+    // Centred in a window larger than it, scrolled in a smaller one; glass
+    // panes follow the scroll and are cut to it.
+    let scrolled = ec_ui::glass::scroll_region(
+        scrollable(body)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new()
+                    .width(space::SCROLLBAR_W)
+                    .scroller_width(space::SCROLLBAR_W),
+            ))
+            .style(theme::eclipse_scrollable),
+    );
     let (blur, rounding) = (app.blur, app.radius);
-    let framed = container(body)
-        .padding(Padding {
-            top: space::PANE_Y - drop,
-            right: space::PANE_X,
-            bottom: space::PANE_Y + drop,
-            left: space::PANE_X,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |t: &Theme| {
-            // Blur on: a light tint over the compositor's blur. Off: an
-            // opaque ground, or the tint would land on nothing.
-            if blur {
-                theme::window_pane(true)(t)
-            } else {
-                theme::window(rounding)(t)
-            }
-        });
-    ec_ui::glass::root_sole(framed).into()
+    let sheet = glass_card(
+        container(scrolled)
+            .padding([space::PANE_Y, space::PANE_X])
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(move |t: &Theme| {
+                // Blur on: a light tint over the compositor's blur. Off: an
+                // opaque ground, or the tint would land on nothing.
+                theme::bare_container_if_glass(if blur {
+                    theme::window_pane(true)(t)
+                } else {
+                    theme::window(rounding)(t)
+                })
+            }),
+        CellTone::Plain,
+        rounding,
+    );
+    ec_ui::glass::root_sole(sheet).into()
 }
 
 // ---- shared pieces ---------------------------------------------------------
 
-fn who(req: &Requester) -> String {
-    clean(
+/// Who is asking, as one line. The name is what the requester calls itself, so
+/// it is quoted; anything a sandbox did not vouch for says so.
+pub fn who(req: &Requester) -> String {
+    let name = clean(
         req.display_name
             .as_deref()
             .filter(|n| !n.trim().is_empty())
             .unwrap_or(&req.app_id),
         metrics::MAX_NAME,
-    )
-}
-
-fn how(src: IdentitySource) -> &'static str {
-    match src {
-        IdentitySource::Flatpak => "via flatpak",
-        IdentitySource::SecurityContext => "via security context",
-        IdentitySource::DesktopFile => "via desktop file",
-        IdentitySource::Host => "via host process",
+    );
+    let checked = matches!(
+        req.source,
+        IdentitySource::Flatpak | IdentitySource::SecurityContext
+    );
+    match (name.is_empty(), checked) {
+        (true, _) => "An unverified app".to_owned(),
+        (false, true) => format!("\u{201c}{name}\u{201d}"),
+        (false, false) => format!("\u{201c}{name}\u{201d} \u{b7} unverified"),
     }
 }
 
-fn plain<'a>(s: &str) -> El<'a> {
-    text(s.to_string())
-        .font(font::UI)
-        .size(size::BODY)
-        .style(theme::text_secondary)
-        .into()
-}
-
-fn note<'a>(s: &str) -> El<'a> {
-    text(s.to_string())
-        .font(font::UI)
-        .size(size::BODY_SMALL)
-        .style(theme::text_tertiary)
-        .into()
-}
-
-fn avatar<'a>(app: &App, side: f32) -> El<'a> {
-    if let Some(path) = &app.icon {
-        return svg(svg::Handle::from_path(path))
-            .width(Length::Fixed(side))
-            .height(Length::Fixed(side))
-            .into();
+/// The requester's own icon when it named one, else the sheet's glyph.
+fn mark<'a>(app: &App, icon: Icon) -> El<'a> {
+    match &app.icon {
+        Some(path) => svg(svg::Handle::from_path(path))
+            .width(Length::Fixed(secret::DISC))
+            .height(Length::Fixed(secret::DISC))
+            .into(),
+        None => glyph_disc(icon, secret::DISC, secret::DISC_GLYPH),
     }
-    let initial = who(&app.requester)
-        .chars()
-        .find(|c| c.is_alphanumeric())
-        .map_or_else(|| "?".to_owned(), |c| c.to_uppercase().to_string());
-    container(
-        text(initial)
+}
+
+/// The sheet: mark, title, who asks, the controls, the pills.
+fn sheet<'a>(
+    app: &App,
+    icon: Icon,
+    title: String,
+    controls: Vec<El<'a>>,
+    pills: Vec<El<'a>>,
+) -> El<'a> {
+    let mut col = column![
+        mark(app, icon),
+        Space::new().height(secret::DISC_GAP),
+        text(title)
             .font(font::UI_SEMIBOLD)
-            .size(metrics::AVATAR_INITIAL)
-            .style(theme::text_secondary),
-    )
-    .width(Length::Fixed(side))
-    .height(Length::Fixed(side))
-    .center_x(Length::Fixed(side))
-    .center_y(Length::Fixed(side))
-    .style(|_t: &Theme| container::Style {
-        background: Some(Background::Color(color::lift())),
-        border: Border {
-            color: color::border(),
-            width: space::HAIRLINE,
-            radius: radius::INSET.into(),
-        },
-        ..container::Style::default()
-    })
-    .into()
-}
-
-/// Avatar, the requester's name, one line of what it wants, and at the right
-/// the subtle reading of how the name was derived. A claim, shown as one.
-fn header<'a>(app: &App, sub: El<'a>) -> El<'a> {
-    let req = &app.requester;
-    let id = clean(&req.app_id, metrics::MAX_ID);
-    let name = text(who(req))
-        .font(font::UI_SEMIBOLD)
-        .size(size::PANE_TITLE)
-        .style(theme::text_primary)
-        .wrapping(text::Wrapping::None);
-    // A narrow sheet has no room beside the title for the identity hint, and
-    // the shared chip right-aligns its lines, which reads ragged once folded
-    // under the title. There it is one left-aligned line in the title block.
-    if app.pane.window().0 < metrics::SHEET_FOLD_W {
-        let hint = text(format!("{} · {id}", how(req.source)))
-            .font(font::DATA)
-            .size(size::MICRO)
-            .style(theme::text_tertiary)
-            .wrapping(text::Wrapping::None);
-        let titles = column![name, sub, hint].spacing(space::TITLE_GAP);
-        return row![avatar(app, metrics::AVATAR), titles]
-            .spacing(metrics::AVATAR_GAP)
-            .align_y(Alignment::Center)
-            .into();
-    }
-    let titles = column![name, sub].spacing(space::TITLE_GAP);
-    let lead = row![avatar(app, metrics::AVATAR), titles]
-        .spacing(metrics::AVATAR_GAP)
-        .align_y(Alignment::Center);
-    ec_ui::widget::fold(lead, status_chip(how(req.source), &id))
-}
-
-/// A button. `strong` is the lifted-white state; with no message it is inert.
-fn action<'a>(label: &str, strong: bool, msg: Option<Message>) -> El<'a> {
-    let live = msg.is_some();
-    button(
-        text(label.to_string())
-            .font(font::UI_MEDIUM)
-            .size(size::BODY_SMALL),
-    )
-    .padding([space::PILL_Y, space::PILL_X])
-    .on_press_maybe(msg)
-    .style(move |t: &Theme, s| {
-        if live {
-            theme::pick(strong)(t, s)
-        } else {
-            theme::pill_disabled(t, s)
-        }
-    })
-    .into()
-}
-
-/// A switch and its label; the label presses it too.
-fn switch<'a>(label: &str, on: bool, msg: fn(bool) -> Message) -> El<'a> {
-    row![
-        Toggle::new(on, msg),
-        button(
-            text(label.to_string())
-                .font(font::UI)
-                .size(size::BODY)
-                .style(theme::text_secondary)
-        )
-        .padding(0)
-        .on_press(msg(!on))
-        .style(theme::link),
+            .size(size::PROMPT)
+            .style(theme::text_primary)
+            .center(),
+        Space::new().height(secret::TITLE_GAP),
+        text(who(&app.requester))
+            .size(size::BODY)
+            .style(theme::text_secondary)
+            .center(),
     ]
-    .spacing(space::CONTROL_GAP)
-    .align_y(Alignment::Center)
-    .into()
-}
-
-fn footer<'a>(left: El<'a>, buttons: Vec<El<'a>>) -> El<'a> {
-    let mut r = row![container(left).width(Length::Fill)]
-        .spacing(space::CONTROL_GAP)
-        .align_y(Alignment::Center);
-    for b in buttons {
-        r = r.push(b);
+    .align_x(Alignment::Center)
+    .width(Length::Fill)
+    .max_width(app.pane.window().0 - 2.0 * space::PANE_X);
+    for c in controls {
+        col = col.push(Space::new().height(secret::GROUP_GAP)).push(c);
     }
-    r.into()
+    let mut bar = row![].spacing(space::CONTROL_GAP);
+    for p in pills {
+        bar = bar.push(p);
+    }
+    col.push(Space::new().height(secret::FIELD_GAP))
+        .push(bar)
+        .into()
 }
 
-fn fill_gap<'a>() -> El<'a> {
-    Space::new().height(Length::Fill).into()
+fn cancel<'a>(app: &App) -> El<'a> {
+    sheet_pill("Cancel", false, Some(Message::Key(Nav::Escape)), app.hover)
 }
 
 // ---- source chooser --------------------------------------------------------
 
-fn source_tile_for<'a>(c: &Chooser, i: usize, cursor: bool, well_h: f32) -> El<'a> {
+fn source_tile_for<'a>(app: &App, c: &Chooser, i: usize, cursor: bool) -> El<'a> {
     let (glyph, title, caption, well_note, aspect) = match c.source(i) {
         Source::Output {
             name,
@@ -235,25 +168,22 @@ fn source_tile_for<'a>(c: &Chooser, i: usize, cursor: bool, well_h: f32) -> El<'
         } => (
             Glyph::Screen,
             clean(name, metrics::MAX_CAPTION),
-            "Display".to_owned(),
-            Some(format!("{width} × {height}")),
+            None,
+            Some(format!("{width} \u{d7} {height}")),
             (*height > 0).then(|| *width as f32 / *height as f32),
         ),
         Source::Window { title, app_id, .. } => {
             let t = clean(title, metrics::MAX_CAPTION);
-            (
-                Glyph::Window,
-                if t.is_empty() {
-                    clean(app_id, metrics::MAX_CAPTION)
-                } else {
-                    t
-                },
-                clean(app_id, metrics::MAX_CAPTION),
-                None,
-                None,
-            )
+            let id = clean(app_id, metrics::MAX_CAPTION);
+            let (title, caption) = if t.is_empty() {
+                (id, None)
+            } else {
+                (t, Some(id))
+            };
+            (Glyph::Window, title, caption, None, None)
         }
     };
+    let multiple = c.allow_multiple();
     source_tile(
         TileSpec {
             glyph,
@@ -264,273 +194,186 @@ fn source_tile_for<'a>(c: &Chooser, i: usize, cursor: bool, well_h: f32) -> El<'
             // The daemon sends frames later; until then the well shows the
             // type icon and the resolution.
             thumb: None,
-            well_h,
-            selected: c.is_selected(i),
-            cursor,
+            well_h: metrics::THUMB_H,
+            // One choice: the tile Enter takes. Several: the picked ones.
+            selected: if multiple { c.is_selected(i) } else { cursor },
+            dot: multiple,
         },
         Message::Pick(i),
+        app.hover,
     )
 }
 
 fn source<'a>(app: &App, c: &Chooser) -> El<'a> {
-    let wants = match c.tabs() {
-        [Tab::Screen] => "wants to share your screen",
-        [Tab::Window] => "wants to share a window",
-        _ => "wants to share your screen or a window",
+    let title = match c.tabs() {
+        [Tab::Screen] => "Share your screen",
+        [Tab::Window] => "Share a window",
+        _ => "Share your screen or a window",
     };
 
-    // Tabs at the left, the keyboard's reading at the right.
-    let tabs: Vec<El<'a>> = c
-        .tabs()
-        .iter()
-        .map(|t| {
-            let label = match t {
-                Tab::Screen => "Screen",
-                Tab::Window => "Window",
-            };
-            pick_pill(label, *t == c.tab(), Some(Message::Tab(*t)))
-        })
-        .collect();
-    let bar = row![
-        pill_group(tabs),
-        Space::new().width(Length::Fill),
-        key_hints(&[
-            ("←↑↓→", "move"),
-            ("space", "pick"),
-            ("tab", "switch"),
-            ("esc", "cancel")
-        ]),
-    ]
-    .align_y(Alignment::Center);
+    let mut controls: Vec<El<'a>> = Vec::new();
+    if c.tabs().len() > 1 {
+        let tabs: Vec<El<'a>> = c
+            .tabs()
+            .iter()
+            .map(|t| {
+                let label = match t {
+                    Tab::Screen => "Screen",
+                    Tab::Window => "Window",
+                };
+                pick_pill(label, *t == c.tab(), Some(Message::Tab(*t)))
+            })
+            .collect();
+        controls.push(container(pill_group(tabs)).center_x(Length::Shrink).into());
+    }
 
     let visible = c.visible();
     let at = c.cursor_source();
     let grid: El<'a> = if visible.is_empty() {
-        container(
-            text(match c.tab() {
-                Tab::Screen => "No screens to share",
-                Tab::Window => "No windows to share",
-            })
-            .font(font::DATA)
-            .size(size::MONO)
-            .style(theme::text_tertiary),
-        )
-        .width(Length::Fill)
-        .height(Length::Fixed(metrics::GRID_H))
-        .center_x(Length::Fill)
-        .center_y(Length::Fixed(metrics::GRID_H))
-        .into()
+        text("Nothing to share")
+            .size(size::BODY)
+            .style(theme::text_tertiary)
+            .into()
     } else {
-        let well_h = if visible.len() <= metrics::GRID_COLS {
-            metrics::THUMB_H_TALL
-        } else {
-            metrics::THUMB_H
-        };
+        let cols = visible.len().min(metrics::GRID_COLS);
         let tiles = visible
             .iter()
-            .map(|i| source_tile_for(c, *i, at == Some(*i), well_h))
+            .map(|i| source_tile_for(app, c, *i, at == Some(*i)))
             .collect();
-        // A short list hugs its tiles; only a long one takes the scrolling
-        // viewport, so a few displays do not sit in an empty well.
-        let h = if visible.len() > metrics::GRID_COLS * 2 {
-            Length::Fixed(metrics::GRID_H)
-        } else {
-            Length::Shrink
-        };
-        scrollable(status_grid(tiles, metrics::GRID_COLS))
-            .height(h)
-            .style(theme::eclipse_scrollable)
+        container(status_grid(tiles, cols))
+            .max_width(cols as f32 * metrics::TILE_W + (cols - 1) as f32 * space::GRID_GAP)
             .into()
     };
-    let hero = column![bar, inset(grid).padding(space::ROW_Y)].spacing(space::ROW_Y);
-
-    let mut options = row![].spacing(space::BLOCK).align_y(Alignment::Center);
-    options = options.push(
-        text(match c.selected_count() {
-            0 => "Nothing picked".to_owned(),
-            1 => "1 picked".to_owned(),
-            n => format!("{n} picked"),
-        })
-        .font(font::DATA)
-        .size(size::MICRO)
-        .style(theme::text_tertiary),
+    controls.push(
+        match metrics::tab_area_h(c.widest_tab()).filter(|_| c.tabs().len() > 1) {
+            Some(h) => container(grid).center_y(Length::Fixed(h)).into(),
+            None => grid,
+        },
     );
-    options = options.push(Space::new().width(Length::Fill));
+
     if c.allow_audio() {
-        options = options.push(switch("Share audio", c.audio, Message::Audio));
-    }
-    options = options.push(switch(
-        "Remember this choice",
-        c.remember,
-        Message::Remember,
-    ));
-
-    let options = inset(options).padding([space::ROW_Y, space::CARD]);
-    let share = match c.selected_count() {
-        0 | 1 => "Share".to_owned(),
-        n => format!("Share {n}"),
-    };
-    let go = c.can_share().then_some(Message::Key(Nav::Enter));
-    let bottom = footer(
-        note("Eclipse will ask you to confirm before anything is shared."),
-        vec![
-            action("Cancel", false, Some(Message::Key(Nav::Escape))),
-            action(&share, true, go),
-        ],
-    );
-
-    column![header(app, plain(wants)), hero, options, fill_gap(), bottom]
-        .spacing(space::BLOCK)
-        .into()
-}
-
-// ---- confirm sheets --------------------------------------------------------
-
-fn confirm_buttons<'a>(confirm: &Confirm, deny: &str, allow: &str) -> Vec<El<'a>> {
-    vec![
-        action(
-            deny,
-            confirm.focus == Choice::Deny,
-            Some(Message::Choose(Choice::Deny)),
-        ),
-        action(
-            allow,
-            confirm.focus == Choice::Allow,
-            Some(Message::Choose(Choice::Allow)),
-        ),
-    ]
-}
-
-fn permission<'a>(
-    app: &App,
-    title: &str,
-    detail: &str,
-    interface: &str,
-    confirm: &Confirm,
-) -> El<'a> {
-    let subject = clean(title, metrics::MAX_SUBJECT);
-    let sub = subtitle("asks for ", &subject, "");
-    let banner = edge_note("Details", detail, color::neutral());
-
-    // The shared prefix is noise; the tail names the portal interface.
-    let short = interface
-        .strip_prefix("org.freedesktop.impl.portal.")
-        .unwrap_or(interface);
-    let mut line = row![badge(short), Space::new().width(Length::Fill)]
-        .spacing(space::BLOCK)
-        .align_y(Alignment::Center);
-    if confirm.allow_remember() {
-        line = line.push(switch(
-            "Remember my answer",
-            confirm.remember,
-            Message::Remember,
-        ));
+        controls.push(
+            row![
+                Toggle::new(c.audio, Message::Audio),
+                text("Audio").size(size::BODY).style(theme::text_secondary),
+            ]
+            .spacing(space::CONTROL_GAP)
+            .align_y(Alignment::Center)
+            .into(),
+        );
     }
 
-    let bottom = footer(
-        key_hints(&[("←→", "move"), ("enter", "choose"), ("esc", "dismiss")]),
-        confirm_buttons(confirm, "Deny", "Allow"),
-    );
-    column![header(app, sub), banner, line, fill_gap(), bottom]
-        .spacing(space::BLOCK)
-        .into()
+    let mut pills = vec![cancel(app)];
+    if c.allow_multiple() {
+        let label = match c.selected_count() {
+            0 | 1 => "Share".to_owned(),
+            n => format!("Share {n}"),
+        };
+        let go = c.can_share().then_some(Message::Key(Nav::Enter));
+        pills.push(sheet_pill(&label, false, go, app.hover));
+    }
+    sheet(app, Icon::Display, title.to_owned(), controls, pills)
+}
+
+// ---- yes / no sheets -------------------------------------------------------
+
+/// The two answers; the yellow marks the one Enter would give.
+fn confirm_pills<'a>(app: &App, confirm: &Confirm, deny: &str, allow: &str) -> Vec<El<'a>> {
+    [(deny, Choice::Deny), (allow, Choice::Allow)]
+        .into_iter()
+        .map(|(label, choice)| {
+            sheet_pill(
+                label,
+                confirm.focus == choice,
+                Some(Message::Choose(choice)),
+                app.hover,
+            )
+        })
+        .collect()
+}
+
+fn permission<'a>(app: &App, title: &str, detail: &str, confirm: &Confirm) -> El<'a> {
+    let mut controls: Vec<El<'a>> = Vec::new();
+    if !detail.is_empty() {
+        // The requester's own words, so quoted.
+        controls.push(
+            text(format!("\u{201c}{detail}\u{201d}"))
+                .size(size::BODY_SMALL)
+                .style(theme::text_tertiary)
+                .center()
+                .into(),
+        );
+    }
+    let pills = confirm_pills(app, confirm, "Deny", "Allow");
+    sheet(app, Icon::Lock, title.to_owned(), controls, pills)
 }
 
 fn email<'a>(app: &App, addresses: &[String], confirm: &Confirm) -> El<'a> {
     let n = addresses.len();
-    let count = if n == 1 {
-        "1 recipient".to_owned()
-    } else {
-        format!("{n} recipients")
-    };
-    let sub = subtitle("wants to open your mail app for ", &count, "");
-
-    let mut rows: Vec<El<'a>> = addresses
-        .iter()
-        .take(metrics::MAX_ADDRESSES)
-        .map(|a| {
-            container(value(a))
-                .padding([space::ROW_Y, space::CARD])
-                .width(Length::Fill)
-                .into()
-        })
-        .collect();
+    let mut list = column![]
+        .spacing(space::LINE_GAP)
+        .align_x(Alignment::Center);
+    for a in addresses.iter().take(metrics::MAX_ADDRESSES) {
+        list = list.push(value(a));
+    }
     if n > metrics::MAX_ADDRESSES {
-        rows.push(
-            container(note(&format!("and {} more", n - metrics::MAX_ADDRESSES)))
-                .padding([space::ROW_Y, space::CARD])
-                .into(),
+        list = list.push(
+            text(format!("and {} more", n - metrics::MAX_ADDRESSES))
+                .size(size::BODY_SMALL)
+                .style(theme::text_tertiary),
         );
     }
-    let list = if rows.is_empty() {
-        inset_list(
-            "Recipients",
-            vec![container(note("None given"))
-                .padding([space::ROW_Y, space::CARD])
-                .into()],
-        )
+    let controls = if n == 0 {
+        Vec::new()
     } else {
-        inset_list("Recipients", rows)
+        vec![inset(list.width(Length::Fill)).padding(space::ROW_Y).into()]
     };
-
-    let bottom = footer(
-        note("Nothing is sent until you send it."),
-        confirm_buttons(confirm, "Cancel", "Open mail app"),
-    );
-    column![header(app, sub), list, fill_gap(), bottom]
-        .spacing(space::BLOCK)
-        .into()
+    let pills = confirm_pills(app, confirm, "Cancel", "Open");
+    sheet(
+        app,
+        Icon::Info,
+        "Open your mail app".to_owned(),
+        controls,
+        pills,
+    )
 }
 
 // ---- screenshot mode -------------------------------------------------------
 
 fn shot<'a>(app: &App, mode: ScreenshotMode) -> El<'a> {
-    let cards: Vec<El<'a>> = MODES
+    let cards = MODES
         .iter()
         .map(|m| {
-            let (glyph, title, caption) = match m {
-                ScreenshotMode::Screen => (Glyph::Screen, "Screen", "The whole display"),
-                ScreenshotMode::Window => (Glyph::Window, "Window", "One window"),
-                ScreenshotMode::Area => (Glyph::Area, "Area", "A region you drag"),
+            let (glyph, title) = match m {
+                ScreenshotMode::Screen => (Glyph::Screen, "Screen"),
+                ScreenshotMode::Window => (Glyph::Window, "Window"),
+                ScreenshotMode::Area => (Glyph::Area, "Area"),
             };
-            container(source_tile(
+            source_tile(
                 TileSpec {
                     glyph,
                     title: title.to_owned(),
-                    caption: caption.to_owned(),
+                    caption: None,
                     well_note: None,
                     aspect: None,
                     thumb: None,
                     well_h: metrics::MODE_WELL_H,
                     selected: *m == mode,
-                    cursor: false,
+                    dot: false,
                 },
                 Message::Mode(*m),
-            ))
-            .width(Length::FillPortion(1))
-            .into()
+                app.hover,
+            )
         })
         .collect();
-    let mut hero = row![].spacing(space::GRID_GAP);
-    for c in cards {
-        hero = hero.push(c);
-    }
-
-    let bottom = footer(
-        key_hints(&[("←→", "move"), ("enter", "capture"), ("esc", "cancel")]),
-        vec![
-            action("Cancel", false, Some(Message::Key(Nav::Escape))),
-            action("Capture", true, Some(Message::Key(Nav::Enter))),
-        ],
-    );
-    column![
-        header(app, plain("wants to take a screenshot")),
-        hero,
-        fill_gap(),
-        bottom
-    ]
-    .spacing(space::BLOCK)
-    .into()
+    let pills = vec![cancel(app)];
+    sheet(
+        app,
+        Icon::Display,
+        "Take a screenshot".to_owned(),
+        vec![status_grid(cards, MODES.len())],
+        pills,
+    )
 }
 
 // ---- colour ----------------------------------------------------------------
@@ -561,46 +404,29 @@ fn colour<'a>(app: &App, p: &crate::model::ColorPick) -> El<'a> {
         } else {
             theme::eclipse_input_invalid
         });
-    let reading = column![swatch, big_value(&p.hex(), "", false), hex]
-        .spacing(space::ROW_Y)
-        .width(Length::Fill);
-    let hero = inset(
-        row![
-            color_picker(p.rgba(), false, Message::Rgba, Message::Released),
-            reading
-        ]
-        .spacing(space::BLOCK),
-    )
-    .padding(space::CARD);
-
-    let go = p.draft_valid().then_some(Message::Key(Nav::Enter));
-    let bottom = footer(
-        key_hints(&[("enter", "pick"), ("esc", "cancel")]),
-        vec![
-            action("Cancel", false, Some(Message::Key(Nav::Escape))),
-            action("Pick", true, go),
-        ],
-    );
-    column![
-        header(app, subtitle("wants you to pick a ", "colour", "")),
-        hero,
-        fill_gap(),
-        bottom
+    let hero = row![
+        color_picker(p.rgba(), false, Message::Rgba, Message::Released),
+        column![swatch, hex]
+            .spacing(space::ROW_Y)
+            .width(Length::Fixed(metrics::HEX_W))
     ]
     .spacing(space::BLOCK)
-    .into()
+    .wrap();
+
+    let go = p.draft_valid().then_some(Message::Key(Nav::Enter));
+    let pills = vec![cancel(app), sheet_pill("Pick", true, go, app.hover)];
+    sheet(
+        app,
+        Icon::Sun,
+        "Pick a colour".to_owned(),
+        vec![container(hero).center_x(Length::Shrink).into()],
+        pills,
+    )
 }
 
 // ---- account ---------------------------------------------------------------
 
-fn account<'a>(app: &App, reason: &str, form: &crate::model::AccountForm) -> El<'a> {
-    let why = if reason.is_empty() {
-        "No reason given.".to_owned()
-    } else {
-        reason.to_owned()
-    };
-    let quote = edge_note("Reason given by the app", &why, color::neutral());
-
+fn account<'a>(app: &App, form: &crate::model::AccountForm) -> El<'a> {
     let name = text_input("login name", &form.name)
         .on_input(Message::Name)
         .on_submit(Message::Key(Nav::Enter))
@@ -613,28 +439,43 @@ fn account<'a>(app: &App, reason: &str, form: &crate::model::AccountForm) -> El<
         .font(font::DATA)
         .size(size::BODY)
         .style(theme::prompt_input);
-    let hero = row![
-        avatar(app, metrics::AVATAR_LARGE),
-        column![prompt_band("@", name, None), prompt_band("~", real, None)].spacing(space::ROW_Y),
-    ]
-    .spacing(metrics::AVATAR_GAP)
-    .align_y(Alignment::Center);
+    let fields =
+        column![prompt_band("@", name, None), prompt_band("~", real, None)].spacing(space::ROW_Y);
 
     let go = form.can_share().then_some(Message::Key(Nav::Enter));
-    let bottom = footer(
-        note("Shared as shown. Edit anything first."),
-        vec![
-            action("Cancel", false, Some(Message::Key(Nav::Escape))),
-            action("Share", true, go),
-        ],
-    );
-    column![
-        header(app, subtitle("asks for your ", "account details", "")),
-        quote,
-        hero,
-        fill_gap(),
-        bottom
-    ]
-    .spacing(space::BLOCK)
-    .into()
+    let pills = vec![cancel(app), sheet_pill("Share", true, go, app.hover)];
+    sheet(
+        app,
+        Icon::Key,
+        "Share your name".to_owned(),
+        vec![fields.into()],
+        pills,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(name: &str, source: IdentitySource) -> Requester {
+        Requester {
+            app_id: String::new(),
+            display_name: Some(name.to_owned()),
+            icon: None,
+            source,
+        }
+    }
+
+    #[test]
+    fn a_name_is_quoted_and_marked_unless_a_sandbox_vouched() {
+        assert_eq!(
+            who(&req("Rec", IdentitySource::Flatpak)),
+            "\u{201c}Rec\u{201d}"
+        );
+        assert_eq!(
+            who(&req("Rec", IdentitySource::Host)),
+            "\u{201c}Rec\u{201d} \u{b7} unverified"
+        );
+        assert_eq!(who(&req("", IdentitySource::Host)), "An unverified app");
+    }
 }

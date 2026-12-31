@@ -520,10 +520,10 @@ const LIGHT: Table = Table {
     sheet_tint: 0.36,
     bar_tint: 0.30,
     cell: [0.065, 0.105, 0.145], // ink at every state: a cell is darker than the frost it sits on, and each step darker still
-    cell_rim: [0.15, 0.21],
-    cell_rim_away: 0.04,
+    cell_rim: [0.12, 0.18],      // the compositor's light hairline (`glass::LIGHT_RIM_*`)
+    cell_rim_away: 0.05,
     cell_focus: [0.70, 0.58, 0.46], // less white under the pointer
-    cell_focus_rim: [0.20, 0.26],
+    cell_focus_rim: [0.18, 0.24],
     shadow: Rgba::rgb(0x3c2d14),
     cell_shadow: 0.40,
     border: [0.10, 0.16],

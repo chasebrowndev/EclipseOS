@@ -172,6 +172,13 @@ fn wants_usage(cfg: &widgets::Config) -> bool {
             .any(|s| matches!(&s.kind, Kind::Source { source, .. } if source.starts_with("usage.")))
 }
 
+/// The `updates.notify` interval; `None` is off.
+pub fn remind(every: Option<std::time::Duration>) {
+    if let Some(u) = handles().updates.as_ref() {
+        u.set_reminders(every);
+    }
+}
+
 /// Start what `cfg` needs and bring the rest up to date. Called at start and
 /// after every reload. Media and audio always run: the volume widget and
 /// the per-window mute read audio, and both are cheap when idle.
@@ -205,8 +212,8 @@ pub fn configure(cfg: &widgets::Config) {
     if h.power.is_none() {
         h.power = power_profiles::spawn().ok();
     }
-    // The update watcher runs `checkupdates` (a read-only sync of a temporary
-    // database) on start and every 30 minutes. A preview never starts it.
+    // The update watcher syncs a private package database on start and every 30
+    // minutes. A preview never starts it.
     if h.updates.is_none() && !previewing() {
         h.updates = Some(updates::spawn());
     }

@@ -23,7 +23,7 @@ use iced_layershell::to_layer_message;
 use ec_services::status::{Battery, Network, Update};
 use ec_ui::tokens::{self, bar, drawer};
 
-use crate::conn::{BarConfig, BarPosition, Conn, LauncherStyle};
+use crate::conn::{BarConfig, BarPosition, Conn, FoldCurve, FoldStyle, LauncherStyle};
 use crate::gpanel::Nav;
 use crate::icons::Icons;
 use crate::layout::{self, Pin};
@@ -622,6 +622,9 @@ pub struct Bar {
     /// The height last asked of a top bar's surface ([`push_size`]), so a
     /// frame that moved only the drawn extent asks nothing.
     pub asked_h: u32,
+    /// The margin on the anchored edge last sent ([`push_geometry`]), which
+    /// says which way the bar is moving.
+    pub asked_margin: i32,
     /// Where the bar is between shown, folded and hidden.
     pub fold: FoldState,
     /// The live eye's own layer surface, while there is one. See
@@ -652,6 +655,7 @@ impl Bar {
             width: 0.0,
             mapped: false,
             asked_h: 0,
+            asked_margin: 0,
             fold: FoldState::default(),
             eye_surface: None,
             widget_inputs: Vec::new(),
@@ -691,9 +695,11 @@ pub enum FoldTarget {
 /// decision still waiting out its grace window.
 pub struct FoldState {
     pub target: FoldTarget,
-    /// Current strip height in logical pixels, the sheet plus the air between
-    /// it and the screen edge. The view draws into [`FoldState::sheet_height`]
-    /// and the exclusive zone is set from it, so the two can never disagree.
+    /// `bar.fold-style`: whether a fold moves the sheet or shrinks it.
+    pub style: FoldStyle,
+    /// How far the bar reaches from its screen edge, in logical pixels: the
+    /// sheet plus the air between it and the edge. A folded `slide` bar is at
+    /// zero, wholly off screen; a bouncing unfold passes the shown height.
     pub height: u32,
     to_h: u32,
     /// The slide itself, in fractional pixels so a reversal starts from where
@@ -762,16 +768,57 @@ impl Air {
 
 /// What is moving the fold height.
 ///
-/// A leg that starts from rest follows the configured `bar.fold-curve`, so the
-/// key keeps its meaning. A leg that interrupts a slide still in flight — the
-/// pointer came back before the fold landed — is handed to an
-/// [`Animated`](ec_ui::motion::Animated) spring seeded with the speed the
-/// bar had, so the reversal has neither a position jump nor a velocity kink.
+/// A leg that starts from rest follows the configured `bar.fold-curve`. The
+/// `spring` curve, and any leg that interrupts a slide still in flight, is a
+/// spring seeded with the speed the bar had, so a reversal has neither a
+/// position jump nor a velocity kink.
 #[derive(Debug, Clone, Copy)]
 enum Slide {
     Rest,
-    Curve { from: f32, started: std::time::Instant },
-    Spring(ec_ui::motion::Animated),
+    Curve {
+        from: f32,
+        started: std::time::Instant,
+    },
+    Spring {
+        from: f32,
+        speed: f32,
+        /// Damping ratio; below 1.0 it overshoots.
+        zeta: f32,
+        started: std::time::Instant,
+    },
+}
+
+/// The overshoot `bar.fold-bounce 100` reaches, as a fraction of the travel.
+const BOUNCE_MAX: f32 = 0.3;
+
+/// The damping ratio whose first overshoot is `bounce` percent of
+/// [`BOUNCE_MAX`].
+fn damping(bounce: u32) -> f32 {
+    if bounce == 0 {
+        return 1.0;
+    }
+    let ln = (bounce.min(100) as f32 / 100.0 * BOUNCE_MAX).ln();
+    -ln / (std::f32::consts::PI.powi(2) + ln * ln).sqrt()
+}
+
+/// Position and speed, `t` seconds into a spring released at `from` with
+/// `speed`, settled on `to` by about `dur` seconds.
+fn spring_at(from: f32, speed: f32, to: f32, zeta: f32, dur: f32, t: f32) -> (f32, f32) {
+    let d = from - to;
+    if zeta >= 1.0 {
+        // (1 + k)·e^-k is half a percent at k = 7.43.
+        let w = 7.43 / dur;
+        let c = speed + w * d;
+        let e = (-w * t).exp();
+        return (to + (d + c * t) * e, (speed - w * c * t) * e);
+    }
+    let w = 6.0 / (zeta * dur);
+    let wd = w * (1.0 - zeta * zeta).sqrt();
+    let b = (speed + zeta * w * d) / wd;
+    let (sin, cos) = (wd * t).sin_cos();
+    let e = (-zeta * w * t).exp();
+    let x = e * (d * cos + b * sin);
+    (to + x, -zeta * w * x + e * wd * (b * cos - d * sin))
 }
 
 /// What the bar's layer surface is asked for: its height, its exclusive zone
@@ -788,6 +835,7 @@ impl FoldState {
     pub fn with_air(air: Air) -> Self {
         FoldState {
             target: FoldTarget::Shown,
+            style: FoldStyle::default(),
             height: air.shown_height(),
             to_h: air.shown_height(),
             slide: Slide::Rest,
@@ -807,6 +855,8 @@ impl FoldState {
                 }
                 self.to_h = air.shown_height();
             }
+            // Off screen is off screen in any air.
+            _ if self.style == FoldStyle::Slide => {}
             // The folded strip floats in the same air, so it moves with it.
             FoldTarget::Folded => {
                 let to_h = (self.to_h - self.air.edge()) + air.edge();
@@ -820,16 +870,26 @@ impl FoldState {
         self.air = air;
     }
 
-    /// True when the full pill is drawn: shown, and the slide has landed.
-    /// Anything else is the folded strip, whatever its height.
+    /// Take a new `bar.fold-style`, landing on the current target at once:
+    /// the two styles' heights mean different things.
+    pub fn restyle(&mut self, cfg: &BarConfig) {
+        self.style = cfg.fold_style;
+        self.to_h = target_height(cfg, self.target, self.air);
+        self.height = self.to_h;
+        self.slide = Slide::Rest;
+    }
+
+    /// True when the pill is in place: shown, and the slide has landed.
     pub fn pill(&self) -> bool {
-        self.target == FoldTarget::Shown && self.height == self.air.shown_height()
+        self.target == FoldTarget::Shown && !self.sliding() && self.height == self.air.shown_height()
     }
 
     /// The height of the drawn sheet: the strip less the air between it and
     /// its screen edge. What the view fills and the surface is sized to.
     pub fn sheet_height(&self) -> u32 {
-        if self.target == FoldTarget::Hidden {
+        if self.style == FoldStyle::Slide {
+            bar::PILL_H as u32
+        } else if self.target == FoldTarget::Hidden {
             self.height
         } else {
             self.height.saturating_sub(self.air.edge()).max(1)
@@ -860,6 +920,9 @@ impl FoldState {
     /// `gaps-out-vertical` and pill → window is `gaps-in-vertical`, the same
     /// rhythm as window → window. A hidden bar reserves nothing.
     pub fn geometry(&self, edge: BarPosition) -> Geometry {
+        if self.style == FoldStyle::Slide {
+            return self.slide_geometry(edge);
+        }
         let side = self.air.x;
         let height = self.sheet_height();
         let air = if self.target == FoldTarget::Hidden {
@@ -882,6 +945,31 @@ impl FoldState {
         let margin = match edge {
             BarPosition::Top => (air, side, 0, side),
             BarPosition::Bottom => (0, side, air, side),
+        };
+        Geometry { height, zone, margin }
+    }
+
+    /// `bar.fold-style "slide"`: the sheet keeps its size and the margin on
+    /// its edge carries it off screen. The zone shrinks in proportion, so
+    /// windows take the space, and stops at the shown reservation: a bounce
+    /// moves the bar and never the windows.
+    fn slide_geometry(&self, edge: BarPosition) -> Geometry {
+        let side = self.air.x;
+        let height = self.sheet_height();
+        let shown = self.air.shown_height() as i32;
+        let h = self.height as i32;
+        let margin = h - height as i32;
+        let reserve = ((shown + self.air.inner - self.air.y) * h.min(shown) / shown).max(0);
+        // Wholly off, `-1`: placed against the output itself, so no other
+        // bar's zone can push it back into view.
+        let zone = if h == 0 && !self.sliding() {
+            -1
+        } else {
+            reserve - margin
+        };
+        let margin = match edge {
+            BarPosition::Top => (margin, side, 0, side),
+            BarPosition::Bottom => (0, side, margin, side),
         };
         Geometry { height, zone, margin }
     }
@@ -911,6 +999,10 @@ const FOLD_GRACE: std::time::Duration = std::time::Duration::from_millis(120);
 /// curves are unchanged. Bar-local on purpose: the shared `FRAME_MS` token is
 /// also read by the launcher and the toasts.
 const FRAME_TICK: std::time::Duration = std::time::Duration::from_millis(33);
+
+/// The clock while a bar is folding or unfolding: the whole sheet moving
+/// shows 30 fps as judder.
+const SLIDE_TICK: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// A hidden bar still owns a surface; layer-shell has no zero-height one. One
 /// transparent pixel with no exclusive zone is the closest thing to gone.
@@ -1060,6 +1152,7 @@ impl App {
         let _ = apply_mode(&mut app);
         if app.fixture.is_none() {
             crate::services::configure(&app.widget_cfg);
+            crate::services::remind(app.bar.update_reminders);
             // The power drawer's rows are answered before its first open, so
             // it opens formed. The probe runs on a thread; its answers come
             // back through the services' drain.
@@ -1697,9 +1790,11 @@ pub fn open_bar(app: &mut App, name: String, output_id: u64) -> Task<Message> {
     bar.motion
         .set_chip_anims(app.widget_cfg.chip_add, app.widget_cfg.chip_remove);
     bar.fold = FoldState::with_air(app.air);
+    bar.fold.style = app.bar.fold_style;
     let geometry = bar.fold.geometry(app.edge);
     let height = surface_h(app, &bar);
     bar.asked_h = height;
+    bar.asked_margin = edge_margin(app.edge, geometry);
     app.bars.insert(id, bar);
     Task::done(Message::NewLayerShell {
         settings: NewLayerShellSettings {
@@ -2600,6 +2695,7 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
         Message::Reconfigured => {
             app.bar = app.conn.bar_config();
             if app.fixture.is_none() {
+                crate::services::remind(app.bar.update_reminders);
                 app.quick_actions = crate::widgets::quick_actions::load();
             }
             if !app.bar.eye && !app.iris.debug {
@@ -2646,7 +2742,8 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
             moved = Task::batch([moved, set_key_hints(app, hints)]);
             let air = app.conn.air().filter(|air| *air != app.air);
             let edge_moved = app.bar.position != app.edge;
-            if air.is_some() || edge_moved {
+            let restyled = app.bars.values().any(|b| b.fold.style != app.bar.fold_style);
+            if air.is_some() || edge_moved || restyled {
                 if let Some(air) = air {
                     app.air = air;
                 }
@@ -2656,6 +2753,9 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
                 }
                 let each = each_bar(app, |app, bar| {
                     bar.fold.set_air(app.air);
+                    if bar.fold.style != app.bar.fold_style {
+                        bar.fold.restyle(&app.bar);
+                    }
                     // Boxes for the old edge or the old air: the next open
                     // sends fresh ones.
                     bar.menu.region = None;
@@ -3076,6 +3176,7 @@ fn step_inner(app: &mut App, message: Message, at: Option<Id>) -> Task<Message> 
 fn target_height(bar: &BarConfig, target: FoldTarget, air: Air) -> u32 {
     match target {
         FoldTarget::Shown => air.shown_height(),
+        _ if bar.fold_style == FoldStyle::Slide => 0,
         FoldTarget::Folded => bar.fold_height + air.edge(),
         FoldTarget::Hidden => HIDDEN_HEIGHT,
     }
@@ -3102,6 +3203,8 @@ fn fold_at(app: &App, bar: &mut Bar, now: Instant) -> Task<Message> {
         app.idle,
     );
     let fold = &mut bar.fold;
+    // Taken before a commit: a zero duration lands inside it.
+    let before = fold.geometry(app.edge);
 
     if want != fold.target {
         // Unfolding is immediate; folding waits out `FOLD_GRACE` with the
@@ -3127,10 +3230,8 @@ fn fold_at(app: &App, bar: &mut Bar, now: Instant) -> Task<Message> {
         fold.pending = None;
     }
 
-    // Compared as a whole geometry, not a height: committing a fold swaps
-    // the pill for the strip (dropping the edge margin) before the height
-    // has moved at all.
-    let before = fold.geometry(app.edge);
+    // Compared as a whole geometry, not a height: the margin and the zone
+    // move too.
     advance(&app.bar, fold, now);
     if fold.geometry(app.edge) == before {
         return Task::none();
@@ -3153,17 +3254,30 @@ fn push_geometry(app: &App, bar: &mut Bar) -> Task<Message> {
         return Task::none();
     }
     let id = bar.id;
-    Task::batch([
-        Task::done(Message::AnchorChange {
-            id,
-            anchor: bar_anchor(app.edge),
-        }),
-        Task::done(Message::MarginChange { id, margin: g.margin }),
-        Task::done(Message::ExclusiveZoneChange {
-            id,
-            zone_size: g.zone,
-        }),
-    ])
+    let anchor = Task::done(Message::AnchorChange {
+        id,
+        anchor: bar_anchor(app.edge),
+    });
+    let margin = Task::done(Message::MarginChange { id, margin: g.margin });
+    let zone = Task::done(Message::ExclusiveZoneChange {
+        id,
+        zone_size: g.zone,
+    });
+    let on_edge = edge_margin(app.edge, g);
+    let inward = on_edge > std::mem::replace(&mut bar.asked_margin, on_edge);
+    // Two commits, and the compositor reserves the sum after each. Whichever
+    // shrinks the sum goes first, or floating windows are nudged by the sum
+    // of an old value and a new one, and stay there.
+    let (first, second) = if inward { (zone, margin) } else { (margin, zone) };
+    Task::batch([anchor, first, second])
+}
+
+/// The margin on the bar's own edge.
+fn edge_margin(edge: BarPosition, g: Geometry) -> i32 {
+    match edge {
+        BarPosition::Top => g.margin.0,
+        BarPosition::Bottom => g.margin.2,
+    }
 }
 
 /// The height the bar's layer surface is asked for.
@@ -3782,76 +3896,89 @@ fn sync_eye(app: &App, bar: &mut Bar) -> Task<Message> {
 /// mid-slide becomes a spring that keeps the bar's current speed, so it
 /// neither jumps back to the old end nor stops dead before turning.
 fn commit(cfg: &BarConfig, fold: &mut FoldState, target: FoldTarget, now: std::time::Instant) {
-    use ec_ui::motion::{Animated, Curve, Motion};
+    let (at, speed) = slide_at(cfg, fold, now);
     fold.pending = None;
     fold.target = target;
-    let (at, speed) = slide_at(cfg, fold, now);
+    fold.style = cfg.fold_style;
     let to_h = target_height(cfg, target, fold.air);
     fold.to_h = to_h;
-    let to = to_h as f32;
-    fold.slide = if cfg.fold_duration_ms == 0 || at == to {
+    fold.slide = if cfg.fold_duration_ms == 0 || at == to_h as f32 {
         fold.height = to_h;
         Slide::Rest
-    } else if matches!(fold.slide, Slide::Rest) {
+    } else if matches!(fold.slide, Slide::Rest) && cfg.fold_curve != FoldCurve::Spring {
         Slide::Curve {
             from: at,
             started: now,
         }
     } else {
-        let motion = Motion {
-            enabled: true,
-            curve: Curve::Spring,
-            duration: std::time::Duration::from_millis(cfg.fold_duration_ms as u64),
-        };
-        let mut spring = Animated::new(at, motion);
-        spring.fling(to, speed, now);
-        Slide::Spring(spring)
+        // Only a sliding bar coming on screen bounces: off screen nobody
+        // sees it, and a strip has no room past the pill.
+        let bounces = cfg.fold_curve == FoldCurve::Spring
+            && cfg.fold_style == FoldStyle::Slide
+            && target == FoldTarget::Shown;
+        Slide::Spring {
+            from: at,
+            speed,
+            zeta: if bounces { damping(cfg.fold_bounce) } else { 1.0 },
+            started: now,
+        }
     };
 }
 
 /// Where the slide is at `now`, in fractional pixels, and how fast it is
 /// moving there (pixels per second).
 fn slide_at(cfg: &BarConfig, fold: &FoldState, now: std::time::Instant) -> (f32, f32) {
+    let dur = cfg.fold_duration_ms.max(1) as f32 / 1000.0;
+    let since = |started| now.saturating_duration_since(started).as_secs_f32();
+    let to = fold.to_h as f32;
     match fold.slide {
         Slide::Rest => (fold.height as f32, 0.0),
         Slide::Curve { from, started } => {
-            let dur = cfg.fold_duration_ms.max(1) as f32 / 1000.0;
-            let t = now.saturating_duration_since(started).as_secs_f32() / dur;
+            let t = since(started) / dur;
             if t >= 1.0 {
-                return (fold.to_h as f32, 0.0);
+                return (to, 0.0);
             }
             let curve = cfg.fold_curve;
-            let span = fold.to_h as f32 - from;
+            let span = to - from;
             // The curves are quadratics: a central difference is exact.
             let (lo, hi) = ((t - 1e-3).max(0.0), t + 1e-3);
             let slope = (curve.ease(hi) - curve.ease(lo)) / (hi - lo);
             (from + span * curve.ease(t), span * slope / dur)
         }
-        Slide::Spring(mut s) => {
-            s.tick(now);
-            (s.value(), s.velocity())
+        Slide::Spring {
+            from,
+            speed,
+            zeta,
+            started,
+        } => {
+            let t = since(started);
+            if t >= dur {
+                return (to, 0.0);
+            }
+            spring_at(from, speed, to, zeta, dur, t)
         }
     }
 }
 
-/// Advance one frame. Lands exactly on `to_h`, never past it.
+/// Advance one frame. Lands exactly on `to_h`.
 fn advance(cfg: &BarConfig, fold: &mut FoldState, now: std::time::Instant) {
     let (at, _) = slide_at(cfg, fold, now);
-    let landed = match &mut fold.slide {
+    let landed = match fold.slide {
         Slide::Rest => true,
-        Slide::Curve { started, .. } => {
-            now.saturating_duration_since(*started).as_millis() >= cfg.fold_duration_ms as u128
-        }
-        Slide::Spring(s) => {
-            s.tick(now);
-            !s.animating()
+        Slide::Curve { started, .. } | Slide::Spring { started, .. } => {
+            now.saturating_duration_since(started).as_millis() >= cfg.fold_duration_ms as u128
         }
     };
     if landed {
         fold.slide = Slide::Rest;
         fold.height = fold.to_h;
     } else {
-        fold.height = at.round().max(0.0) as u32;
+        let h = at.round().max(0.0) as u32;
+        // A strip never outgrows the pill it unfolds into.
+        fold.height = match fold.style {
+            FoldStyle::Slide => h,
+            FoldStyle::Strip => h.clamp(1, fold.air.shown_height()),
+        };
     }
 }
 
@@ -5213,7 +5340,8 @@ fn subscription_inner(app: &App) -> Subscription<Message> {
     // The bars' own motion clock, on the same rule: frames only while a
     // chip or a widget is moving or a grip is held, on any bar.
     if frames_wanted(app) {
-        subs.push(frames());
+        let sliding = app.bars.values().any(|b| b.fold.sliding());
+        subs.push(frames(if sliding { SLIDE_TICK } else { FRAME_TICK }));
     }
     // The wait for the window of an app the start menu launched.
     for baseline in start_baselines(app).into_iter().flatten() {
@@ -5372,11 +5500,11 @@ fn watch_for_window(baseline: &std::collections::BTreeSet<u64>) -> bool {
 /// the frame's instant. The layer-shell host asks for the next frame after
 /// every message, so while this is subscribed each frame begets the next, and
 /// dropping it (nothing animates) stops the loop.
-fn frames() -> Subscription<Message> {
-    Subscription::run(|| {
+fn frames(tick: Duration) -> Subscription<Message> {
+    Subscription::run_with(tick, |&tick| {
         iced::stream::channel(8, async move |mut sender| {
             std::thread::spawn(move || loop {
-                std::thread::sleep(FRAME_TICK);
+                std::thread::sleep(tick);
                 if !send(&mut sender, Message::Frame(Instant::now())) {
                     return;
                 }
@@ -7638,6 +7766,9 @@ mod fold_tests {
         BarConfig {
             fold_when_inactive: inactive,
             fold_when_idle: idle,
+            fold_style: FoldStyle::Strip,
+            fold_curve: FoldCurve::EaseOut,
+            fold_duration_ms: 150,
             ..BarConfig::default()
         }
     }
@@ -7683,6 +7814,89 @@ mod fold_tests {
     #[test]
     fn fullscreen_elsewhere_does_not_hide_this_bar() {
         assert_eq!(decide(&cfg(false, false), 7, 9, true, false), FoldTarget::Shown);
+    }
+
+    fn slide_app() -> (App, Bar) {
+        let (mut a, mut b) = folding_app();
+        a.bar.fold_style = FoldStyle::Slide;
+        a.bar.fold_curve = FoldCurve::Spring;
+        a.bar.fold_duration_ms = 300;
+        a.bar.fold_bounce = 50;
+        b.fold.style = FoldStyle::Slide;
+        (a, b)
+    }
+
+    /// A folded sliding bar is wholly off its edge and reserves nothing, with
+    /// the sheet still its full size.
+    #[test]
+    fn a_slid_bar_leaves_the_screen_and_gives_up_its_zone() {
+        let (mut a, mut b) = slide_app();
+        a.bar.fold_duration_ms = 0;
+        commit(&a.bar, &mut b.fold, FoldTarget::Folded, std::time::Instant::now());
+        for edge in [BarPosition::Top, BarPosition::Bottom] {
+            let g = b.fold.geometry(edge);
+            assert_eq!(g.height, ec_ui::tokens::bar::PILL_H as u32);
+            assert_eq!(g.zone, -1);
+            let margin = if edge == BarPosition::Top {
+                g.margin.0
+            } else {
+                g.margin.2
+            };
+            assert_eq!(margin, -(g.height as i32));
+        }
+    }
+
+    /// The unfold bounces past its rest and settles on it; the windows' zone
+    /// never passes the shown one.
+    #[test]
+    fn a_bouncing_unfold_overshoots_the_bar_but_not_the_zone() {
+        let (a, mut b) = slide_app();
+        let t0 = std::time::Instant::now();
+        let shown = b.fold.geometry(BarPosition::Top);
+        b.fold.target = FoldTarget::Folded;
+        b.fold.height = 0;
+        b.fold.to_h = 0;
+        commit(&a.bar, &mut b.fold, FoldTarget::Shown, t0);
+        let mut deepest = 0;
+        for n in 1..=20 {
+            advance(&a.bar, &mut b.fold, t0 + std::time::Duration::from_millis(n * 16));
+            let g = b.fold.geometry(BarPosition::Top);
+            deepest = deepest.max(g.margin.0);
+            assert!(g.zone + g.margin.0 <= shown.zone + shown.margin.0, "{g:?}");
+        }
+        assert!(deepest > shown.margin.0, "it never overshot: {deepest}");
+        assert!(b.fold.pill());
+        assert_eq!(b.fold.geometry(BarPosition::Top), shown);
+    }
+
+    #[test]
+    fn no_bounce_no_overshoot() {
+        let (mut a, mut b) = slide_app();
+        a.bar.fold_bounce = 0;
+        let t0 = std::time::Instant::now();
+        b.fold.target = FoldTarget::Folded;
+        b.fold.height = 0;
+        b.fold.to_h = 0;
+        commit(&a.bar, &mut b.fold, FoldTarget::Shown, t0);
+        for n in 1..=20 {
+            advance(&a.bar, &mut b.fold, t0 + std::time::Duration::from_millis(n * 16));
+            assert!(b.fold.height <= b.fold.air.shown_height());
+        }
+    }
+
+    /// Both styles read the same decision; a style change lands a folded bar
+    /// on the other style's rest at once.
+    #[test]
+    fn a_restyle_lands_on_the_new_rest() {
+        let (mut a, mut b) = slide_app();
+        a.bar.fold_duration_ms = 0;
+        commit(&a.bar, &mut b.fold, FoldTarget::Folded, std::time::Instant::now());
+        a.bar.fold_style = FoldStyle::Strip;
+        b.fold.restyle(&a.bar);
+        assert_eq!(b.fold.sheet_height(), a.bar.fold_height);
+        a.bar.fold_style = FoldStyle::Slide;
+        b.fold.restyle(&a.bar);
+        assert_eq!(b.fold.height, 0);
     }
 
     fn folding_app() -> (App, Bar) {
@@ -7935,7 +8149,10 @@ mod fold_tests {
     /// `Hidden` gives the zone up entirely; `Folded` keeps its sliver.
     #[test]
     fn hidden_surrenders_the_exclusive_zone() {
-        let bar = BarConfig::default();
+        let bar = BarConfig {
+            fold_style: FoldStyle::Strip,
+            ..BarConfig::default()
+        };
         assert_eq!(
             target_height(&bar, FoldTarget::Hidden, Air::default()),
             HIDDEN_HEIGHT
@@ -8019,6 +8236,7 @@ mod fold_tests {
         }
         // And a fold step moves the region, not the size.
         let b = a.bars.get_mut(&id).unwrap();
+        b.fold.style = FoldStyle::Strip;
         b.fold.target = FoldTarget::Folded;
         b.fold.height = 12;
         assert_eq!(surface_h(&a, &a.bars[&id]), steady);
@@ -8091,6 +8309,7 @@ mod fold_tests {
         }
         // And a fold step moves the region, not the size.
         let b = a.bars.get_mut(&id).unwrap();
+        b.fold.style = FoldStyle::Strip;
         b.fold.target = FoldTarget::Folded;
         b.fold.height = 12;
         assert_eq!(surface_h(&a, &a.bars[&id]), steady);

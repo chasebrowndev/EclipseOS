@@ -576,7 +576,7 @@ mod tests {
         menu.fold_update(pending(2, 40));
         assert_eq!(menu.update, Some(Pending { total: 40 }));
         menu.fold_update(Update::Unavailable);
-        assert_eq!(menu.update, None, "checkupdates missing: never offered");
+        assert_eq!(menu.update, None, "check failed: never offered");
     }
 
     #[test]

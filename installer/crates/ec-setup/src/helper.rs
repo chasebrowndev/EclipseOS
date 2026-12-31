@@ -273,12 +273,14 @@ pub fn fake_script(
         pct,
         msg: msg.to_owned(),
         failed: false,
+        enroll_code: None,
     };
     let fail = |stage: Stage, pct: u8, msg: &str| Progress {
         stage,
         pct,
         msg: msg.to_owned(),
         failed: true,
+        enroll_code: None,
     };
 
     if !valid_by_id(&plan.disk_by_id)
@@ -319,7 +321,12 @@ pub fn fake_script(
         ev(Stage::User, 88, "creating the user"),
         ev(Stage::Seed, 94, "carrying your settings over"),
         ev(Stage::Units, 98, "enabling services"),
-        ev(Stage::Done, 100, "installed"),
+        // The dry run shows the screen as the real one will: with a code. This
+        // one belongs to no machine.
+        Progress {
+            enroll_code: Some("dryrun22".to_owned()),
+            ..ev(Stage::Done, 100, "installed")
+        },
     ]);
 
     let Some(at) = cfg.fail_at else {

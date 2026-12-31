@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# ADR 0144: create this machine's Secure Boot signing key. One key signs the
+# Limine stub, the kernels and the DKMS modules (NVIDIA). It lives only here,
+# root-only; nothing in the repo or on the medium holds a private key.
+#
+#   eclipseos-sb-keygen            create it if missing; print nothing
+#   eclipseos-sb-keygen --force    replace it (the old one must be un-enrolled)
+#   --keydir D --keypath P --dkms-dir D --hostname H   (or EOS_SB_* in the environment)
+set -euo pipefail
+
+KEYDIR="${EOS_SB_KEYDIR:-/var/lib/eclipseos/secureboot}"
+# Where the key will be seen from at run time, when it is being written into a
+# target mounted somewhere else (the installer writes /mnt/var/lib/... and DKMS
+# on the installed system must read /var/lib/...).
+KEYPATH="${EOS_SB_KEYPATH:-}"
+DKMS_DIR="${EOS_SB_DKMS_DIR:-/etc/dkms/framework.conf.d}"
+HOSTNAME_CN="${EOS_SB_HOSTNAME:-}"
+force=0
+# The same settings as flags, for callers that cannot set an environment (the
+# graphical installer's helper runs programs from a closed argv set).
+while (($#)); do
+  case "$1" in
+    --force) force=1; shift ;;
+    --keydir) KEYDIR="$2"; shift 2 ;;
+    --keypath) KEYPATH="$2"; shift 2 ;;
+    --dkms-dir) DKMS_DIR="$2"; shift 2 ;;
+    --hostname) HOSTNAME_CN="$2"; shift 2 ;;
+    *) echo "eclipseos-sb-keygen: unknown argument '$1'" >&2; exit 2 ;;
+  esac
+done
+KEYPATH="${KEYPATH:-$KEYDIR}"
+
+if [[ -f "$KEYDIR/mok.key" && -f "$KEYDIR/mok.crt" && $force -eq 0 ]]; then
+  [[ -f "$KEYDIR/mok.cer" ]] || openssl x509 -in "$KEYDIR/mok.crt" -outform DER -out "$KEYDIR/mok.cer"
+  exit 0
+fi
+
+umask 077
+install -d -m 0700 "$KEYDIR"
+host="${HOSTNAME_CN:-$(cat /etc/hostname 2>/dev/null || echo eclipseos)}"
+# codeSigning is what the kernel's module verifier and shim both want. Not a
+# CA: a stolen key cannot mint further trusted keys, and the kernel's machine
+# keyring takes a leaf as it is.
+openssl req -new -x509 -newkey rsa:3072 -sha256 -nodes -days 36500 \
+  -keyout "$KEYDIR/mok.key.new" -out "$KEYDIR/mok.crt.new" \
+  -subj "/CN=EclipseOS Secure Boot ($host)/" \
+  -addext "basicConstraints=critical,CA:FALSE" \
+  -addext "keyUsage=critical,digitalSignature" \
+  -addext "extendedKeyUsage=codeSigning" \
+  -addext "subjectKeyIdentifier=hash" 2>/dev/null
+mv -f "$KEYDIR/mok.key.new" "$KEYDIR/mok.key"
+mv -f "$KEYDIR/mok.crt.new" "$KEYDIR/mok.crt"
+openssl x509 -in "$KEYDIR/mok.crt" -outform DER -out "$KEYDIR/mok.cer"
+chmod 0600 "$KEYDIR/mok.key"
+chmod 0644 "$KEYDIR/mok.crt" "$KEYDIR/mok.cer"
+
+# DKMS signs every module it builds (NVIDIA) with this key. Written here, not
+# shipped in the package, so the file only exists where the key does.
+dkms_dir="$DKMS_DIR"
+install -d -m 0755 "$dkms_dir"
+cat >"$dkms_dir/eclipseos-secureboot.conf" <<DKMS
+# eclipseos-sb-keygen (ADR 0144)
+mok_signing_key="$KEYPATH/mok.key"
+mok_certificate="$KEYPATH/mok.crt"
+DKMS
+chmod 0644 "$dkms_dir/eclipseos-secureboot.conf"

@@ -2790,6 +2790,12 @@ interpolated one, so an agent never clicks where a window was mid-flight.
 This is the single most important interaction between effects and the agent
 protocol.
 
+*(2026-12-29, owner ruling)* `window-open` also offers `rise` and `drop` (from
+off the bottom or top edge) and `window-close` offers `swipe-down` and
+`swipe-up`. Prompts have their own events, `prompt-open` (default `rise`,
+spring) and `prompt-close` (default `swipe-down`, calm), which cover the OS's
+prompt windows and the compositor-drawn prompts (COMP-10 §5).
+
 ---
 
 ## 10. Performance Targets (restated from COMP-14, measured on F-04 hw)
@@ -4878,6 +4884,13 @@ on the event loop while PAM runs.
   the opaque panel is drawn instead, never a see-through one. The prompt is
   still the last pass, never in a capture target, and not drawn under the
   session lock.
+- *(amended ADR 0128, 2026-12-29)* The phrase frame, the untrusted block and
+  the entry field are no longer opaque on the glass panel: each is a tinted
+  pane over the same blur floor, and every text colour on the body or a cell
+  holds 4:1 over any backdrop the scrim leaves. The adaptive tint (ADR 0092)
+  is fixed on. A prompt may animate in and out (COMP-02 §9, built-in styles
+  only): the entrance ends before the prompt is armed, a closing prompt takes
+  no input, and a moving panel is never drawn translucent without its blur.
 - Renders in the compositor process only; no IPC in the render path, so a
   hung `policyd` cannot blank the prompt that is waiting on it.
 

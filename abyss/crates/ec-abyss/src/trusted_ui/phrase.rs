@@ -136,14 +136,8 @@ fn store(phrase: &Phrase) -> std::io::Result<()> {
 }
 
 const HEADING: &str = "Set your personal secret";
-const BODY: &str = "This screen only ever appears after you press Super+Space, or choose \
-Change secret phrase in the emergency panel. \
-If it appears any other way, it is not EclipseOS: do not type here. \
-Every genuine EclipseOS prompt will show this phrase at the top. \
-Pick something you will recognise. It is not a password: it shows whenever \
-a prompt does, including while sharing your screen, so do not reuse one.";
-const WELL: &str = "Rules:";
-const RULES: &str = "4 to 48 characters: letters, digits, spaces and punctuation.";
+const BODY: &str = "This screen only ever appears after you press Super+Space, or choose Change secret phrase in the emergency panel. Otherwise, do not type here. Every real prompt shows this phrase. It is not a password, and shows even while you share your screen. 4 to 48 characters.";
+const WELL: &str = "New phrase:";
 const SHORT: &str = "That was too short. Use at least 4 characters.";
 const LONG: &str = "That was too long. Use at most 48 characters.";
 const UNPRINTABLE: &str = "Use only letters, digits, spaces and punctuation.";
@@ -160,7 +154,7 @@ fn modal(refused: Option<Refused>) -> Option<Modal> {
         warning,
         BODY,
         WELL,
-        RULES,
+        "",
         vec![
             Button {
                 label: "Later",
@@ -204,9 +198,7 @@ fn open_entry(state: &mut AbyssState) -> bool {
 }
 
 const CHANGE_HEADING: &str = "Change your personal secret?";
-const CHANGE_BODY: &str =
-    "The phrase at the top of this prompt is the one in use. Change it only from here: \
-EclipseOS never asks for it anywhere else.";
+const CHANGE_BODY: &str = "The phrase above is in use now. EclipseOS never asks for it anywhere else.";
 
 /// The panel's "Change secret phrase": confirm first, then entry. With no
 /// phrase set this is plain first entry.
@@ -219,8 +211,8 @@ pub fn prompt_change(state: &mut AbyssState) -> bool {
         CHANGE_HEADING,
         None,
         CHANGE_BODY,
-        "Next:",
-        "A new phrase replaces this one on every prompt.",
+        "",
+        "",
         vec![
             Button {
                 label: "Keep it",

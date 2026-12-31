@@ -30,6 +30,10 @@ pub struct Paths {
     pub pkg_list: PathBuf,
     pub packaging_key: PathBuf,
     pub live_pacman_conf: PathBuf,
+    /// The medium's `eclipseos-sb-keygen` (ADR 0144). Looked for in preflight so
+    /// a medium without it is refused before the disk is touched, not after the
+    /// target is partitioned.
+    pub sb_keygen: PathBuf,
     /// The live-side pacman.conf handed to `pacstrap -C`. Not part of the target.
     pub install_pacman_conf: PathBuf,
     /// The live medium's mirror list; rotated between pacstrap attempts so a
@@ -79,6 +83,7 @@ impl Paths {
             pkg_list: "/root/eclipseos-packages.txt".into(),
             packaging_key: "/root/eclipseos-packaging.asc".into(),
             live_pacman_conf: "/etc/pacman.conf".into(),
+            sb_keygen: "/usr/bin/eclipseos-sb-keygen".into(),
             install_pacman_conf: "/root/eclipseos-install-pacman.conf".into(),
             mirrorlist: "/etc/pacman.d/mirrorlist".into(),
             retry_backoff: Duration::from_secs(5),
