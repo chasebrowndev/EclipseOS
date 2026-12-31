@@ -20,8 +20,11 @@ use smithay::{
             gles::GlesRenderer,
         },
     },
+    desktop::utils::{output_update, send_frames_surface_tree},
     input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
-    utils::{Physical, Point, Scale, Transform},
+    output::Output,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Physical, Point, Rectangle, Scale, Transform},
     wayland::compositor::with_states,
 };
 
@@ -29,11 +32,13 @@ use std::{
     collections::HashMap,
     sync::atomic::{AtomicU32, Ordering},
     sync::Arc,
+    time::Duration,
 };
 
 use ec_theme::Rgba;
 
 use crate::{
+    cursor_anim::Pose,
     cursor_theme::Theme,
     nib::{self, Shape},
     AbyssRenderElement,
@@ -88,8 +93,11 @@ pub(crate) fn fill_for(accent: u32) -> [u8; 4] {
 #[cfg(test)]
 const MIN_CURSOR_PLANE: u32 = 64;
 
-/// The built-in Nib shapes, rasterised once per `(shape, scale, accent)` and
-/// kept. They are memory buffers rather than textures on purpose: smithay only
+/// An uploaded pointer image and its hotspot.
+type Raster = (MemoryRenderBuffer, Point<i32, Physical>);
+
+/// The built-in Nib shapes, rasterised once per `(shape, scale, accent, pose)`
+/// and kept. They are memory buffers rather than textures on purpose: smithay only
 /// scans an element out on a plane when it has underlying storage (COMP-02 §5),
 /// and a texture element has none, so the pointer would always be composited.
 /// A new accent drops the whole cache (new ids, so the renderer re-uploads and
@@ -101,7 +109,7 @@ pub struct Fallback {
     /// `XCURSOR_SIZE` (logical px, 24 when unset): the built-ins scale by
     /// `base / 24`, the same factor an X client or a theme applies.
     base: Option<u32>,
-    shapes: HashMap<(Shape, u32), (MemoryRenderBuffer, Point<i32, Physical>)>,
+    shapes: HashMap<(Shape, u32, Pose), Raster>,
     themed: Themed,
 }
 
@@ -197,9 +205,25 @@ impl Fallback {
         nib::unit_px_for_nominal(nib::nominal_for_scale(base, scale as f32))
     }
 
-    /// The built-in buffer and hotspot (device px) for `shape` at output
-    /// `scale` in the current accent. Rasterised on first use only.
-    fn builtin(&mut self, shape: Shape, scale: f64) -> (&MemoryRenderBuffer, Point<i32, Physical>) {
+    /// Whether a theme image, not the built-in art, draws `icon` at `scale`.
+    /// Theme images do not animate.
+    pub fn is_themed(&self, icon: CursorIcon, scale: f64) -> bool {
+        self.themed
+            .theme
+            .as_ref()
+            .is_some_and(|t| t.frame(icon, scale).is_some())
+    }
+
+    /// The built-in buffer and hotspot (device px) for `shape` in `pose` at
+    /// output `scale` in the current accent. Rasterised on first use only. The
+    /// hotspot returned includes the pose's shake, so subtracting it from the
+    /// pointer position moves the image and nothing else.
+    fn builtin(
+        &mut self,
+        shape: Shape,
+        scale: f64,
+        pose: Pose,
+    ) -> (&MemoryRenderBuffer, Point<i32, Physical>) {
         let accent = ACCENT.load(Ordering::Relaxed);
         if self.accent != Some(accent) {
             self.shapes.clear();
@@ -207,10 +231,10 @@ impl Fallback {
         }
         // Scales are quantised to 1/256 for the key; fractional scales are
         // multiples of 1/120 so this never merges two real ones.
-        let key = (shape, (scale * 256.0).round() as u32);
+        let key = (shape, (scale * 256.0).round() as u32, pose.raster());
         let px_per_unit = self.unit_px(scale);
         let (buf, hot) = self.shapes.entry(key).or_insert_with(|| {
-            let img = nib::render(shape, px_per_unit, fill_rgb(fill_for(accent)));
+            let img = nib::render_posed(shape, px_per_unit, fill_rgb(fill_for(accent)), pose.raster());
             let buf = MemoryRenderBuffer::from_slice(
                 &img.bgra,
                 Fourcc::Argb8888,
@@ -221,7 +245,8 @@ impl Fallback {
             );
             (buf, Point::from((img.hot.0 as i32, img.hot.1 as i32)))
         });
-        (&*buf, *hot)
+        let shake = (f32::from(pose.shake) * px_per_unit).round() as i32;
+        (&*buf, Point::from((hot.x - shake, hot.y)))
     }
 }
 
@@ -263,10 +288,7 @@ const TINY_CLIENT_CURSOR: f64 = 24.0;
 /// Is `surface` the X server's unscaled core cursor on a scaled output? Only
 /// there: at scale 1 that bitmap is the right size, and a Wayland client sizes
 /// its own cursor for the output. It is drawn as the built-in arrow instead.
-fn is_tiny_client_cursor(
-    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
-    scale: Scale<f64>,
-) -> bool {
+fn is_tiny_client_cursor(surface: &WlSurface, scale: Scale<f64>) -> bool {
     if scale.x < 1.25 {
         return false;
     }
@@ -278,14 +300,43 @@ fn is_tiny_client_cursor(
         })
 }
 
-/// Elements for the pointer at `location` (output-local, logical). Empty when
-/// the cursor is hidden.
+/// Send the client's cursor surface what a drawn surface is owed on `output`:
+/// `wl_surface.enter` / `leave` for it and its subsurfaces and, while the
+/// pointer is `on_output`, the frame callbacks. A cursor surface is in neither
+/// the space nor the layer map, so without this a client animating its pointer
+/// with `wl_surface.frame` stops after one image.
+pub fn send_frames(surface: &WlSurface, output: &Output, on_output: bool, time: Duration) {
+    // Any overlap will do: a cursor belongs to the output its pointer is on.
+    let everywhere = Rectangle::new((i32::MIN / 2, i32::MIN / 2).into(), (i32::MAX, i32::MAX).into());
+    output_update(output, on_output.then_some(everywhere), surface);
+    if on_output {
+        send_frames_surface_tree(surface, output, time, Some(Duration::ZERO), |_, _| {
+            Some(output.clone())
+        });
+    }
+}
+
+/// Elements for the resting pointer at `location` (output-local, logical).
+/// Empty when the cursor is hidden.
 pub fn elements(
     renderer: &mut GlesRenderer,
     status: &CursorImageStatus,
     fallback: &mut Fallback,
     location: Point<f64, smithay::utils::Logical>,
     scale: Scale<f64>,
+) -> Vec<AbyssRenderElement> {
+    elements_posed(renderer, status, fallback, location, scale, Pose::REST)
+}
+
+/// [`elements`] in one frame of the pointer's motion. Only the built-in shapes
+/// move; a client surface and a theme image are drawn as they are.
+pub fn elements_posed(
+    renderer: &mut GlesRenderer,
+    status: &CursorImageStatus,
+    fallback: &mut Fallback,
+    location: Point<f64, smithay::utils::Logical>,
+    scale: Scale<f64>,
+    pose: Pose,
 ) -> Vec<AbyssRenderElement> {
     let default;
     let status = match status {
@@ -345,7 +396,7 @@ pub fn elements(
                     }
                 };
             }
-            let (buffer, hot) = fallback.builtin(shape_for(*icon), scale.x);
+            let (buffer, hot) = fallback.builtin(shape_for(*icon), scale.x, pose);
             let tip: Point<i32, Physical> = location.to_physical_precise_round(scale);
             let pos = tip.to_f64() - hot.to_f64();
             match MemoryRenderBufferRenderElement::from_buffer(
@@ -443,7 +494,7 @@ mod tests {
                 let img = nib::render(shape, nib::UNIT_PX_AT_1X * scale as f32, 0xf2c33c);
                 assert!(img.width <= MIN_CURSOR_PLANE && img.height <= MIN_CURSOR_PLANE);
                 assert!(img.bgra.iter().any(|b| *b != 0));
-                let (_, hot) = fallback.builtin(shape, scale);
+                let (_, hot) = fallback.builtin(shape, scale, Pose::REST);
                 assert!(
                     hot.x >= 0 && hot.y >= 0 && (hot.x as u32) < img.width && (hot.y as u32) < img.height
                 );
@@ -463,13 +514,13 @@ mod tests {
     fn fallback_builds_once_and_reuses_the_buffer() {
         let _g = accent_lock();
         let mut fallback = Fallback::default();
-        let first: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 1.5).0;
-        let second: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 1.5).0;
+        let first: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 1.5, Pose::REST).0;
+        let second: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 1.5, Pose::REST).0;
         assert!(
             std::ptr::eq(first, second),
             "one buffer, so the texture upload is cached"
         );
-        let other: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 2.0).0;
+        let other: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 2.0, Pose::REST).0;
         assert!(!std::ptr::eq(first, other), "a new scale is its own buffer");
     }
 
@@ -528,16 +579,41 @@ mod tests {
         let _g = accent_lock();
         set_accent(0x4da3ff);
         let mut fallback = Fallback::default();
-        let first: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 1.0).0;
+        let first: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 1.0, Pose::REST).0;
         assert_eq!(fallback.accent, Some(0x4da3ff));
-        let again: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 1.0).0;
+        let again: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 1.0, Pose::REST).0;
         assert!(std::ptr::eq(first, again), "unchanged accent reuses the buffer");
-        fallback.builtin(Shape::Beam, 1.0);
+        fallback.builtin(Shape::Beam, 1.0, Pose::REST);
         assert_eq!(fallback.shapes.len(), 2);
         set_accent(0xff5c8a);
-        fallback.builtin(Shape::Default, 1.0);
+        fallback.builtin(Shape::Default, 1.0, Pose::REST);
         assert_eq!(fallback.accent, Some(0xff5c8a), "a new accent rebuilds");
         assert_eq!(fallback.shapes.len(), 1, "the stale accent's buffers are dropped");
         set_accent(0xf2c33c);
+    }
+
+    #[test]
+    fn posed_frames_are_cached_and_the_shake_only_moves_the_image() {
+        let _g = accent_lock();
+        let mut fallback = Fallback::default();
+        let pose = Pose {
+            press: 100,
+            ..Pose::REST
+        };
+        let first: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 2.0, pose).0;
+        let again: *const MemoryRenderBuffer = fallback.builtin(Shape::Default, 2.0, pose).0;
+        assert!(std::ptr::eq(first, again));
+        assert_eq!(fallback.shapes.len(), 1);
+
+        let (buf, hot) = fallback.builtin(Shape::NotAllowed, 2.0, Pose::REST);
+        let (rest, rest_hot): (*const MemoryRenderBuffer, _) = (buf, hot);
+        let shaken = Pose {
+            shake: -3,
+            ..Pose::REST
+        };
+        let (buf, hot) = fallback.builtin(Shape::NotAllowed, 2.0, shaken);
+        assert!(std::ptr::eq(rest, buf), "one raster for every shake offset");
+        // -3 grid units at 1.2 px each, to the left.
+        assert_eq!((hot.x, hot.y), (rest_hot.x + 4, rest_hot.y));
     }
 }

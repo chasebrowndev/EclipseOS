@@ -1072,6 +1072,22 @@ impl Config {
         }
     }
 
+    pub(crate) fn apply_updates(&mut self, node: &KdlNode) {
+        let Some(children) = node.children() else { return };
+        for n in children.nodes() {
+            match n.name().value() {
+                "notify" => match arg(n).and_then(KdlValue::as_string).and_then(UpdateNotify::parse) {
+                    Some(v) => self.updates.notify = v,
+                    None => self.reject(
+                        n,
+                        "updates notify must be \"daily\", \"weekly\", \"monthly\" or \"off\"",
+                    ),
+                },
+                _ => self.unknown_key(n, "updates", "updates key"),
+            }
+        }
+    }
+
     pub(crate) fn apply_power(&mut self, node: &KdlNode) {
         let Some(children) = node.children() else { return };
         for n in children.nodes() {

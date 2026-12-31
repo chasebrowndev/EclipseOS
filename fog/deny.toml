@@ -37,6 +37,20 @@ ignore = [
     # dependency of iced_futures. Revisit when iced drops wasmtimer or moves
     # it off pin-utils.
     "RUSTSEC-2026-0441",
+
+    # RUSTSEC-2026-0206 — `rustybuzz` is unmaintained. Mirrored from
+    # shell/deny.toml: it enters with ec-ui's iced `svg` feature, and Fog only
+    # shapes SVG it ships or reads from the local system.
+    "RUSTSEC-2026-0206",
+    # RUSTSEC-2026-0370/0371/0372 — `zvariant`, `zbus_names` and
+    # `zvariant_derive` are flagged unmaintained (folded into zbus 6). Not
+    # vulnerabilities, and zbus 5 has no safe upgrade to them. They come in
+    # through zbus, which udisks2 over D-Bus needs (ec-fog-daemon's `udisks`,
+    # the same zbus 5 line as shell/ and apotheosis/). Revisit when that
+    # moves to zbus 6, which has no blocking API, so the sync design changes too.
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0372",
 ]
 
 # Must be compatible with AGPL-3.0-only distribution. GPLv2-only is
@@ -65,6 +79,9 @@ allow = [
 exceptions = [
     { crate = "clipboard-win", allow = ["BSL-1.0"] },
     { crate = "error-code", allow = ["BSL-1.0"] },
+    # Mirrored from shell/deny.toml: only rav1e's AVIF encoder under ec-ui's
+    # iced `image` feature, linked and never called.
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
 ]
 
 [bans]

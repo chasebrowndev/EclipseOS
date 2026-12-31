@@ -46,7 +46,7 @@ stty raw -echo
 printf '\033[?2031h'
 q() { printf '\033]11;?\033\\'; timeout --foreground 0.3 cat >> "$D/log"; }
 i=0
-until grep -q 'f4f4/f1f1/eaea' "$D/log" 2>/dev/null || [ $i -ge 60 ]; do q; i=$((i+1)); done
+until grep -q 'fafa/f9f9/f6f6' "$D/log" 2>/dev/null || [ $i -ge 60 ]; do q; i=$((i+1)); done
 touch "$D/ready"
 i=0
 until [ -e "$D/go" ] || [ $i -ge 300 ]; do timeout --foreground 0.1 cat >> "$D/log"; i=$((i+1)); done
@@ -159,7 +159,7 @@ fn abyss_theme_is_the_default_and_a_flip_reports_2031() {
     }
     let l = log(&out);
     assert!(
-        l.contains("\x1b]11;rgb:f4f4/f1f1/eaea"),
+        l.contains("\x1b]11;rgb:fafa/f9f9/f6f6"),
         "OSC 11 answers the Abyss base: {l:?}"
     );
 

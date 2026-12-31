@@ -18,6 +18,17 @@ single-file `abyss.kdl` into the two.
 
 KDL v2: booleans are `#true` and `#false`, never bare `true`.
 
+From a shell or an agent, use `ec-ctl` ([EC-CTL.md](EC-CTL.md)); the value is
+typed by the setting's type, so `true`, not `#true`:
+
+```sh
+ec-ctl set KEY=VALUE [KEY=VALUE...]     # several pairs are one atomic write
+ec-ctl set KEY='["a","b"]'              # a list of strings; '[]' empties it
+ec-ctl config add KEY ITEM...           # also: config remove KEY ITEM...
+ec-ctl unset KEY...                     # back to the default
+ec-ctl config list --json               # also: config describe KEY --json
+```
+
 Add-ons are not configured here (ADR 0066). An installed add-on package's
 manifest in `/usr/share/eclipse/addons/` turns on hooks; no key in either file
 can. `get_config` reports them on every reply as `addons: [{"id", "name",
@@ -396,6 +407,12 @@ Legacy forms still load, and `ec-ctl config migrate` rewrites them: `enabled #fa
 | `misc.secondary-compositing` | bool | `#false` | restart | Composite outputs wired to a secondary GPU on that GPU (needs it to sample the primary GPU's client buffers). Off by default: the primary GPU renders every output and the secondary's screen receives a copy, as other compositors do. Ignored in `dedicated`, which always copies. |
 | `misc.discrete-gpu-apps` | list of strings | _empty_ | live | Desktop-entry ids (the `.desktop` file's name without the suffix) always launched on the discrete GPU in `hybrid` mode, on top of the entries that ask for it themselves (`PrefersNonDefaultGPU`). |
 | `misc.terminal-command` | string | _unset_ | live | Terminal emulator used to launch `Terminal=true` .desktop entries (`$term -e <argv>`). Unset: those entries are dropped from the app index rather than shown and refused, whatever `launcher.search.terminal-apps` says. |
+
+### `updates`
+
+| setting | type | default | reload | what it does |
+| --- | --- | --- | --- | --- |
+| `updates.notify` | daily \| weekly \| monthly \| off | `"weekly"` | live | How often the taskbar reminds you that updates are waiting. A new EclipseOS release or a security fix is announced at once; `off` silences both. |
 
 ### `setup`
 

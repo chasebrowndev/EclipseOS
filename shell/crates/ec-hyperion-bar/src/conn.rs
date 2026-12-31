@@ -6,6 +6,8 @@
 //! reconnects rather than failing forever — the bar must not need a restart
 //! because the compositor did.
 
+use std::time::Duration;
+
 use ec_ipc::{Client, Error, EventKind};
 use ec_ui::tokens::popup::Anchor;
 use serde_json::{json, Value};
@@ -30,6 +32,8 @@ pub const KINDS: &[EventKind] = &[
 /// not listening leaves the bar in its ordinary always-open state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BarConfig {
+    /// `updates.notify` as an interval; `None` is off, or not read yet.
+    pub update_reminders: Option<Duration>,
     pub fold_when_inactive: bool,
     pub fold_style: FoldStyle,
     pub fold_height: u32,
@@ -155,9 +159,12 @@ pub enum BarPosition {
     Bottom,
 }
 
+const DAY: u64 = 24 * 60 * 60;
+
 impl Default for BarConfig {
     fn default() -> Self {
         BarConfig {
+            update_reminders: None,
             fold_when_inactive: false,
             fold_style: FoldStyle::Slide,
             fold_height: 4,
@@ -589,9 +596,20 @@ impl Conn {
         let Some(keys) = v.get("keys").and_then(Value::as_array) else {
             return cfg;
         };
+        // Weekly unless the key below says otherwise, which is also what an
+        // older compositor without it gets. No reply at all stays silent.
+        cfg.update_reminders = Some(Duration::from_secs(7 * DAY));
         for key in keys {
             let value = key.get("value");
             match key.get("path").and_then(Value::as_str) {
+                Some("updates.notify") => {
+                    cfg.update_reminders = match value.and_then(Value::as_str) {
+                        Some("daily") => Some(Duration::from_secs(DAY)),
+                        Some("monthly") => Some(Duration::from_secs(30 * DAY)),
+                        Some("off") => None,
+                        _ => Some(Duration::from_secs(7 * DAY)),
+                    };
+                }
                 Some("bar.fold-when-inactive") => {
                     if let Some(b) = value.and_then(Value::as_bool) {
                         cfg.fold_when_inactive = b;

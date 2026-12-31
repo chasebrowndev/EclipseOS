@@ -353,19 +353,13 @@ impl Upgrade {
         matches!(self.apply, Apply::Running | Apply::Installed)
     }
 
-    /// The button may be pressed: an Eclipse package is pending (what the bar
-    /// requires), logind offers Reboot, the feed is connected, and nothing runs.
+    /// The button may be pressed: anything is pending (the bar's power menu
+    /// stays Eclipse-only, ADR 0085), logind offers Reboot, the feed is connected, and nothing runs.
     pub fn can_update(&self) -> bool {
         self.cmd.is_some()
             && self.reboot_offered
             && !self.busy()
-            && matches!(
-                self.check,
-                Some(Update::Pending {
-                    eclipse_pending: true,
-                    ..
-                })
-            )
+            && matches!(self.check, Some(Update::Pending { total: 1.., .. }))
     }
 
     /// Fold a service update: a check result, or an event of the apply.
@@ -597,7 +591,7 @@ pub fn pump_once(
 
 /// The update feed: runs `ec_services::updates` on its own thread, forwards
 /// every result and event, and takes the apply command. The service runs
-/// `checkupdates` once when it starts and every half hour after, so opening
+/// the check once when it starts and every half hour after, so opening
 /// the page rechecks. It lives while the page shows, or while an upgrade runs.
 pub fn feed() -> Subscription<Message> {
     Subscription::run(|| {
@@ -672,7 +666,7 @@ pub fn update_summary(state: Option<&Update>, apply: &Apply) -> Summary {
         Some(Update::Unavailable) => say(
             "Unable to check for updates",
             None,
-            "The check did not finish. It needs checkupdates (pacman-contrib) and a network link.",
+            "The check did not finish. It needs a network link.",
         ),
         // Events are folded into `Apply`; they are never a check result.
         Some(Update::Event(_)) => say("Checking for updates", None, ""),
@@ -1243,7 +1237,7 @@ mod tests {
             eclipse_pending: false,
             eclipse: vec![],
         });
-        assert!(!u.can_update(), "system packages alone are not offered");
+        assert!(u.can_update(), "Arch packages alone can be updated here");
         assert!(!Upgrade::default().can_update());
     }
 
@@ -1433,7 +1427,7 @@ mod tests {
         }
         impl Runner for Fake {
             fn capture(&self, argv: &[String], _: Duration) -> Result<Captured, RunError> {
-                assert_eq!(argv[0], "checkupdates");
+                assert!(["unshare", "pacman"].contains(&argv[0].as_str()), "{argv:?}");
                 Ok(Captured {
                     code: Some(0),
                     stdout: "eclipseos-abyss 1-1 -> 2-1\nglibc 1-1 -> 2-1\n".into(),

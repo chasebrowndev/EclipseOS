@@ -66,7 +66,7 @@ use smithay::{
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::Display,
     },
-    utils::{Buffer as BufferCoord, DeviceFd, Physical, Rectangle, Scale, Size, Transform},
+    utils::{Buffer as BufferCoord, DeviceFd, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
         dmabuf::{DmabufFeedbackBuilder, DmabufState},
         drm_syncobj::{supports_syncobj_eventfd, DrmSyncobjState},
@@ -2027,6 +2027,25 @@ pub fn schedule_render(state: &mut AbyssState) {
     }
 }
 
+/// Mark dirty only the outputs `reaches` says the pointer can show on: a moving
+/// cursor (`input::cursor_anim`) must not cost the other outputs a frame.
+pub fn schedule_cursor_render(
+    state: &mut AbyssState,
+    reaches: fn(Rectangle<i32, Logical>, Point<f64, Logical>) -> bool,
+) {
+    let (space, pointer) = (&state.space, state.pointer_location);
+    if let Some(drm) = state.drm.as_mut() {
+        for o in drm.outputs.iter_mut() {
+            if space
+                .output_geometry(&o.output)
+                .is_some_and(|g| reaches(g, pointer))
+            {
+                o.needs_render = true;
+            }
+        }
+    }
+}
+
 /// End of a dispatch round (COMP-02 §2, ADR 0105 step B1): composite what the
 /// round dirtied, then service captures. An output with a frame in flight picks
 /// the new content up at its VBlank, which keeps `render_frame` calls
@@ -2206,6 +2225,16 @@ fn render_output(state: &mut AbyssState, index: usize) {
     if !state.outputs.get(out_id).map(|e| e.powered).unwrap_or(true) {
         return;
     }
+    // The pointer's frame for this instant. Over a prompt it rests.
+    let themed = matches!(
+        &state.cursor_status,
+        smithay::input::pointer::CursorImageStatus::Named(icon)
+            if state.drm.as_ref().is_some_and(|d| {
+                let scale = state.outputs.get(out_id).map_or(1.0, |e| e.output.current_scale().fractional_scale());
+                d.cursor.is_themed(*icon, scale)
+            })
+    );
+    let pose = crate::input::cursor_anim::tick(state, !arrow && !themed);
     // What the window switcher, overview or a hover preview draws on this
     // output is decided here, from the whole state, before the renderer is
     // borrowed out of it.
@@ -2291,12 +2320,13 @@ fn render_output(state: &mut AbyssState, index: usize) {
             scale,
         ));
     } else if selecting {
-        elements.extend(crate::render::cursor::elements(
+        elements.extend(crate::render::cursor::elements_posed(
             renderer,
             &state.cursor_status,
             drm_cursor,
             cursor_pos,
             scale,
+            pose,
         ));
     }
     // Where the prompt's panel lands, for the glass body (ADR 0128).
@@ -2333,12 +2363,13 @@ fn render_output(state: &mut AbyssState, index: usize) {
     // been collected: their glass panels blur what is behind them.
     let annotations_at = elements.len();
     if !arrow && !selecting {
-        elements.extend(crate::render::cursor::elements(
+        elements.extend(crate::render::cursor::elements_posed(
             renderer,
             &state.cursor_status,
             drm_cursor,
             cursor_pos,
             scale,
+            pose,
         ));
     }
     // The window menu (`mode "de"`, COMP-05 §7.1): compositor chrome above the
@@ -2730,6 +2761,7 @@ fn render_output(state: &mut AbyssState, index: usize) {
         state.lock.frame_surface(&output).as_ref(),
         time,
     );
+    crate::input::cursor_anim::send_surface_frames(state, &output, time);
     crate::protocols::standard::frame_timing::release(state, &output);
     state.space.refresh();
     state.popups.cleanup();

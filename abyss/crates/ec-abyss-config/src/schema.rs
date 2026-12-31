@@ -2298,6 +2298,15 @@ pub const TABLE: &[Key] = &[
        entries that ask for it themselves (`PrefersNonDefaultGPU`).",
     ),
     k(
+        "updates.notify",
+        Ty::Enum(crate::UpdateNotify::NAMES),
+        Str("weekly"),
+        Abyss,
+        Live,
+        "How often the taskbar reminds you that updates are waiting. A new EclipseOS \
+       release or a security fix is announced at once; `off` silences both.",
+    ),
+    k(
         "misc.terminal-command",
         Ty::Str,
         Null,
@@ -3496,6 +3505,7 @@ pub fn get(c: &Config, path: &str) -> Option<Value> {
         "input.scroll-method" => V::Str(c.input.scroll_method.clone()),
         "misc.render-device" => s(&c.misc.render_device),
         "misc.gpu-mode" => V::Str(c.misc.gpu_mode.name().into()),
+        "updates.notify" => V::Str(c.updates.notify.name().into()),
         "misc.secondary-compositing" => V::Bool(c.misc.secondary_compositing),
         "misc.discrete-gpu-apps" => list(&c.misc.discrete_gpu_apps),
         "misc.terminal-command" => s(&c.misc.terminal_command),
