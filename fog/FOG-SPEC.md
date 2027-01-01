@@ -252,7 +252,7 @@ Fog never blocks a frame and always has something to draw: cached state first, t
 6. **Virtualized views.** Only visible rows or tiles (plus one screen of overscan) exist as widgets. If the pinned iced version has no suitable virtual list, Fog ships its own in `ec-fog-widgets`.
 7. **Sorting.** Natural sort (`file2` before `file10`), computed in `ec-fogd` off the UI thread. Results arrive as index permutations.
 8. **Motion hides latency.** Transitions (spring-based, 120–200 ms) start on input, not when the data arrives.
-9. **Quick Look.** Space previews the selection in a floating glass overlay; arrow keys move through the selection while it is open, and Space or `Esc` closes it. A toolbar button turns on the preview pane, which shows the same preview beside the list. `ec-fogd` renders previews (images, text with syntax highlighting, first page of a PDF, poster frame for audio and video) and caches them.
+9. **Quick Look.** Space previews the selection in a floating glass overlay; arrow keys move through the selection while it is open, and Space or `Esc` closes it. A toolbar button turns on the preview pane, which shows the same preview beside the list. `ec-fogd` renders previews (images, text with syntax highlighting, first page of a PDF, poster frame for audio and video) and caches them. A text preview's body is set in JetBrains Mono, the terminal's monospace face, so indentation lines up; the rest of Fog, the preview's name and its metadata included, stays Onest.
 
 **Benchmarks in CI**: a `ec-fog-bench` suite measures cold and warm listing of 1k, 10k and 100k-entry directories, and frame times while scrolling. A regression over 10% fails the build.
 

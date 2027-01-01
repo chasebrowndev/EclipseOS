@@ -150,6 +150,7 @@ fn main() -> iced::Result {
     let result = ec_ui::FONTS
         .iter()
         .fold(app, |app, face| app.font(*face))
+        .font(theme::font::MONO_BYTES)
         .title(|app: &app::App| match &app.pick {
             Some(req) => picker::title(req),
             None => "Fog".to_owned(),
