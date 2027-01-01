@@ -208,12 +208,12 @@ fn device_rows(s: &mut Sheet, state: &State, phase: f32) {
         s.rule();
     }
     for d in &nearby {
-        let fit = parts::Fit::choice(&d.name, parts::Trail::Figure("Pair".chars().count()));
+        let fit = parts::Fit::choice(&d.name, parts::Trail::Verb("Pair".chars().count()));
         s.block(
             parts::drawer_choice(
                 device_mark(d, drawer::MARK, color::text_tertiary()),
                 &fit,
-                Some(parts::drawer_verb("Pair")),
+                Some(parts::drawer_verb("Pair", Message::BtConnect(d.addr.clone()))),
                 Some(Message::BtConnect(d.addr.clone())),
             ),
             fit.row_h(),

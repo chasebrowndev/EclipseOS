@@ -6,11 +6,13 @@
 //! It is also the one place the bar admits the compositor is gone: a
 //! disconnected bar dims its clock rather than freezing it.
 
+use std::time::Duration;
+
 use iced::widget::{column, container, mouse_area, row, scrollable, text, Column, Row, Space};
 use iced::{Alignment, Length};
 
 use ec_ui::theme;
-use ec_ui::tokens::{bar, color, drawer, font, size, space};
+use ec_ui::tokens::{bar, color, day, drawer, font, size, space};
 use ec_ui::widget::{self as parts, DayCell, ShellFrame};
 
 use super::{Parts, Spans};
@@ -102,6 +104,12 @@ pub(crate) fn sheet(app: &App) -> Sheet {
     let cal = &app.calendar;
     let grid = calendar::grid(cal.view_y, cal.view_m, app.bar.week_start);
     let week_numbers = app.bar.week_numbers;
+    // Reduce-motion snaps, as the rest of the bar does.
+    let ease = if app.widget_cfg.motion.snaps() {
+        Duration::ZERO
+    } else {
+        Duration::from_millis(day::EASE_MS)
+    };
     let on_this_month = grid.iter().flatten().any(|d| d.today && d.in_month);
 
     // Left: header, initials, six weeks.
@@ -141,6 +149,7 @@ pub(crate) fn sheet(app: &App) -> Sheet {
                 },
                 &dots,
                 Message::CalSelect(d.y, d.m, d.d),
+                ease,
             ));
         }
         left = left.push(r);

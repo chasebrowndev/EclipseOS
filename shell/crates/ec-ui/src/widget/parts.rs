@@ -14,7 +14,8 @@ use iced::{Alignment, Color, ContentFit, Element, Length, Theme};
 
 use crate::theme;
 use crate::tokens::{
-    breakpoint, canvas, color, drawer, font, group_list, menu, radius, scrollbar, select, size, space, thumb,
+    breakpoint, canvas, color, day, drawer, font, group_list, menu, optical, radius, scrollbar, select, size,
+    space, thumb, verb,
 };
 use crate::widget::{EasedCell, Fold};
 
@@ -771,6 +772,8 @@ pub enum Trail {
     Mark,
     /// A mono figure of this many characters ([`drawer_figure`]).
     Figure(usize),
+    /// A [`drawer_verb`] pill with a label of this many characters.
+    Verb(usize),
     /// A pending row's mono note of this many characters, and its spinner.
     Pending(usize),
 }
@@ -781,6 +784,7 @@ impl Trail {
             Trail::None => 0.0,
             Trail::Mark => drawer::MARK + drawer::MARK_GAP,
             Trail::Figure(n) => n as f32 * size::MICRO * DATA_EM + drawer::MARK_GAP,
+            Trail::Verb(n) => n as f32 * size::BODY_SMALL * UI_EM + 2.0 * verb::X + drawer::MARK_GAP,
             Trail::Pending(n) => n as f32 * size::MICRO * DATA_EM + drawer::SPIN + 2.0 * drawer::MARK_GAP,
         }
     }
@@ -813,7 +817,7 @@ impl Fit {
     /// The hero row's name, beside an action pill labelled `action`.
     pub fn current(name: &str, action: Option<&str>) -> Self {
         let pill = action.map_or(0.0, |a| {
-            a.chars().count() as f32 * size::BODY_SMALL * UI_EM + 2.0 * drawer::ROW_X
+            a.chars().count() as f32 * size::BODY_SMALL * UI_EM + 2.0 * verb::X
         });
         let room = ROW_W - 2.0 * drawer::ROW_X - drawer::MARK - drawer::MARK_GAP - pill;
         Self::sized(name, room, size::BODY, UI_SEMIBOLD_EM)
@@ -963,19 +967,7 @@ pub fn drawer_current<'a, Message: Clone + 'a>(
     ]
     .align_y(Alignment::Center);
     if let Some((label, msg)) = action {
-        r = r.push(
-            EasedCell::new(
-                text(label.to_string())
-                    .font(font::UI_MEDIUM)
-                    .size(size::BODY_SMALL)
-                    .color(color::text_secondary()),
-                drawer_pill,
-                theme::CellTone::Plain,
-                radius::PILL,
-            )
-            .padding([space::ROW_Y / 2.0, drawer::ROW_X])
-            .on_press(msg),
-        );
+        r = r.push(drawer_verb(label, msg));
     }
     // The lozenge is the slot inset, so the hero's ground never touches the
     // rows above and below it.
@@ -2353,31 +2345,31 @@ pub fn drawer_figure<'a, Message: 'a>(figure: &str) -> Element<'a, Message, Them
         .into()
 }
 
-/// The verb a pickable row will do, drawn as the hero's pill but inert.
+/// A drawer row's verb (Pair, Disconnect): a small glass pill, [`verb::H`]
+/// tall so it sits inside the row's own rim with air around it, its label on
+/// the pill's optical middle.
 ///
-/// A widget, not a styled container at the call site, because a [`drawer_choice`]
-/// is itself the button: a second button inside it would swallow the press.
-/// This is the same glass pill as [`drawer_current`]'s verb, minus the press,
-/// so a row that pairs or connects says so before it is tapped; the row's own
-/// lift is the hover.
-pub fn drawer_verb<'a, Message: 'a>(label: &str) -> Element<'a, Message, Theme> {
-    container(
+/// A widget because the hero and the pickable rows must draw the same button.
+/// It takes the press itself, so it lights on its own inside a row that is
+/// also pressable; the row sees a captured event and does not fire twice.
+pub fn drawer_verb<'a, Message: Clone + 'a>(label: &str, on_press: Message) -> Element<'a, Message, Theme> {
+    let face = container(
         text(label.to_string())
             .font(font::UI_MEDIUM)
             .size(size::BODY_SMALL)
             .color(color::text_secondary()),
     )
-    .padding([space::ROW_Y / 2.0, drawer::ROW_X])
-    .style(|_t: &Theme| container::Style {
-        background: Some(iced::Background::Color(color::cell())),
-        border: iced::Border {
-            color: color::cell_focus_rim(),
-            width: space::HAIRLINE,
-            radius: radius::PILL.into(),
-        },
-        ..container::Style::default()
-    })
-    .into()
+    .height(Length::Fixed(verb::H))
+    .align_y(Alignment::Center)
+    .padding(iced::Padding {
+        top: 2.0 * optical::CAPS_DROP,
+        right: verb::X,
+        bottom: 0.0,
+        left: verb::X,
+    });
+    EasedCell::new(face, drawer_pill, theme::CellTone::Plain, radius::PILL)
+        .on_press(on_press)
+        .into()
 }
 
 /// A quick action's tile: its mark, its label and, under the label, a mono
@@ -2597,11 +2589,12 @@ pub fn cal_day<'a, Message: Clone + 'a>(
     cell: DayCell,
     dots: &[Color],
     on_press: Message,
+    ease: std::time::Duration,
 ) -> Element<'a, Message, Theme> {
-    // On a joined drawer the selected day is a neutral lens drop of its own
-    // (the compositor draws it as glass, `glass::is_drop`): a slightly clearer
-    // fill and the bar pills' uncoloured rim. STYLE.md: gold on the label only,
-    // so today is the accent text token on it, no ring, no gold fill or glow.
+    // Today sits on a resting glass cell and the selected day on a lit one,
+    // the same glass a drawer row wears at rest and under the pointer.
+    // STYLE.md: gold on the label only, so today is the accent text token, no
+    // ring, no gold fill or glow.
     let ink = if cell.today {
         color::accent_text()
     } else if cell.in_month {
@@ -2646,9 +2639,11 @@ pub fn cal_day<'a, Message: Clone + 'a>(
     let mark = cal_mark();
     let lens = EasedCell::new(
         face,
-        cal_cell_style(cell.selected),
-        if cell.selected {
-            theme::CellTone::Focused
+        cal_cell_style(cell.selected, cell.today),
+        // Never `Focused`: a small square focused pane is drawn as a drop,
+        // whose hard ring reads as an outline and not as the glass beside it.
+        if cell.selected || cell.today {
+            theme::CellTone::Plain
         } else {
             theme::CellTone::Latent
         },
@@ -2656,7 +2651,16 @@ pub fn cal_day<'a, Message: Clone + 'a>(
     )
     .width(Length::Fixed(mark))
     .height(Length::Fixed(mark))
+    .ease(ease)
+    .lit(cell.selected)
     .on_press(on_press);
+    // The hover eases in over what is there at rest, and stays quieter than
+    // the selected day.
+    let lens = if cell.selected {
+        lens
+    } else {
+        lens.fade_pane(day::HOVER)
+    };
     // Today is the accent label alone: no ring, no gold fill (STYLE.md).
     container(lens)
         .width(Length::Fixed(drawer::CAL_CELL_W))
@@ -2682,10 +2686,10 @@ fn cal_mark_radius() -> f32 {
 }
 
 /// A day cell's ground: nothing at rest (forty-two marks would be a grid of
-/// boxes, not a month), the ink step under the pointer, and the hero glass
-/// for the selected day. Never the accent: a selection is not a live value.
+/// boxes, not a month) except today's glass cell, the ink step under the
+/// pointer, and the hero glass for the selected day. Never the accent: a selection is not a live value.
 /// Every state is the marker's square, so hover does not change its shape.
-fn cal_cell_style(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+fn cal_cell_style(selected: bool, today: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_t, status| {
         let r = cal_mark_radius();
         let (fill, rim) = if selected {
@@ -2698,6 +2702,7 @@ fn cal_cell_style(selected: bool) -> impl Fn(&Theme, button::Status) -> button::
             match status {
                 button::Status::Hovered => (color::cell_hover(), color::cell_rim_hover()),
                 button::Status::Pressed => (color::cell_press(), color::cell_rim_hover()),
+                _ if today => (color::cell(), color::cell_rim()),
                 _ => (Color::TRANSPARENT, Color::TRANSPARENT),
             }
         };

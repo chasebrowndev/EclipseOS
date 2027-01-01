@@ -98,7 +98,7 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Length, Theme};
 
 use ec_ui::theme::{self, CellTone};
-use ec_ui::tokens::{bar, color, drawer, font, group_list, menu, pane, radius, size, space};
+use ec_ui::tokens::{bar, color, drawer, font, group_list, menu, optical, pane, radius, size, space};
 use ec_ui::widget::{self as parts, CardLink, ClipEdge, SheetEdge, SheetShape};
 
 use crate::app::Message;
@@ -1511,15 +1511,18 @@ fn chip_face(
         if let Some(phase) = spin {
             face_row = face_row.push(parts::spinner(phase, color::text_secondary().scale_alpha(alpha)));
         }
-        face_row = face_row.push(
-            text(label)
-                .size(size::BODY_SMALL)
-                .color(tint.scale_alpha(alpha))
-                .font(face)
-                // `whole_width` is an estimate: a label a hair wider than it
-                // runs under the glass's clip rather than folding in two.
-                .wrapping(iced::widget::text::Wrapping::None),
-        );
+        let words = text(label)
+            .size(size::BODY_SMALL)
+            .color(tint.scale_alpha(alpha))
+            .font(face)
+            // `whole_width` is an estimate: a label a hair wider than it
+            // runs under the glass's clip rather than folding in two.
+            .wrapping(iced::widget::text::Wrapping::None);
+        // Lowered onto the icon's middle (`optical::CAPS_DROP`).
+        face_row = face_row.push(container(words).padding(iced::Padding {
+            top: 2.0 * optical::CAPS_DROP,
+            ..iced::Padding::ZERO
+        }));
     }
     // A group squeezed to its icon still says how many, beside it.
     if count > 1 && detail == Detail::Icon {
@@ -1530,18 +1533,19 @@ fn chip_face(
                 .color(color::text_secondary().scale_alpha(alpha)),
         );
     }
-    // Labelled chips are read from a left gridline; iconic ones are marks and
-    // centre, which is what keeps a row of them from looking like a row of
-    // chips that lost their words.
-    let (align, pad, laid) = if labelled {
-        (Alignment::Start, bar::CELL_X, width)
+    // Everything centres. `whole_width` only estimates a label, so a chip
+    // sized for its words has slack, and reading from the left gridline put
+    // all of it on the right. A labelled face centres in its content width,
+    // which holds still while the chip's edge moves.
+    let (pad, laid) = if labelled {
+        (bar::CELL_X, width)
     } else {
-        (Alignment::Center, 0.0, visible)
+        (0.0, visible)
     };
     container(face_row)
         .width(Length::Fixed(laid))
         .height(Length::Fixed(bar::TASK_H))
-        .align_x(align)
+        .align_x(Alignment::Center)
         .align_y(Alignment::Center)
         .padding([0.0, pad])
         .into()

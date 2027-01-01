@@ -20,6 +20,11 @@ update. The newest release is at the top. Older releases stay below it.
 
 ### Fixed
 
+- **Calendar.** Today and the selected day are glass cells, and hovering a date fades in
+  and out.
+- **Power menu.** Suspend and Hibernate are hidden when the machine does not offer them.
+- **Taskbar and Bluetooth.** Chip labels and icons are centred, and the Pair and
+  Disconnect buttons are smaller pills that sit properly in their rows.
 - **Updating a machine that has Adwaita installed.** 0.5.0 stopped with "unresolvable
   package conflicts", and the Update button could not get past it.
   `eclipseos-icon-theme` no longer conflicts with the Adwaita packages. (ADR 0141)

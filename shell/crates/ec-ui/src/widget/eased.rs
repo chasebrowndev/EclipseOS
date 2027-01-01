@@ -53,6 +53,11 @@ pub struct EasedCell<'a, Message> {
     /// Whether the pointer lights the cell. `false` for a static ground that
     /// must not answer it (a drawer's hero, a pending row).
     answers: bool,
+    /// How strong a hover's pane is, when it fades in and out by its opacity
+    /// instead of flipping half way through the ease.
+    fade_pane: Option<f32>,
+    /// Whether the compositor's pane takes its lit state at rest.
+    lit: bool,
 }
 
 impl<'a, Message: Clone + 'a> EasedCell<'a, Message> {
@@ -75,6 +80,8 @@ impl<'a, Message: Clone + 'a> EasedCell<'a, Message> {
             width: Length::Shrink,
             height: Length::Shrink,
             answers: true,
+            fade_pane: None,
+            lit: false,
         }
     }
 
@@ -110,6 +117,21 @@ impl<'a, Message: Clone + 'a> EasedCell<'a, Message> {
     /// How long a change of tone takes; zero snaps (reduce-motion).
     pub fn ease(mut self, ease: Duration) -> Self {
         self.ease = ease;
+        self
+    }
+
+    /// Ease the hover in and out over the resting pane by opacity, up to
+    /// `strength` (`0.0..=1.0`). With glass on the client paints no fill, so
+    /// the pane's opacity is the only thing there is to ease.
+    pub fn fade_pane(mut self, strength: f32) -> Self {
+        self.fade_pane = Some(strength);
+        self
+    }
+
+    /// Light the compositor's pane at rest: a selected cell that is the same
+    /// glass as its neighbours under the pointer, and stays that way.
+    pub fn lit(mut self, lit: bool) -> Self {
+        self.lit = lit;
         self
     }
 
@@ -334,13 +356,19 @@ impl<Message: Clone> Widget<Message, Theme, iced::Renderer> for EasedCell<'_, Me
         let glass = crate::glass::available();
         if glass {
             let mut pane = crate::glass::Pane::new(bounds, r, self.tone);
-            if h >= 0.5 {
+            if self.lit || (self.fade_pane.is_none() && h >= 0.5) {
                 pane.state |= crate::glass::HOVERED;
             }
             if p >= 0.5 {
                 pane.state |= crate::glass::PRESSED;
             }
             crate::glass::push_in(pane, viewport);
+            if let Some(strength) = self.fade_pane.filter(|_| h > 0.0) {
+                let mut over = pane;
+                over.state |= crate::glass::HOVERED;
+                over.alpha = (f32::from(over.alpha) * h * strength).round() as u8;
+                crate::glass::push_in(over, viewport);
+            }
         }
         let (with_fill, with_rim) = (!glass || self.keep_fill, !glass || self.keep_rim);
         if with_fill || with_rim {

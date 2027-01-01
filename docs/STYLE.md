@@ -48,8 +48,7 @@ yellow accent. Use this as art direction; do not copy any specific screen.
   cell: the same flat fill and crisp hairline, no vertical ramp, no grey fade toward the bottom.
   Its focus is the brighter fill and the crisp rim, never a glow. A lit rim carries the backdrop: the band
   brightens and saturates the sharp backdrop behind it (Liquid Glass), so over a warm wallpaper the
-  cell rims read warm, in either scheme; it is a hue in a crisp band, never a glow or halo. The
-  calendar's selected-day drop alone stays neutral (`rim_neutral`)
+  cell rims read warm, in either scheme; it is a hue in a crisp band, never a glow or halo.
 - Accent: the theme's `accent` seed (#f2c33c gold in the built-in themes), user-overridable with
   `general.accent` (`#rrggbb`, live; Settings > Effects > Blur & glass > Colour scheme offers
   Gold, Coral, Rose, Violet, Azure, Teal, Green, a hex field and a picker). The accent text is

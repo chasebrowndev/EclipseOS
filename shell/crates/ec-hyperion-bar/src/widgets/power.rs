@@ -4,7 +4,8 @@
 //! clicking it opens the power drawer.
 //!
 //! The drawer lists Lock, Log out, Suspend, Reboot and Power off, each greyed
-//! by logind's answer (`Availability`). Log out, Reboot and Power off ask for a
+//! by logind's answer (`Availability`); Suspend is left out altogether when the
+//! answer is `No`. Log out, Reboot and Power off ask for a
 //! second click, the row turning into "Confirm …" with a Cancel beside it.
 //! Below a hairline, and only while `ec_services::updates` reports a pending
 //! Eclipse package, sit "Update & reboot" and "Update & power off". Choosing
@@ -111,6 +112,14 @@ impl Menu {
             .iter()
             .find(|(a, _)| *a == action)
             .map(|(_, availability)| *availability)
+    }
+
+    /// Whether the drawer has a row for `action`. Sleep that logind answers
+    /// `No` to (no hardware, or a masked target) is not something a person can
+    /// ask for, so it is left out. Every other refusal is said on its row.
+    pub fn listed(&self, action: Action) -> bool {
+        !(matches!(action, Action::Suspend | Action::Hibernate)
+            && self.answer(action) == Some(Availability::No))
     }
 
     /// Replace the probe's answers.
@@ -398,7 +407,7 @@ fn update_row(app: &App, then: After) -> Element<'static, Message, Theme> {
 pub(crate) fn sheet(app: &App) -> Sheet {
     let menu = &app.power_menu;
     let mut s = Sheet::new(parts::drawer_sheet_head("power"), drawer::HEAD_H);
-    for action in MACHINE {
+    for action in MACHINE.into_iter().filter(|a| menu.listed(*a)) {
         s.row(machine_row(app, action));
     }
     if let Some(pending) = menu.update {
@@ -540,11 +549,26 @@ mod tests {
         assert!(!menu.press(Action::Lock), "no answer yet: checking, not offered");
         menu.set_answers(all_answer(Availability::No));
         assert!(!menu.press(Action::Suspend));
+        menu.set_answers(vec![(Action::Hibernate, Availability::No)]);
+        assert!(!menu.listed(Action::Hibernate));
         assert!(
             !menu.press(Action::Reboot),
             "refused, so not even the first press asks"
         );
         assert_eq!(menu.confirm, None);
+    }
+
+    #[test]
+    fn sleep_the_machine_cannot_do_has_no_row() {
+        let mut menu = menu_with(Availability::No);
+        assert!(!menu.listed(Action::Suspend));
+        for action in [Action::Lock, Action::LogOut, Action::Reboot, Action::PowerOff] {
+            assert!(menu.listed(action), "a refusal is still said on its row");
+        }
+        assert!(!menu.press(Action::Suspend));
+        menu.set_answers(all_answer(Availability::Challenge));
+        assert!(menu.listed(Action::Suspend));
+        assert!(Menu::default().listed(Action::Suspend), "still being asked");
     }
 
     #[test]

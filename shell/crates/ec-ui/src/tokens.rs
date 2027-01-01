@@ -8,6 +8,31 @@
 
 pub use ec_style_tokens::*;
 
+/// Optical corrections: where the box's centre is not where the eye puts it.
+pub mod optical {
+    /// How far a one-line label in a small lozenge is lowered, logical px.
+    /// Onest's line box is centred, which leaves its capitals about this much
+    /// above the middle of a chip or a pill, and above the icon beside them.
+    pub const CAPS_DROP: f32 = 1.0;
+}
+
+/// The verb pill on a drawer row (Pair, Disconnect).
+pub mod verb {
+    /// Its height, logical px: short of the row's lozenge
+    /// (`drawer::ROW_H` less its insets) so the row's rim stays clear of it.
+    pub const H: f32 = 22.0;
+    /// Its horizontal padding, logical px.
+    pub const X: f32 = 10.0;
+}
+
+/// The calendar grid's motion.
+pub mod day {
+    /// How long a day's hover takes to come and go, ms.
+    pub const EASE_MS: u64 = 140;
+    /// A hovered day's pane, as a share of the selected day's.
+    pub const HOVER: f32 = 0.6;
+}
+
 use iced::{Color, Font};
 
 pub mod color {
