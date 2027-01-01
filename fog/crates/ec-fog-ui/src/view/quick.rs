@@ -105,7 +105,7 @@ fn hero<'a>(app: &'a App, q: &'a Quick, k: f32) -> Element<'a, Message> {
         Show::Text { text: t, .. } => scrollable(
             container(
                 text(t.as_str())
-                    .font(font::DATA)
+                    .font(font::MONO)
                     .size(size::MONO)
                     .color(fade(color::text_secondary(), k))
                     .wrapping(Wrapping::WordOrGlyph)
