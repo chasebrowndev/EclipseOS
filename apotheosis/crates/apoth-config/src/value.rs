@@ -86,6 +86,19 @@ fn int_of(v: &KdlValue) -> Res<i128> {
 /// Parse the node of a table key into its value.
 pub fn parse_key_value(key: &Key, node: &KdlNode) -> Res<Value> {
     let nullable = matches!(key.default, Dv::Null | Dv::Computed { .. });
+    parse_key_node(key, node, nullable)
+}
+
+/// Parse a node for a key. An enum key also takes the legacy boolean spelling of its old row
+/// (`version.rs` `LEGACY_BOOL_ENUMS`).
+pub fn parse_key_node(key: &Key, node: &KdlNode, nullable: bool) -> Res<Value> {
+    if matches!(key.ty, Ty::Enum(_))
+        && let [v] = positional(node).as_slice()
+        && let KdlValue::Bool(b) = v
+        && let Some(s) = crate::version::legacy_bool_enum(key.path, *b)
+    {
+        return Ok(Value::Str(s.to_string()));
+    }
     parse_ty(&key.ty, node, nullable)
 }
 

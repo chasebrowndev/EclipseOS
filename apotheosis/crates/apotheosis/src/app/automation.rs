@@ -16,9 +16,10 @@ use std::time::Instant;
 use apoth_action::enums::{Scope, Urgency};
 use apoth_action::{Action, Cause, Event, EventKind, FieldValue};
 use apoth_config::Diagnostic;
+use apoth_term::Occasion;
 
 use super::App;
-use crate::notify::{self, Note, RateGate, when_allows};
+use crate::notify::{self, Note, RateGate, occasion_when, when_allows};
 use crate::pane::{CommandInfo, PaneEvents, PaneKey};
 use crate::profiles::{self, Context, Switch};
 use crate::rules::{Confirm, Queue, Rules, Snapshot, Vars, set_var};
@@ -53,6 +54,16 @@ pub(super) struct Auto {
     /// Automatic profile per pane, and the explicit one a pane was started with.
     switches: HashMap<PaneKey, Switch>,
     explicit: HashMap<PaneKey, String>,
+    /// Panes whose explicit profile the user chose; only those may loosen the policy.
+    chosen: std::collections::HashSet<PaneKey>,
+    /// The last sampled foreground process group per pane (`foreground-changed`, T-11 §5).
+    foreground: HashMap<PaneKey, i32>,
+}
+
+/// Whether a sampled foreground group `now` is a change from the last sample. The first sample
+/// is the baseline and changes nothing.
+pub(super) fn foreground_moved(prev: Option<i32>, now: i32) -> bool {
+    prev.is_some_and(|p| p != now)
 }
 
 /// `$XDG_STATE_HOME/apotheosis/rule-consent` (else `~/.local/state/…`).
@@ -236,7 +247,7 @@ impl App {
                     self.refresh_bar();
                     continue;
                 }
-                self.dispatch(actions, 0);
+                self.dispatch_as(false, actions);
             }
         }
         self.auto.draining = false;
@@ -286,7 +297,7 @@ impl App {
             self.save_consent();
         }
         if a != Confirm::Disable {
-            self.dispatch(p.actions, 0);
+            self.dispatch_as(false, p.actions);
         }
     }
 
@@ -330,6 +341,12 @@ impl App {
             return s;
         };
         self.pane_fields(id, &mut s);
+        // A `process:` condition needs the foreground name; sampled only when a rule reads it.
+        if self.auto.rules.reads("process")
+            && let Some(name) = self.foreground_name(id)
+        {
+            s.text.entry("process".to_owned()).or_insert(name);
+        }
         s
     }
 
@@ -466,6 +483,8 @@ impl App {
         self.auto.hosts.remove(&id);
         self.auto.switches.remove(&id);
         self.auto.explicit.remove(&id);
+        self.auto.chosen.remove(&id);
+        self.auto.foreground.remove(&id);
         self.auto.gate.forget(id);
     }
 
@@ -479,6 +498,34 @@ impl App {
     /// A pane started with an explicit profile (`profile=`, `--profile`).
     pub(super) fn set_explicit_profile(&mut self, id: PaneKey, name: &str) {
         self.auto.explicit.insert(id, name.to_string());
+        if self.by_user {
+            self.auto.chosen.insert(id);
+        } else {
+            self.auto.chosen.remove(&id);
+        }
+        self.refresh_pane_words(id);
+    }
+
+    /// The profile the user chose for a pane (a bind or the palette, else `--profile` or
+    /// `profile.default`), and every other profile in force on it.
+    pub(super) fn security_profiles(&self, id: PaneKey) -> (Option<&str>, Vec<&str>) {
+        let explicit = self.auto.explicit.get(&id).map(String::as_str);
+        let chosen = match explicit {
+            Some(p) => self.auto.chosen.contains(&id).then_some(p),
+            None => crate::settings::launch_profile()
+                .or_else(|| self.reloader.config().str("profile.default")),
+        };
+        let switched = self
+            .auto
+            .switches
+            .get(&id)
+            .and_then(|s| s.current.as_deref());
+        let others = [explicit, switched]
+            .into_iter()
+            .flatten()
+            .filter(|p| Some(*p) != chosen)
+            .collect();
+        (chosen, others)
     }
 
     /// Shell, cwd and env of `profile` for a new pane; `Err` names an unknown profile.
@@ -522,6 +569,7 @@ impl App {
         let sw = self.auto.switches.entry(id).or_default();
         let now = |k: &str| cfg.get(k).cloned().unwrap_or(apoth_config::Value::Null);
         let set = sw.retarget(cfg, next.as_deref(), &now);
+        self.refresh_pane_words(id);
         if !set.is_empty() {
             tracing::debug!(pane = id, keys = set.len(), "profile switched");
             // HOOK(T-11 §6): appearance keys apply per pane once render takes per-pane
@@ -531,6 +579,30 @@ impl App {
     }
 
     // ------------------------------------------------------- pane events
+
+    /// Sample a pane's foreground process group and emit `foreground-changed` when it moved
+    /// (T-11 §5). Sampled only on the spec's edges (an OSC 133 mark, a focus change), never on a
+    /// period (T-14 §3).
+    pub(super) fn sample_foreground(&mut self, id: PaneKey) {
+        let Some(pgid) = self
+            .panes
+            .get(&id)
+            .and_then(|p| p.pty.as_ref())
+            .and_then(|pty| pty.foreground_pgid().ok())
+        else {
+            return;
+        };
+        let prev = self.auto.foreground.insert(id, pgid);
+        if !foreground_moved(prev, pgid) {
+            return;
+        }
+        let mut ev = Event::new(EventKind::ForegroundChanged, Cause::Child);
+        if let Some(name) = self.foreground_name(id) {
+            let _ = ev.set("process", FieldValue::Str(name));
+        }
+        let _ = ev.set("pid", FieldValue::Int(i64::from(pgid)));
+        self.ctl_emit(ev, Some(id));
+    }
 
     /// The automation part of a pane's events: notifications, progress, prompt and command
     /// marks, user variables, host changes. Called from `on_events`.
@@ -550,6 +622,9 @@ impl App {
                 self.ctl_emit(ev, Some(id));
             }
             self.rematch(id);
+        }
+        if e.prompts > 0 || !e.commands.is_empty() {
+            self.sample_foreground(id);
         }
         for _ in 0..e.prompts.min(8) {
             self.ctl_emit(
@@ -613,7 +688,7 @@ impl App {
             let _ = ev.set("command", FieldValue::Str(cmd));
         }
         if let Some(cwd) = c.cwd {
-            let cwd = crate::ctl::osc7::local_path(&cwd, &self.hostname)
+            let cwd = crate::ctl::osc7::reported_path(&cwd, &self.hostname)
                 .map_or(cwd, |p| p.to_string_lossy().into_owned());
             let _ = ev.set("cwd", FieldValue::Str(cwd));
         }
@@ -635,12 +710,17 @@ impl App {
             .get(&id)
             .map(|p| p.title.clone())
             .unwrap_or_default();
-        let note = Note::from_osc(n.source, &n.text, &title);
+        // OSC 99 with a title keeps its own title and urgency (INTEGRATION-01).
+        let note = if n.title.is_empty() {
+            Note::from_osc(n.source, &n.text, &title)
+        } else {
+            Note::new(&n.title, &n.text, n.urgency)
+        };
         let mut ev = Event::new(EventKind::Notification, Cause::Sequence);
         let _ = ev.set("title", FieldValue::Str(note.title.clone()));
         let _ = ev.set("body", FieldValue::Str(note.body.clone()));
         self.ctl_emit(ev, Some(id));
-        self.deliver_for(id, note);
+        self.deliver_for(id, note, n.occasion);
     }
 
     /// A bell with `bell.notify` on.
@@ -654,14 +734,17 @@ impl App {
             .map(|p| p.title.clone())
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "Apotheosis".into());
-        self.deliver_for(id, Note::new(&title, "Bell", 1));
+        self.deliver_for(id, Note::new(&title, "Bell", 1), Occasion::Always);
     }
 
-    /// Deliver a pane's notification if `notifications.when` and the rate allow it.
-    fn deliver_for(&mut self, id: PaneKey, note: Note) {
+    /// Deliver a pane's notification if `notifications.when`, the sequence's own `o=`
+    /// occasion (INTEGRATION-02) and the rate all allow it.
+    fn deliver_for(&mut self, id: PaneKey, note: Note, occasion: Occasion) {
         let focused = self.win_focused && self.focused() == Some(id);
         let visible = self.placed.iter().any(|p| p.id == id);
-        if !when_allows(self.settings.notify.when, focused, visible) {
+        if !when_allows(self.settings.notify.when, focused, visible)
+            || !when_allows(occasion_when(occasion), focused, visible)
+        {
             return;
         }
         if !self
@@ -721,6 +804,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_baseline_is_not_a_change() {
+        // AUTOMATION-36 / NAVIGATION-28: the first sample is the baseline; a later different
+        // group is the change `foreground-changed` reports.
+        assert!(!foreground_moved(None, 40));
+        assert!(!foreground_moved(Some(40), 40));
+        assert!(foreground_moved(Some(40), 41));
+    }
 
     #[test]
     fn consent_file_round_trips_and_ignores_junk() {

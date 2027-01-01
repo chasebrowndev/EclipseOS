@@ -10,7 +10,7 @@
 //! Both resolve styles into [`SnapCell`]s and, once their buffers have capacity, allocate
 //! nothing. The caller holds the term lock only for the call itself.
 
-use crate::cell::{Semantic, Tag, Wide};
+use crate::cell::{Cell, Semantic, Tag, Wide};
 use crate::page::{MAX_CLUSTER_CPS, Page, row_flags as flags};
 use crate::screen::Screen;
 use crate::style::Style;
@@ -161,8 +161,29 @@ pub enum Changes {
     Full,
 }
 
-fn resolve(page: &Page, slot: usize, x: usize, clusters: &mut Vec<u32>) -> SnapCell {
-    let c = page.cell(slot, x);
+/// The snapshot of an empty cell (`Cell::EMPTY`): no code point, default style.
+const BLANK_CELL: SnapCell = SnapCell {
+    cp: 0,
+    cluster_start: 0,
+    cluster_len: 0,
+    wide: Wide::Narrow,
+    style: Style::DEFAULT,
+    link: false,
+    protected: false,
+    semantic: Semantic::Output,
+};
+
+/// Resolve one cell word. `memo` is the last non-default style resolved in this row (style
+/// ids are page-local, and one row is one page), so a styled run decodes its style once.
+fn resolve(
+    page: &Page,
+    c: Cell,
+    clusters: &mut Vec<u32>,
+    memo: &mut Option<(u16, Style)>,
+) -> SnapCell {
+    if c == Cell::EMPTY {
+        return BLANK_CELL;
+    }
     let mut cp = 0;
     let mut cluster_start = 0;
     let mut cluster_len = 0u8;
@@ -186,7 +207,16 @@ fn resolve(page: &Page, slot: usize, x: usize, clusters: &mut Vec<u32>) -> SnapC
             ..Style::DEFAULT
         }
     } else {
-        page.style_get(c.style_id())
+        let sid = c.style_id();
+        match *memo {
+            _ if sid == 0 => Style::DEFAULT,
+            Some((id, st)) if id == sid => st,
+            _ => {
+                let st = page.style_get(sid);
+                *memo = Some((sid, st));
+                st
+            }
+        }
     };
     SnapCell {
         cp,
@@ -202,15 +232,34 @@ fn resolve(page: &Page, slot: usize, x: usize, clusters: &mut Vec<u32>) -> SnapC
 
 fn fill(page: &Page, slot: usize, cols: usize, out: &mut SnapRow) {
     let hf = page.row_flags(slot);
-    out.cells.clear();
     out.clusters.clear();
     out.wrapped = hf & flags::WRAPPED != 0;
     out.prompt_start = hf & flags::PROMPT_START != 0;
     out.block = page.row_block(slot);
     out.seq = page.row_seq(slot);
-    for x in 0..cols {
-        let c = resolve(page, slot, x, &mut out.clusters);
-        out.cells.push(c);
+    if out.cells.len() != cols {
+        out.cells.clear();
+        out.cells.resize(cols, BLANK_CELL);
+    }
+    // A page may be narrower than the screen (reflow keeps history pages at their own width);
+    // the columns it does not have are blank.
+    let words = page.row_cell_bytes(slot);
+    debug_assert!(words.len() <= cols * 8);
+    let mut memo = None;
+    let mut n = 0;
+    for (dst, ch) in out.cells.iter_mut().zip(words.chunks_exact(8)) {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(ch);
+        *dst = resolve(
+            page,
+            Cell(u64::from_le_bytes(b)),
+            &mut out.clusters,
+            &mut memo,
+        );
+        n += 1;
+    }
+    for dst in out.cells.iter_mut().skip(n) {
+        *dst = BLANK_CELL;
     }
 }
 

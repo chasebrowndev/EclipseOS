@@ -84,6 +84,15 @@ impl NotifySettings {
     }
 }
 
+/// An OSC 99 `o=` occasion as the `when` filter it asks for (INTEGRATION-02).
+pub(crate) fn occasion_when(o: apoth_term::Occasion) -> When {
+    match o {
+        apoth_term::Occasion::Always => When::Always,
+        apoth_term::Occasion::Unfocused => When::Unfocused,
+        apoth_term::Occasion::Invisible => When::Invisible,
+    }
+}
+
 /// `notifications.when` against the pane's state. `visible` is "the pane is on screen in a
 /// window the compositor shows"; without a visibility signal the caller passes `focused`.
 pub(crate) fn when_allows(when: When, focused: bool, visible: bool) -> bool {

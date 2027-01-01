@@ -196,6 +196,8 @@ pub(crate) struct Window {
     pub entered: Vec<u32>,
     pub scale: Scale,
     pub blur_request: Option<BlurRequest>,
+    /// The window is opaque at its alpha (1.0): its opaque region is the whole surface.
+    pub opaque: bool,
     pub blur_path: BlurPath,
     pub extras: crate::extras::WindowExtras,
     /// Render-thread pacing link, if one was taken.
@@ -598,6 +600,7 @@ impl WlState {
             entered: Vec::new(),
             scale: Scale::ONE,
             blur_request: None,
+            opaque: false,
             blur_path: BlurPath::Tint,
             extras: crate::extras::WindowExtras::default(),
             pace: None,
@@ -690,6 +693,23 @@ impl WlState {
         }
         self.apply_scale(wi);
         self.apply_blur_region(wi);
+        self.apply_opaque_region(wi);
+    }
+
+    /// Push the opaque region (RENDERING-57). Double-buffered: it takes effect with the next
+    /// commit. An empty region (`None`) lets the compositor blend a translucent window.
+    pub(crate) fn apply_opaque_region(&mut self, wi: usize) {
+        let w = &self.windows[wi];
+        let rect = crate::window::opaque_region_rect(w.opaque, w.states.fullscreen, w.logical);
+        let region = rect.map(|r| {
+            let region: WlRegion = self.globals.compositor.create_region(&self.qh, ());
+            region.add(r.x, r.y, r.w, r.h);
+            region
+        });
+        w.surface.set_opaque_region(region.as_ref());
+        if let Some(region) = region {
+            region.destroy();
+        }
     }
 
     /// Re-derive the scale and push it to the surface; emit `ScaleChanged` on a change.

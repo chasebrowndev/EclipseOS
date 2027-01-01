@@ -368,9 +368,15 @@ fn pane_node() -> impl Strategy<Value = PaneNode> {
         proptest::collection::vec(text(), 0..3),
         proptest::option::of(text()),
         any::<bool>(),
+        any::<bool>(),
     )
-        .prop_map(|(cwd, argv, profile, focus)| PaneNode {
-            spec: PaneSpec { cwd, argv, profile },
+        .prop_map(|(cwd, argv, profile, focus, suspended)| PaneNode {
+            spec: PaneSpec {
+                cwd,
+                argv,
+                profile,
+                suspended,
+            },
             focus,
         })
 }

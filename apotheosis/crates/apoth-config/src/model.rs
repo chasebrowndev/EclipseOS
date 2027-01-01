@@ -116,6 +116,8 @@ pub struct BindDecl {
     pub release: bool,
     pub global: bool,
     pub performable: bool,
+    /// The key also reaches the program after the action runs (INPUT-28).
+    pub unconsumed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

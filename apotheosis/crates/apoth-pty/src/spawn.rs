@@ -159,10 +159,41 @@ pub struct Pty {
 /// Raw `close_range` flag: mark as close-on-exec instead of closing.
 const CLOSE_RANGE_CLOEXEC: u32 = 4;
 
+/// Highest real-time signal number the reset covers (Linux `NSIG - 1`). Numbers the kernel
+/// does not have fail with `EINVAL` and are skipped.
+const SIG_RESET_MAX: libc::c_int = 64;
+
+/// INTEGRATION-43: the child starts with every signal at its default disposition and an
+/// empty signal mask, whatever the terminal itself inherited (an ignored or blocked
+/// `SIGUSR1`, say, would otherwise reach the program). Runs in the forked child, so it uses
+/// only `sigaction`, `sigemptyset` and `sigprocmask`, which POSIX lists as
+/// async-signal-safe, and touches no allocator or lock. `SIGKILL` and `SIGSTOP` refuse the
+/// change with `EINVAL`, which is expected and ignored.
+#[allow(unsafe_code)]
+fn reset_signals() {
+    // SAFETY: a zeroed `sigaction` is a valid value; only `sa_sigaction` is set, to SIG_DFL,
+    // and the struct lives on the child's stack for the duration of each call. `sigaction`
+    // with a null old-action pointer writes nothing else.
+    #[allow(unsafe_code)]
+    unsafe {
+        let mut act: libc::sigaction = std::mem::zeroed();
+        act.sa_sigaction = libc::SIG_DFL;
+        for sig in 1..=SIG_RESET_MAX {
+            libc::sigaction(sig, &act, std::ptr::null_mut());
+        }
+        // SAFETY (same reasoning): an empty set from `sigemptyset` on a zeroed local, applied
+        // with SIG_SETMASK and no old-set pointer.
+        let mut empty: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut empty);
+        libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
+    }
+}
+
 /// Runs in the forked child before exec. Async-signal-safe: raw syscalls only, no
 /// allocation (errors are `from_raw_os_error`).
 #[allow(unsafe_code)]
 fn child_setup() -> io::Result<()> {
+    reset_signals();
     rustix::process::setsid().map_err(io_err)?;
     // SAFETY: std dup2s the slave onto fd 0..=2 before running pre_exec hooks (its
     // documented order: stdio setup, then hooks, then exec; we rely on that), so fd 0 is

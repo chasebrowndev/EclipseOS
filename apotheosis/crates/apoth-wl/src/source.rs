@@ -542,6 +542,15 @@ impl WlHandle {
         });
     }
 
+    /// Whether the window is opaque at its alpha (RENDERING-57: 1.0). Applies with the next
+    /// commit; fullscreen always makes the region full.
+    pub fn set_opaque(&self, id: WindowId, opaque: bool) {
+        self.win(id, |s, wi| {
+            s.windows[wi].opaque = opaque;
+            s.apply_opaque_region(wi);
+        });
+    }
+
     /// Which blur path is active.
     pub fn blur_path(&self, id: WindowId) -> Option<BlurPath> {
         self.win(id, |s, wi| s.windows[wi].blur_path)

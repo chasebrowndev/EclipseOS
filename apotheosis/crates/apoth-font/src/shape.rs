@@ -74,6 +74,18 @@ impl PlacedGlyph {
     }
 }
 
+/// One glyph of a whole-cluster shape (see [`RowShaper::shape_cluster`]): pixels from the cell
+/// origin, `y` positive up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClusterGlyph {
+    /// Glyph id in the cluster's face.
+    pub glyph_id: u32,
+    /// Horizontal pixel position from the cell origin.
+    pub x: i32,
+    /// Vertical pixel position from the baseline, positive up.
+    pub y: i32,
+}
+
 /// One run: consecutive clusters resolved to the same face and style.
 #[derive(Clone, Debug)]
 pub struct ShapedRun {
@@ -357,6 +369,69 @@ impl RowShaper {
     /// The shape cache (statistics).
     pub fn cache(&self) -> &ShapeCache {
         &self.cache
+    }
+
+    /// Shapes one grapheme cluster as a whole (UNICODE-03) into `out` (cleared first), for a
+    /// cell that draws it as one image. Positions are pixels from the cell origin with the pen
+    /// advanced by each glyph's advance, so marks and sequence members land where the font puts
+    /// them. Returns the face the cluster was shaped with, or `None` when no face covers it
+    /// (the caller draws tofu).
+    pub fn shape_cluster(
+        &mut self,
+        fonts: &mut FontSystem,
+        px_size: f32,
+        text: &str,
+        style: Style,
+        out: &mut Vec<ClusterGlyph>,
+    ) -> Option<Arc<FaceInstance>> {
+        out.clear();
+        if self.generation != fonts.generation() {
+            self.cache.clear();
+            self.plans.clear();
+            self.generation = fonts.generation();
+        }
+        let inst = fonts.resolve(style, text).face?;
+        let ligatures_enabled = fonts.config().ligatures != Ligatures::Off;
+        let features = fonts.config().effective_features(style, ligatures_enabled);
+        let fhash = hash_features(&features);
+        let script = first_strong_script(text).unwrap_or(*b"Latn");
+        self.scratch_text.clear();
+        self.scratch_text.push_str(text);
+        let key = ShapeKey {
+            text: &self.scratch_text,
+            face_key: inst.key(),
+            features: fhash,
+            size_bits: px_size.to_bits(),
+            script,
+        };
+        let shaped = match self.cache.get(&key) {
+            Some(g) => g,
+            None => {
+                let g: Arc<[ShapedGlyph]> = shape_uncached(
+                    &mut self.plans,
+                    &inst,
+                    &self.scratch_text,
+                    script,
+                    &features,
+                    fhash,
+                )
+                .into();
+                self.shaped += 1;
+                self.cache.insert(&key, g.clone());
+                g
+            }
+        };
+        let scale = px_size / f32::from(inst.face().units_per_em().max(1));
+        let mut pen = 0f32;
+        for g in shaped.iter() {
+            out.push(ClusterGlyph {
+                glyph_id: g.glyph_id,
+                x: (pen + g.x_offset as f32 * scale).round() as i32,
+                y: (g.y_offset as f32 * scale).round() as i32,
+            });
+            pen += g.x_advance as f32 * scale;
+        }
+        Some(inst)
     }
 
     /// Shapes one row at `px_size` pixels per em into `out` (cleared first). `cursor_col` is the

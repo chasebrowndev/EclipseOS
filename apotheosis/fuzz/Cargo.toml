@@ -36,7 +36,7 @@ apoth-proto = { path = "../crates/apoth-proto" }
 apoth-config = { path = "../crates/apoth-config" }
 apoth-media = { path = "../crates/apoth-media" }
 apoth-grid = { path = "../crates/apoth-grid" }
-apoth-input = { path = "../crates/apoth-input", default-features = false }
+apoth-input = { path = "../crates/apoth-input" }
 apoth-unicode = { path = "../crates/apoth-unicode" }
 apoth-terminfo = { path = "../crates/apoth-terminfo" }
 
@@ -228,6 +228,20 @@ bench = false
 [[bin]]
 name = "xtgettcap"
 path = "fuzz_targets/xtgettcap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "askpass"
+path = "fuzz_targets/askpass.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compose"
+path = "fuzz_targets/compose.rs"
 test = false
 doc = false
 bench = false

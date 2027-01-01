@@ -562,6 +562,28 @@ fn layout_apply_spawn_only_with_argv() {
     assert!(k("layout.apply ghost").contains(Class::Spawn));
 }
 
+#[test]
+fn palette_open_takes_its_starting_mode() {
+    use apoth_action::enums::PaletteMode;
+    assert!(matches!(
+        Action::parse("palette.open mode=tabs"),
+        Ok(Action::PaletteOpen {
+            query: None,
+            mode: Some(PaletteMode::Tabs),
+        })
+    ));
+    assert!(matches!(
+        Action::parse("palette.open"),
+        Ok(Action::PaletteOpen {
+            query: None,
+            mode: None,
+        })
+    ));
+    // Modes the palette does not implement yet are a parse error, not a silent default.
+    assert!(Action::parse("palette.open mode=workspaces").is_err());
+    assert!(Action::parse("palette.open mode=nonsense").is_err());
+}
+
 fn def(name: &str, members: &[&str]) -> MacroDef {
     MacroDef {
         name: name.into(),
@@ -649,4 +671,26 @@ fn open_targets_are_bounded() {
         ErrorKind::Invalid
     );
     assert!(Action::parse("open.default placement=sideways").is_err());
+}
+
+#[test]
+fn block_jump_takes_prev_next_first_last_and_a_count() {
+    // T-14 §4 / SHELLINTEGRATION-07 / NAVIGATION-14: `block.jump` names the previous, next,
+    // first or last command block, with an optional count of at least 1.
+    for src in [
+        "block.jump prev",
+        "block.jump next",
+        "block.jump first",
+        "block.jump last",
+        "block.jump prev count=2",
+        "block.jump last count=1",
+    ] {
+        assert!(Action::parse(src).is_ok(), "{src} must parse");
+    }
+    assert!(Action::parse("block.jump up").is_err());
+    assert!(Action::parse("block.jump next count=0").is_err());
+    assert_eq!(
+        Action::parse("block.jump first").unwrap().to_string(),
+        "block.jump first"
+    );
 }

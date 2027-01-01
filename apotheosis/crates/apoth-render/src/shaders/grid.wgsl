@@ -198,6 +198,15 @@ fn fs_glyph(i: GlyphOut) -> @location(0) vec4<f32> {
         // Opaque destination: the exact blend, written as an opaque pixel.
         return vec4<f32>(blend_text(i.color.rgb, dst.rgb, cov), 1.0);
     }
-    // Translucent destination: plain premultiplied source-over (the blend state does it).
-    return vec4<f32>(i.color.rgb * cov, cov);
+    // Translucent destination: the mode's coverage correction against the cell's own colour
+    // (unpremultiplied, `colour::translucent_coverage`), then plain premultiplied source-over
+    // (the blend state does it).
+    var alpha = cov;
+    if (u.mode == 0u && dst.a >= 1.0 / 255.0) {
+        let d = luma(to_linear(dst.rgb / dst.a)) - luma(to_linear(i.color.rgb));
+        if (abs(d) >= 0.001) {
+            alpha = clamp(alpha + alpha * (1.0 - alpha) * d * 0.5, 0.0, 1.0);
+        }
+    }
+    return vec4<f32>(i.color.rgb * alpha, alpha);
 }

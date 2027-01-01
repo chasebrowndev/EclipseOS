@@ -3,8 +3,9 @@
 //!
 //! One APC at a time goes in; completed transfers come out with the payload already
 //! base64-decoded incrementally (alphabet and padding validated per chunk). Half-received
-//! transfers are keyed by image id (or number) and dropped silently after the stale
-//! timeout (spec gap: the fate on timeout is unspecified; silent drop never leaks).
+//! transfers are keyed by image id (or number) and go stale after the timeout: a single
+//! chunk of data is accepted as complete (GRAPHICS-03, mpv sends no closing `m=0`), and
+//! anything longer is dropped silently (never leaks).
 
 use super::{Command, Header, Ids, parse_apc};
 use crate::store::ProcessBudget;
@@ -12,6 +13,7 @@ use crate::{ErrCode, Limits};
 use base64::Engine as _;
 use base64::alphabet::STANDARD as ALPHABET;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use std::collections::VecDeque;
 
 pub(crate) static ENGINE: GeneralPurpose = GeneralPurpose::new(
     &ALPHABET,
@@ -52,6 +54,8 @@ struct Pending {
     data: Vec<u8>,
     b64_total: usize,
     touched_ms: u64,
+    /// Chunks absorbed so far (the first one included).
+    chunks: u32,
 }
 
 /// Per-pane chunk accumulator.
@@ -63,6 +67,8 @@ pub struct Assembler {
     budget: ProcessBudget,
     /// Decoded bytes of all pending transfers, as charged to `budget`.
     charged: u64,
+    /// Single-chunk transfers the stale timeout accepted, oldest first (see `take_ready`).
+    ready: VecDeque<Transfer>,
 }
 
 fn is_transmission(c: &Command) -> bool {
@@ -86,6 +92,7 @@ impl Assembler {
             stale_dropped: 0,
             budget,
             charged: 0,
+            ready: VecDeque::new(),
         }
     }
 
@@ -122,20 +129,39 @@ impl Assembler {
         self.pending.len()
     }
 
-    /// Drop transfers idle for longer than the stale timeout. `push` calls this, but an
-    /// idle pane never pushes: the owner must also call it from a timer.
+    /// Retire transfers idle for longer than the stale timeout. A stale transfer with one
+    /// chunk of data is complete as sent (GRAPHICS-03: mpv never sends the closing `m=0`),
+    /// so it is queued for [`Assembler::take_ready`]; any other is dropped. `push` calls
+    /// this, but an idle pane never pushes: the owner must also call it from a timer.
     pub fn expire(&mut self, now_ms: u64) {
         let ttl = self.limits.chunk_stale_ms;
-        let before = self.pending.len();
-        self.pending
-            .retain(|p| now_ms.saturating_sub(p.touched_ms) <= ttl);
-        self.stale_dropped += (before - self.pending.len()) as u64;
+        let (stale, live): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|p| now_ms.saturating_sub(p.touched_ms) > ttl);
+        self.pending = live;
+        for p in stale {
+            if p.chunks == 1 && !p.data.is_empty() {
+                self.ready.push_back(Transfer {
+                    header: p.header,
+                    payload: p.data,
+                });
+            } else {
+                self.stale_dropped += 1;
+            }
+        }
         self.sync_budget();
+    }
+
+    /// The oldest transfer the stale timeout completed, if any. The owner runs it exactly
+    /// as it runs a [`Event::Transfer`].
+    pub fn take_ready(&mut self) -> Option<Transfer> {
+        self.ready.pop_front()
     }
 
     /// Drop every half-received transfer (any delete command aborts a chunked upload).
     pub fn abort(&mut self) {
         self.pending.clear();
+        self.ready.clear();
         self.sync_budget();
     }
 
@@ -200,6 +226,7 @@ impl Assembler {
             data: Vec::new(),
             b64_total: 0,
             touched_ms: now_ms,
+            chunks: 1,
         };
         let more = p.header.more;
         if let Err(code) = self.absorb(&mut p, payload, more) {
@@ -222,6 +249,7 @@ impl Assembler {
     fn continue_at(&mut self, pos: usize, h: &Header, payload: &[u8], now_ms: u64) -> Event {
         let mut p = self.pending.remove(pos);
         p.touched_ms = now_ms;
+        p.chunks += 1;
         let mut res = self.absorb(&mut p, payload, h.more);
         if res.is_ok() && h.more && self.over_budget(&p) {
             res = Err(ErrCode::Enospc);
