@@ -109,7 +109,13 @@ impl UndoBar {
 /// skipped everything changed nothing and says so in the status line; a
 /// cancelled job that journaled nothing has nothing to say.
 pub fn did(j: &Job) -> Option<Line> {
-    if matches!(j.kind, JobKind::Other | JobKind::Undo) || j.skipped_all() {
+    // Drive operations are not journaled, so there is nothing to undo and
+    // no line about them here (the sidebar says how they went).
+    if matches!(
+        j.kind,
+        JobKind::Other | JobKind::Undo | JobKind::Mount | JobKind::Unmount | JobKind::Eject
+    ) || j.skipped_all()
+    {
         return None;
     }
     let undo = reversible(j);
@@ -160,6 +166,9 @@ pub fn phrase(j: &Job) -> String {
         JobKind::Mkdir => format!("Created folder {name}"),
         JobKind::CreateFile => format!("Created file {name}"),
         JobKind::Restore => format!("Restored {n} from Trash"),
+        JobKind::Mount => format!("Mounted {name}"),
+        JobKind::Unmount => format!("Unmounted {name}"),
+        JobKind::Eject => format!("Ejected {name}"),
         JobKind::Undo | JobKind::Other => "Undid the last change".to_owned(),
     }
 }
@@ -175,6 +184,9 @@ fn noun(j: &Job) -> &'static str {
         JobKind::Mkdir => "New folder",
         JobKind::CreateFile => "New file",
         JobKind::Restore => "Restore",
+        JobKind::Mount => "Mount",
+        JobKind::Unmount => "Unmount",
+        JobKind::Eject => "Eject",
         JobKind::Undo | JobKind::Other => "Job",
     }
 }
@@ -419,5 +431,18 @@ mod tests {
         let ours = job(JobKind::Trash, JobStatus::Done, Some(true));
         bar.on_ended(&ours, t0);
         assert!(matches!(bar.line(), Some(Line::Did { undo: true, .. })));
+    }
+
+    #[test]
+    fn drive_operations_say_nothing_in_the_undo_bar() {
+        for kind in [JobKind::Mount, JobKind::Unmount, JobKind::Eject] {
+            assert!(did(&job(kind, JobStatus::Done, None)).is_none());
+            assert!(did(&job(kind, JobStatus::Cancelled, None)).is_none());
+            let failed = JobStatus::Failed {
+                errno: 16,
+                msg: "busy".into(),
+            };
+            assert!(did(&job(kind, failed, None)).is_none());
+        }
     }
 }

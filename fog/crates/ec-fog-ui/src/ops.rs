@@ -16,8 +16,8 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use ec_fog_proto::{
-    ConflictPolicy, JobAction, JobId, JobSpec, JobStatus, Kind, Reply, Request, Resolution,
-    StatReply,
+    ConflictPolicy, DriveOp, JobAction, JobId, JobSpec, JobStatus, Kind, Reply, Request,
+    Resolution, StatReply,
 };
 
 use crate::edit::{Edit, LineEdit};
@@ -36,6 +36,10 @@ pub enum JobKind {
     Mkdir,
     CreateFile,
     Restore,
+    /// Drive operations: they have no undo (FOG §Mounts).
+    Mount,
+    Unmount,
+    Eject,
     Undo,
     /// Submitted by another client (the CLI, another window).
     Other,
@@ -52,6 +56,11 @@ impl JobKind {
             JobSpec::Mkdir { .. } => Self::Mkdir,
             JobSpec::CreateFile { .. } => Self::CreateFile,
             JobSpec::Restore { .. } => Self::Restore,
+            JobSpec::Drive { op, .. } => match op {
+                DriveOp::Mount => Self::Mount,
+                DriveOp::Unmount => Self::Unmount,
+                DriveOp::Eject => Self::Eject,
+            },
         }
     }
 
@@ -65,6 +74,9 @@ impl JobKind {
             Self::Mkdir => "new folder",
             Self::CreateFile => "new file",
             Self::Restore => "restore",
+            Self::Mount => "mount",
+            Self::Unmount => "unmount",
+            Self::Eject => "eject",
             Self::Undo => "undo",
             Self::Other => "job",
         }
@@ -88,6 +100,7 @@ fn subject(spec: &JobSpec) -> (usize, Vec<u8>) {
         JobSpec::Rename { path, .. }
         | JobSpec::Mkdir { path, .. }
         | JobSpec::CreateFile { path, .. } => (1, path.clone()),
+        JobSpec::Drive { id, .. } => (1, id.as_bytes().to_vec()),
     }
 }
 
@@ -163,7 +176,11 @@ impl Job {
     pub fn live(&self) -> bool {
         matches!(
             self.status,
-            JobStatus::Queued | JobStatus::Running | JobStatus::Paused | JobStatus::Conflict { .. }
+            JobStatus::Queued
+                | JobStatus::Running
+                | JobStatus::Paused
+                | JobStatus::Waiting { .. }
+                | JobStatus::Conflict { .. }
         )
     }
 
@@ -357,7 +374,9 @@ impl Tray {
                         }
                         TrayEvent::Ended(j)
                     }
-                    JobStatus::Queued | JobStatus::Paused => TrayEvent::None,
+                    JobStatus::Queued | JobStatus::Paused | JobStatus::Waiting { .. } => {
+                        TrayEvent::None
+                    }
                 }
             }
             Reply::Journaled { id, undoable } => {
@@ -414,6 +433,13 @@ impl Tray {
 
     /// Pause a running job, resume a paused one.
     pub fn toggle_pause(&self, id: JobId) -> Option<Request> {
+        // A drive job has no checkpoints to pause at: it waits or it runs.
+        if matches!(
+            self.get(id)?.kind,
+            JobKind::Mount | JobKind::Unmount | JobKind::Eject
+        ) {
+            return None;
+        }
         let action = match self.get(id)?.status {
             JobStatus::Running | JobStatus::Queued => JobAction::Pause,
             JobStatus::Paused => JobAction::Resume,
@@ -1198,5 +1224,29 @@ mod tests {
         assert!(
             matches!(f.submit(), Ok(Some((JobSpec::CreateFile { path, .. }, _))) if path == b"/f")
         );
+    }
+
+    #[test]
+    fn a_drive_job_is_a_tray_row_that_waits_and_cancels_without_undo() {
+        let mut t = Tray::default();
+        let now = std::time::Instant::now();
+        let spec = JobSpec::Drive {
+            id: "/org/freedesktop/UDisks2/block_devices/sdb1".into(),
+            op: DriveOp::Eject,
+        };
+        assert!(t.submit(spec).is_some());
+        t.on_reply(&Reply::JobAccepted { id: 5 }, now);
+        let j = t.get(5).expect("row");
+        assert_eq!(j.kind, JobKind::Eject);
+        assert_eq!(j.subject, b"/org/freedesktop/UDisks2/block_devices/sdb1");
+        t.on_reply(&state(5, JobStatus::Waiting { jobs: 2 }), now);
+        let waiting = t.get(5).expect("row");
+        assert!(waiting.live());
+        assert!(t.cancel(5).is_some(), "a waiting eject can be cancelled");
+        assert!(t.toggle_pause(5).is_none(), "and has nothing to pause");
+        // Done with nothing journaled: no undo is offered for it.
+        let ended = t.on_reply(&state(5, JobStatus::Done), now);
+        assert!(matches!(ended, TrayEvent::Ended(j) if j.journaled.is_none()));
+        assert!(!reversible(t.get(5).expect("row")));
     }
 }

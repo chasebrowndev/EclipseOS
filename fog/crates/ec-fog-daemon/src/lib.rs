@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use std::collections::HashMap;
 
-use ec_fog_proto::{Reply, Request, Sort};
+use ec_fog_proto::{JobSpec, Reply, Request, Sort};
 use rustix::io::Errno;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{UnixListener, UnixStream};
@@ -46,7 +46,7 @@ use tokio::sync::{broadcast, mpsc};
 
 pub use backend::{Backend, LocalBackend, BATCH};
 pub use cache::{diff, Cache, Listing};
-pub use jobs::{Dirs, Jobs};
+pub use jobs::{Dirs, DriveBackend, Jobs};
 
 /// Frames queued per client before request handlers wait on the writer.
 const CLIENT_QUEUE: usize = 64;
@@ -67,8 +67,9 @@ pub struct Daemon {
     thumb_batches: Mutex<HashMap<u64, thumb::Active>>,
     /// Each client's one Quick Look preview, keyed by peer id (see [`preview`]).
     previews: Mutex<HashMap<u64, preview::Active>>,
-    /// Removable drives over udisks2 (see [`udisks`]).
-    drives: udisks::Drives,
+    /// Removable drives over udisks2 (see [`udisks`]). Shared with the drive
+    /// jobs, which call it from the job workers.
+    drives: Arc<udisks::Drives>,
 }
 
 /// Per-folder sort (FOG §Configuration: per-folder view state), kept for
@@ -97,13 +98,13 @@ impl Daemon {
             ),
             thumb_batches: Mutex::default(),
             previews: Mutex::default(),
-            drives: udisks::Drives::disabled(),
+            drives: Arc::new(udisks::Drives::disabled()),
         }
     }
 
     /// Removable drives over udisks2 on the system bus. The default is none.
     pub fn with_drives(mut self, drives: udisks::Drives) -> Self {
-        self.drives = drives;
+        self.drives = Arc::new(drives);
         self
     }
 
@@ -264,7 +265,7 @@ impl Daemon {
                 out(r);
                 true
             }),
-            Request::Job(spec) => self.jobs.submit(spec, out),
+            Request::Job(spec) => self.submit(spec, out),
             Request::JobControl { id, action } => self.jobs.control(id, action, out),
             Request::Undo => self.jobs.undo(out),
             Request::ListTrash => self.jobs.list_trash(out),
@@ -275,7 +276,18 @@ impl Daemon {
             }),
             Request::Drives | Request::SubscribeDrives => out(drives_reply(self)),
             Request::UnsubscribeDrives => {}
-            Request::DriveOp { id, op } => out(self.drives.op(&id, op)),
+        }
+    }
+
+    /// A job: drive jobs go to udisks2 through the drive source, the rest to
+    /// the queue.
+    fn submit(&self, spec: JobSpec, out: &mut dyn FnMut(Reply)) {
+        match spec {
+            JobSpec::Drive { id, op } => {
+                let backend: Arc<dyn DriveBackend> = self.drives.clone();
+                self.jobs.submit_drive(id, op, backend, out)
+            }
+            spec => self.jobs.submit(spec, out),
         }
     }
 }

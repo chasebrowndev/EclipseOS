@@ -1133,3 +1133,333 @@ fn journaled_says_whether_undo_can_reverse_the_job() {
     };
     assert_eq!(journal_note(&mut h, same), (None, JobStatus::Done));
 }
+
+/// Drive jobs, with a fake udisks2: the scope and the mounts are what the
+/// test says, and `run` only records the call. No device is touched.
+///
+/// `H::end` and `H::wait` drain the shared receiver, so a drive job's result
+/// (`DriveDone`/`DriveFailed`, broadcast before its end state) is read with
+/// [`until`] first.
+mod drive {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use ec_fog_proto::{DriveFailure, DriveOp, JobAction, Reply, Resolution};
+    use rustix::io::Errno;
+
+    use super::*;
+    use crate::drives::Scope;
+    use crate::jobs::DriveBackend;
+
+    const USB: &str = "/org/freedesktop/UDisks2/drives/Stick";
+    const PART: &str = "/org/freedesktop/UDisks2/block_devices/sdb1";
+
+    struct Fake {
+        mounts: Mutex<Vec<PathBuf>>,
+        scope_err: Mutex<Option<DriveFailure>>,
+        run_res: Mutex<Result<Option<Vec<u8>>, DriveFailure>>,
+        runs: Mutex<Vec<(String, DriveOp)>>,
+        /// A mount job's worker blocks here before it goes on.
+        hold_mount: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl Fake {
+        fn new(mounts: Vec<PathBuf>) -> Arc<Self> {
+            Arc::new(Self {
+                mounts: Mutex::new(mounts),
+                scope_err: Mutex::new(None),
+                run_res: Mutex::new(Ok(None)),
+                runs: Mutex::new(Vec::new()),
+                hold_mount: Mutex::new(None),
+            })
+        }
+
+        fn runs(&self) -> Vec<(String, DriveOp)> {
+            self.runs.lock().unwrap().clone()
+        }
+    }
+
+    impl DriveBackend for Fake {
+        fn scope(&self, _: &str, op: DriveOp) -> Result<Scope, DriveFailure> {
+            if let Some(e) = self.scope_err.lock().unwrap().clone() {
+                return Err(e);
+            }
+            let on_worker = std::thread::current().name() == Some("fog-jobs");
+            if on_worker && op == DriveOp::Mount {
+                if let Some(rx) = self.hold_mount.lock().unwrap().take() {
+                    let _ = rx.recv();
+                }
+            }
+            let mounts = match op {
+                DriveOp::Mount => Vec::new(),
+                _ => self.mounts.lock().unwrap().iter().map(|p| b(p)).collect(),
+            };
+            Ok(Scope {
+                drive: USB.into(),
+                mounts,
+            })
+        }
+
+        fn run(&self, id: &str, op: DriveOp) -> Result<Option<Vec<u8>>, DriveFailure> {
+            self.runs.lock().unwrap().push((id.to_owned(), op));
+            self.run_res.lock().unwrap().clone()
+        }
+    }
+
+    /// Submit a drive job for [`PART`]; its `JobAccepted` id.
+    fn submit(h: &H, fake: &Arc<Fake>, op: DriveOp) -> JobId {
+        let mut id = None;
+        h.jobs
+            .submit_drive(PART.to_owned(), op, fake.clone(), &mut |r| {
+                if let Reply::JobAccepted { id: i } = r {
+                    id = Some(i);
+                }
+            });
+        id.expect("JobAccepted")
+    }
+
+    /// The first broadcast reply matching `f`.
+    fn until(h: &mut H, f: impl Fn(&Reply) -> bool) -> Reply {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            match h.rx.try_recv() {
+                Ok(r) if f(&r) => return r,
+                Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+                Err(TryRecvError::Empty) => {
+                    assert!(Instant::now() < end, "timed out waiting for a reply");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(TryRecvError::Closed) => panic!("hub closed"),
+            }
+        }
+    }
+
+    /// A copy into `mnt/dst` held on a name conflict (`dst` already holds
+    /// `a`): its id, and the drive's mount point.
+    fn held_copy(h: &mut H) -> (PathBuf, JobId) {
+        let mnt = h.w("mnt");
+        fs::create_dir_all(mnt.join("dst")).unwrap();
+        fs::write(mnt.join("dst").join("a"), b"old").unwrap();
+        fs::write(h.w("a"), b"new").unwrap();
+        let id = h.submit(copy(&[&h.w("a")], &mnt.join("dst"), P::Ask));
+        h.wait(id, |s| matches!(s, JobStatus::Conflict { .. }));
+        (mnt, id)
+    }
+
+    fn resolve_skip(h: &H, id: JobId) {
+        h.ctl(
+            id,
+            JobAction::Resolve {
+                choice: Resolution::Skip,
+                apply_all: false,
+            },
+        );
+    }
+
+    #[test]
+    fn eject_waits_for_the_copies_on_its_drive_then_runs() {
+        let mut h = h();
+        let (mnt, copy_id) = held_copy(&mut h);
+        let fake = Fake::new(vec![mnt]);
+        let before = h.jobs.inner().journal().unwrap().entries().len();
+
+        let eject = submit(&h, &fake, DriveOp::Eject);
+        assert_eq!(
+            h.wait(eject, |s| matches!(s, JobStatus::Waiting { .. })),
+            JobStatus::Waiting { jobs: 1 }
+        );
+        assert!(fake.runs().is_empty(), "the eject must not run yet");
+
+        resolve_skip(&h, copy_id);
+        assert_eq!(h.end(copy_id), JobStatus::Done);
+        let ok = until(&mut h, |r| matches!(r, Reply::DriveDone { .. }));
+        assert_eq!(
+            ok,
+            Reply::DriveDone {
+                id: PART.into(),
+                op: DriveOp::Eject,
+                mount_point: None,
+            }
+        );
+        assert_eq!(h.end(eject), JobStatus::Done);
+        assert_eq!(fake.runs(), vec![(PART.to_owned(), DriveOp::Eject)]);
+        // No entry from the eject (the copy skipped its file, so journaled
+        // nothing either).
+        assert_eq!(h.jobs.inner().journal().unwrap().entries().len(), before);
+    }
+
+    #[test]
+    fn an_eject_behind_a_mount_does_not_deadlock() {
+        let mut h = h();
+        let fake = Fake::new(Vec::new());
+        let (tx, rx) = std::sync::mpsc::channel();
+        *fake.hold_mount.lock().unwrap() = Some(rx);
+
+        let mount = submit(&h, &fake, DriveOp::Mount);
+        let eject = submit(&h, &fake, DriveOp::Eject);
+        tx.send(()).unwrap();
+        assert_eq!(h.end(mount), JobStatus::Done);
+        assert_eq!(h.end(eject), JobStatus::Done);
+        assert_eq!(
+            fake.runs(),
+            vec![
+                (PART.to_owned(), DriveOp::Mount),
+                (PART.to_owned(), DriveOp::Eject)
+            ]
+        );
+    }
+
+    #[test]
+    fn cancelling_a_waiting_eject_leaves_the_copies_running() {
+        let mut h = h();
+        let (mnt, copy_id) = held_copy(&mut h);
+        let fake = Fake::new(vec![mnt]);
+
+        let eject = submit(&h, &fake, DriveOp::Eject);
+        h.wait(eject, |s| matches!(s, JobStatus::Waiting { .. }));
+        h.ctl(eject, JobAction::Cancel);
+        let r = until(&mut h, |r| matches!(r, Reply::DriveFailed { .. }));
+        assert_eq!(
+            r,
+            Reply::DriveFailed {
+                id: PART.into(),
+                op: DriveOp::Eject,
+                reason: DriveFailure::Cancelled,
+            }
+        );
+        assert_eq!(h.end(eject), JobStatus::Cancelled);
+        assert!(fake.runs().is_empty());
+
+        // The copy was not cancelled with the eject: it still finishes.
+        resolve_skip(&h, copy_id);
+        assert_eq!(h.end(copy_id), JobStatus::Done);
+    }
+
+    #[test]
+    fn a_pending_eject_refuses_new_jobs_on_its_drive_until_it_ends() {
+        let mut h = h();
+        let (mnt, copy_id) = held_copy(&mut h);
+        let fake = Fake::new(vec![mnt.clone()]);
+        let eject = submit(&h, &fake, DriveOp::Eject);
+        h.wait(eject, |s| matches!(s, JobStatus::Waiting { .. }));
+
+        // A new copy onto the drive is refused, in plain words.
+        let refused = h.submit(copy(&[&h.w("a")], &mnt, P::Skip));
+        match h.end(refused) {
+            JobStatus::Failed { errno, msg } => {
+                assert_eq!(errno, Errno::BUSY.raw_os_error());
+                assert!(msg.contains("being ejected"), "{msg}");
+            }
+            other => panic!("refused copy ended {other:?}"),
+        }
+        // So is a mount of the same drive.
+        let mount = submit(&h, &fake, DriveOp::Mount);
+        let r = until(&mut h, |r| matches!(r, Reply::DriveFailed { .. }));
+        assert_eq!(
+            r,
+            Reply::DriveFailed {
+                id: PART.into(),
+                op: DriveOp::Mount,
+                reason: DriveFailure::Ejecting,
+            }
+        );
+        assert!(matches!(h.end(mount), JobStatus::Failed { .. }));
+
+        resolve_skip(&h, copy_id);
+        assert_eq!(h.end(copy_id), JobStatus::Done);
+        until(&mut h, |r| matches!(r, Reply::DriveDone { .. }));
+        assert_eq!(h.end(eject), JobStatus::Done);
+        // Once the eject is done the drive takes jobs again.
+        let again = h.submit(copy(&[&h.w("a")], &mnt, P::Skip));
+        assert_eq!(h.end(again), JobStatus::Done);
+    }
+
+    #[test]
+    fn undo_is_refused_while_an_eject_holds_its_device() {
+        let mut h = h();
+        let mnt = h.w("mnt");
+        fs::create_dir_all(&mnt).unwrap();
+        fs::write(h.w("a"), b"x").unwrap();
+        // A journaled copy onto the drive: the undo would touch it.
+        assert_eq!(h.run(copy(&[&h.w("a")], &mnt, P::Fail)), JobStatus::Done);
+        let (held_mnt, copy_id) = held_copy(&mut h);
+        assert_eq!(held_mnt, mnt);
+        let fake = Fake::new(vec![mnt]);
+        let eject = submit(&h, &fake, DriveOp::Eject);
+        h.wait(eject, |s| matches!(s, JobStatus::Waiting { .. }));
+        let err = h.undo().unwrap_err();
+        assert!(err.contains("being ejected"), "{err}");
+        resolve_skip(&h, copy_id);
+        assert_eq!(h.end(copy_id), JobStatus::Done);
+        until(&mut h, |r| matches!(r, Reply::DriveDone { .. }));
+        assert_eq!(h.end(eject), JobStatus::Done);
+    }
+
+    #[test]
+    fn a_mount_is_a_job_without_undo() {
+        let mut h = h();
+        let fake = Fake::new(Vec::new());
+        *fake.run_res.lock().unwrap() = Ok(Some(b"/run/media/u/Stick".to_vec()));
+        let before = h.jobs.inner().journal().unwrap().entries().len();
+        let mount = submit(&h, &fake, DriveOp::Mount);
+        let r = until(&mut h, |r| matches!(r, Reply::DriveDone { .. }));
+        assert_eq!(
+            r,
+            Reply::DriveDone {
+                id: PART.into(),
+                op: DriveOp::Mount,
+                mount_point: Some(b"/run/media/u/Stick".to_vec()),
+            }
+        );
+        assert_eq!(h.end(mount), JobStatus::Done);
+        assert_eq!(fake.runs(), vec![(PART.to_owned(), DriveOp::Mount)]);
+        assert_eq!(h.jobs.inner().journal().unwrap().entries().len(), before);
+    }
+
+    #[test]
+    fn a_drive_that_cannot_be_scoped_fails_before_queueing() {
+        let mut h = h();
+        let fake = Fake::new(Vec::new());
+        *fake.scope_err.lock().unwrap() = Some(DriveFailure::NotListed);
+        let id = submit(&h, &fake, DriveOp::Eject);
+        let r = until(&mut h, |r| matches!(r, Reply::DriveFailed { .. }));
+        assert_eq!(
+            r,
+            Reply::DriveFailed {
+                id: PART.into(),
+                op: DriveOp::Eject,
+                reason: DriveFailure::NotListed,
+            }
+        );
+        assert!(matches!(h.end(id), JobStatus::Failed { .. }));
+        assert!(fake.runs().is_empty());
+    }
+
+    #[test]
+    fn no_backend_means_every_drive_job_fails() {
+        let mut h = h();
+        let mut id = None;
+        h.jobs.submit(
+            JobSpec::Drive {
+                id: PART.into(),
+                op: DriveOp::Mount,
+            },
+            &mut |r| {
+                if let Reply::JobAccepted { id: i } = r {
+                    id = Some(i);
+                }
+            },
+        );
+        let id = id.unwrap();
+        let r = until(&mut h, |r| matches!(r, Reply::DriveFailed { .. }));
+        assert_eq!(
+            r,
+            Reply::DriveFailed {
+                id: PART.into(),
+                op: DriveOp::Mount,
+                reason: DriveFailure::Unavailable,
+            }
+        );
+        assert!(matches!(h.end(id), JobStatus::Failed { .. }));
+    }
+}
