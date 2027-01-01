@@ -230,6 +230,13 @@ impl Blocks {
         }
     }
 
+    /// Every mark pin slot (prompt, input, output, end), for rebasing across a reflow.
+    pub(crate) fn mark_slots(&mut self) -> impl Iterator<Item = &mut Option<Pin>> + '_ {
+        self.list
+            .iter_mut()
+            .flat_map(|b| [&mut b.prompt, &mut b.input, &mut b.output, &mut b.end])
+    }
+
     /// Records, oldest first.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Block> + ExactSizeIterator {
         self.list.iter()

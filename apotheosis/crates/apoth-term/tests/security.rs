@@ -51,6 +51,9 @@ const CORPUS: &[(&str, u32)] = &[
     ("\x1b]10;?\x07", deny::COLOUR),
     ("\x1b]11;#010203\x07", deny::COLOUR),
     ("\x1b]9;hello\x07", deny::NOTIFICATION),
+    // The first field is `4=`, not the decimal 4: notification text (spec §6).
+    ("\x1b]9;4=x\x07", deny::NOTIFICATION),
+    ("\x1b]9;4:x\x07", deny::NOTIFICATION),
     ("\x1b]777;notify;t;b\x07", deny::NOTIFICATION),
     ("\x1b]99;;body\x07", deny::NOTIFICATION),
     (
@@ -285,6 +288,32 @@ fn notifications_carry_their_sequence() {
 }
 
 #[test]
+fn osc9_first_field_decides_progress_or_text() {
+    // The first field is the text up to `;`. Only a decimal 4 is progress; `4=` and `4:` are
+    // notification text (spec §6), and `04` is the decimal 4.
+    let mut t = term_with(0);
+    feed(&mut t, "\x1b]9;4=x\x07\x1b]9;4:y\x07\x1b]9;4 z\x07");
+    let got: Vec<(u16, &str)> = t
+        .events_ref()
+        .notifications
+        .iter()
+        .map(|n| (n.source, n.text.as_str()))
+        .collect();
+    assert_eq!(got, vec![(9, "4=x"), (9, "4:y"), (9, "4 z")]);
+    assert!(t.events_ref().progress.is_none(), "text is not progress");
+    feed(&mut t, "\x1b]9;04;1;50\x07");
+    assert!(
+        t.events_ref().render().iter().any(|l| l == "progress 1 50"),
+        "a zero-padded 4 is still progress"
+    );
+    assert_eq!(
+        t.events_ref().notifications.len(),
+        3,
+        "progress adds no text"
+    );
+}
+
+#[test]
 fn string_budgets() {
     let mut t = term_with(0);
     // Title over 4096 bytes is dropped whole (T-03 §5).
@@ -497,4 +526,39 @@ fn command_transitions_are_queued_in_order() {
     );
     let b = t.blocks().get(ids[0]).unwrap();
     assert_eq!((b.exit, b.cmdline.as_deref()), (Some(2), Some("ls")));
+}
+
+/// SHELLINTEGRATION-01: `shell-integration.enabled #false` (`TermConfig::shell_integration`
+/// off) makes OSC 7 and OSC 133 do nothing: no block, no mark event, no cwd. The text the
+/// sequences wrap is still ordinary output.
+#[test]
+fn shell_integration_off_ignores_osc_7_and_133() {
+    let mut t = Term::new(TermConfig {
+        rows: 4,
+        cols: 20,
+        shell_integration: false,
+        ..TermConfig::default()
+    });
+    feed(
+        &mut t,
+        "\x1b]7;file://h/tmp\x07\x1b]133;A\x07$ \x1b]133;B\x07make\r\n\x1b]133;C;cmdline=make\x07out\r\n\x1b]133;D;0\x07",
+    );
+    assert!(t.blocks().is_empty(), "no block may be recorded");
+    assert!(t.events_ref().marks.is_empty(), "no mark event");
+    assert!(t.events_ref().cwd.is_none(), "no cwd from OSC 7");
+    assert!(!t.at_prompt());
+    assert_eq!(t.row_text(0).trim_end(), "$ make");
+}
+
+/// The live switch: a pane that was started with integration on stops honouring it after the
+/// setting turns off, and honours it again when it turns back on.
+#[test]
+fn shell_integration_can_be_switched_live() {
+    let mut t = term_with(0);
+    t.set_shell_integration(false);
+    feed(&mut t, "\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n");
+    assert!(t.blocks().is_empty());
+    t.set_shell_integration(true);
+    feed(&mut t, "\x1b]133;A\x07$ \x1b]133;B\x07pwd\r\n");
+    assert_eq!(t.blocks().len(), 1);
 }

@@ -97,6 +97,9 @@ pub(crate) struct PanePx {
     pub(crate) dims: (usize, usize),
     /// A float (MUX-18): drawn over the tiled panes on its own glass.
     pub(crate) floating: bool,
+    /// `panes.frame titles`: the pane's top row is reserved for its title, which sits just
+    /// above `origin` (one cell row).
+    pub(crate) titled: bool,
 }
 
 impl PanePx {
@@ -119,37 +122,81 @@ impl PanePx {
     }
 }
 
-/// Place the tab's panes (stack header lines are skipped: this binary makes no stacks).
+/// The grid (rows, cols) of a tiled rectangle: one column or row less on each side that has a
+/// neighbour (the divider), never less than one cell.
+fn grid_dims(r: apoth_mux::Rect, size: Size) -> (usize, usize) {
+    let w = if r.x + r.w < size.cols {
+        r.w.saturating_sub(1)
+    } else {
+        r.w
+    };
+    let h = if r.y + r.h < size.rows {
+        r.h.saturating_sub(1)
+    } else {
+        r.h
+    };
+    (h.max(1) as usize, w.max(1) as usize)
+}
+
+/// Place the tab's panes (stack header lines are skipped: they are not panes' grids). With
+/// `titles` (`panes.frame titles`) and more than one tiled pane, each pane that has the
+/// rows keeps its top row for its title (MUX-13 pane frame, T-08 §4): its grid starts one
+/// row lower and is one row shorter.
 pub(crate) fn panes(
     placed: &[Placed],
     size: Size,
     origin: (i32, i32),
     cell: (u32, u32),
+    titles: bool,
 ) -> Vec<PanePx> {
+    let reserve = titles && placed.iter().filter(|p| !p.header).count() > 1;
     placed
         .iter()
         .filter(|p| !p.header)
         .map(|p| {
             let r = p.rect;
-            let w = if r.x + r.w < size.cols {
-                r.w.saturating_sub(1)
-            } else {
-                r.w
-            };
-            let h = if r.y + r.h < size.rows {
-                r.h.saturating_sub(1)
-            } else {
-                r.h
-            };
+            let mut at = (
+                origin.0 + (r.x * cell.0) as i32,
+                origin.1 + (r.y * cell.1) as i32,
+            );
+            let mut dims = grid_dims(r, size);
+            let titled = reserve && dims.0 >= 2;
+            if titled {
+                at.1 += cell.1 as i32;
+                dims.0 -= 1;
+            }
             PanePx {
                 id: p.pane,
-                origin: (
+                origin: at,
+                dims,
+                floating: false,
+                titled,
+            }
+        })
+        .collect()
+}
+
+/// The stack header lines of the tab (MUX-17): each collapsed member's line, and a horizontal
+/// stack's expanded title segment, as `(pane, (x, y, w, h))` in physical pixels.
+pub(crate) fn headers(
+    placed: &[Placed],
+    origin: (i32, i32),
+    cell: (u32, u32),
+) -> Vec<(PaneId, (i32, i32, u32, u32))> {
+    placed
+        .iter()
+        .filter(|p| p.header)
+        .map(|p| {
+            let r = p.rect;
+            (
+                p.pane,
+                (
                     origin.0 + (r.x * cell.0) as i32,
                     origin.1 + (r.y * cell.1) as i32,
+                    r.w * cell.0,
+                    r.h.max(1) * cell.1,
                 ),
-                dims: (h.max(1) as usize, w.max(1) as usize),
-                floating: false,
-            }
+            )
         })
         .collect()
 }
@@ -168,16 +215,29 @@ pub(crate) fn floats(tab: &apoth_mux::Tab, origin: (i32, i32), cell: (u32, u32))
             ),
             dims: (f.rect.h.max(1) as usize, f.rect.w.max(1) as usize),
             floating: true,
+            titled: false,
         })
         .collect()
 }
 
 /// Every pane's grid in the tab, shown or not (hidden floats keep their size).
-pub(crate) fn all_dims(tab: &apoth_mux::Tab, cell: (u32, u32)) -> Vec<(PaneId, (usize, usize))> {
-    let mut v: Vec<_> = panes(&tab.layout(), tab.size(), (0, 0), cell)
+pub(crate) fn all_dims(
+    tab: &apoth_mux::Tab,
+    cell: (u32, u32),
+    titles: bool,
+) -> Vec<(PaneId, (usize, usize))> {
+    let size = tab.size();
+    let mut v: Vec<_> = panes(&tab.layout(), size, (0, 0), cell, titles)
         .into_iter()
         .map(|p| (p.id, p.dims))
         .collect();
+    // MUX-17: a stack member that is not expanded has no placement, but its grid is the body
+    // its stack gives the expanded member. Sized so, its output is kept at the right width.
+    v.extend(
+        tab.hidden_stack_bodies()
+            .into_iter()
+            .map(|(id, r)| (id, grid_dims(r, size))),
+    );
     v.extend(
         tab.floats()
             .iter()
@@ -285,7 +345,7 @@ mod tests {
                 header: false,
             },
         ];
-        let p = panes(&placed, size, (4, 4), (10, 20));
+        let p = panes(&placed, size, (4, 4), (10, 20), false);
         assert_eq!(p[0].dims, (24, 39));
         assert_eq!(p[1].dims, (11, 40));
         assert_eq!(p[2].dims, (12, 40));
@@ -302,6 +362,7 @@ mod tests {
             origin: (0, 0),
             dims: (10, 10),
             floating: false,
+            titled: false,
         };
         let area = Rect::new(0.0, 0.0, 100.0, 200.0);
         let f = frame_rect(&p, (10, 20), 1.0, area);
@@ -326,6 +387,10 @@ mod tests {
         assert!(f.iter().all(|p| p.floating));
         t.set_float_visible(3, false).unwrap();
         assert_eq!(floats(&t, (0, 0), (10, 20)).len(), 1);
-        assert_eq!(all_dims(&t, (10, 20)).len(), 3, "hidden floats keep a size");
+        assert_eq!(
+            all_dims(&t, (10, 20), false).len(),
+            3,
+            "hidden floats keep a size"
+        );
     }
 }

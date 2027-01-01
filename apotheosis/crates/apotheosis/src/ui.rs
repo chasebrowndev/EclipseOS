@@ -478,6 +478,11 @@ pub(crate) fn pane_widget(pane: u64) -> WidgetId {
     WidgetId(0x7041_0000_0000_0000 ^ pane)
 }
 
+/// Widget id of pane `pane`'s stack header line (MUX-17).
+pub(crate) fn header_widget(pane: u64) -> WidgetId {
+    WidgetId(0x6841_0000_0000_0000 ^ pane)
+}
+
 /// The media controls over each placement in view, and the muted notice (T-08 §4), at the
 /// fade levels the render thread worked out.
 fn draw_media(
@@ -616,6 +621,15 @@ pub(crate) fn build_chrome_glass(
                 dl.layer();
             }
             apoth_ui::pane::draw(f, &l, &pal, &mut dl);
+        }
+        for t in &model.titles {
+            apoth_ui::pane::draw_title(t, &pal, &mut dl);
+        }
+        for h in &model.headers {
+            apoth_ui::pane::draw_header(h, &model.ui, &pal, &mut dl);
+        }
+        for m in &model.marks {
+            apoth_ui::pane::draw_broadcast(m, &pal, &measure, &mut dl);
         }
         if let Some(r) = model.bell {
             apoth_ui::pane::draw_bell(r, &pal, &mut dl);
@@ -852,6 +866,9 @@ mod tests {
             )
         };
         let model = crate::render::ChromeModel {
+            headers: Vec::new(),
+            titles: Vec::new(),
+            marks: Vec::new(),
             strip: Some((strip, tabs)),
             tab_style: apoth_ui::frame::TabStyle::Floating,
             frames: vec![frame(10, 4.0, true), frame(11, w / 2.0 + 4.0, false)],
@@ -1260,6 +1277,9 @@ mod tests {
             floating,
         };
         let model = crate::render::ChromeModel {
+            headers: Vec::new(),
+            titles: Vec::new(),
+            marks: Vec::new(),
             strip: None,
             tab_style: apoth_ui::frame::TabStyle::Floating,
             frames: vec![

@@ -519,6 +519,7 @@ impl Parser {
             return i;
         }
         if matches!(b, b';' | b'=' | b':') {
+            self.head.set_sel_end(b);
             self.complete_head(true, sink);
             return i;
         }

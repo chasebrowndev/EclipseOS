@@ -154,12 +154,18 @@ pub fn fuzz_osc(data: &[u8]) {
         .copied()
         .filter(|b| !matches!(b, 0x1b | 0x07 | 0x18 | 0x1a))
         .collect();
-    // `OSC 9 ; 4` is ConEmu progress, not a notification (T-18 §3 gates notifications).
-    let gate = if num == 9 && (body.starts_with(b"4;") || body == b"4") {
-        0
-    } else {
-        gate
-    };
+    // `OSC 9` whose first field is the decimal 4 is ConEmu progress (spec §6), and 9 is the
+    // working-directory report (INTEGRATION-25); neither is gated by a deny bit. Any other
+    // first field (`4=`, `4:x`, `4 x`) is notification text. A field is the text up to the
+    // first `;`, so `04;…` is progress too.
+    let first = body.split(|&b| b == b';').next().unwrap_or_default();
+    let sub = first.iter().all(u8::is_ascii_digit).then(|| {
+        first
+            .iter()
+            .fold(0u64, |v, &d| (v * 10 + u64::from(d - b'0')).min(1 << 20))
+    });
+    let ungated = num == 9 && !first.is_empty() && matches!(sub, Some(4 | 9));
+    let gate = if ungated { 0 } else { gate };
     let mut seq = format!("\x1b]{num}").into_bytes();
     if form & 4 == 0 || !body.is_empty() {
         seq.push(b';');
@@ -349,6 +355,7 @@ pub fn fuzz_media_apc(data: &[u8]) {
     let mut t = gfx_term(0);
     let cut = data.first().map_or(1, |&b| usize::from(b) + 1);
     let mut open: Vec<u64> = Vec::new();
+    let mut errored: Vec<u64> = Vec::new();
     let mut n = 0u64;
     for c in stream.chunks(cut) {
         t.feed(c, now);
@@ -369,6 +376,10 @@ pub fn fuzz_media_apc(data: &[u8]) {
                     });
                     if n.is_multiple_of(4) {
                         t.media_event(key, MediaEvent::Error("decode"), now);
+                        // An error ends the placement with no Close request: the term drops
+                        // its place, and the host drops its own slot on Error (mediahost.rs).
+                        open.retain(|&k| k != key);
+                        errored.push(key);
                     } else {
                         let ready = MediaEvent::Ready {
                             width: 2,
@@ -382,11 +393,18 @@ pub fn fuzz_media_apc(data: &[u8]) {
                         t.media_event(key, MediaEvent::Frame(img), now);
                     }
                 }
+                // Requests queued in the same batch as the open precede the error.
                 MediaRequest::Control { key, .. } => {
-                    assert!(open.contains(&key), "control for an unknown key")
+                    assert!(
+                        open.contains(&key) || errored.contains(&key),
+                        "control for an unknown key"
+                    )
                 }
                 MediaRequest::Close { key } => {
-                    assert!(open.contains(&key), "close for an unknown key");
+                    assert!(
+                        open.contains(&key) || errored.contains(&key),
+                        "close for an unknown key"
+                    );
                     open.retain(|&k| k != key);
                 }
             }
@@ -572,7 +590,8 @@ fn b64_encode(b: &[u8]) -> String {
     out
 }
 
-/// Scrollback lines kept by the `term_feed` configuration; history above this is a bug.
+/// Scrollback lines kept by the `term_feed` configuration. Eviction drops whole head pages
+/// (spec §4), so history may exceed this only by the part of the head page past the limit.
 const FEED_HISTORY_LINES: usize = 64;
 /// Per-feed bound on queued replies. The reply queue itself is capped (T-03 §5); this is a
 /// loose ceiling that catches unbounded growth.
@@ -609,9 +628,10 @@ pub fn fuzz_term_feed(data: &[u8]) {
         whole_replies.len() <= FEED_REPLY_CEILING,
         "unbounded reply queue"
     );
+    let hist = whole.primary().history_rows();
     assert!(
-        whole.primary().history_rows() <= FEED_HISTORY_LINES,
-        "history over its limit"
+        hist <= FEED_HISTORY_LINES || hist < whole.primary().head_page_rows(),
+        "history over its limit outside the head page"
     );
 
     // Same bytes in another chunking: same replies and same history length.

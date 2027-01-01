@@ -17,6 +17,7 @@ apoth-vt = { workspace = true }
 apoth-grid = { workspace = true }
 apoth-unicode = { workspace = true }
 apoth-image = { workspace = true }
+apoth-terminfo = { workspace = true }
 # Only the `InputModes` mirror types and the kitty flag stack; no keyboard backend.
 apoth-input = { path = "../apoth-input", default-features = false }
 

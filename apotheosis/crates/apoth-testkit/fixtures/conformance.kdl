@@ -1100,7 +1100,7 @@ conformance {
     fixture "osc-color-query-bel-terminator-mirrored" src="apoth-term"
     fixture "osc-color-query-st-terminator-mirrored" src="apoth-term"
   }
-  row "T03-OSC7" spec="T-03 §3.1" matrix="SHELLINTEGRATION-13,INTEGRATION-25" tier="R1" milestone="M9" desc="OSC 7 working directory" {
+  row "T03-OSC7" spec="T-03 §3.1" matrix="SHELLINTEGRATION-13,INTEGRATION-25" tier="R1" milestone="M9" desc="OSC 7 and OSC 9;9 working directory" {
     fixture "osc7-basic"
     fixture "osc7-over-cap-dropped"
     fixture "osc7-percent-encoding-passed-through"
@@ -1109,6 +1109,8 @@ conformance {
     fixture "osc-7-cwd" src="apoth-term"
     fixture "osc-7-last-wins" src="apoth-term"
     fixture "osc-7-non-file-ignored" src="apoth-term"
+    fixture "osc9-9-cwd-absolute"
+    fixture "osc9-9-cwd-relative-refused"
   }
   row "T03-OSC8" spec="T-03 §3.1" matrix="SHELLINTEGRATION-15,VTCORE-29" tier="R1" milestone="M9" desc="OSC 8 hyperlinks and limits" {
     fixture "osc8-basic"
@@ -1324,7 +1326,7 @@ conformance {
     fixture "never-unknown-dcs-prints" src="apoth-term"
     fixture "never-unknown-osc-prints" src="apoth-term"
   }
-  row "T03-RESIZE" spec="T-02 §3" matrix="VTCORE-08" tier="R1" milestone="M9" desc="interactive resize truncates or pads (reflow is M12)" {
+  row "T03-RESIZE" spec="T-02 §3" matrix="VTCORE-08" tier="R1" milestone="M9" desc="primary screen re-wraps on resize; the alternate screen truncates or pads (T-02 section 3)" {
     fixture "resize-alt-screen"
     fixture "resize-grow-cols-pads"
     fixture "resize-grow-rows"

@@ -21,6 +21,20 @@ pub(crate) fn pane_text(g: &Screen, extent: Extent, wrap: bool, budget: usize) -
         Extent::Scrollback => (0, hist),
         Extent::All => (0, hist + g.rows()),
     };
+    rows_text(g, from, to, wrap, budget)
+}
+
+/// The text of absolute rows `from..to`, one line per row (wrapped rows joined when `wrap`),
+/// trailing blank lines dropped, cut to `budget` keeping the newest text. Shared by
+/// `pane.text` and the text sinks (`pipe`, `capture`, block output).
+#[must_use]
+pub(crate) fn rows_text(
+    g: &Screen,
+    from: usize,
+    to: usize,
+    wrap: bool,
+    budget: usize,
+) -> (String, bool) {
     let mut out = String::new();
     let mut row = SnapRow::default();
     for abs in from..to {

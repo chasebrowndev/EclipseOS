@@ -1,5 +1,5 @@
 fixture "resize-shrink-cols-short-lines" {
-  desc "narrowing keeps lines that still fit (reflow is M12)"
+  desc "narrowing keeps lines that still fit"
   covers "T03-RESIZE"
   size rows=3 cols=10
   feed #"AB\r\nCD"#

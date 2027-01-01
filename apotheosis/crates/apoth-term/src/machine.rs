@@ -7,7 +7,8 @@ use crate::clock::Instant;
 use std::sync::Arc;
 
 use apoth_grid::{
-    CellAttrs, Color, Glyph, Region, Screen, ScreenConfig, Semantic, Style, TabStops, flags,
+    CellAttrs, Color, Glyph, PinId, PinKind, Region, Screen, ScreenConfig, Semantic, Style,
+    TabStops, flags,
 };
 use apoth_input::modes::bit;
 use apoth_input::{InputMirror, InputModes, KittyState};
@@ -81,6 +82,8 @@ pub(crate) enum StrMode {
     ResetPalette,
     ResetDyn(u32),
     Cwd,
+    /// OSC 9;9 working-directory report (ConEmu).
+    ConEmuCwd,
     Link,
     Clip,
     Mark,
@@ -103,6 +106,8 @@ pub(crate) enum StrMode {
 
 pub(crate) struct Machine {
     pub cfg: TermConfig,
+    /// OSC 99 notifications still waiting for their last chunk (`d=1`), by `i=`.
+    pub notify99: Vec<crate::osc::Pending99>,
     pub panes: [Pane; 2],
     pub cur: usize,
     pub rows: usize,
@@ -165,6 +170,8 @@ pub(crate) struct Machine {
     pub sbuf: Vec<u8>,
     // shell integration (T-14 §1, T-18 §4)
     pub blocks: crate::shell::Blocks,
+    /// Bumped on every size change: a reflow moves rows, so positions taken before it are stale.
+    pub(crate) layout: u64,
     /// A primary OSC 133 prompt was seen since mode 2004 was last set.
     pub bp_prompted: bool,
     /// The last accepted OSC 7 URI (a block's cwd).
@@ -191,6 +198,17 @@ pub(crate) fn mk_attrs<'a>(
 }
 
 impl Machine {
+    /// A palette or default colour moved (OSC 4/10-12/104/110-112, a theme change). Cells
+    /// hold palette indices and are resolved at snapshot time, so cells already drawn keep
+    /// their old colour until the renderer redraws them: flag the event and force a full
+    /// snapshot on both screens (RENDERING-05/32).
+    pub(crate) fn colors_moved(&mut self) {
+        self.events.colors_changed = true;
+        for p in &mut self.panes {
+            p.grid.mark_full();
+        }
+    }
+
     pub(crate) fn new(cfg: TermConfig, mirror: Arc<InputMirror>) -> Machine {
         let main = Screen::new(
             cfg.rows,
@@ -211,7 +229,7 @@ impl Machine {
         );
         let modes = modes::default_word();
         let in_bits = InputModes::default().raw().0;
-        let m = Machine {
+        let mut m = Machine {
             panes: [
                 Pane {
                     grid: main,
@@ -259,6 +277,7 @@ impl Machine {
             kitty: KittyState::default(),
             replies: ReplyQueue::default(),
             events: EventSlot::default(),
+            notify99: Vec::new(),
             user_vars: std::collections::BTreeMap::new(),
             palette: Box::new(color::default_palette(&cfg.ansi)),
             fg: cfg.fg,
@@ -272,6 +291,7 @@ impl Machine {
             strm: StrMode::None,
             sbuf: Vec::new(),
             blocks: crate::shell::Blocks::default(),
+            layout: 0,
             bp_prompted: false,
             cwd_uri: None,
             gfx: Box::new(crate::graphics::Graphics::new(&cfg.graphics)),
@@ -280,6 +300,21 @@ impl Machine {
             cfg,
         };
         m.mirror.store(m.published);
+        if m.cfg.backspace_bs {
+            m.set_mode(false, 67, true);
+            m.publish();
+        }
+        if !m.cfg.alt_sends_escape {
+            m.set_mode(false, 1036, false);
+            m.publish();
+        }
+        if !m.cfg.alt_scroll {
+            m.set_mode(false, 1007, false);
+            m.publish();
+        }
+        if m.cfg.snap_on_output {
+            m.set_mode(false, 1010, true);
+        }
         m
     }
 
@@ -1098,31 +1133,134 @@ impl Machine {
         ));
     }
 
+    /// Resize both screens. The primary screen re-wraps (`scrollback.reflow`, T-02 §3) and
+    /// the alternate screen truncates or pads. Everything that names a primary row is held
+    /// as a tracked pin across the reflow and re-derived from it afterwards: block marks, the
+    /// saved cursor and the live prompt, which is never re-wrapped (SHELLINTEGRATION-10).
+    /// Pins, hyperlinks, selection, search and graphics anchors move with their cells through
+    /// the grid's tracked pins. Scroll margins reset, as before.
     pub(crate) fn resize(&mut self, rows: usize, cols: usize) -> (usize, usize) {
-        let cy = self.y;
-        let r0 = self.panes[0].grid.resize_keeping(rows, cols, cy);
-        let r1 = self.panes[1].grid.resize_keeping(rows, cols, cy);
-        let res = if self.cur == 0 { r0 } else { r1 };
-        let (nr, nc) = (res.rows, res.cols);
-        if nr == self.rows && nc == self.cols {
-            return (nr, nc);
+        let (or, oc) = (self.rows, self.cols);
+        let on_alt = self.cur == 1;
+        // The primary cursor: live on the primary screen, else the one 1049 saved.
+        let pcur = match (&self.panes[0].saved, on_alt) {
+            (Some(s), true) => (s.y, s.x),
+            _ => (self.y, self.x),
+        };
+        let r1 = self.panes[1].grid.resize_keeping(rows, cols, self.y);
+        let reflow = self.cfg.reflow;
+        // A pending wrap (cursor on the last column after a print) sits after the glyph under
+        // the cursor; the reflow maps the glyph, so the cursor moves one cell on afterwards.
+        let pending = match (&self.panes[0].saved, on_alt) {
+            (Some(s), true) => s.wrap,
+            _ => self.wrap,
+        };
+
+        let Pane { grid: g, saved } = &mut self.panes[0];
+        let mut marks: Vec<Option<PinId>> = Vec::new();
+        for slot in self.blocks.mark_slots() {
+            marks.push(slot.and_then(|p| g.track_pin(p, PinKind::Mark)));
         }
-        self.rows = nr;
-        self.cols = nc;
-        self.y = res.cursor_row.min(nr - 1);
-        self.x = self.x.min(nc - 1);
-        self.wrap = false;
-        self.top = 0;
-        self.bottom = nr - 1;
-        self.left = 0;
-        self.right = nc - 1;
-        self.tabs.resize(nc);
-        for p in &mut self.panes {
+        let protect = if self.blocks.at_prompt() {
+            self.blocks
+                .last()
+                .and_then(|b| b.prompt)
+                .and_then(|p| g.track_pin(p, PinKind::Mark))
+        } else {
+            None
+        };
+        let saved_id = if on_alt {
+            None
+        } else {
+            saved
+                .as_ref()
+                .and_then(|s| g.track_active(s.y, s.x, PinKind::SavedCursor))
+        };
+
+        let r0 = g.resize_reflow(
+            rows,
+            cols,
+            pcur,
+            apoth_grid::ReflowOpts {
+                reflow,
+                protect_from: protect,
+            },
+        );
+        let (nr, nc) = (r0.rows, r0.cols);
+        debug_assert_eq!((r1.rows, r1.cols), (nr, nc), "screens disagree on size");
+        let (ny, nx) = (r0.cursor.0.min(nr - 1), r0.cursor.1.min(nc - 1));
+        let (px, pw) = if !pending {
+            (nx, false)
+        } else if nx + 1 < nc {
+            (nx + 1, false)
+        } else {
+            (nc - 1, true)
+        };
+        let active_of = |g: &Screen, id: PinId| {
+            g.pin_pos(id)
+                .map(|(a, c)| (a.saturating_sub(g.history_rows()), c))
+        };
+
+        // Block marks: re-derive each value from its tracked pin (None if its row is gone).
+        for (slot, id) in self.blocks.mark_slots().zip(marks.iter().copied()) {
+            let v = id
+                .and_then(|i| g.pin_pos(i))
+                .and_then(|(a, c)| g.pin_at(a, c));
+            if let Some(i) = id {
+                g.untrack_pin(i);
+            }
+            *slot = v;
+        }
+        if let Some(id) = protect {
+            g.untrack_pin(id);
+        }
+
+        if self.cur == 1 {
+            // The primary cursor sits in the 1049 save slot while the alternate screen is up.
+            if let Some(s) = saved.as_mut() {
+                s.y = ny;
+                s.x = px;
+                s.wrap = pw;
+            }
+        } else if let Some(s) = saved.as_mut() {
+            let mapped = saved_id.and_then(|id| active_of(g, id));
+            if let Some(id) = saved_id {
+                g.untrack_pin(id);
+            }
+            let (y, x) = mapped.unwrap_or((s.y, s.x));
+            s.y = y.min(nr - 1);
+            s.x = x.min(nc - 1);
+        }
+
+        for p in &mut self.panes[1..] {
             if let Some(s) = &mut p.saved {
                 s.y = s.y.min(nr - 1);
                 s.x = s.x.min(nc - 1);
             }
         }
+
+        if nr == or && nc == oc {
+            return (nr, nc);
+        }
+        self.rows = nr;
+        self.cols = nc;
+        self.layout = self.layout.wrapping_add(1);
+        if on_alt {
+            self.y = r1.cursor_row.min(nr - 1);
+            self.x = self.x.min(nc - 1);
+        } else {
+            self.y = ny;
+            self.x = px;
+        }
+        self.wrap = if on_alt { false } else { pw };
+        // Margins reset on resize (fixtures resize-resets-margins and
+        // resize-resets-scroll-region; T-02 §3 does not require carrying them).
+        self.top = 0;
+        self.bottom = nr - 1;
+        self.left = 0;
+        self.right = nc - 1;
+        self.tabs.resize(nc);
+        self.last = None;
         self.sync = None;
         self.cursor_moved();
         if self.mode_on(false, 2048) {

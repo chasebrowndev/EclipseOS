@@ -44,7 +44,7 @@ review {
   fixture "resize-resets-scroll-region" "xterm resets margins on resize; T-03 does not say"
   fixture "resize-shrink-rows-content-to-history" "T-02 section 3 never says that shrinking rows pushes the top rows into scrollback (primary screen); xterm-style assumed"
   fixture "resize-tab-stops-extend" "default tab stops beyond the old width after a grow are xterm behaviour; T-03 does not say"
-  fixture "resize-wide-glyph-cut-by-truncation" "interactive resize truncates (T-02 section 3); once reflow lands (M12) a wide glyph on a non-wrapped row may wrap instead"
+  fixture "resize-wide-glyph-cut-by-truncation" "primary screen reflows (T-02 section 3): a wide glyph that does not fit the new edge wraps whole; the review question is only the wrap flag on the row it leaves"
   fixture "ris-clears-history" "whether RIS also clears the saved lines is not stated in T-03 section 3.1 (xterm does)"
   fixture "scroll-bce-new-row" "BCE on the row exposed by a scroll; not stated in T-03"
   fixture "scroll-region-top-anchored-feeds-history" "a full-width region anchored at row 1 but ending above the last row: T-03 says 'full-width, top-anchored scrolls feed history'; reading that as including this case"

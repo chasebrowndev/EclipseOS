@@ -4,8 +4,9 @@
 //! `Applied`); the loop wiring is in `app.rs`. Nothing here reads or logs configuration values, only paths and key names.
 
 use std::collections::{BTreeSet, HashSet};
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -16,6 +17,32 @@ use rustix::io::Errno;
 pub(crate) const DEBOUNCE: Duration = Duration::from_millis(100);
 /// Poll period where inotify cannot be set up.
 pub(crate) const POLL_PERIOD: Duration = Duration::from_secs(2);
+
+/// CONFIG-11: a SIGUSR1 sent to the terminal reloads the configuration, as a file change does.
+/// The signal handler writes one byte into a pipe (signal-hook's pipe method; nothing else runs
+/// in signal context); the returned read end is registered on the loop, which drains it and
+/// starts a reload. Returns the read end, non-blocking.
+pub(crate) fn reload_signal() -> io::Result<UnixStream> {
+    let (rd, wr) = UnixStream::pair()?;
+    rd.set_nonblocking(true)?;
+    wr.set_nonblocking(true)?;
+    signal_hook::low_level::pipe::register(signal_hook::consts::SIGUSR1, wr)?;
+    Ok(rd)
+}
+
+/// Discard the bytes queued by `reload_signal`. True when at least one signal arrived.
+pub(crate) fn drain_reload_signal(mut rd: &UnixStream) -> bool {
+    let mut buf = [0u8; 64];
+    let mut any = false;
+    loop {
+        match rd.read(&mut buf) {
+            Ok(0) => return any,
+            Ok(_) => any = true,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return any,
+        }
+    }
+}
 
 /// How the config files are being watched (`apoth doctor` reports it; T-23 `IDLE` excludes
 /// the poll timer).
@@ -168,6 +195,26 @@ mod tests {
             tv_nsec: i64::from(ms % 1000) * 1_000_000,
         };
         poll(&mut pfd, Some(&ts)).is_ok_and(|n| n > 0)
+    }
+
+    /// CONFIG-11: SIGUSR1 is a reload request, never a terminating signal. The handler only
+    /// writes to the pipe the loop reads.
+    #[test]
+    fn sigusr1_wakes_the_reload_pipe() {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        use rustix::process::{Signal, getpid, kill_process};
+        let rd = reload_signal().unwrap();
+        let ready = |ms: i64| {
+            let mut pfd = [PollFd::new(&rd, PollFlags::IN)];
+            let ts = Timespec {
+                tv_sec: ms / 1000,
+                tv_nsec: (ms % 1000) * 1_000_000,
+            };
+            poll(&mut pfd, Some(&ts)).is_ok_and(|n| n > 0)
+        };
+        assert!(!ready(0));
+        kill_process(getpid(), Signal::USR1).unwrap();
+        assert!(ready(2000), "SIGUSR1 did not reach the reload pipe");
     }
 
     #[test]

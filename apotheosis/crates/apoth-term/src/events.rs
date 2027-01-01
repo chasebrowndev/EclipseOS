@@ -101,13 +101,44 @@ pub struct UserVar {
     pub value: Option<String>,
 }
 
+/// When a notification may be shown: OSC 99 `o=` (INTEGRATION-02).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Occasion {
+    /// `o=always` (the default, and any unknown value).
+    #[default]
+    Always,
+    /// `o=unfocused`: only while the pane's window is not focused on it.
+    Unfocused,
+    /// `o=invisible`: only while the pane is not on screen.
+    Invisible,
+}
+
 /// A program notification (T-17 §6). The text is program content: shown, never logged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notification {
     /// The OSC number it came from: 9, 777 or 99.
     pub source: u16,
-    /// Sanitized text (`title: body` for OSC 777).
+    /// Sanitized title (OSC 99 `p=title` chunks; empty otherwise).
+    pub title: String,
+    /// Sanitized text (`title: body` for OSC 777; the body for OSC 99).
     pub text: String,
+    /// OSC 99 `o=`.
+    pub occasion: Occasion,
+    /// OSC 99 `u=` (0 low, 1 normal, 2 critical); 1 otherwise.
+    pub urgency: u8,
+}
+
+impl Notification {
+    /// A notification with only text, shown always at normal urgency.
+    pub fn plain(source: u16, text: String) -> Self {
+        Notification {
+            source,
+            title: String::new(),
+            text,
+            occasion: Occasion::Always,
+            urgency: 1,
+        }
+    }
 }
 
 /// A command block changed state (T-14 §1): it started running, or it finished.
@@ -141,7 +172,7 @@ pub struct Dropped {
 pub struct EventSlot {
     /// New title pending.
     pub title: Option<String>,
-    /// New working directory (OSC 7 URI) pending.
+    /// New working directory pending: an OSC 7 `file://` URI, or an absolute path from OSC 9;9.
     pub cwd: Option<String>,
     /// Latest progress.
     pub progress: Option<Progress>,
@@ -249,11 +280,11 @@ impl EventSlot {
             self.commands.push_back(c);
         }
     }
-    pub(crate) fn push_notification(&mut self, source: u16, text: String) {
+    pub(crate) fn push_notification(&mut self, n: Notification) {
         if self.notifications.len() >= NOTIFY_CAP {
             self.dropped.notifications += 1;
         } else {
-            self.notifications.push_back(Notification { source, text });
+            self.notifications.push_back(n);
         }
     }
     pub(crate) fn push_clipboard(&mut self, c: ClipboardSet) {

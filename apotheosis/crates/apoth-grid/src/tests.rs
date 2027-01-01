@@ -613,6 +613,129 @@ fn full_scroll_copies_no_cells_and_keeps_order() {
     s.check_invariants().unwrap();
 }
 
+/// `scrollback.lines` is exact (T-02 §4): the excess is hidden inside the head page, and
+/// whole pages go once they are wholly history.
+#[test]
+fn lines_limit_is_exact_with_whole_head_pages() {
+    let cfg = |lines| ScreenConfig {
+        history: true,
+        limits: Limits {
+            bytes: usize::MAX,
+            lines: Some(lines),
+        },
+    };
+    // One default page holds every row at this width: the excess is hidden, not dropped.
+    let mut one = Screen::new(2, 1, cfg(4));
+    for _ in 0..20 {
+        one.scroll_up(Region::full(2, 1), 1, Color::Default);
+    }
+    assert_eq!(one.page_count(), 1);
+    assert_eq!(one.history_rows(), 4, "history is exactly the limit");
+    // One page holds the 4 history rows and the 2 active rows.
+    assert_eq!(one.head_page_rows(), 6);
+    one.check_invariants().unwrap();
+
+    // Small pages: history is exact at every step, and whole pages still go.
+    let mut s = Screen::with_page_cap(2, 1, cfg(4), Some(8));
+    let mut evicted = false;
+    for _ in 0..200 {
+        s.scroll_up(Region::full(2, 1), 1, Color::Default);
+        assert!(s.history_rows() <= 4, "history over scrollback.lines");
+        evicted |= s.stats().evicted_pages > 0;
+    }
+    assert_eq!(s.history_rows(), 4);
+    assert!(evicted, "whole head pages were evicted");
+    s.check_invariants().unwrap();
+}
+
+/// Print `n` as decimal digits across the row (4 columns) and scroll it into history.
+fn push_number(s: &mut Screen, n: usize) {
+    let a = CellAttrs::default();
+    let digits: Vec<Glyph> = format!("{n:03}")
+        .bytes()
+        .map(|b| Glyph {
+            cp: u32::from(b),
+            width: 1,
+        })
+        .collect();
+    let last = s.rows() - 1;
+    s.print_run(last, 0, &digits, &a);
+    s.scroll_up(Region::full(s.rows(), s.cols()), 1, Color::Default);
+}
+
+/// The codepoints of the row at `abs` (from the oldest retained row).
+fn abs_cps(s: &Screen, abs: usize) -> Vec<u32> {
+    let mut text = Vec::new();
+    (0..s.cols())
+        .map(|x| {
+            s.cell_abs(abs, x, &mut text);
+            text.first().copied().unwrap_or(0)
+        })
+        .collect()
+}
+
+/// Differential: a screen with `scrollback.lines` holds exactly the newest `lines` rows of an
+/// unlimited screen fed the same output, and its oldest retained row is the one at abs 0.
+#[test]
+fn scrollback_lines_matches_an_unlimited_screen_exactly() {
+    let limited = || ScreenConfig {
+        history: true,
+        limits: Limits {
+            bytes: usize::MAX,
+            lines: Some(10),
+        },
+    };
+    let unlimited = ScreenConfig {
+        history: true,
+        limits: Limits {
+            bytes: usize::MAX,
+            lines: None,
+        },
+    };
+    for cap in [None, Some(3), Some(7)] {
+        let mk = |c: ScreenConfig| match cap {
+            None => Screen::new(3, 4, c),
+            Some(p) => Screen::with_page_cap(3, 4, c, Some(p)),
+        };
+        let mut a = mk(limited());
+        let mut u = mk(unlimited);
+        for n in 0..60 {
+            push_number(&mut a, n);
+            push_number(&mut u, n);
+            assert!(a.history_rows() <= 10, "cap {cap:?} line {n}");
+            a.check_invariants().unwrap();
+        }
+        assert_eq!(a.history_rows(), 10);
+        let uh = u.history_rows();
+        assert_eq!(uh, 60);
+        for k in 0..10 {
+            assert_eq!(
+                abs_cps(&a, k),
+                abs_cps(&u, uh - 10 + k),
+                "cap {cap:?} retained row {k}"
+            );
+        }
+        // A pin on the oldest retained row is garbage once its row is hidden.
+        let mut b = mk(limited());
+        for n in 0..12 {
+            push_number(&mut b, n);
+        }
+        let pin = b.pin_at(0, 0).expect("oldest row");
+        let id = b.track_pin(pin, PinKind::Viewport).expect("tracked");
+        for n in 12..40 {
+            push_number(&mut b, n);
+        }
+        let mut gone = Vec::new();
+        b.take_garbage(&mut gone);
+        assert!(
+            gone.iter().any(|(p, _)| *p == id),
+            "cap {cap:?}: hidden pin not garbage"
+        );
+        assert_eq!(b.history_rows(), 10);
+        b.check_invariants().unwrap();
+    }
+}
+
 #[test]
 fn eviction_honours_lines_and_reuses_pages() {
     let cfg = ScreenConfig {
@@ -627,10 +750,7 @@ fn eviction_honours_lines_and_reuses_pages() {
         s.scroll_up(Region::full(5, 10), 1, Color::Default);
         assert!(s.history_rows() <= 25);
     }
-    assert!(
-        s.history_rows() >= 15,
-        "evicts whole pages, never more than one beyond the limit"
-    );
+    assert_eq!(s.history_rows(), 25, "the limit is exact");
     let misses = s.stats().pool_misses;
     for _ in 0..500 {
         s.scroll_up(Region::full(5, 10), 1, Color::Default);
@@ -683,7 +803,7 @@ fn eviction_honours_bytes_and_runtime_change() {
         s.page_count() <= 2,
         "pages overlapping the active area are kept"
     );
-    assert!(s.history_rows() < 10 + 5);
+    assert_eq!(s.history_rows(), 0);
     s.check_invariants().unwrap();
     // Raising the limit again lets history grow back.
     s.set_limits(Limits {
