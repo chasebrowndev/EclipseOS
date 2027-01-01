@@ -160,6 +160,8 @@ pub fn failure_text(op: DriveOp, reason: &DriveFailure) -> String {
         DriveFailure::NotSupported => "it cannot be ejected".to_owned(),
         DriveFailure::Unavailable => "the drive service is not running".to_owned(),
         DriveFailure::NotAuthorized => "an administrator has to allow it".to_owned(),
+        DriveFailure::Ejecting => "the drive is being ejected".to_owned(),
+        DriveFailure::Cancelled => "it was cancelled".to_owned(),
         DriveFailure::Failed { msg } => {
             let msg = msg.trim();
             if msg.is_empty() {

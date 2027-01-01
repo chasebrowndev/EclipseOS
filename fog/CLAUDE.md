@@ -8,7 +8,7 @@ guide first; the rest is reference. Standalone cargo workspace (the spec's
 
 - `ec-fogd` never runs with privileges. Only `fog-elevate` runs as root, and only for the lifetime of one elevated tab.
 - The UI thread never does filesystem I/O or sorting. All of it happens in `ec-fogd`.
-- Every mutation goes through the job queue and the undo journal. No direct writes from the UI, CLI or portal.
+- Every file mutation goes through the job queue and the undo journal. Drive mount, unmount and eject go through the job queue too, with no undo. No direct writes from the UI, CLI or portal.
 - Renames use `RENAME_NOREPLACE`. No code path may silently overwrite a file.
 - Unknown config keys are errors, and the last valid config stays active.
 - `fog`, `ec-fogd` and `ec-fog-ui` contain no `agentd` client code; only the `fog-activityd` add-on daemon does (ADR 0066).

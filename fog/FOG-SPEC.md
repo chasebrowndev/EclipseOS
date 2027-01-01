@@ -52,7 +52,7 @@ fog/
 
 - `ec-fogd` never runs with privileges. Only `fog-elevate` runs as root, and only for the lifetime of one elevated tab.
 - The UI thread never does filesystem I/O or sorting. All of it happens in `ec-fogd`.
-- Every mutation goes through the job queue and the undo journal. No direct writes from the UI, CLI or portal.
+- Every file mutation goes through the job queue and the undo journal. Drive mount, unmount and eject go through the job queue too, with no undo (§Mounts). No direct writes from the UI, CLI or portal.
 - Renames use `RENAME_NOREPLACE`. No code path may silently overwrite a file.
 - Unknown config keys are errors, and the last valid config stays active.
 - `fog`, `ec-fogd` and `ec-fog-ui` contain no `agentd` client code. Only `fog-activityd` talks to `agentd`.
@@ -137,9 +137,16 @@ Implemented in-house per the freedesktop Trash spec: `~/.local/share/Trash` for 
 
 Removable drives are handled via udisks2 over D-Bus (`zbus`): list, mount, unmount and eject, with events pushed to clients. udisks2 is the one system package Fog depends on (owner decision, Dec 30, 2026): mounting needs root, and a well-tested privileged service is safer than a mount helper of Fog's own. Fog never mounts anything itself. Drives mount under `/run/media/$USER`, and a plugged-in drive appears in the sidebar at once.
 
+Mount, unmount and eject are jobs in `ec-fogd`'s queue (owner decision, Dec 31, 2026): they show in the job tray and can be cancelled while they wait. They are never journaled, so they have no undo and no undo bar; the sidebar says how each one went.
+
+- An unmount or eject waits until every queued, running, paused or conflict-blocked job whose source or destination is on one of the drive's mount points has ended. An eject takes every partition of the drive. The tray says it is waiting and for how many jobs (`Waiting`).
+- Cancelling the waiting unmount or eject leaves those jobs running.
+- While an unmount or eject is pending, new jobs that touch the drive are refused with a plain error, and so is a new mount, unmount or eject of it. The eject cannot be starved or race a new copy. The check and the registration are one step in the daemon.
+- Devices are compared by device id (`st_dev`) after symlinks are followed, not by path prefix.
+
 ## File operations
 
-Every change to files is a job in `ec-fogd`'s queue with an entry in the undo journal, whether it comes from the UI, the CLI, the picker or an agent.
+Every change to files is a job in `ec-fogd`'s queue with an entry in the undo journal, whether it comes from the UI, the CLI, the picker or an agent. Drive mount, unmount and eject are jobs in the same queue with no undo entry (see Mounts).
 
 ```mermaid
 stateDiagram-v2

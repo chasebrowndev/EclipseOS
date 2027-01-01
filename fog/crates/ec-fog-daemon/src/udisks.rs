@@ -22,7 +22,10 @@ use zbus::message::Type;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::{DBusError, MatchRule};
 
-use crate::drives::{self, Call, Interfaces, Managed, Prop, Props, BLOCK, DRIVE, FILESYSTEM};
+use crate::drives::{
+    self, Call, Interfaces, Managed, Prop, Props, Scope, BLOCK, DRIVE, FILESYSTEM,
+};
+use crate::jobs::DriveBackend;
 use crate::Daemon;
 
 const SERVICE: &str = "org.freedesktop.UDisks2";
@@ -100,6 +103,18 @@ impl Drives {
         }
     }
 
+    /// A fresh snapshot, with its connection. Blocking.
+    fn snapshot(&self) -> Result<(Connection, Managed), DriveFailure> {
+        let conn = self.connection().ok_or(DriveFailure::Unavailable)?;
+        match self.managed(&conn) {
+            Ok(m) => Ok((conn, m)),
+            Err(reason) => {
+                self.note(&reason);
+                Err(reason)
+            }
+        }
+    }
+
     /// The managed objects of udisks2, reduced to what [`drives`] reads.
     fn managed(&self, conn: &Connection) -> Result<Managed, DriveFailure> {
         let proxy = Proxy::new(conn, SERVICE, ROOT, OBJECT_MANAGER).map_err(|e| failure(&e))?;
@@ -121,43 +136,6 @@ impl Drives {
                 self.note(&reason);
                 Vec::new()
             }
-        }
-    }
-
-    /// Run `op` on the filesystem `id`, which must be listed right now.
-    /// Blocking.
-    pub fn op(&self, id: &str, op: DriveOp) -> Reply {
-        let refuse = |reason: DriveFailure| {
-            self.note(&reason);
-            Reply::DriveFailed {
-                id: id.to_owned(),
-                op,
-                reason,
-            }
-        };
-        let Some(conn) = self.connection() else {
-            return refuse(DriveFailure::Unavailable);
-        };
-        let m = match self.managed(&conn) {
-            Ok(m) => m,
-            Err(reason) => return refuse(reason),
-        };
-        let plan = match drives::plan(&m, id, op) {
-            Ok(p) => p,
-            Err(reason) => return refuse(reason),
-        };
-        let mut mount_point = plan.mounted_at;
-        for call in &plan.calls {
-            match run(&conn, call) {
-                Ok(Some(at)) => mount_point = Some(at),
-                Ok(None) => {}
-                Err(reason) => return refuse(reason),
-            }
-        }
-        Reply::DriveDone {
-            id: id.to_owned(),
-            op,
-            mount_point,
         }
     }
 
@@ -212,8 +190,34 @@ fn failure(e: &zbus::Error) -> DriveFailure {
     }
 }
 
+impl DriveBackend for Drives {
+    /// Read-only: one `GetManagedObjects`, nothing is called.
+    fn scope(&self, id: &str, op: DriveOp) -> Result<Scope, DriveFailure> {
+        let (_, m) = self.snapshot()?;
+        drives::scope(&m, id, op)
+    }
+
+    /// Plan `op` on `id` from a fresh snapshot, then make the calls. Blocking.
+    fn run(&self, id: &str, op: DriveOp) -> Result<Option<Vec<u8>>, DriveFailure> {
+        let (conn, m) = self.snapshot()?;
+        let plan = drives::plan(&m, id, op).inspect_err(|r| self.note(r))?;
+        let mut mount_point = plan.mounted_at;
+        for call in &plan.calls {
+            match call_one(&conn, call) {
+                Ok(Some(at)) => mount_point = Some(at),
+                Ok(None) => {}
+                Err(reason) => {
+                    self.note(&reason);
+                    return Err(reason);
+                }
+            }
+        }
+        Ok(mount_point)
+    }
+}
+
 /// Run one planned call. `Mount` returns where it mounted.
-fn run(conn: &Connection, call: &Call) -> Result<Option<Vec<u8>>, DriveFailure> {
+fn call_one(conn: &Connection, call: &Call) -> Result<Option<Vec<u8>>, DriveFailure> {
     let no_options: HashMap<&str, Value<'_>> = HashMap::new();
     let (path, iface, method) = match call {
         Call::Mount(p) => (p, FILESYSTEM, "Mount"),

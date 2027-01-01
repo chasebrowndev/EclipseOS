@@ -464,6 +464,9 @@ fn job_subject(j: &Job) -> String {
         s.push_str(&format!(" +{}", group(j.count - 1)));
     }
     match (j.kind, j.undoes) {
+        (JobKind::Mount | JobKind::Unmount | JobKind::Eject, _) => {
+            format!("{} {s}", j.kind.label())
+        }
         (JobKind::Undo, Some(k)) => format!("undo {} {s}", k.label()),
         (JobKind::Undo, None) => "undo last change".to_owned(),
         (k, _) if s.is_empty() => k.label().to_owned(),
@@ -1837,7 +1840,9 @@ fn job_row(j: &Job, cursor: bool, now: Instant, k: f32) -> Element<'static, Mess
             color::text_tertiary(),
         ),
         JobStatus::Paused => ("paused".to_owned(), color::text()),
-        JobStatus::Conflict { .. } => ("waiting".to_owned(), color::text()),
+        JobStatus::Conflict { .. } | JobStatus::Waiting { .. } => {
+            ("waiting".to_owned(), color::text())
+        }
         JobStatus::Done if j.skipped_all() => ("skipped".to_owned(), color::text_secondary()),
         JobStatus::Done => ("done".to_owned(), color::text_tertiary()),
         JobStatus::Failed { .. } => ("failed".to_owned(), color::danger()),
@@ -1860,15 +1865,18 @@ fn job_row(j: &Job, cursor: bool, now: Instant, k: f32) -> Element<'static, Mess
     };
     let mut controls = Row::new().spacing(size::PILL_X);
     if j.live() {
-        let pause = if j.status == JobStatus::Paused {
-            "resume"
-        } else {
-            "pause"
-        };
-        controls =
-            controls
-                .push(ctl("p", pause, JobCtl::Pause))
-                .push(ctl("c", "cancel", JobCtl::Cancel));
+        // A drive job has nothing to pause: it waits or runs its calls. Only
+        // cancel is offered while it waits.
+        let drive = matches!(j.kind, JobKind::Mount | JobKind::Unmount | JobKind::Eject);
+        if !drive && !matches!(j.status, JobStatus::Waiting { .. }) {
+            let pause = if j.status == JobStatus::Paused {
+                "resume"
+            } else {
+                "pause"
+            };
+            controls = controls.push(ctl("p", pause, JobCtl::Pause));
+        }
+        controls = controls.push(ctl("c", "cancel", JobCtl::Cancel));
     } else {
         controls = controls.push(ctl("x", "dismiss", JobCtl::Dismiss));
     }
@@ -1914,6 +1922,11 @@ fn job_row(j: &Job, cursor: bool, now: Instant, k: f32) -> Element<'static, Mess
 fn job_amount(j: &Job) -> String {
     if matches!(j.kind, JobKind::Mkdir | JobKind::CreateFile) {
         return String::new();
+    }
+    // A drive job says what it waits for, in the amount column.
+    if let JobStatus::Waiting { jobs } = j.status {
+        let word = if jobs == 1 { "job" } else { "jobs" };
+        return format!("for {} {word} on the drive", group(jobs as usize));
     }
     if j.files_skipped > 0 && !j.live() {
         // Bytes read as copied; say what was left alone instead.
