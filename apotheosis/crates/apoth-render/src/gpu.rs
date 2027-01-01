@@ -11,7 +11,7 @@
 //! The default wgpu uncaptured-error handler panics on a validation error. That is kept on
 //! purpose: a validation error is a renderer bug and the goldens must fail loudly.
 
-use crate::surface::{AdapterCandidate, AdapterClass, choose_adapter};
+use crate::surface::{AdapterCandidate, AdapterClass, PowerPreference, choose_adapter_with};
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -62,6 +62,8 @@ pub struct GpuOptions {
     /// Ask for GPU timestamp queries when the adapter has them (render profiling,
     /// `APOTHEOSIS_RENDER_STATS`). Off: the device requests no optional feature.
     pub timestamps: bool,
+    /// `render.power-preference`: the tie-break between hardware adapters.
+    pub power: PowerPreference,
 }
 
 /// What `apoth doctor` reports about the adapter.
@@ -139,9 +141,19 @@ pub(crate) fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-const MISSING_DRIVER: &str = "no Vulkan adapter found; install the Vulkan driver for this GPU \
+pub(crate) const MISSING_DRIVER: &str = "no Vulkan adapter found; install the Vulkan driver for this GPU \
      (vulkan-radeon, vulkan-intel or nvidia-utils); software rendering needs lavapipe \
      (vulkan-swrast) and render.allow-software";
+
+/// The error for a failed surface creation (T-09 §7). With no Vulkan adapter at all the
+/// missing driver is the cause and says so; otherwise the surface error stands.
+pub(crate) fn surface_error(no_vulkan_adapter: bool, detail: &str) -> RenderError {
+    if no_vulkan_adapter {
+        RenderError::NoAdapter(MISSING_DRIVER.to_owned())
+    } else {
+        RenderError::Surface(detail.to_owned())
+    }
+}
 
 impl Gpu {
     /// A device with no surface (offscreen rendering, goldens).
@@ -185,7 +197,7 @@ impl Gpu {
         let mut problems: Vec<String> = Vec::new();
         while !cands.is_empty() {
             let metas: Vec<AdapterCandidate> = cands.iter().map(|c| c.1).collect();
-            let Some(i) = choose_adapter(&metas) else {
+            let Some(i) = choose_adapter_with(&metas, opts.power) else {
                 break;
             };
             let (adapter, cand) = cands.remove(i);
@@ -224,6 +236,10 @@ impl Gpu {
                     device.set_device_lost_callback(move |_reason, _message| {
                         flag.store(true, Ordering::SeqCst);
                     });
+                    // The default handler panics; a failed call must not end the process.
+                    device.on_uncaptured_error(Arc::new(|e: wgpu::Error| {
+                        tracing::warn!(error = %e, "gpu error");
+                    }));
                     let report = AdapterReport {
                         name: info.name.clone(),
                         class: cand.class,
@@ -292,5 +308,19 @@ mod tests {
     fn errors_name_what_is_missing() {
         let e = RenderError::NoAdapter(MISSING_DRIVER.to_owned());
         assert!(e.to_string().contains("Vulkan driver"));
+    }
+
+    #[test]
+    fn a_failed_surface_with_no_vulkan_adapter_names_the_driver() {
+        // INTEGRATION-67: the surface fails first when no ICD loads; the cause is the driver.
+        let e = surface_error(true, "FailedToCreateSurfaceForAnyBackend");
+        assert!(matches!(e, RenderError::NoAdapter(_)));
+        let text = e.to_string();
+        assert!(
+            text.contains("Vulkan driver") && !text.contains("surface error"),
+            "{text}"
+        );
+        let other = surface_error(false, "bad handle");
+        assert!(matches!(other, RenderError::Surface(ref s) if s == "bad handle"));
     }
 }

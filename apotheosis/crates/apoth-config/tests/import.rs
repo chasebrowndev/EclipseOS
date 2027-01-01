@@ -88,7 +88,7 @@ fn imported_kdl_loads_clean_with_expected_values() {
     assert_eq!(c.int("window.padding-y"), 4);
     assert!(c.bool("window.padding-balance"));
     assert!(c.bool("colors.bold-is-bright"));
-    assert!(c.bool("selection.copy-on-select"));
+    assert_eq!(c.str("selection.copy-on-select"), Some("primary"));
     assert_eq!(c.str("font.adjust-cell-width"), Some("1px"));
     assert_eq!(c.int("scrollback.lines"), 5000);
     assert_eq!(c.float("mouse.scroll-multiplier"), 2.5);
@@ -180,4 +180,28 @@ fn later_duplicate_wins() {
     let i = import_foot("[scrollback]\nlines=10\nlines=20\n");
     let ed = Editor::parse(&i.kdl).unwrap();
     assert_eq!(ed.get("scrollback.lines").unwrap(), Some(Value::Int(20)));
+}
+
+#[test]
+fn selection_target_maps_all_four_values_exactly() {
+    for foot in ["none", "primary", "clipboard", "both"] {
+        let text = format!("[main]\nselection-target={foot}\n");
+        let i = import_foot(&text);
+        let fs = MemFs::new().with("/h/apotheosis.kdl", &i.kdl);
+        let r = load(
+            &fs,
+            &LoadInput {
+                user: Some(PathBuf::from("/h/apotheosis.kdl")),
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(r.is_valid(), "{foot}: {}", r.render());
+        assert_eq!(r.config.str("selection.copy-on-select"), Some(foot));
+        assert_eq!(
+            entry(&i, "main", "selection-target").status,
+            Status::Mapped,
+            "{foot}"
+        );
+    }
 }

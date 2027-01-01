@@ -1,0 +1,7 @@
+fixture "osc9-9-cwd-relative-refused" {
+  desc "OSC 9;9 with a relative path changes nothing (T-03 section 3.1, INTEGRATION-25)"
+  covers "T03-OSC7"
+  size rows=1 cols=8
+  feed #"\e]9;9;tmp/x\a"#
+  events
+}

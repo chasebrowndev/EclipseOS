@@ -200,6 +200,18 @@ impl Rules {
         self.rules.iter().any(|r| r.event == kind)
     }
 
+    /// True when some rule's condition reads `field`. The app samples a pane's foreground
+    /// process (T-11 §7, `process:`) only when a rule needs it.
+    pub(crate) fn reads(&self, field: &str) -> bool {
+        self.rules.iter().any(|r| {
+            r.when.as_ref().is_some_and(|w| {
+                let mut names = Vec::new();
+                w.fields(&mut names);
+                names.iter().any(|n| n == field)
+            })
+        })
+    }
+
     /// The rules that fire for `ev`, in file order.
     pub(crate) fn fire(&mut self, ev: &Event, f: &dyn Fields, now: Instant) -> Vec<Fire> {
         let mut out = Vec::new();
@@ -520,6 +532,28 @@ rule "long-command" {
         // Another event kind: nothing.
         let bell = Event::new(EventKind::Bell, Cause::Child);
         assert!(r.fire(&bell, &snap(&bell, false), now).is_empty());
+    }
+
+    #[test]
+    fn a_process_condition_needs_the_foreground_name() {
+        // INTEGRATION-07: `process:` is a condition the app must fill for the rule.
+        let (mut r, _) = compile(
+            r#"
+rule "py" { on "title-changed"; where "process:python*"; do { notify title="py"; }; }
+"#,
+        );
+        assert!(r.reads("process"));
+        assert!(!r.reads("cwd"));
+        let ev = Event::new(EventKind::TitleChanged, Cause::Sequence);
+        let now = Instant::now();
+        // No foreground name in the snapshot: the condition is not met.
+        assert!(r.fire(&ev, &snap(&ev, false), now).is_empty());
+        let mut with = snap(&ev, false);
+        with.text.insert("process".into(), "python3".into());
+        assert_eq!(r.fire(&ev, &with, now).len(), 1);
+        let mut other = snap(&ev, false);
+        other.text.insert("process".into(), "zsh".into());
+        assert!(r.fire(&ev, &other, now).is_empty());
     }
 
     #[test]

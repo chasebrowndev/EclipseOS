@@ -29,6 +29,11 @@ const SCRUB_EXACT: &[&str] = &[
     "TERMINAL_NAME",
     "TERMINAL_VERSION_STRING",
     "TERMINAL_VERSION_STABLE",
+    // Multiplexer markers: the child is not inside this terminal's tmux or screen pane.
+    "TMUX",
+    "TMUX_PANE",
+    "STY",
+    "MLTERM",
 ];
 
 /// Name prefixes removed (other terminals' families, and stale ours).
@@ -43,6 +48,9 @@ const SCRUB_PREFIX: &[&str] = &[
     "TERMINATOR_",
     "WARP_",
     "FOOT_",
+    "CONTOUR_",
+    "XTERM_",
+    "GNOME_TERMINAL_",
     "APOTHEOSIS_",
 ];
 
@@ -119,6 +127,18 @@ pub fn terminfo_exists(name: &str, dirs: &[PathBuf]) -> bool {
         .any(|d| d.join(&letter).join(name).is_file() || d.join(&hex).join(name).is_file())
 }
 
+/// The `TERM` a child gets for the configured `terminal.term` value (T-19 §1, PACKAGING-10).
+/// `auto` and `xterm-apotheosis` probe the indexed entry and `xterm-apotheosis-direct`
+/// probes its own; each falls back to `xterm-256color` when absent. Any other value is the
+/// user's own and is exported unchanged.
+pub fn resolve_term(setting: &str, dirs: &[PathBuf]) -> String {
+    match setting {
+        "auto" | "xterm-apotheosis" => choose_term(false, dirs).to_owned(),
+        "xterm-apotheosis-direct" => choose_term(true, dirs).to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 /// `xterm-apotheosis[-direct]` if its entry is installed, else `xterm-256color`.
 pub fn choose_term(direct: bool, dirs: &[PathBuf]) -> &'static str {
     let want = if direct {
@@ -186,6 +206,49 @@ mod tests {
     }
 
     #[test]
+    fn scrubs_the_other_terminal_families_and_multiplexer_markers() {
+        // INTEGRATION-51: the variables a child of a running terminal still saw.
+        let base = [
+            ("CONTOUR_PROFILE", "default"),
+            ("XTERM_VERSION", "393"),
+            ("XTERM_SHELL", "/bin/zsh"),
+            ("MLTERM", "3.9"),
+            ("GNOME_TERMINAL_SCREEN", "/org/gnome/Terminal/screen/1"),
+            ("GNOME_TERMINAL_SERVICE", ":1.42"),
+            ("TMUX", "/tmp/tmux-1000/default,1,0"),
+            ("TMUX_PANE", "%3"),
+            ("STY", "1234.pts-0.host"),
+            // Names that only look similar stay.
+            ("XTERMINAL_KEEP", "1"),
+            ("MLTERMINAL_KEEP", "1"),
+            ("PATH", "/usr/bin"),
+        ]
+        .map(|(k, v)| (os(k), os(v)));
+        let spec = EnvSpec {
+            term: "xterm-apotheosis",
+            version: "1.2.3",
+            extra: vec![],
+        };
+        let out: BTreeMap<_, _> = build_env(base, &spec).into_iter().collect();
+        for gone in [
+            "CONTOUR_PROFILE",
+            "XTERM_VERSION",
+            "XTERM_SHELL",
+            "MLTERM",
+            "GNOME_TERMINAL_SCREEN",
+            "GNOME_TERMINAL_SERVICE",
+            "TMUX",
+            "TMUX_PANE",
+            "STY",
+        ] {
+            assert!(!out.contains_key(&os(gone)), "{gone} leaked");
+        }
+        assert!(out.contains_key(&os("XTERMINAL_KEEP")));
+        assert!(out.contains_key(&os("MLTERMINAL_KEEP")));
+        assert_eq!(out[&os("PATH")], os("/usr/bin"));
+    }
+
+    #[test]
     fn terminfo_probe_order() {
         let get = |k: &str| match k {
             "TERMINFO" => Some(os("/t")),
@@ -223,6 +286,33 @@ mod tests {
         std::fs::create_dir_all(base.join("x")).unwrap();
         std::fs::write(base.join("x").join("xterm-apotheosis-direct"), b"x").unwrap();
         assert_eq!(choose_term(true, &dirs), "xterm-apotheosis-direct");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_term_probes_auto_and_direct_and_passes_others_through() {
+        // PACKAGING-10: `auto` probes the indexed entry, `xterm-apotheosis-direct` probes
+        // its own, both fall back to xterm-256color, and any other value is exported as is.
+        let base = std::env::temp_dir().join(format!("apoth-pty-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dirs = vec![base.clone()];
+        assert_eq!(resolve_term("auto", &dirs), "xterm-256color");
+        assert_eq!(resolve_term("xterm-apotheosis", &dirs), "xterm-256color");
+        assert_eq!(
+            resolve_term("xterm-apotheosis-direct", &dirs),
+            "xterm-256color"
+        );
+        std::fs::create_dir_all(base.join("x")).unwrap();
+        std::fs::write(base.join("x").join("xterm-apotheosis"), b"x").unwrap();
+        std::fs::write(base.join("x").join("xterm-apotheosis-direct"), b"x").unwrap();
+        assert_eq!(resolve_term("auto", &dirs), "xterm-apotheosis");
+        assert_eq!(resolve_term("xterm-apotheosis", &dirs), "xterm-apotheosis");
+        assert_eq!(
+            resolve_term("xterm-apotheosis-direct", &dirs),
+            "xterm-apotheosis-direct"
+        );
+        assert_eq!(resolve_term("screen-256color", &dirs), "screen-256color");
+        assert_eq!(resolve_term("xterm-kitty", &[]), "xterm-kitty");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

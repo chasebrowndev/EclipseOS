@@ -17,6 +17,7 @@ mod server;
 mod ssh;
 
 use apoth_config::fs::RealFs;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 fn main() {
@@ -32,7 +33,7 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         Some("config") => config_cmd(&args[1..]),
         Some("shell-init") => shell_init(&args[1..]),
-        Some("terminfo") => terminfo_source(),
+        Some("terminfo") => terminfo_cmd(&args[1..]),
         Some("icat") => icat::run(&args[1..]),
         Some("play") => play::run(&args[1..]),
         Some("server") => server::server(&args[1..]),
@@ -43,7 +44,7 @@ fn main() {
         Some("remote") => remote::run(&args[1..]),
         Some("askpass") => askpass::run(&args[1..]),
         Some("-h" | "--help" | "help") => {
-            let _ = std::io::Write::write_all(&mut std::io::stdout(), ctl::HELP.as_bytes());
+            let _ = std::io::Write::write_all(&mut std::io::stdout(), ctl::help_text().as_bytes());
             0
         }
         Some(_) => socket(&args),
@@ -144,8 +145,56 @@ fn config_cmd(args: &[String]) -> i32 {
     config::run(args, &mut ctx)
 }
 
-/// `apoth terminfo`: both shipped entries as terminfo source, for `tic -x` at package time
-/// (T-19 §1).
+/// `apoth terminfo [--source | install]` (T-19 §1, PACKAGING-01). Bare or `--source` prints
+/// both shipped entries as terminfo source, for `tic -x` at package time. `install` writes
+/// the compiled entries under `$TERMINFO`, or `~/.terminfo` when that is unset.
+fn terminfo_cmd(args: &[String]) -> i32 {
+    match args {
+        [] => terminfo_source(),
+        [a] if a == "--source" => terminfo_source(),
+        [a] if a == "install" => terminfo_install(),
+        _ => {
+            eprintln!("usage: apoth terminfo [--source | install]");
+            ctl::USAGE
+        }
+    }
+}
+
+/// Where `apoth terminfo install` writes: `$TERMINFO` if set and non-empty, else
+/// `$HOME/.terminfo`.
+fn terminfo_root(terminfo: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    terminfo
+        .filter(|t| !t.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| PathBuf::from(h).join(".terminfo")))
+}
+
+fn terminfo_install() -> i32 {
+    let root = terminfo_root(std::env::var_os("TERMINFO"), std::env::var_os("HOME"));
+    let Some(root) = root else {
+        eprintln!("apoth terminfo install: HOME is not set");
+        return 1;
+    };
+    match apoth_terminfo::write_tree(&root) {
+        Ok(files) => {
+            let mut out = std::io::stdout().lock();
+            let _ = std::io::Write::write_fmt(
+                &mut out,
+                format_args!(
+                    "apoth terminfo install: {} files under {}\n",
+                    files.len(),
+                    root.display()
+                ),
+            );
+            ctl::OK
+        }
+        Err(e) => {
+            eprintln!("apoth terminfo install: {}: {e}", root.display());
+            1
+        }
+    }
+}
+
 fn terminfo_source() -> i32 {
     let mut out = String::new();
     for v in apoth_terminfo::Variant::ALL {
@@ -168,4 +217,25 @@ fn shell_init(args: &[String]) -> i32 {
     };
     let _ = std::io::Write::write_all(&mut std::io::stdout(), s.as_bytes());
     ctl::OK
+}
+
+#[cfg(test)]
+mod terminfo_root_tests {
+    use super::*;
+
+    #[test]
+    fn terminfo_wins_then_home_then_nothing() {
+        let t = || Some(OsString::from("/opt/ti"));
+        let h = || Some(OsString::from("/home/u"));
+        assert_eq!(terminfo_root(t(), h()), Some(PathBuf::from("/opt/ti")));
+        assert_eq!(
+            terminfo_root(Some(OsString::new()), h()),
+            Some(PathBuf::from("/home/u/.terminfo"))
+        );
+        assert_eq!(
+            terminfo_root(None, h()),
+            Some(PathBuf::from("/home/u/.terminfo"))
+        );
+        assert_eq!(terminfo_root(None, None), None);
+    }
 }

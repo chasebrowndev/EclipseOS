@@ -309,7 +309,14 @@ fn parse_bind(cx: &mut Cx, node: &KdlNode) -> Option<BindDecl> {
     if !check_props(
         cx,
         node,
-        &["repeat", "mode", "release", "global", "performable"],
+        &[
+            "repeat",
+            "mode",
+            "release",
+            "global",
+            "performable",
+            "unconsumed",
+        ],
     ) {
         return None;
     }
@@ -317,6 +324,7 @@ fn parse_bind(cx: &mut Cx, node: &KdlNode) -> Option<BindDecl> {
     let release = bool_prop(cx, node, "release")?;
     let global = bool_prop(cx, node, "global")?;
     let performable = bool_prop(cx, node, "performable")?;
+    let unconsumed = bool_prop(cx, node, "unconsumed")?;
     let mode = match node.entry("mode") {
         None => None,
         Some(e) => match e.value().as_string() {
@@ -364,6 +372,7 @@ fn parse_bind(cx: &mut Cx, node: &KdlNode) -> Option<BindDecl> {
         release: release.unwrap_or(false),
         global: global.unwrap_or(false),
         performable: performable.unwrap_or(false),
+        unconsumed: unconsumed.unwrap_or(false),
     })
 }
 
@@ -425,6 +434,68 @@ fn parse_bind_children(
                 );
             }
         }
+    }
+}
+
+/// CONFIG-30: the T-18 §3 form `security { sequence "<class>" local="…" remote="…" }`, one node
+/// per class, merged into this file's `security.sequence` map (the map form, a child block of
+/// classes, is still read by `parse_key_value`). An entry that does not parse never loosens its
+/// class: a bad decision pins that side to `deny` and the error is reported.
+fn sequence_entry(cx: &mut Cx, node: &KdlNode, idx: usize, offset: usize, out: &mut Out) {
+    let class = pos_args(node)
+        .first()
+        .and_then(|v| v.as_string())
+        .map(str::to_owned);
+    let Some(class) = class.filter(|c| lang::SEQUENCE_CLASSES.contains(&c.as_str())) else {
+        cx.err(
+            offset,
+            Some("security.sequence"),
+            "unknown sequence class; the entry is ignored",
+        );
+        return;
+    };
+    let mut decision = |key: &str, required: bool| -> Option<String> {
+        match node.entry(key).map(|e| e.value().as_string()) {
+            Some(Some(d)) if lang::DECISIONS.contains(&d) => Some(d.to_owned()),
+            Some(_) => {
+                cx.err(
+                    offset,
+                    Some("security.sequence"),
+                    format!("`{key}` of `{class}` is not allow, ask or deny; it is set to deny"),
+                );
+                Some("deny".to_owned())
+            }
+            None if required => {
+                cx.err(
+                    offset,
+                    Some("security.sequence"),
+                    format!("`{class}` needs `local` (allow, ask or deny); it is set to deny"),
+                );
+                Some("deny".to_owned())
+            }
+            None => None,
+        }
+    };
+    let mut decisions = vec![decision("local", true).unwrap_or_else(|| "deny".to_owned())];
+    if let Some(remote) = decision("remote", false) {
+        decisions.push(remote);
+    }
+    match out
+        .settings
+        .iter_mut()
+        .rev()
+        .find(|s| s.idx == idx)
+        .map(|s| &mut s.value)
+    {
+        Some(Value::Map(m)) => {
+            m.retain(|(k, _)| *k != class);
+            m.push((class, decisions));
+        }
+        _ => out.settings.push(Setting {
+            idx,
+            value: Value::Map(vec![(class, decisions)]),
+            origin: cx.origin(offset),
+        }),
     }
 }
 
@@ -1147,6 +1218,10 @@ pub(crate) fn walk_node(
                 Some(&path),
                 format!("`{path}` is not profilable and cannot be set in a profile"),
             );
+            return;
+        }
+        if path == "security.sequence" && !pos_args(node).is_empty() {
+            sequence_entry(cx, node, idx, offset, out);
             return;
         }
         match parse_key_value(key, node) {

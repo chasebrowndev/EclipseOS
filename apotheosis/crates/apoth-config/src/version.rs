@@ -14,6 +14,21 @@ pub const RENAMED: &[(&str, &str)] = &[
     ("scrollback.limit-lines", "scrollback.lines"),
 ];
 
+/// Keys that were booleans and are now enums: a legacy `#true` / `#false` loads as the enum
+/// value named here (T-05 §5, INPUT-39). Its schema row is the enum; the bool is read-only sugar.
+pub const LEGACY_BOOL_ENUMS: &[(&str, &str, &str)] = &[
+    // `copy-on-select`: `true` was the primary selection, `false` nothing.
+    ("selection.copy-on-select", "primary", "none"),
+];
+
+/// The enum value a legacy boolean spells for `path`, if the key has one.
+pub fn legacy_bool_enum(path: &str, b: bool) -> Option<&'static str> {
+    LEGACY_BOOL_ENUMS
+        .iter()
+        .find(|(p, _, _)| *p == path)
+        .map(|(_, on, off)| if b { *on } else { *off })
+}
+
 /// The new path for a renamed key.
 pub fn renamed(path: &str) -> Option<&'static str> {
     RENAMED

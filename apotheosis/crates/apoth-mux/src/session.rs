@@ -28,6 +28,9 @@ pub struct PaneSpec {
     pub argv: Vec<String>,
     /// Profile name.
     pub profile: Option<String>,
+    /// Shown but not run: its command starts on the user's Enter (layout `start-suspended`,
+    /// T-13 §6). A restored session suspends every pane with a command (T-21 §2).
+    pub suspended: bool,
 }
 
 /// A pane's model-side record.

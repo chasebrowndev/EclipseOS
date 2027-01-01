@@ -121,6 +121,16 @@ const TARGETS: &[Target] = &[
         "apoth_media::fuzz::fuzz_av1_obu",
         apoth_media::fuzz::fuzz_av1_obu,
     ),
+    (
+        "askpass",
+        "apoth_proto::askpass::fuzz_askpass",
+        apoth_proto::askpass::fuzz_askpass,
+    ),
+    (
+        "compose",
+        "apoth_input::fuzz_compose",
+        apoth_input::fuzz_compose,
+    ),
 ];
 
 fn fuzz_dir() -> PathBuf {

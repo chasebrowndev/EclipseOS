@@ -23,8 +23,8 @@ options=(!lto)
 url="https://github.com/chasebrowndev/EclipseOS"
 license=(AGPL-3.0-only)
 # nasm assembles rav1d's x86-64 asm for apoth-media (ADR 0118): build time only.
-# ncurses brings tic, which compiles Apotheosis's terminfo entries.
-makedepends=(git rust cargo pkgconf clang libpipewire nasm ncurses)
+# No tic: apoth compiles its own terminfo entries (T-19 §2, PACKAGING-08).
+makedepends=(git rust cargo pkgconf clang libpipewire nasm)
 depends=(wayland libxkbcommon libinput libdrm libdisplay-info mesa seatd)
 source=("git+https://github.com/chasebrowndev/EclipseOS.git#tag=v$pkgver")
 sha256sums=('SKIP')
@@ -158,9 +158,13 @@ package_eclipseos-apotheosis() {
     "$pkgdir/usr/share/applications/org.eclipseos.Apotheosis.desktop"
   install -Dm0644 "$srcdir/$_src/apotheosis/packaging/org.eclipseos.Apotheosis.svg" \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/org.eclipseos.Apotheosis.svg"
-  # xterm-apotheosis and xterm-apotheosis-direct (T-19 §1), compiled from the Rust table.
-  install -d "$pkgdir/usr/share/terminfo"
-  "$srcdir/target/release/apoth" terminfo | tic -x -o "$pkgdir/usr/share/terminfo" -
+  # xterm-apotheosis and xterm-apotheosis-direct (T-19 §1, §2): the compiled binary entries
+  # from apoth's own writer, letter directory only (T-24 §2).
+  local ti="$srcdir/terminfo"
+  TERMINFO="$ti" "$srcdir/target/release/apoth" terminfo install
+  install -d "$pkgdir/usr/share/terminfo/x"
+  install -m0644 "$ti"/x/xterm-apotheosis "$ti"/x/xterm-apotheosis-direct \
+    "$pkgdir/usr/share/terminfo/x/"
 }
 
 package_eclipseos-launcher() {

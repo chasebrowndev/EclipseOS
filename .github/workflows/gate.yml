@@ -303,6 +303,33 @@ jobs:
 
       - run: ci/lang-rule.sh ../target/debug
 
+  apotheosis-fuzz-smoke:
+    name: apotheosis fuzz smoke (60 s per target)
+    runs-on: ubuntu-24.04
+    # Every target in apotheosis/fuzz for 60 s (T-18 §11, T-25 §8), plus an ASan build.
+    timeout-minutes: 90
+    # A new nightly lint is not a fuzz finding; the stable clippy jobs own warnings.
+    env:
+      RUSTFLAGS: ""
+    defaults:
+      run:
+        working-directory: apotheosis/fuzz
+    steps:
+      - uses: actions/checkout@v4
+
+      # The dated nightly comes from fuzz/rust-toolchain.toml (needed for -Zsanitizer).
+      - name: toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apotheosis/fuzz
+
+      - name: cargo-fuzz
+        run: cargo install cargo-fuzz --version '^0.13' --locked
+
+      - run: ./smoke.sh 60
+
   supply-chain:
     name: ${{ matrix.workspace }} cargo-deny
     runs-on: ubuntu-24.04
