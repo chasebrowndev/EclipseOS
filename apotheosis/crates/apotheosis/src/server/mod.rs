@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use apoth_proto::mux::{
     self, Decoded, MAX_CHUNK, MUX_MAJOR, MUX_MINOR, PaneEntry, RecordDecoder, ServerMsg, ViewMsg,
 };
-use apoth_pty::{EnvSpec, ExitStatus, Pty, PtySize, SpawnConfig, build_env, choose_term};
+use apoth_pty::{EnvSpec, ExitStatus, Pty, PtySize, SpawnConfig, build_env, resolve_term};
 use apoth_term::{SnapError, Term};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
@@ -432,11 +432,11 @@ impl Server {
         } else {
             (argv.into_iter().map(OsString::from).collect(), false)
         };
-        let term_name = if self.settings.term_name == "xterm-apotheosis" {
-            choose_term(false, &apoth_pty::terminfo_dirs(&|k| std::env::var_os(k))).to_owned()
-        } else {
-            self.settings.term_name.clone()
-        };
+        let term_name = resolve_term(
+            &self.settings.term_name,
+            &apoth_pty::terminfo_dirs(&|k| std::env::var_os(k)),
+        );
+        term.set_term_name(&term_name);
         // No APOTHEOSIS_SOCKET / _PANE / _WINDOW: those name a GUI instance's control
         // socket, and a server pane belongs to no instance (reported).
         let mut extra: Vec<(OsString, OsString)> = vec![(

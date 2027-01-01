@@ -46,6 +46,38 @@ Framework 13 (HW-01..HW-07) is fixed. What they leave behind:
 - **A dependency only the dev box has is not a dependency the image has**
   (was HW-01, `xorg-xwayland`).
 
+## H264-01: a malformed H.264 stream panics the media helper
+
+`rust_h264` 0.6.1 panics at `src/cabac.rs:980` on input the `h264` fuzz target can
+find within a minute. The panic is in the media helper process, not the terminal.
+`apotheosis/fuzz/smoke.sh` lets `h264` warn without failing the job until it is
+fixed, which also hides new failures in our wrapper. Proposed: report it upstream.
+
+## MKV-01: hostile block sizes overflow in `matroska-demuxer`
+
+`matroska-demuxer` 0.8.1 computes `stream_position()? + block_size` unchecked
+(`lib.rs:1577`, `next_frame`). With overflow checks on, a crafted file panics
+the media helper. Found by the `mkv_demux` fuzz target, which warns instead of
+failing until this is fixed. Proposed: upgrade or patch the crate in its own PR.
+
+## AV1-01: a malformed AV1 stream aborts the media helper
+
+`rav1d` 1.1.0 panics at `src/decode.rs:4997` (`Option::unwrap` on `None`) on
+input the `av1_obu` fuzz target finds within a minute. The panic cannot cross the
+`extern "C"` API, so the helper process aborts and the terminal reports
+`helper-crashed`. Release builds are affected, not only debug ones. Proposed:
+reduce the input, report it upstream, and take the fixed release.
+
+## AV1-02: `rav1d` leaks a placeholder picture on every drain
+
+`dav1d_get_picture` and `dav1d_picture_unref` both write an allocated, empty
+picture back into the caller's struct (48 bytes each). No public call frees it,
+so `Decoder::drain` (`apotheosis/crates/apoth-media/src/av1.rs`) leaks on every
+packet for the life of the helper. Proposed: report it upstream with AV1-01.
+
+`apotheosis/fuzz/smoke.sh` lets `av1_obu` warn without failing the job until
+both are fixed.
+
 ## Still open from this install
 
 - **`eclipseos-postinstall.sh` on an archinstall btrfs layout is untested.**

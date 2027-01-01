@@ -15,6 +15,8 @@ mod image;
 mod reflow;
 pub use image::{ImageError, ScreenMeta};
 pub use reflow::{ReflowOpts, Reflowed};
+#[cfg(test)]
+pub(crate) use reflow::{fast_rows_taken, kept_pages_taken, set_fast_path_off, set_keep_off};
 
 use crate::cell::{Cell, Semantic, Tag, Wide};
 use crate::page::{
@@ -48,6 +50,13 @@ impl PagePool {
         if let Some(i) = self.free.iter().position(|b| b.len() == want) {
             self.hits += 1;
             let buf = self.free.swap_remove(i);
+            return Page::with_buffer(spec, serial, buf);
+        }
+        // Any other recycled buffer, reshaped: its first-touch cost is already paid, and a
+        // reflow hands over the pages of the old width this way (see `reflow_rebuild`).
+        if let Some(mut buf) = self.free.pop() {
+            self.hits += 1;
+            Page::reshape_buffer(&mut buf, &spec);
             return Page::with_buffer(spec, serial, buf);
         }
         self.misses += 1;
@@ -201,7 +210,10 @@ fn open_row(
     serial: &mut u64,
     wrap_width: u16,
 ) -> usize {
-    if pages.last().is_none_or(Page::is_full) {
+    if pages
+        .last()
+        .is_none_or(|p| p.is_full() || p.cols() != spec.cols)
+    {
         let mut p = pool.acquire(spec, *serial);
         *serial += 1;
         p.set_wrap_width(wrap_width);
@@ -228,7 +240,12 @@ pub struct Screen {
     pool: PagePool,
     next_serial: u64,
     seq: u64,
+    /// Rows retained above the active area, counted from the oldest retained row. Storage
+    /// evicts whole pages, so this can be below the head page's used rows: `head_off` rows
+    /// of page 0 are logically gone (`scrollback.lines` is exact, T-02 §4).
     total_rows: usize,
+    /// Logically evicted rows at the start of page 0 (see `total_rows`).
+    head_off: usize,
     bytes_total: usize,
     pins: PinTable,
     pub(crate) pending: Option<ScrollRec>,
@@ -327,6 +344,7 @@ impl Screen {
             next_serial: 1,
             seq: 0,
             total_rows: 0,
+            head_off: 0,
             bytes_total: 0,
             pins: PinTable::default(),
             pending: None,
@@ -356,6 +374,16 @@ impl Screen {
     #[must_use]
     pub fn history_rows(&self) -> usize {
         self.total_rows - self.rows
+    }
+
+    /// Retained rows in the oldest page (its logically evicted rows excluded). Eviction drops
+    /// whole head pages once they are wholly history; a partly history head page keeps its
+    /// used rows and hides the excess (T-02 §4).
+    #[must_use]
+    pub fn head_page_rows(&self) -> usize {
+        self.pages
+            .first()
+            .map_or(0, |p| p.used_rows() - self.head_off)
     }
 
     /// Pages in the list.
@@ -420,13 +448,32 @@ impl Screen {
         debug_assert!(y < self.rows);
         let mut rem = self.rows - 1 - y;
         for pi in (0..self.pages.len()).rev() {
-            let l = self.pages[pi].used_rows();
+            let used = self.pages[pi].used_rows();
+            let l = used - self.off(pi);
             if rem < l {
-                return (pi, l - 1 - rem);
+                return (pi, used - 1 - rem);
             }
             rem -= l;
         }
         (0, 0)
+    }
+
+    /// Logically evicted rows at the start of page `pi` (only page 0 can have any).
+    fn off(&self, pi: usize) -> usize {
+        if pi == 0 { self.head_off } else { 0 }
+    }
+
+    /// Logical history position (from the oldest retained row) of page `pi`, row `pos`.
+    /// `None` for a row that is logically evicted.
+    fn logical_pos(&self, pi: usize, pos: usize) -> Option<usize> {
+        let off = self.off(pi);
+        if pos < off {
+            return None;
+        }
+        let before: usize = (0..pi)
+            .map(|j| self.pages[j].used_rows() - self.off(j))
+            .sum();
+        Some(before + pos - off)
     }
 
     /// `(page index, row position in that page)` of active-area row `y`.
@@ -435,16 +482,18 @@ impl Screen {
     }
 
     fn page_logical_bytes(&self, p: &Page) -> usize {
-        p.rows_cap() * (self.cols * 8 + ROW_HEADER_BYTES)
+        p.rows_cap() * (p.cols() * 8 + ROW_HEADER_BYTES)
     }
 
     pub(crate) fn loc_abs(&self, abs: usize) -> Option<(usize, usize)> {
         let mut rem = abs;
         for (pi, p) in self.pages.iter().enumerate() {
-            if rem < p.used_rows() {
-                return Some((pi, rem));
+            let off = self.off(pi);
+            let l = p.used_rows() - off;
+            if rem < l {
+                return Some((pi, off + rem));
             }
-            rem -= p.used_rows();
+            rem -= l;
         }
         None
     }
@@ -1313,7 +1362,11 @@ impl Screen {
     fn append_row(&mut self, bg: Color) {
         let seq = self.bump();
         let mut opened = false;
-        if self.pages.last().is_none_or(Page::is_full) {
+        if self
+            .pages
+            .last()
+            .is_none_or(|p| p.is_full() || p.cols() != self.cols)
+        {
             self.adapt_style_cap();
             let serial = self.next_serial;
             self.next_serial += 1;
@@ -1334,7 +1387,8 @@ impl Screen {
             page.erase_cells(slot, 0, cols, Cell::bg_only(bg), false, seq);
         }
         self.total_rows += 1;
-        if opened {
+        // A line over `scrollback.lines` is hidden at once, not at the next page (T-02 §4).
+        if opened || self.limits.lines.is_some() {
             self.enforce_limits();
         }
     }
@@ -1356,25 +1410,48 @@ impl Screen {
     }
 
     fn enforce_limits(&mut self) {
-        while self.pages.len() > 1 {
-            let head_len = self.pages[0].used_rows();
-            if self.total_rows - head_len < self.rows {
+        loop {
+            if self.pages.is_empty() {
                 break;
             }
-            let hist = self.total_rows - self.rows;
+            let hist = self.total_rows.saturating_sub(self.rows);
+            let excess = self.limits.lines.map_or(0, |l| hist.saturating_sub(l));
             let over_bytes = self.bytes_total > self.limits.bytes;
-            let over_lines = self.limits.lines.is_some_and(|l| hist > l);
-            if !(over_bytes || over_lines) {
+            if excess == 0 && !over_bytes {
+                break;
+            }
+            let head_len = self.pages[0].used_rows() - self.head_off;
+            if excess > 0 && excess < head_len {
+                // Only the excess goes: hide it inside the head page (no copy, no allocation).
+                self.hide_head_rows(excess);
+                continue;
+            }
+            // The head page is wholly history (or the byte limit wants it gone): drop it.
+            if self.pages.len() < 2 || self.total_rows - head_len < self.rows {
                 break;
             }
             let page = self.pages.remove(0);
-            self.total_rows -= page.used_rows();
+            self.total_rows -= head_len;
+            self.head_off = 0;
             self.bytes_total -= self.page_logical_bytes(&page);
             self.pins.garbage_page(page.serial());
             self.stats.evicted_pages += 1;
             let std_len = self.spec.total_bytes();
             self.pool.release(page, std_len);
         }
+    }
+
+    /// Logically evict `n` more rows from the start of the head page (all history). Pins on
+    /// them become garbage, as for a dropped page.
+    fn hide_head_rows(&mut self, n: usize) {
+        let new_off = self.head_off + n;
+        let head = &self.pages[0];
+        let serial = head.serial();
+        self.pins.kill_where(|p| {
+            p.serial == serial && head.pos_of(p.slot).is_some_and(|pos| pos < new_off)
+        });
+        self.head_off = new_off;
+        self.total_rows -= n;
     }
 
     // ---- resize (no reflow; reflow is M12) ----------------------------------------------
@@ -1450,6 +1527,7 @@ impl Screen {
         }
         let keep_start = if history { 0 } else { drop_top };
         let keep_end = self.total_rows - trim;
+        let head_off = self.head_off;
         let old = std::mem::take(&mut self.pages);
         let ceil = self.ceil;
         let mut serial = self.next_serial;
@@ -1460,9 +1538,10 @@ impl Screen {
         let seq = self.bump();
         let mut abs = 0;
         self.pool.free.clear();
-        for src in &old {
-            for pos in 0..src.used_rows() {
-                let a = abs + pos;
+        for (pi, src) in old.iter().enumerate() {
+            let off = if pi == 0 { head_off } else { 0 };
+            for pos in off..src.used_rows() {
+                let a = abs + pos - off;
                 if a < keep_start || a >= keep_end {
                     continue;
                 }
@@ -1495,7 +1574,7 @@ impl Screen {
                 dst.set_row_block(dpos, src.row_block(pos));
                 dst.touch(dpos, seq);
             }
-            abs += src.used_rows();
+            abs += src.used_rows() - off;
         }
         for _ in 0..append {
             let pos = open_row(&mut fresh, &mut self.pool, spec, &mut serial, 0);
@@ -1507,7 +1586,17 @@ impl Screen {
         self.pins.remap(|p| {
             let pi = old.iter().position(|pg| pg.serial() == p.serial)?;
             let pos = old[pi].pos_of(p.slot)?;
-            let a = old[..pi].iter().map(Page::used_rows).sum::<usize>() + pos;
+            let off = if pi == 0 { head_off } else { 0 };
+            if pos < off {
+                return None;
+            }
+            let a = old[..pi]
+                .iter()
+                .enumerate()
+                .map(|(j, pg)| pg.used_rows() - if j == 0 { head_off } else { 0 })
+                .sum::<usize>()
+                + pos
+                - off;
             if a < keep_start || a >= keep_end {
                 return None;
             }
@@ -1531,6 +1620,7 @@ impl Screen {
         self.cols = nc;
         self.spec = spec;
         self.total_rows = fresh.iter().map(Page::used_rows).sum();
+        self.head_off = 0;
         self.pages = fresh;
         self.bytes_total = self.pages.iter().map(|p| self.page_logical_bytes(p)).sum();
         drop(old);
@@ -1600,8 +1690,7 @@ impl Screen {
     pub fn pin_abs(&self, p: &Pin) -> Option<(usize, usize)> {
         let pi = self.pages.iter().position(|pg| pg.serial() == p.serial)?;
         let pos = self.pages[pi].pos_of(p.slot)?;
-        let before: usize = self.pages[..pi].iter().map(Page::used_rows).sum();
-        Some((before + pos, p.col as usize))
+        Some((self.logical_pos(pi, pos)?, p.col as usize))
     }
 
     /// Current state of a pin; `None` for an unknown or untracked id.
@@ -1618,8 +1707,7 @@ impl Screen {
         };
         let pi = self.pages.iter().position(|pg| pg.serial() == p.serial)?;
         let pos = self.pages[pi].pos_of(p.slot)?;
-        let before: usize = self.pages[..pi].iter().map(Page::used_rows).sum();
-        Some((before + pos, p.col as usize))
+        Some((self.logical_pos(pi, pos)?, p.col as usize))
     }
 
     /// Active-area row of a live pin, if it is currently in the active area.
@@ -1657,9 +1745,16 @@ impl Screen {
         let mut total = 0;
         let mut bytes = 0;
         let mut serials = std::collections::HashSet::new();
-        for p in &self.pages {
+        if self.pages.is_empty() && self.head_off != 0 {
+            return Err("hidden rows without a page".into());
+        }
+        if self.head_off >= self.pages.first().map_or(0, Page::used_rows) && !self.pages.is_empty()
+        {
+            return Err("hidden rows cover the head page".into());
+        }
+        for (pi, p) in self.pages.iter().enumerate() {
             p.audit()?;
-            total += p.used_rows();
+            total += p.used_rows() - self.off(pi);
             bytes += self.page_logical_bytes(p);
             if !serials.insert(p.serial()) {
                 return Err("duplicate page serial".into());
@@ -1673,6 +1768,13 @@ impl Screen {
         }
         if self.total_rows < self.rows {
             return Err("fewer rows than the active area".into());
+        }
+        if self
+            .limits
+            .lines
+            .is_some_and(|l| self.total_rows - self.rows > l)
+        {
+            return Err("history over scrollback.lines".into());
         }
         for (id, _) in self.pins.all_live() {
             if self.pin_pos(id).is_none() {

@@ -263,6 +263,38 @@ fn bad_profile_value_does_not_clobber_global_key() {
     );
 }
 
+/// CONFIG-02: with no `--profile`, the configured `profile.default` applies as layer 6, the
+/// same as `--profile base` would.
+#[test]
+fn configured_default_profile_applies_at_startup() {
+    let r = user("profile \"base\" { font { size 20 } }\nprofile { default \"base\" }\n");
+    assert!(r.is_valid(), "{}", r.render());
+    assert_eq!(
+        r.config.get("font.size").and_then(Value::as_float),
+        Some(20.0)
+    );
+}
+
+/// CONFIG-02: an explicit `--profile` is the one that applies; the configured default does not
+/// stack on top of it.
+#[test]
+fn explicit_profile_overrides_the_configured_default() {
+    let fs = MemFs::new().with(
+        "/home/u/apotheosis.kdl",
+        "profile \"base\" { font { size 20 } }\nprofile \"other\" { font { size 30 } }\nprofile { default \"base\" }\n",
+    );
+    let input = LoadInput {
+        user: Some(PathBuf::from("/home/u/apotheosis.kdl")),
+        active_profiles: vec!["other".into()],
+        ..Default::default()
+    };
+    let r = load(&fs, &input, None);
+    assert_eq!(
+        r.config.get("font.size").and_then(Value::as_float),
+        Some(30.0)
+    );
+}
+
 fn run_prev(text: &str, prev: &apoth_config::Config) -> apoth_config::LoadResult {
     let fs = MemFs::new().with("/home/u/apotheosis.kdl", text);
     let input = LoadInput {
@@ -343,4 +375,78 @@ fn two_string_bind_rejects_bad_action_and_mixed_forms() {
     assert!(!both.is_valid());
     let non_string = user("binds {\n bind \"ctrl+shift+y\" 3\n}\n");
     assert!(!non_string.is_valid());
+}
+
+/// The `security.sequence` entries of a loaded config, as (class, decisions).
+fn sequence_entries(r: &apoth_config::LoadResult) -> Vec<(String, Vec<String>)> {
+    match r.config.get("security.sequence") {
+        Some(Value::Map(m)) => m.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// CONFIG-30: the T-18 §3 KDL form `security { sequence "<class>" local=… remote=… }` is read,
+/// one node per class, and two nodes merge.
+#[test]
+fn sequence_policy_kdl_form_is_parsed() {
+    let r = user(
+        "security {\n  sequence \"window-ops-report\" local=\"deny\" remote=\"deny\"\n  sequence \"title-report\" local=\"ask\"\n}\n",
+    );
+    assert!(r.is_valid(), "{}", r.render());
+    let e = sequence_entries(&r);
+    assert!(
+        e.iter()
+            .any(|(k, v)| k == "window-ops-report" && v == &["deny", "deny"]),
+        "{e:?}"
+    );
+    assert!(
+        e.iter().any(|(k, v)| k == "title-report" && v == &["ask"]),
+        "{e:?}"
+    );
+}
+
+/// CONFIG-30: an entry that does not parse never allows its class. The class is pinned to
+/// `deny` (the stricter reading) and the error is reported.
+#[test]
+fn an_unparsed_sequence_entry_denies_rather_than_allows() {
+    let r = user("security { sequence \"window-ops-report\" local=\"alow\" }\n");
+    assert!(!r.is_valid(), "a misspelt decision must be reported");
+    let e = sequence_entries(&r);
+    assert!(
+        e.iter()
+            .any(|(k, v)| k == "window-ops-report" && v.iter().all(|d| d == "deny")),
+        "a misspelt decision must not allow the class: {e:?}"
+    );
+}
+
+#[test]
+fn copy_on_select_takes_all_four_values_and_legacy_bools() {
+    // INPUT-39: the four-way enum, default primary.
+    for v in ["none", "primary", "clipboard", "both"] {
+        let r = user(&format!(
+            "version 1\nselection {{\n    copy-on-select \"{v}\"\n}}\n"
+        ));
+        assert!(r.is_valid(), "{v}: {}", r.render());
+        assert_eq!(r.config.str("selection.copy-on-select"), Some(v));
+    }
+    let r = user("");
+    assert_eq!(r.config.str("selection.copy-on-select"), Some("primary"));
+    // Legacy booleans still load: true is primary, false is none.
+    let r = user("version 1\nselection {\n    copy-on-select #true\n}\n");
+    assert!(r.is_valid(), "{}", r.render());
+    assert_eq!(r.config.str("selection.copy-on-select"), Some("primary"));
+    let r = user("version 1\nselection {\n    copy-on-select #false\n}\n");
+    assert!(r.is_valid(), "{}", r.render());
+    assert_eq!(r.config.str("selection.copy-on-select"), Some("none"));
+    // Anything else is refused, not coerced.
+    let r = user("version 1\nselection {\n    copy-on-select \"always\"\n}\n");
+    assert!(!r.is_valid());
+}
+
+/// T-07 §2: the echo bypass window defaults to 30 ms (PERFORMANCE-04). The renderer reads
+/// this key through `Config::millis`, so the schema default is the value that takes effect.
+#[test]
+fn echo_window_default_is_the_spec_30_ms() {
+    let cfg = apoth_config::Config::defaults();
+    assert_eq!(cfg.millis("render.echo-window"), 30);
 }

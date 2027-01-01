@@ -34,6 +34,21 @@ pub fn clamp_size(size: (u32, u32)) -> (u32, u32) {
     (size.0.min(MAX_DIM), size.1.min(MAX_DIM))
 }
 
+/// The opaque region of a surface of `logical` size (RENDERING-57): the whole surface when
+/// the window is opaque (alpha 1.0) or fullscreen, `None` (empty) otherwise.
+pub fn opaque_region_rect(opaque: bool, fullscreen: bool, logical: (u32, u32)) -> Option<Rect> {
+    if !(opaque || fullscreen) || logical.0 == 0 || logical.1 == 0 {
+        return None;
+    }
+    let (w, h) = clamp_size(logical);
+    Some(Rect {
+        x: 0,
+        y: 0,
+        w: w as i32,
+        h: h as i32,
+    })
+}
+
 /// Largest title sent in one request (bytes); Wayland messages are limited to 4096 bytes.
 pub const MAX_TITLE_BYTES: usize = 1024;
 
@@ -400,6 +415,20 @@ pub fn hit_test(x: f64, y: f64, layout: &CsdLayout, m: &CsdMetrics, st: WindowSt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opaque_region_is_whole_surface_only_when_opaque_or_fullscreen() {
+        let full = Some(Rect {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 600,
+        });
+        assert_eq!(opaque_region_rect(true, false, (800, 600)), full);
+        assert_eq!(opaque_region_rect(false, true, (800, 600)), full);
+        assert_eq!(opaque_region_rect(false, false, (800, 600)), None);
+        assert_eq!(opaque_region_rect(true, true, (0, 600)), None);
+    }
 
     #[test]
     fn app_id_requires_dot_boundary() {

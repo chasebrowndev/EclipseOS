@@ -296,6 +296,10 @@ pub struct Launch {
     /// `--wait`: the reply is deferred until the child exits and carries its exit code.
     #[serde(default, skip_serializing_if = "is_false")]
     pub wait: bool,
+    /// `--match`: a match-language target (T-11 §7) the instance resolves before it launches.
+    /// A target that selects no pane refuses the launch; absent, the launch is unaffected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 /// All typed params.

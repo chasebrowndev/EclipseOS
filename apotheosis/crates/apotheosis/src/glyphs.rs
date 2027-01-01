@@ -1,23 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The glyph provider the scene build calls: `apoth-font` rasterises, `apoth-render`'s atlas
 //! places, uploads are queued here and flushed to the renderer after the scene update.
-//! Render thread only. First light: one glyph per cell (no shaping, so no ligatures yet).
+//! Render thread only. One glyph per cell; a multi-scalar cluster is shaped as a whole
+//! (T-06 §5) and composed into one image for its cell (UNICODE-03), ligatures across cells
+//! still not fused.
 //! Misses rasterise inline under the T-07 §4 budget (16 glyphs or 1 ms per frame, echo rows
 //! exempt); the rest answer `Pending` and are retried next frame. The T-00 §4.2 worker pool
 //! that would take them is not built yet (M11 gap).
 //!
-//! Atlas pages are never evicted piecemeal: scene rows bake page coordinates when built and
-//! unchanged rows are not looked up again, so a silently reused page would show other
-//! glyphs' texels. A full atlas clears everything and raises `flushed`, and the render
-//! thread rebuilds every row.
+//! Atlas pages are evicted whole, coldest first (RENDERING-02), and only when no frame still
+//! in flight can read them. Scene rows bake page coordinates when built and unchanged rows
+//! are not looked up again, so an eviction raises `flushed`: the render thread rebuilds every
+//! row, and the glyphs on the other pages stay resident. A full atlas with nothing evictable
+//! answers `Pending` and the glyph is retried; the cache is never recreated on overflow.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use apoth_font::builtin::{SpriteCache, SpriteParams, is_sprite};
 use apoth_font::config::Style;
 use apoth_font::metrics::CellMetrics;
-use apoth_font::raster::{GlyphBitmap, GlyphCache, RasterParams, Rasterizer};
+use apoth_font::raster::{ColorBitmap, GlyphBitmap, GlyphCache, RasterParams, Rasterizer};
+use apoth_font::shape::{ClusterGlyph, RowShaper};
 use apoth_font::system::FontSystem;
 use apoth_render::atlas::{Atlas, AtlasError, MissBudget};
 use apoth_render::renderer::Renderer;
@@ -35,6 +40,79 @@ const KIND_OUTLINE: u8 = 0;
 const KIND_SPRITE: u8 = 1;
 const KIND_TOFU: u8 = 2;
 const KIND_COLOR: u8 = 3;
+/// A multi-scalar cluster drawn as one composed image; `glyph` is its interned id.
+const KIND_CLUSTER: u8 = 4;
+/// Distinct clusters kept per atlas generation; output past this draws its first scalar.
+const MAX_CLUSTERS: usize = 8192;
+
+/// One shaped glyph of a cluster, placed in cell space (`y` is the top row, down positive).
+struct Part<'a> {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    data: &'a [u8],
+}
+
+/// A cluster image in cell space: origin `x, y` relative to the cell origin.
+struct Canvas {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    data: Vec<u8>,
+}
+
+/// Composites `parts` clipped to columns `[0, span)` into one image. `channels` is 1 for
+/// coverage and 4 for premultiplied RGBA; the last channel is alpha. Overlaps use "over".
+fn compose(parts: &[Part<'_>], span: i32, channels: usize) -> Option<Canvas> {
+    let mut bounds: Option<(i32, i32, i32, i32)> = None;
+    for p in parts {
+        let x0 = p.x.max(0);
+        let x1 = (p.x + p.w as i32).min(span);
+        if x1 <= x0 || p.h == 0 {
+            continue;
+        }
+        let y1 = p.y + p.h as i32;
+        let b = bounds.get_or_insert((x0, p.y, x1, y1));
+        b.0 = b.0.min(x0);
+        b.1 = b.1.min(p.y);
+        b.2 = b.2.max(x1);
+        b.3 = b.3.max(y1);
+    }
+    let (x0, y0, x1, y1) = bounds?;
+    let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    let mut data = vec![0u8; w * h * channels];
+    for p in parts {
+        let pw = p.w as usize;
+        for row in 0..p.h as usize {
+            let oy = p.y + row as i32 - y0;
+            if oy < 0 || oy >= h as i32 {
+                continue;
+            }
+            for col in 0..pw {
+                let cx = p.x + col as i32;
+                if cx < x0 || cx >= x1 {
+                    continue;
+                }
+                let src = &p.data[(row * pw + col) * channels..][..channels];
+                let ox = (cx - x0) as usize;
+                let dst = &mut data[(oy as usize * w + ox) * channels..][..channels];
+                let inv = 255 - u32::from(src[channels - 1]);
+                for (d, s) in dst.iter_mut().zip(src) {
+                    *d = (u32::from(*s) + (u32::from(*d) * inv + 127) / 255).min(255) as u8;
+                }
+            }
+        }
+    }
+    Some(Canvas {
+        x: x0,
+        y: y0,
+        w: w as u32,
+        h: h as u32,
+        data,
+    })
+}
 
 struct Upload {
     color: bool,
@@ -56,15 +134,24 @@ pub(crate) struct Glyphs {
     ready: HashMap<AKey, GlyphLookup>,
     /// (code point, style, half) to the resolved key and answer, for cluster-free requests.
     front: HashMap<u64, (AKey, GlyphLookup)>,
+    /// Shaper for multi-scalar clusters, its scratch glyph list, and the interned cluster ids
+    /// (key: flags then the scalars). Cleared with the atlas, since the ids key `ready`.
+    shaper: RowShaper,
+    pieces: Vec<ClusterGlyph>,
+    cluster_ids: HashMap<Vec<u32>, u32>,
+    cluster_key: Vec<u32>,
+    /// Clusters no face covers, to the first-scalar key that stands in for each.
+    stand_ins: HashMap<AKey, AKey>,
     metrics: CellMetrics,
     px: f32,
     params: RasterParams,
     builtin: bool,
     uploads: Vec<Upload>,
-    /// An atlas ran out of room: everything was cleared, rows must be rebuilt.
+    /// An atlas page was evicted (or the caches were cleared): rows built before it may
+    /// point at its texels, so every row must be rebuilt.
     pub(crate) flushed: bool,
-    /// Set for the last rebuild pass: a full atlas draws the glyph blank instead of clearing
-    /// again, so the pass cannot invalidate rows it already built.
+    /// Set for the last rebuild pass: nothing is evicted, and a full atlas draws the glyph
+    /// blank, so the pass cannot invalidate rows it already built.
     pub(crate) degraded: bool,
     budget: MissBudget,
 }
@@ -96,6 +183,11 @@ impl Glyphs {
             color: Atlas::new(PAGE, COLOR_PAGES),
             ready: HashMap::new(),
             front: HashMap::new(),
+            shaper: RowShaper::new(),
+            pieces: Vec::new(),
+            cluster_ids: HashMap::new(),
+            cluster_key: Vec::new(),
+            stand_ins: HashMap::new(),
             metrics,
             px,
             params: RasterParams::grid(px, hinting, thicken),
@@ -134,6 +226,8 @@ impl Glyphs {
         self.color.clear();
         self.ready.clear();
         self.front.clear();
+        self.cluster_ids.clear();
+        self.stand_ins.clear();
         self.uploads.clear();
         self.sprites = SpriteCache::new();
         self.flushed = true;
@@ -171,13 +265,28 @@ impl Glyphs {
         h: u32,
         color: bool,
     ) -> Result<apoth_render::atlas::Placement, AtlasError> {
+        let degraded = self.degraded;
         let atlas = if color {
             &mut self.color
         } else {
             &mut self.mask
         };
-        // `oldest_in_flight` 0: no page is ever a victim; a full atlas reports `Full`.
-        atlas.insert(key, w, h, 0)
+        // A page is evictable only when no frame in flight reads it: the frames the presenter
+        // may still hold are the last `FRAME_LATENCY` before the current one. A degraded pass
+        // evicts nothing (`oldest` 0), so a full atlas reports `Full` and draws blank.
+        let oldest = if degraded {
+            0
+        } else {
+            atlas
+                .frame()
+                .saturating_sub(u64::from(apoth_render::surface::FRAME_LATENCY))
+        };
+        let before = atlas.evictions();
+        let placed = atlas.insert(key, w, h, oldest);
+        if atlas.evictions() != before {
+            self.flushed = true;
+        }
+        placed
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -227,10 +336,8 @@ impl Glyphs {
             }
             Err(AtlasError::TooLarge) => GlyphLookup::Blank,
             Err(AtlasError::Full) if self.degraded => GlyphLookup::Blank,
-            Err(AtlasError::Full) => {
-                self.reset();
-                GlyphLookup::Pending
-            }
+            // Every page holds a glyph of a frame still in flight: retry the glyph next frame.
+            Err(AtlasError::Full) => GlyphLookup::Pending,
         }
     }
 
@@ -305,7 +412,10 @@ impl Glyphs {
         let Some(inst) = resolved.face else {
             return (blank, self.sprite(cp, true));
         };
-        let Some(gid) = inst.face().glyph_for(cp) else {
+        let Some(gid) = self
+            .shaped_single(&text, style)
+            .or_else(|| inst.face().glyph_for(cp))
+        else {
             return (blank, self.sprite(cp, true));
         };
         let half = match req.half {
@@ -359,10 +469,173 @@ impl Glyphs {
         };
         (key, r)
     }
+
+    /// The glyph of a one-character cell shaped alone, so `font.features` substitutions
+    /// (`zero`, `ss01`, ...) apply (FONTS-04). Only with features set; `None` otherwise, or when
+    /// shaping does not give exactly one glyph. Ligatures need a second cell and are not fused.
+    fn shaped_single(&mut self, text: &str, style: Style) -> Option<u32> {
+        if self.fonts.config().style(style).features.is_empty() {
+            return None;
+        }
+        self.shaper
+            .shape_cluster(&mut self.fonts, self.px, text, style, &mut self.pieces)?;
+        match self.pieces.as_slice() {
+            [p] if p.glyph_id != 0 => Some(p.glyph_id),
+            _ => None,
+        }
+    }
+
+    /// A cluster of two or more scalars (UNICODE-03): cached by its scalars, shaped as a whole
+    /// (T-06 §5) and drawn as one image clipped to the cell width the grid assigned. A cluster
+    /// no single face covers, or that shapes to notdef, falls back to the first scalar's tofu.
+    fn lookup_cluster(&mut self, req: &GlyphRequest<'_>) -> GlyphLookup {
+        let half = match req.half {
+            Half::Whole => 0u8,
+            Half::Left => 1,
+            Half::Right => 2,
+        };
+        let flags = u32::from(req.bold) | (u32::from(req.italic) << 1) | (u32::from(half) << 2);
+        self.cluster_key.clear();
+        self.cluster_key.push(flags);
+        self.cluster_key.extend_from_slice(req.cluster);
+        let known = self.cluster_ids.get(self.cluster_key.as_slice()).copied();
+        let id = match known {
+            Some(id) => id,
+            None => {
+                let id = self.cluster_ids.len();
+                if id >= MAX_CLUSTERS {
+                    return self.resolve_new(req).1;
+                }
+                let id = id as u32;
+                self.cluster_ids.insert(self.cluster_key.clone(), id);
+                id
+            }
+        };
+        let key = AKey {
+            face: 0,
+            glyph: id,
+            half,
+            kind: KIND_CLUSTER,
+        };
+        let shown = self.stand_ins.get(&key).copied().unwrap_or(key);
+        if let Some(r @ GlyphLookup::Ready(g)) = self.ready.get(&shown).copied()
+            && self.resident(&shown, g.color)
+        {
+            return r;
+        }
+        if !self.budget.allow(req.echo) {
+            return GlyphLookup::Pending;
+        }
+        let t = Instant::now();
+        let r = self.resolve_cluster(req, key);
+        if matches!(r, GlyphLookup::Ready(_)) {
+            self.budget.record(t.elapsed());
+        }
+        r
+    }
+
+    fn stand_in(&mut self, req: &GlyphRequest<'_>, key: AKey) -> GlyphLookup {
+        let (first, r) = self.resolve_new(req);
+        self.stand_ins.insert(key, first);
+        r
+    }
+
+    fn resolve_cluster(&mut self, req: &GlyphRequest<'_>, key: AKey) -> GlyphLookup {
+        let cp = req.cp;
+        if cp == 0 || cp == 0x20 || char::from_u32(cp).is_some_and(char::is_control) {
+            return self.stand_in(req, key);
+        }
+        let mut text = String::new();
+        text.extend(req.cluster.iter().filter_map(|c| char::from_u32(*c)));
+        let style = Style::from_flags(req.bold, req.italic);
+        if self.fonts.resolve(style, &text).partial {
+            return self.stand_in(req, key);
+        }
+        let Some(inst) =
+            self.shaper
+                .shape_cluster(&mut self.fonts, self.px, &text, style, &mut self.pieces)
+        else {
+            return self.stand_in(req, key);
+        };
+        if self.pieces.iter().any(|p| p.glyph_id == 0) {
+            return self.stand_in(req, key);
+        }
+        if self.pieces.is_empty() {
+            return GlyphLookup::Blank;
+        }
+        let cw = self.metrics.width;
+        let ascent = self.metrics.ascent_from_top();
+        let span = if req.half == Half::Whole { cw } else { 2 * cw };
+        if inst.face().color().drawable() {
+            if req.half == Half::Right {
+                return GlyphLookup::Blank;
+            }
+            let mut colors: Vec<(Arc<ColorBitmap>, ClusterGlyph)> = Vec::new();
+            for p in &self.pieces {
+                if let Some(bm) =
+                    self.cache
+                        .color(&mut self.rast, &inst, p.glyph_id, self.px, [255; 4])
+                {
+                    colors.push((bm, *p));
+                }
+            }
+            let parts: Vec<Part<'_>> = colors
+                .iter()
+                .map(|(bm, p)| Part {
+                    x: bm.left + p.x,
+                    y: ascent - (bm.top + p.y),
+                    w: bm.width,
+                    h: bm.height,
+                    data: &bm.data,
+                })
+                .collect();
+            let Some(c) = compose(&parts, span, 4) else {
+                return GlyphLookup::Blank;
+            };
+            return self.put(key, c.w, c.h, c.data, true, c.x, c.y, false);
+        }
+        let mut masks: Vec<(Arc<GlyphBitmap>, ClusterGlyph)> = Vec::new();
+        for p in &self.pieces {
+            if let Some(bm) = self
+                .cache
+                .gray(&mut self.rast, &inst, p.glyph_id, &self.params)
+            {
+                masks.push((bm, *p));
+            }
+        }
+        let parts: Vec<Part<'_>> = masks
+            .iter()
+            .map(|(bm, p)| Part {
+                x: bm.left + p.x,
+                y: ascent - (bm.top + p.y),
+                w: bm.width,
+                h: bm.height,
+                data: &bm.data,
+            })
+            .collect();
+        let Some(c) = compose(&parts, span, 1) else {
+            return GlyphLookup::Blank;
+        };
+        let whole = GlyphBitmap {
+            left: c.x,
+            top: ascent - c.y,
+            width: c.w,
+            height: c.h,
+            data: c.data,
+        };
+        match req.half {
+            Half::Whole => self.outline(&whole, key),
+            Half::Left => self.outline(&whole.slice(0, cw), key),
+            Half::Right => self.outline(&whole.slice(cw, 2 * cw), key),
+        }
+    }
 }
 
 impl GlyphProvider for Glyphs {
     fn lookup(&mut self, req: &GlyphRequest<'_>) -> GlyphLookup {
+        if req.cluster.len() > 1 {
+            return self.lookup_cluster(req);
+        }
         let half = match req.half {
             Half::Whole => 0u64,
             Half::Left => 1,
@@ -430,6 +703,26 @@ mod tests {
     }
 
     #[test]
+    fn font_features_substitute_single_cell_glyphs() {
+        // FONTS-04: a feature such as `zero` picks another glyph for a one-character cell.
+        let mut plain = shipped_glyphs();
+        plain.begin_frame();
+        let (k_plain, _) = plain.resolve_new(&req(u32::from('0'), false));
+        let mut g = shipped_glyphs();
+        let mut cfg = g.fonts.config().clone();
+        for st in &mut cfg.styles {
+            st.features = apoth_font::config::parse_features("zero").unwrap();
+        }
+        g.fonts.set_config(cfg);
+        g.begin_frame();
+        let (k_zero, _) = g.resolve_new(&req(u32::from('0'), false));
+        assert_ne!(
+            k_zero.glyph, k_plain.glyph,
+            "the zero feature picks another glyph"
+        );
+    }
+
+    #[test]
     fn misses_beyond_the_budget_are_pending_and_resolve_next_frame() {
         let mut g = glyphs();
         g.begin_frame();
@@ -449,8 +742,86 @@ mod tests {
         assert!(again < pending, "the next frame makes progress");
     }
 
+    /// The shipped faces (JetBrains Mono first): no host font and no test fixture.
+    fn shipped_glyphs() -> Glyphs {
+        let mut fs = FontSystem::new(
+            FontIndex::default(),
+            apoth_font::embedded::embedded_fonts(),
+            FontConfig::default(),
+        );
+        let px = fs.config().pixel_size(1.0);
+        let m = fs.cell_metrics(px).expect("metrics");
+        Glyphs::new(fs, m, px)
+    }
+
+    fn cluster(cluster: &'static [u32], half: Half) -> GlyphRequest<'static> {
+        GlyphRequest {
+            cp: cluster[0],
+            cluster,
+            bold: false,
+            italic: false,
+            half,
+            echo: true,
+        }
+    }
+
+    /// Coverage (or alpha-weighted) total of the last uploaded glyph.
+    fn last_ink(g: &Glyphs) -> u64 {
+        g.uploads
+            .last()
+            .map_or(0, |u| u.data.iter().map(|&b| u64::from(b)).sum())
+    }
+
+    fn ready_height(l: GlyphLookup) -> u16 {
+        match l {
+            GlyphLookup::Ready(a) => a.h,
+            other => panic!("expected Ready, got {other:?}"),
+        }
+    }
+
     #[test]
-    fn full_atlas_clears_once_and_degraded_draws_blank() {
+    fn combining_mark_is_composed_onto_its_base() {
+        const E_ACUTE: &[u32] = &[0x65, 0x301];
+        let mut g = shipped_glyphs();
+        g.begin_frame();
+        let base = g.lookup(&cluster(&[0x65], Half::Whole));
+        let base_ink = last_ink(&g);
+        let composed = g.lookup(&cluster(E_ACUTE, Half::Whole));
+        let composed_ink = last_ink(&g);
+        assert!(
+            composed_ink > base_ink,
+            "the mark adds ink: {composed_ink} vs {base_ink}"
+        );
+        assert!(
+            ready_height(composed) > ready_height(base),
+            "the accent rises above the x-height of the base"
+        );
+    }
+
+    #[test]
+    fn uncovered_sequences_fall_back_to_one_tofu_cell() {
+        // No shipped face covers these, so each draws the single-cell tofu of its first
+        // scalar (FONTS-12), never a run of per-scalar glyphs.
+        const FLAG_US: &[u32] = &[0x1F1FA, 0x1F1F8];
+        const THUMBS_MEDIUM: &[u32] = &[0x1F44D, 0x1F3FD];
+        const FAMILY: &[u32] = &[0x1F468, 0x200D, 0x1F469, 0x200D, 0x1F467];
+        const KEYCAP_ONE: &[u32] = &[0x31, 0xFE0F, 0x20E3];
+        let mut g = shipped_glyphs();
+        g.begin_frame();
+        for seq in [FLAG_US, THUMBS_MEDIUM, FAMILY, KEYCAP_ONE] {
+            let r = g.lookup(&cluster(seq, Half::Whole));
+            assert!(matches!(r, GlyphLookup::Ready(_)), "{seq:x?}: {r:?}");
+        }
+        // A wide cluster is sliced per cell from the same composed image.
+        let left = g.lookup(&cluster(FLAG_US, Half::Left));
+        let right = g.lookup(&cluster(FLAG_US, Half::Right));
+        assert!(!matches!(left, GlyphLookup::Pending));
+        assert!(!matches!(right, GlyphLookup::Pending));
+    }
+
+    #[test]
+    fn full_atlas_evicts_the_coldest_page_and_never_clears() {
+        // RENDERING-02: a full atlas evicts one page, LRU, when no frame in flight reads it.
         let mut g = glyphs();
         let key = |n: u32| AKey {
             face: 1,
@@ -458,11 +829,9 @@ mod tests {
             half: 0,
             kind: KIND_OUTLINE,
         };
-        // 1024x1024 pages, 4 of them: big bitmaps fill it with no eviction.
         let big = 500;
-        let mut n = 0;
-        while !g.flushed {
-            let r = g.put(
+        let put = |g: &mut Glyphs, n: u32| {
+            g.put(
                 key(n),
                 big,
                 big,
@@ -471,35 +840,53 @@ mod tests {
                 0,
                 0,
                 false,
-            );
+            )
+        };
+        // 1024x1024 pages, 4 of them: all filled in one frame, so nothing is evictable.
+        let mut n = 0;
+        loop {
             assert!(n < 64, "atlas must fill");
-            if r == GlyphLookup::Pending {
+            if put(&mut g, n) == GlyphLookup::Pending {
                 break;
             }
             n += 1;
         }
-        assert!(g.flushed, "a full atlas clears everything and says so");
-        assert!(g.ready.is_empty());
+        assert!(!g.flushed, "a full atlas does not clear");
+        assert!(
+            g.resident(&key(0), false),
+            "resident glyphs survive a full atlas"
+        );
+        assert_eq!(g.mask.evictions(), 0);
+
+        // Frames later the oldest pages are out of flight: the next glyph evicts one page.
+        for _ in 0..3 {
+            g.begin_frame();
+        }
+        assert!(matches!(put(&mut g, 100), GlyphLookup::Ready(_)));
+        assert_eq!(g.mask.evictions(), 1, "exactly one page is reset");
+        assert!(g.flushed, "rows built on the evicted page must be rebuilt");
+        assert!(
+            !g.resident(&key(0), false),
+            "the coldest page's glyphs left"
+        );
+        assert!(
+            g.resident(&key(n - 1), false),
+            "the other pages stay resident"
+        );
+
+        // A degraded pass evicts nothing: a full atlas draws blank and cannot invalidate rows.
         g.flushed = false;
         g.degraded = true;
+        let before = g.mask.evictions();
         let mut blank = false;
-        for i in 100..140 {
-            if g.put(
-                key(i),
-                big,
-                big,
-                vec![0; (big * big) as usize],
-                false,
-                0,
-                0,
-                false,
-            ) == GlyphLookup::Blank
-            {
+        for i in 200..240 {
+            if put(&mut g, i) == GlyphLookup::Blank {
                 blank = true;
                 break;
             }
         }
         assert!(blank, "degraded: full means blank");
-        assert!(!g.flushed, "degraded never clears again");
+        assert_eq!(g.mask.evictions(), before, "degraded never evicts");
+        assert!(!g.flushed, "degraded never invalidates rows");
     }
 }

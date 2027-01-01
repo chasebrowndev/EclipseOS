@@ -377,3 +377,45 @@ fn empty_argv_rejected() {
     };
     assert!(Pty::spawn(&c).is_err());
 }
+
+/// INTEGRATION-43: a child must not inherit ignored or blocked signals. The test sets SIGUSR1
+/// to ignored and blocks SIGUSR2 on this thread (as a terminal started from a parent that did
+/// so would), then asks the child for its own signal masks.
+#[test]
+fn the_child_starts_with_default_dispositions_and_an_empty_mask() {
+    // SAFETY: `signal` with SIG_IGN only changes this process's disposition for SIGUSR1; the
+    // previous disposition is restored below before the test returns.
+    #[allow(unsafe_code)]
+    let prev = unsafe { libc::signal(libc::SIGUSR1, libc::SIG_IGN) };
+    // SAFETY: `sigprocmask` on the calling thread with a set built by `sigemptyset` and
+    // `sigaddset`; the previous mask is restored below.
+    #[allow(unsafe_code)]
+    let old_mask = unsafe {
+        let mut add: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut add);
+        libc::sigaddset(&mut add, libc::SIGUSR2);
+        let mut old: libc::sigset_t = std::mem::zeroed();
+        libc::sigprocmask(libc::SIG_BLOCK, &add, &mut old);
+        old
+    };
+    let p = Pty::spawn(&cfg("grep '^Sig' /proc/self/status")).unwrap();
+    let out = String::from_utf8_lossy(&read_all(&p, Duration::from_secs(5))).into_owned();
+    // SAFETY: restores the thread mask saved above (a valid set from sigprocmask).
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::sigprocmask(libc::SIG_SETMASK, &old_mask, std::ptr::null_mut());
+    }
+    // SAFETY: restores the disposition saved above.
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::signal(libc::SIGUSR1, prev);
+    }
+    assert!(
+        out.contains("SigIgn:\t0000000000000000"),
+        "the child inherited an ignored signal: {out:?}"
+    );
+    assert!(
+        out.contains("SigBlk:\t0000000000000000"),
+        "the child inherited a blocked signal: {out:?}"
+    );
+}

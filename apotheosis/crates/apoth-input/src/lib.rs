@@ -14,6 +14,8 @@ pub mod backend;
 pub mod backend_kbvm;
 pub mod base_layout;
 pub mod buf;
+#[cfg(feature = "kbvm")]
+pub mod compose;
 pub mod key;
 pub mod kitty;
 pub mod legacy;
@@ -22,6 +24,8 @@ pub mod mouse;
 pub mod paste;
 
 pub use backend::{Components, InlineText, KeyLookup, KeyboardBackend, KeymapError};
+#[cfg(feature = "kbvm")]
+pub use compose::fuzz_compose;
 pub use key::{Key, KeyEvent, KeyKind, Kp, Mods, Named};
 pub use kitty::{KittyFlagStack, KittyState};
 pub use modes::{InputMirror, InputModes, MouseMode};

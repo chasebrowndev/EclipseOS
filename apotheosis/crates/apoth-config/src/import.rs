@@ -390,15 +390,9 @@ impl Imp {
             },
             ("main", "word-delimiters") => self.put_str(r, "selection.word-delimiters"),
             ("main", "selection-target") => match r.value.trim() {
-                "none" => self.put(r, "selection.copy-on-select", Value::Bool(false), Status::Mapped, ""),
-                "primary" => self.put(r, "selection.copy-on-select", Value::Bool(true), Status::Mapped, ""),
-                "clipboard" | "both" => self.put(
-                    r,
-                    "selection.copy-on-select",
-                    Value::Bool(true),
-                    Status::Approximate,
-                    "copy-on-select follows the primary-selection setting, not a clipboard choice",
-                ),
+                v @ ("none" | "primary" | "clipboard" | "both") => {
+                    self.put(r, "selection.copy-on-select", Value::Str(v.to_string()), Status::Mapped, "")
+                }
                 _ => self.unmapped(r, "expected none, primary, clipboard or both"),
             },
             ("main", "font") => self.main_font(r),

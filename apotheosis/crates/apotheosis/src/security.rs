@@ -154,6 +154,39 @@ impl Policy {
         p
     }
 
+    /// The `security` block of a profile the user did not choose (set over the control
+    /// socket, by a rule, or switched automatically) over this policy. An entry only ever tightens: each side takes the stricter of the
+    /// existing decision and the entry's (the remote side takes the entry's local value when
+    /// no remote one is given, as `from_entries` does). An unknown class is ignored (the
+    /// loader reports it); a decision that is not allow, ask or deny pins its class to deny.
+    pub(crate) fn tightened_by(&self, entries: &[(String, String)]) -> Policy {
+        let mut p = self.clone();
+        for (k, v) in entries {
+            let Some(c) = Class::parse(k) else { continue };
+            let d = Decision::parse(v).unwrap_or(Decision::Deny);
+            let i = p.idx(c);
+            p.rows[i].0 = p.rows[i].0.max(d);
+            p.rows[i].1 = p.rows[i].1.max(d);
+        }
+        p
+    }
+
+    /// A profile the user chose, over this policy for a pane it runs in (SECURITY-31): each
+    /// entry replaces the local column and may loosen it. The remote column is what a pane
+    /// that is remote only by process detection uses, so it can only tighten (T-18 §3).
+    /// Later entries win. A decision that is not allow, ask or deny pins its class to deny.
+    pub(crate) fn overridden_by(&self, entries: &[(String, String)]) -> Policy {
+        let mut p = self.clone();
+        for (k, v) in entries {
+            let Some(c) = Class::parse(k) else { continue };
+            let d = Decision::parse(v).unwrap_or(Decision::Deny);
+            let i = p.idx(c);
+            p.rows[i].0 = d;
+            p.rows[i].1 = p.rows[i].1.max(d);
+        }
+        p
+    }
+
     fn idx(&self, c: Class) -> usize {
         TABLE.iter().position(|r| r.0 == c).unwrap_or(0)
     }
@@ -395,6 +428,78 @@ pub(crate) fn open_argv(template: &[String], uri: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_block_tightens_both_columns_and_never_loosens() {
+        let base = Policy::default();
+        let block = vec![
+            ("window-ops-report".to_string(), "deny".to_string()),
+            ("clipboard-read".to_string(), "allow".to_string()),
+            ("title-set".to_string(), "maybe".to_string()),
+            ("no-such-class".to_string(), "deny".to_string()),
+        ];
+        let p = base.tightened_by(&block);
+        // SECURITY-04: a profile's deny reaches the term word of a local and a remote pane.
+        assert_ne!(p.deny_word(false) & deny::WINDOW_REPORT, 0);
+        assert_ne!(p.deny_word(true) & deny::WINDOW_REPORT, 0);
+        // An allow in a profile never loosens a class (the default ask stays an ask).
+        assert_eq!(p.decide(Class::ClipboardRead, false), Decision::Ask);
+        assert_eq!(p.decide(Class::ClipboardRead, true), Decision::Deny);
+        // A decision that is not allow, ask or deny pins its class to deny.
+        assert_eq!(p.decide(Class::TitleSet, false), Decision::Deny);
+        assert_eq!(p.decide(Class::TitleSet, true), Decision::Deny);
+        // The table it was given is unchanged.
+        assert_eq!(base.decide(Class::TitleSet, false), Decision::Allow);
+    }
+
+    #[test]
+    fn a_chosen_profile_loosens_the_local_column_only() {
+        let base = Policy::default();
+        let e = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let p = base.overridden_by(&[e("clipboard-read", "allow")]);
+        assert_eq!(p.decide(Class::ClipboardRead, false), Decision::Allow);
+        assert_eq!(
+            p.decide(Class::ClipboardRead, true),
+            Decision::Deny,
+            "a pane detected as remote is never loosened"
+        );
+        // Later entries win; a bad one denies both sides.
+        let p = base.overridden_by(&[e("title-set", "deny"), e("title-set", "allow")]);
+        assert_eq!(p.decide(Class::TitleSet, false), Decision::Allow);
+        let p = base.overridden_by(&[e("title-set", "maybe")]);
+        assert_eq!(p.decide(Class::TitleSet, false), Decision::Deny);
+        assert_eq!(p.decide(Class::TitleSet, true), Decision::Deny);
+    }
+
+    #[test]
+    fn a_profile_allow_keeps_a_remote_deny_from_the_global_table() {
+        let allow_deny = vec!["allow".to_string(), "deny".to_string()];
+        let global = Policy::from_entries([("window-ops-report", allow_deny.as_slice())]);
+        assert_eq!(global.decide(Class::WindowOpsReport, true), Decision::Deny);
+        let p = global.tightened_by(&[("window-ops-report".to_string(), "allow".to_string())]);
+        assert_eq!(p.decide(Class::WindowOpsReport, false), Decision::Allow);
+        assert_eq!(
+            p.decide(Class::WindowOpsReport, true),
+            Decision::Deny,
+            "a remote deny of the table survives a profile allow"
+        );
+        assert_ne!(p.deny_word(true) & deny::WINDOW_REPORT, 0);
+    }
+
+    #[test]
+    fn a_remote_graphics_file_deny_is_in_the_remote_word_only() {
+        // REMOTE-25: `graphics-file allow deny` allows a local file and denies a remote one.
+        // The term applies the remote word to a pane whose foreground is remote.
+        let allow_deny = vec!["allow".to_string(), "deny".to_string()];
+        let p = Policy::from_entries([("graphics-file", allow_deny.as_slice())]);
+        let file_bits = deny::GRAPHICS_FILE | deny::GRAPHICS_FILE_ASK;
+        assert_eq!(p.deny_word(false) & file_bits, 0, "a local file is allowed");
+        assert_eq!(
+            p.deny_word(true) & file_bits,
+            deny::GRAPHICS_FILE,
+            "a remote file is denied outright (no reply, no probing)"
+        );
+    }
 
     #[test]
     fn table_ids_match_the_config_vocabulary() {

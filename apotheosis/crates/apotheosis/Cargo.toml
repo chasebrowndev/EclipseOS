@@ -36,7 +36,10 @@ base64 = "0.22"
 # T-14 §6: search and hint matchers run on the lazy (hybrid) DFA; already in the lock.
 regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "hybrid", "perf", "unicode"] }
 rustix = { version = "1", features = ["std", "event", "fs", "net", "param", "pipe", "process", "termios", "time"] }
-serde = { version = "1", default-features = false, features = ["std", "derive"] }
+# CONFIG-11: SIGUSR1 reloads the config. Already in the lock (apoth); the handler is signal-hook's
+# safe pipe method, so this crate keeps `forbid(unsafe_code)`.
+signal-hook = { version = "0.4", default-features = false }
+serde ={ version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 tracing = "0.1"
 # T-17 §6: desktop notifications on the session bus; already in the lock (accesskit_unix).

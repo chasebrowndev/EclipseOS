@@ -30,7 +30,7 @@ pub(crate) const DENIED: i32 = 3;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Commands T-12 §5 names that this build does not have yet.
-pub(crate) const NOT_YET: &[&str] = &["notify", "fonts", "completions"];
+pub(crate) const NOT_YET: &[&str] = &["fonts", "completions"];
 
 /// Socket commands.
 pub(crate) const COMMANDS: &[&str] = &[
@@ -48,6 +48,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "set",
     "reset",
     "doctor",
+    "notify",
 ];
 
 pub(crate) const HELP: &str = "\
@@ -87,12 +88,27 @@ Commands:
                              daemon (run by ssh, not by hand)
   askpass PROMPT             ssh's askpass for `apoth ssh` sessions (exits 3 elsewhere)
   shell-init bash|zsh|fish   print the shell-integration snippet (defines `ap`)
+  notify [--body T] [--urgency U] TITLE
+                             show a desktop notification from the running instance
+                             (U: low, normal or critical; the text is never logged)
   doctor                     check the environment, sockets, config and recent warnings
   config ...                 edit or read the config file (no socket)
 
 TARGET is self (the default inside a pane), focused, or id:N.
 Exit codes: 0 ok, 1 error, 2 usage, 3 denied, 4 no instance.
 ";
+
+/// `apoth --help`: the fixed commands, then every action id from the registry (T-11 §1: the
+/// CLI help reads the registry, so a new action is listed without editing this text).
+pub(crate) fn help_text() -> String {
+    use std::fmt::Write as _;
+    let mut s = String::from(HELP);
+    s.push_str("\nActions (apoth do '<action>'):\n");
+    for i in apoth_action::REGISTRY {
+        let _ = writeln!(s, "  {:<28} {}", i.id, i.title);
+    }
+    s
+}
 
 /// Global options.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -238,6 +254,8 @@ pub(crate) fn plan(cmd: &str, args: &[String], o: &mut Opts) -> Result<Plan, Str
                     _ => return Err(format!("launch: unexpected {a:?}")),
                 }
             }
+            // `--match` (T-11 §7): the instance resolves it and refuses a launch it cannot place.
+            l.target = o.target.clone();
             if l.cwd.is_none() {
                 l.cwd = std::env::current_dir()
                     .ok()
@@ -375,6 +393,41 @@ pub(crate) fn plan(cmd: &str, args: &[String], o: &mut Opts) -> Result<Plan, Str
             Plan {
                 requests: vec![Params::PaneText(p)],
                 show: Show::Text,
+            }
+        }
+        "notify" => {
+            let mut title = None;
+            let mut body = None;
+            let mut urgency = None;
+            while let Some(a) = r.next() {
+                match a {
+                    "--body" => body = Some(r.value(a)?),
+                    "--urgency" => {
+                        let u = r.value(a)?;
+                        if !matches!(u.as_str(), "low" | "normal" | "critical") {
+                            return Err("--urgency is low, normal or critical".into());
+                        }
+                        urgency = Some(u);
+                    }
+                    "--" if title.is_none() => {
+                        title = Some(r.tail().join(" "));
+                    }
+                    _ if flags_target(&mut r, a, o)? => {}
+                    _ if title.is_none() => title = Some(a.to_owned()),
+                    _ => return Err("notify takes one TITLE (quote it)".into()),
+                }
+            }
+            let title = title.ok_or("notify needs a TITLE")?;
+            if title.is_empty() {
+                return Err("notify needs a non-empty TITLE".into());
+            }
+            Plan {
+                requests: vec![Params::Notify(apoth_proto::params::Notify {
+                    title,
+                    body,
+                    urgency,
+                })],
+                show: Show::Nothing,
             }
         }
         "do" => {
@@ -1088,6 +1141,35 @@ mod tests {
     }
 
     #[test]
+    fn notify_requests() {
+        assert_eq!(
+            wire(&["notify", "build done"]).unwrap(),
+            [r#"{"id":1,"method":"notify","params":{"title":"build done"}}"#]
+        );
+        assert_eq!(
+            wire(&[
+                "notify",
+                "--body",
+                "exit 2",
+                "--urgency",
+                "critical",
+                "--",
+                "make"
+            ])
+            .unwrap(),
+            [
+                r#"{"id":1,"method":"notify","params":{"body":"exit 2","title":"make","urgency":"critical"}}"#
+            ]
+        );
+        assert!(wire(&["notify"]).is_err());
+        assert!(wire(&["notify", ""]).is_err());
+        assert!(wire(&["notify", "--urgency", "loud", "x"]).is_err());
+        assert!(wire(&["notify", "a", "b"]).is_err());
+        assert!(!NOT_YET.contains(&"notify"));
+        assert!(COMMANDS.contains(&"notify"));
+    }
+
+    #[test]
     fn golden_requests() {
         let cases: &[(&[&str], &[&str])] = &[
             (&["ls"], &[r#"{"id":1,"method":"tree","params":{}}"#]),
@@ -1274,6 +1356,46 @@ mod tests {
         assert!(l.wait);
         assert_eq!(l.argv, ["make"]);
         assert_eq!(p.show, Show::Launch { wait: true });
+    }
+
+    #[test]
+    fn launch_carries_its_match_target() {
+        let args = s(&["launch", "--match", "title:vim*", "--", "true"]);
+        let mut o = Opts::default();
+        let p = plan(&args[0], &args[1..], &mut o).unwrap();
+        let Params::Launch(l) = &p.requests[0] else {
+            panic!("not a launch");
+        };
+        assert_eq!(l.target.as_deref(), Some("title:vim*"));
+        // A global --match reaches the launch the same way.
+        let args = s(&["launch", "--", "true"]);
+        let mut o = Opts {
+            target: Some("focused".into()),
+            ..Opts::default()
+        };
+        let p = plan(&args[0], &args[1..], &mut o).unwrap();
+        let Params::Launch(l) = &p.requests[0] else {
+            panic!("not a launch");
+        };
+        assert_eq!(l.target.as_deref(), Some("focused"));
+        // Without one, the request says nothing about a target.
+        let args = s(&["launch", "--", "true"]);
+        let p = plan(&args[0], &args[1..], &mut Opts::default()).unwrap();
+        let Params::Launch(l) = &p.requests[0] else {
+            panic!("not a launch");
+        };
+        assert_eq!(l.target, None);
+    }
+
+    #[test]
+    fn help_lists_every_registry_action() {
+        // AUTOMATION-01 / UI-05: the help names the registry ids, not a hand-written subset.
+        let h = help_text();
+        assert!(h.starts_with(HELP));
+        for i in apoth_action::REGISTRY {
+            assert!(h.contains(i.id), "{}", i.id);
+        }
+        assert!(h.contains("pane.split"));
     }
 
     #[test]

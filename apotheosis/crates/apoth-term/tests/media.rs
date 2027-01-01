@@ -403,3 +403,40 @@ fn audio_unavailable_raises_the_event_flag() {
     t.events().clear();
     assert!(t.events().is_empty());
 }
+
+/// An error ends a placement with no `Close` request (the host drops its own slot on
+/// `Error`), and frees its place under the per-pane cap (T-16 §5).
+#[test]
+fn error_frees_the_slot_without_a_close() {
+    let now = Instant::now();
+    let mut t = term();
+    t.feed(
+        b"\x1b_Ma=o,s=d,i=1;aGVs\x1b\\\x1b_Ma=o,s=d,i=2;aGVs\x1b\\",
+        now,
+    );
+    let keys: Vec<u64> = t
+        .take_media_requests()
+        .iter()
+        .filter_map(|r| match r {
+            MediaRequest::Open { key, .. } => Some(*key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(keys.len(), 2);
+    t.media_event(keys[0], MediaEvent::Error("decode"), now);
+    assert_eq!(replies(&mut t), "\x1b_Mi=1;error=decode\x1b\\");
+    assert!(
+        t.take_media_requests().is_empty(),
+        "an error sends no Close"
+    );
+    // The freed place admits a third placement; the cap of two still holds.
+    t.feed(b"\x1b_Ma=o,s=d,i=3;aGVs\x1b\\", now);
+    let r = t.take_media_requests();
+    assert!(
+        matches!(r.as_slice(), [MediaRequest::Open { .. }]),
+        "third open admitted after the error: {r:?}"
+    );
+    assert_eq!(replies(&mut t), "");
+    t.feed(b"\x1b_Ma=o,s=d,i=4;aGVs\x1b\\", now);
+    assert_eq!(replies(&mut t), "\x1b_Mi=4;error=quota\x1b\\");
+}

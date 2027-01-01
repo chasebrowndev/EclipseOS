@@ -16,7 +16,7 @@ pub mod shell;
 mod spawn;
 pub mod ssh;
 
-pub use env::{EnvSpec, build_env, choose_term, terminfo_dirs, terminfo_exists};
+pub use env::{EnvSpec, build_env, choose_term, resolve_term, terminfo_dirs, terminfo_exists};
 pub use outq::{Enqueue, OUT_QUEUE_BOUND, OutQueue};
 pub use procinfo::{
     BUILTIN_REMOTE_NAMES, MAX_WALK_DEPTH, MAX_WALK_PROCS, ProcFs, ProcSource, StatInfo, cwd,

@@ -165,6 +165,28 @@ fn half_received_chunks_expire_on_the_timer() {
 }
 
 #[test]
+fn single_unterminated_chunk_is_accepted_at_the_stale_timeout() {
+    // GRAPHICS-03: mpv sends one m=1 chunk and never the closing m=0. The stale timeout
+    // completes the transfer as sent, so the image appears and is acknowledged.
+    let mut t = term(|_| {});
+    let t0 = Instant::now();
+    t.feed(
+        format!("\x1b_Ga=T,f=24,s=2,v=1,i=7,m=1;{}\x1b\\", rgb(2, 1)).as_bytes(),
+        t0,
+    );
+    assert!(!t.has_images());
+    assert!(t.replies().take_all().is_empty());
+    let dl = t.next_deadline().expect("chunk deadline");
+    t.tick(dl + Duration::from_millis(1));
+    assert!(t.has_images());
+    let r = String::from_utf8(t.replies().take_all()).unwrap();
+    assert!(r.contains("i=7;OK"), "{r}");
+    // The late closing chunk (mpv never sends it) adds no second image.
+    t.feed(b"\x1b_Gm=0;\x1b\\", dl + Duration::from_millis(2));
+    assert_eq!(t.image_store().image_count(), 1);
+}
+
+#[test]
 fn quota_evicts_unreferenced_images_first() {
     let mut t = term(|c| c.graphics.limits.quota = 3 * 4 * 100);
     let now = Instant::now();

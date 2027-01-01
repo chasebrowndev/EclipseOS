@@ -272,6 +272,9 @@ fn write_pane(out: &mut String, p: &PaneNode, ind: usize) {
     if p.focus {
         out.push_str(" focus=#true");
     }
+    if p.spec.suspended {
+        out.push_str(" start-suspended=#true");
+    }
     if p.spec.argv.is_empty() {
         out.push('\n');
     } else {
@@ -686,6 +689,7 @@ fn pane_from(n: &KNode) -> Result<PaneNode, LayoutError> {
             cwd: prop_str(n, "cwd")?,
             argv,
             profile: prop_str(n, "profile")?,
+            suspended: prop_bool(n, "start-suspended", false)?,
         },
         focus: prop_bool(n, "focus", false)?,
     })
@@ -964,35 +968,42 @@ impl<P> Session<P> {
     /// `layout.save`: capture the tabs of `window` (tree, floats, cwd, argv, profile, focus).
     pub fn capture_layout(&self, window: WindowId, name: &str) -> Result<LayoutSpec, MuxError> {
         let w = self.windows.get(&window).ok_or(MuxError::NoSuchWindow)?;
-        let mut tabs = Vec::new();
-        for t in &w.tabs {
-            let tab = self.tabs.get(t).ok_or(MuxError::NoSuchTab)?;
-            let focused = tab.focused;
-            tabs.push(TabSpec {
-                name: tab.name.clone(),
-                root: tab.root.as_ref().map(|r| self.node_spec(r, focused)),
-                floats: tab
-                    .floats
-                    .iter()
-                    .map(|f| FloatSpec {
-                        rect: f.rect,
-                        visible: f.visible,
-                        pinned: f.pinned,
-                        pane: PaneNode {
-                            spec: self
-                                .panes
-                                .get(&f.pane)
-                                .map(|m| m.spec.clone())
-                                .unwrap_or_default(),
-                            focus: focused == Some(f.pane),
-                        },
-                    })
-                    .collect(),
-            });
-        }
+        let tabs = w
+            .tabs
+            .iter()
+            .map(|&t| self.capture_tab(t))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(LayoutSpec {
             name: name.to_owned(),
             tabs,
+        })
+    }
+
+    /// One tab as a layout tab: tree, floats, cwd, argv, profile and focus. Used by
+    /// `layout.save` for every tab and by `tab.reopen-closed` for the tab it keeps.
+    pub fn capture_tab(&self, tid: TabId) -> Result<TabSpec, MuxError> {
+        let tab = self.tabs.get(&tid).ok_or(MuxError::NoSuchTab)?;
+        let focused = tab.focused;
+        Ok(TabSpec {
+            name: tab.name.clone(),
+            root: tab.root.as_ref().map(|r| self.node_spec(r, focused)),
+            floats: tab
+                .floats
+                .iter()
+                .map(|f| FloatSpec {
+                    rect: f.rect,
+                    visible: f.visible,
+                    pinned: f.pinned,
+                    pane: PaneNode {
+                        spec: self
+                            .panes
+                            .get(&f.pane)
+                            .map(|m| m.spec.clone())
+                            .unwrap_or_default(),
+                        focus: focused == Some(f.pane),
+                    },
+                })
+                .collect(),
         })
     }
 }
@@ -1009,6 +1020,7 @@ mod tests {
                 cwd: cwd.map(str::to_owned),
                 argv: argv.iter().map(|s| (*s).to_owned()).collect(),
                 profile: None,
+                suspended: false,
             },
             focus,
         }
@@ -1079,6 +1091,33 @@ layout "two" { tab { pane } }
         assert!(p.focus && p.spec.argv == ["ls"] && p.spec.profile.as_deref() == Some("p"));
         assert!(v[0].has_command());
         assert!(!v[1].has_command());
+    }
+
+    #[test]
+    fn start_suspended_is_read_written_and_checked() {
+        let src =
+            r#"layout "dev" { tab "t" { pane start-suspended=#true { argv "sh" "-c" "x" } } }"#;
+        let l = parse_layouts(src).unwrap().remove(0);
+        let Some(NodeSpec::Pane(p)) = &l.tabs[0].root else {
+            panic!("the tab holds one pane");
+        };
+        assert!(p.spec.suspended, "start-suspended #true is read");
+        assert!(!p.spec.argv.is_empty());
+        let text = write_layouts(std::slice::from_ref(&l));
+        assert!(text.contains("start-suspended=#true"), "and written back");
+        let back = parse_layouts(&text).unwrap().remove(0);
+        assert_eq!(back, l);
+        let plain = parse_layouts("layout \"p\" { tab { pane { argv \"x\" } } }")
+            .unwrap()
+            .remove(0);
+        let Some(NodeSpec::Pane(q)) = &plain.tabs[0].root else {
+            panic!("the tab holds one pane");
+        };
+        assert!(!q.spec.suspended, "a pane without the flag runs at once");
+        assert!(
+            parse_layouts("layout \"p\" { tab { pane start-suspended=\"yes\" } }").is_err(),
+            "a value that is not a boolean is an error, never a run"
+        );
     }
 
     #[test]
@@ -1156,6 +1195,25 @@ layout "two" { tab { pane } }
         // the stack's expanded member is the active index of the layout
         let cap = s.capture_layout(w, "dev").unwrap();
         assert_eq!(cap.tabs[1], l.tabs[0]);
+    }
+
+    #[test]
+    fn capture_tab_is_the_tab_of_capture_layout() {
+        let mut s: Session<PaneSpec> = Session::new("main");
+        let (w, t0, _) = s.new_window(
+            Size {
+                cols: 120,
+                rows: 40,
+            },
+            None,
+            PaneSpec::default(),
+            PaneSpec::default(),
+        );
+        s.apply_layout(w, &sample(), |_, spec| spec.clone())
+            .unwrap();
+        let cap = s.capture_layout(w, "dev").unwrap();
+        assert_eq!(s.capture_tab(t0).unwrap(), cap.tabs[0]);
+        assert_eq!(s.capture_tab(TabId::MAX), Err(MuxError::NoSuchTab));
     }
 
     #[test]

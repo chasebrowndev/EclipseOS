@@ -175,6 +175,9 @@ pub struct StrHead {
     split: usize,
     complete: bool,
     truncated: bool,
+    /// The byte that ended an OSC selector (`;`, `=` or `:`), 0 if the head ended at the
+    /// string terminator, at the end of the string or past its cap.
+    sel_end: u8,
     params: Params,
 }
 
@@ -193,6 +196,7 @@ impl StrHead {
             split: 0,
             complete: true,
             truncated: false,
+            sel_end: 0,
             params: Params::new(),
         }
     }
@@ -202,7 +206,12 @@ impl StrHead {
         self.split = 0;
         self.complete = true;
         self.truncated = false;
+        self.sel_end = 0;
         self.params.clear();
+    }
+
+    pub(crate) fn set_sel_end(&mut self, b: u8) {
+        self.sel_end = b;
     }
 
     pub(crate) fn buf_mut(&mut self) -> &mut [u8; HEAD_LEN] {
@@ -277,6 +286,14 @@ impl StrHead {
     /// OSC: selector bytes after the command's `;`.
     pub fn osc_selector(&self) -> &[u8] {
         &self.buf[self.split.min(self.len)..self.len]
+    }
+
+    /// OSC: the byte that ended the selector: `;`, `=` or `:`. `0` when the head ended at
+    /// the string terminator or the end of the string (the selector is then the whole
+    /// first field). The selector stops at `=` and `:` for the sake of OSC 1337 `File=`,
+    /// so a caller that needs the whole first field checks this as well.
+    pub fn osc_selector_end(&self) -> u8 {
+        self.sel_end
     }
 
     /// DCS: private marker byte, `0` if none.

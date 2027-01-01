@@ -60,8 +60,9 @@ pub struct KeyLookup {
     pub base: Option<char>,
     /// Text the key produces now (empty for dead keys, which are never emitted, INPUT-08).
     pub text: InlineText,
-    /// Modifiers still to report: active modifiers minus those consumed (INPUT-06),
-    /// resolved by virtual-modifier name (INPUT-68).
+    /// Modifiers still to report: active modifiers minus those consumed (INPUT-06), except
+    /// Shift, which stays reported while active (INPUT-04). Resolved by virtual-modifier name
+    /// (INPUT-68).
     pub mods: Mods,
     /// First-group keysym <= 127 for the Ctrl fallback (INPUT-70); `None` when off.
     pub ctrl_fallback: Option<char>,

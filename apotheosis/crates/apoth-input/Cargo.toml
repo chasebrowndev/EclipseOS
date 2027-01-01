@@ -18,4 +18,4 @@ default = ["kbvm"]
 kbvm = ["dep:kbvm"]
 
 [dependencies]
-kbvm = { version = "0.2", default-features = false, optional = true }
+kbvm = { version = "0.2", default-features = false, features = ["compose"], optional = true }

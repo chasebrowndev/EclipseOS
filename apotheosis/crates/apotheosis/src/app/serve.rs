@@ -28,7 +28,7 @@ use super::{App, PaneKey};
 use crate::ctl::caps::{self, Policy, Verdict};
 use crate::ctl::conn::Conn;
 use crate::ctl::peer::{self, Peer, Refused};
-use crate::ctl::target::{self, Target};
+use crate::ctl::target::{self, Pick, Target};
 use crate::ctl::text::{TEXT_BUDGET, pane_text};
 use crate::pane::MainMsg;
 
@@ -89,6 +89,9 @@ impl ClassContext for Ctx<'_> {
             .macros
             .get(name)
             .map(|m| m.members.as_slice())
+    }
+    fn layout_has_argv(&self, name: &str) -> Option<bool> {
+        self.app.layout_has_argv(name)
     }
 }
 
@@ -457,9 +460,10 @@ impl App {
 
     /// Resolve a request's target to a pane (T-12 §3; `self` by default).
     fn resolve(&self, cid: u64, t: Option<&str>) -> Result<PaneKey, WireError> {
-        let me = self.client(cid).and_then(|c| c.peer.facts.pane);
+        let client = self.client(cid);
+        let me = client.and_then(|c| c.peer.facts.pane);
         let t = target::parse(t.unwrap_or(apoth_proto::DEFAULT_TARGET))
-            .map_err(|m| err(ErrorCode::BadTarget, m))?;
+            .map_err(|m| err(ErrorCode::BadTarget, &m))?;
         let id = match t {
             Target::SelfPane => me.ok_or_else(|| {
                 err(
@@ -471,12 +475,70 @@ impl App {
             Target::Focused => self
                 .focused()
                 .ok_or_else(|| err(ErrorCode::NoTarget, "no pane has focus"))?,
+            Target::Expr(e) => {
+                let agent = client.is_some_and(|c| c.peer.facts.agent);
+                return self.select(&e, me, agent);
+            }
         };
         if self.panes.contains_key(&id) {
             Ok(id)
         } else {
             Err(err(ErrorCode::NoTarget, "no such pane"))
         }
+    }
+
+    /// The one pane a match-language target selects (T-11 §7, T-12 §3). An agent may select
+    /// only by what its redacted `tree` view already shows: it is refused rather than told
+    /// which panes match.
+    fn select(
+        &self,
+        e: &apoth_config::expr::Expr,
+        me: Option<PaneKey>,
+        agent: bool,
+    ) -> Result<PaneKey, WireError> {
+        let mut names = Vec::new();
+        e.fields(&mut names);
+        if agent && !names.iter().all(|n| target::agent_may_read(n)) {
+            return Err(err(
+                ErrorCode::Denied,
+                "this client may only select panes by id, window, tab or focus",
+            ));
+        }
+        let want_process = names.iter().any(|n| n == "process");
+        let snaps: Vec<(PaneKey, crate::rules::Snapshot)> = self
+            .panes
+            .keys()
+            .map(|&id| {
+                let mut s = crate::rules::Snapshot::default();
+                self.pane_fields(id, &mut s);
+                if want_process && let Some(name) = self.foreground_name(id) {
+                    s.text.insert("process".into(), name);
+                }
+                (id, s)
+            })
+            .collect();
+        let panes = snaps.iter().map(|(id, s)| (*id, s, me == Some(*id)));
+        match target::pick(e, panes) {
+            Ok(id) => Ok(id),
+            Err(Pick::None) => Err(err(ErrorCode::NoTarget, "no pane matches the target")),
+            Err(Pick::Many(n)) => Err(err(
+                ErrorCode::BadTarget,
+                &format!("the target matches {n} panes; name one"),
+            )),
+            Err(Pick::Unsupported) => Err(err(
+                ErrorCode::BadTarget,
+                "that relative token is not supported as a target yet",
+            )),
+        }
+    }
+
+    /// The basename of a pane's foreground program, for `process:` targets. The argv is read
+    /// for the name only and never logged.
+    pub(super) fn foreground_name(&self, id: PaneKey) -> Option<String> {
+        let pg = self.panes.get(&id)?.pty.as_ref()?.foreground_pgid().ok()?;
+        let argv = read_argv(pg)?;
+        let base = std::path::Path::new(argv.first()?).file_name()?;
+        Some(base.to_string_lossy().into_owned())
     }
 
     /// Check every class the request needs against the table.
@@ -694,7 +756,12 @@ impl App {
                         "that action is not available yet",
                     ));
                 }
+                // A launch the app refuses is an error to the caller, never a silent `ok`.
+                self.launch_refusal = None;
                 self.run_targeted(a, target.unwrap_or_default());
+                if let Some((code, why)) = self.launch_refusal.take() {
+                    return Err(err(code, &why));
+                }
                 Ok(Some(serde_json::Value::Null))
             }
             Params::InputSendKeys(p) => {
@@ -712,6 +779,7 @@ impl App {
                 Ok(Some(serde_json::Value::Null))
             }
             Params::Launch(l) => self.ctl_launch(cid, req.id, *l),
+            Params::Notify(p) => self.ctl_notify(p),
             Params::AskpassArm(p) => self.askpass_arm(cid, &p.host),
             Params::MediaWindowOpen(p) => self.media_open(cid, p),
             Params::MediaWindowWrite(p) => self.media_write(cid, p),
@@ -741,8 +809,9 @@ impl App {
             | Params::RenderStatus(_)
             | Params::PaneWatch(_)
             | Params::ConfigPersist(_)
-            | Params::ConfigSaveOverride(_)
-            | Params::Notify(_) => Err(err(ErrorCode::Unsupported, "not available yet")),
+            | Params::ConfigSaveOverride(_) => {
+                Err(err(ErrorCode::Unsupported, "not available yet"))
+            }
         }
     }
 
@@ -825,12 +894,89 @@ impl App {
         rid: u64,
         l: Launch,
     ) -> Result<Option<serde_json::Value>, WireError> {
-        if l.hold || !l.overrides.is_empty() || l.layout.is_some() || l.app_id.is_some() {
+        // `--match` (T-11 §7) is resolved like any target, so a target that selects no pane
+        // (or several) refuses the launch instead of being ignored. This build has one window,
+        // so the tab opens in it.
+        if let Some(t) = l.target.as_deref() {
+            self.resolve(cid, Some(t))?;
+        }
+        if !l.overrides.is_empty() || l.app_id.is_some() {
             return Err(err(
                 ErrorCode::Unsupported,
-                "hold, overrides, layouts and app ids are not available yet",
+                "overrides and app ids are not available yet",
             ));
         }
+        if let Some(name) = l.layout.clone() {
+            return self.ctl_launch_layout(&name, l);
+        }
+        self.extra_hold_scope(l.hold, |app| app.ctl_launch_pane(cid, rid, l))
+    }
+
+    /// `launch --layout NAME` (T-12 §5): the layout's tabs, with `--hold` as its launch's.
+    /// A layout takes no argv, cwd, profile, title or wait: those belong to one pane.
+    fn ctl_launch_layout(
+        &mut self,
+        name: &str,
+        l: Launch,
+    ) -> Result<Option<serde_json::Value>, WireError> {
+        if !l.argv.is_empty()
+            || l.cwd.is_some()
+            || l.profile.is_some()
+            || l.title.is_some()
+            || l.wait
+        {
+            return Err(err(
+                ErrorCode::BadRequest,
+                "a layout takes no argv, cwd, profile, title or wait",
+            ));
+        }
+        let first = self.extra_hold_scope(l.hold, |app| app.apply_named(name));
+        let Some(id) = first else {
+            return Err(err(
+                ErrorCode::BadRequest,
+                "the layout could not be applied",
+            ));
+        };
+        self.relayout();
+        json(&LaunchReply {
+            pane: id,
+            window: self.mux_win,
+            exit: None,
+        })
+    }
+
+    /// Run `f` with the launch's `--hold` as the spawn scope of the panes it starts.
+    pub(super) fn extra_hold_scope<T>(&mut self, hold: bool, f: impl FnOnce(&mut App) -> T) -> T {
+        self.extra.launch_hold = hold;
+        let out = f(self);
+        self.extra.launch_hold = false;
+        out
+    }
+
+    /// `notify {title, body, urgency}` (T-13 §7): a desktop notification from this window's
+    /// own socket peer. Nothing of the text is logged.
+    fn ctl_notify(
+        &mut self,
+        p: apoth_proto::params::Notify,
+    ) -> Result<Option<serde_json::Value>, WireError> {
+        let urgency = match p.urgency.as_deref() {
+            None => None,
+            Some(u) => Some(
+                apoth_action::enums::Urgency::parse(u)
+                    .ok_or_else(|| err(ErrorCode::BadRequest, "unknown urgency"))?,
+            ),
+        };
+        self.notify_action(&p.title, p.body.as_deref(), urgency);
+        Ok(None)
+    }
+
+    /// `launch` of one pane (argv, cwd, profile, environment, title, wait).
+    fn ctl_launch_pane(
+        &mut self,
+        cid: u64,
+        rid: u64,
+        l: Launch,
+    ) -> Result<Option<serde_json::Value>, WireError> {
         let argv = (!l.argv.is_empty()).then_some(l.argv);
         let cwd = l.cwd.map(PathBuf::from);
         let (argv, cwd, profile_env) = match l.profile.as_deref() {
@@ -896,7 +1042,7 @@ impl App {
                 if self.focused() != Some(target) {
                     self.reveal(target);
                 }
-                self.dispatch(vec![other], 0);
+                self.dispatch_as(false, vec![other]);
             }
         }
     }
