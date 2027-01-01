@@ -19,7 +19,7 @@ use apoth_grid::{
 };
 use apoth_render::colour::Rgb;
 use apoth_render::scene::Highlight;
-use apoth_term::Term;
+use apoth_term::{ModeState, Term};
 use apoth_unicode::Widths;
 
 use crate::app::take::{TextSink, TextSource, last_output_rows, source_text};
@@ -1260,6 +1260,17 @@ impl View {
             }
         }
         self.drive_search(t, output);
+        // Mode 1010: new output returns a scrolled view to the bottom, unless a search or
+        // copy mode is holding it.
+        if output
+            && self.offset > 0
+            && self.search.is_none()
+            && self.copy.is_none()
+            && t.mode_state(false, 1010) == ModeState::Set
+        {
+            self.offset = 0;
+            self.dirty = true;
+        }
         self.offset = self.offset.min(hist);
         if self.offset == 0 {
             self.set_anchor(t, None);
@@ -1805,6 +1816,20 @@ mod tests {
         // Leaving the scrolled view redraws everything from the live rows once.
         assert_eq!(v.sync(&mut t, &l, false), Source::LiveFull);
         assert_eq!(v.sync(&mut t, &l, false), Source::Live);
+    }
+
+    #[test]
+    fn mode_1010_returns_to_the_bottom_on_output() {
+        let mut t = term(4, 10, &numbered(30));
+        let mut v = View::new();
+        let l = live(&mut t);
+        v.sync(&mut t, &l, false);
+        t.feed(b"\x1b[?1010h", Instant::now());
+        v.apply(&mut t, ViewCmd::Scroll(ScrollBy::Lines(3)));
+        v.sync(&mut t, &l, false);
+        assert_eq!(v.offset(), 3, "no output, no snap");
+        v.sync(&mut t, &l, true);
+        assert_eq!(v.offset(), 0);
     }
 
     #[test]

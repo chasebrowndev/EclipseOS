@@ -418,6 +418,9 @@ pub(crate) struct InputSettings {
     pub(crate) primary: bool,
     pub(crate) clear_on_copy: bool,
     pub(crate) clear_on_typing: bool,
+    /// `scrollback.snap-on-input`: a key returns a scrolled view to the bottom. Mode 1011
+    /// does the same while this is off.
+    pub(crate) snap_on_input: bool,
     pub(crate) trim_trailing: bool,
     /// Extra word characters for `WordChars` (derived from the delimiters in delimiter mode).
     pub(crate) word_extra: String,
@@ -513,6 +516,7 @@ impl InputSettings {
             primary: c.bool("clipboard.primary-selection"),
             clear_on_copy: c.bool("selection.clear-on-copy"),
             clear_on_typing: c.bool("selection.clear-on-typing"),
+            snap_on_input: c.bool("scrollback.snap-on-input"),
             trim_trailing: c.bool("selection.trim-trailing-spaces"),
             word_extra,
             word_forward,
@@ -867,6 +871,7 @@ impl Settings {
         term.backspace_bs = c.str("keyboard.backspace") == Some("bs");
         term.alt_sends_escape = c.bool("keyboard.alt-sends-escape");
         term.alt_scroll = c.bool("mouse.alternate-scroll-mode");
+        term.snap_on_output = c.bool("scrollback.snap-on-output");
         term.shell_integration = c.bool("shell-integration.enabled");
         graphics_config(c, &mut term.graphics);
 

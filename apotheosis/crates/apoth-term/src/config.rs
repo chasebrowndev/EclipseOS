@@ -74,6 +74,8 @@ pub struct TermConfig {
     pub alt_sends_escape: bool,
     /// `mouse.alternate-scroll-mode`: the power-on and RIS value of mode 1007 (INPUT-24).
     pub alt_scroll: bool,
+    /// `scrollback.snap-on-output`: the power-on and RIS value of mode 1010.
+    pub snap_on_output: bool,
     /// Application SemVer for DA2 and XTVERSION.
     pub version: (u32, u32, u32),
     /// The `TERM` exported to this pane's child: the `TN` answer of XTGETTCAP (T-19 §4).
@@ -130,6 +132,7 @@ impl Default for TermConfig {
             backspace_bs: false,
             alt_sends_escape: true,
             alt_scroll: true,
+            snap_on_output: false,
             version,
             term_name: "xterm-256color".to_owned(),
             graphics: crate::graphics::GraphicsConfig::default(),
