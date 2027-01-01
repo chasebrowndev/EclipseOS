@@ -23,8 +23,16 @@ use crate::config::Mode;
 /// Set once `import()` has run, so late variables know to follow it.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// The variables a user service needs to talk to us.
-const VARS: [&str; 3] = ["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"];
+/// The variables a user service needs to talk to us, and the pointer theme
+/// `abyss-session` set: apps opened from the bar or launcher inherit a unit's
+/// environment, not ours (ADR 0141). Both helpers skip a variable that is unset.
+const VARS: [&str; 5] = [
+    "WAYLAND_DISPLAY",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "XCURSOR_THEME",
+    "XCURSOR_SIZE",
+];
 
 /// The target ordinary `PartOf=graphical-session.target` units hang off.
 const TARGET: &str = "abyss-session.target";
@@ -94,11 +102,11 @@ pub fn import(mode: Mode) {
     ACTIVE.store(true, Ordering::Relaxed);
     spawn(
         "dbus-update-activation-environment",
-        &["--systemd", VARS[0], VARS[1], VARS[2]],
+        &[&["--systemd"], &VARS[..]].concat(),
     );
     spawn(
         "systemctl",
-        &["--user", "import-environment", VARS[0], VARS[1], VARS[2]],
+        &[&["--user", "import-environment"], &VARS[..]].concat(),
     );
     spawn("systemctl", &["--user", "start", TARGET]);
     tracing::info!(target = TARGET, "session handoff requested");

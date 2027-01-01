@@ -36,8 +36,8 @@ Application icons stay on hicolor, which they always owned.
 - The icon theme is generated at package build time from the shell's geometry, so the
   panes and the theme cannot drift. The package build runs `ec-ui`'s `icon_theme`
   example and `ec-cursor-theme`.
-- A machine that already has the real Adwaita packages gets a conflict prompt on first
-  install of this package. That is intended and the user's choice.
+- A machine that already has the real Adwaita packages keeps them beside this one until
+  the user removes them (amendment below).
 - The cursor theme in the package is gold. Under a running session the compositor
   regenerates `~/.local/share/icons/Eclipse` in the user's accent.
 - `adwaita-fonts` is provided but no fonts ship: GTK falls back to the system sans.
@@ -45,3 +45,23 @@ Application icons stay on hicolor, which they always owned.
 ## Revisit when
 A GTK or libadwaita program needs an icon the theme lacks and it is visible; Arch changes
 what `gtk3`/`gtk4` depend on; or an Eclipse font ships and should be named here.
+
+## Amendment 2027-01-01: no conflicts with the real packages
+The decision above had the package conflict with the real ones, expecting a prompt on
+machines that already had them. In practice 0.5.0 could not be installed there:
+- With an Adwaita update pending in `extra`, both packages are targets of the same
+  `pacman -Syu`, and pacman stops with "unresolvable package conflicts". No answer helps.
+- With none pending pacman asks, defaulting to No, and `--noconfirm` takes the default.
+  The update helper (ADR 0085) runs `--noconfirm`, so the Update button always failed.
+
+`replaces` does not fix it. `[eclipseos]` is listed after `extra`, where pacman finds the
+literal package first and never looks for a replacer. With the order reversed, pacman 7.1
+still queues the pending upgrade of every replaced name after the first.
+
+So `eclipseos-icon-theme` keeps `provides` and drops `conflicts`. It also stops shipping
+`icons/default/index.theme`, which `default-cursors` owns. That file gave the Eclipse
+pointer to clients with no `XCURSOR_THEME`; abyss now publishes `XCURSOR_THEME` and
+`XCURSOR_SIZE` to user services and D-Bus activation instead.
+
+New installs still get no Adwaita, because the installers name `eclipseos-icon-theme` as a
+target. An upgraded machine keeps its copy, which nothing needs; the owner can remove it.

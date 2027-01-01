@@ -16,6 +16,23 @@ update. The newest release is at the top. Older releases stay below it.
 
 ---
 
+## Unreleased
+
+### Fixed
+
+- **Updating a machine that has Adwaita installed.** 0.5.0 stopped with "unresolvable
+  package conflicts", and the Update button could not get past it.
+  `eclipseos-icon-theme` no longer conflicts with the Adwaita packages. (ADR 0141)
+- **The pointer in apps opened from the bar or launcher.** They now get the session's
+  pointer theme and size, as apps started by the compositor already did.
+
+### Upgrade notes
+
+- **Adwaita stays if you had it.** Nothing needs it any more. To remove it:
+  `sudo pacman -R adwaita-icon-theme adwaita-icon-theme-legacy adwaita-fonts adwaita-cursors default-cursors`.
+
+---
+
 ## Xanthic v0.5.0
 
 <p align="center"><img src="docs/screenshots/xanthic.png" alt="The Xanthic desktop: a black and gold eclipse wallpaper, the bar and a floating terminal" width="90%"></p>

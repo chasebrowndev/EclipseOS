@@ -96,9 +96,9 @@ bound to anything else.
 
 `ec-abyss --session` performs the systemd/D-Bus handoff itself, immediately after
 its Wayland socket exists — see ADR 0032 for why that is not in the wrapper.
-It publishes `WAYLAND_DISPLAY`, `XDG_CURRENT_DESKTOP` and `XDG_SESSION_TYPE` to
-the user bus and to `systemd --user`, then starts `abyss-session.target`; on
-exit it stops that target again. Every one of those calls is best effort: a
+It publishes `WAYLAND_DISPLAY`, `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`,
+`XCURSOR_THEME` and `XCURSOR_SIZE` to the user bus and to `systemd --user`, then
+starts `abyss-session.target`; on exit it stops that target again. Every one of those calls is best effort: a
 box without systemd or D-Bus still gets a compositor, just no user services.
 
 Install the three files in `packaging/` (or use one of the scripts under
