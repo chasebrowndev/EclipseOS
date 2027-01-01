@@ -1238,8 +1238,9 @@ const float RIM_GAIN = 1.7;         // and its brightening, then clamped
 const float RIM_SHARP = 1.05;       // weight (before the light lobes) in the dark scheme: soft, subtle
 const float RIM_SHARP_L = 1.0;      // and in the light one: a crisp edge
 const float RIM_WHITE_L = 0.45;     // light scheme: share of white mixed into the rim colour (the neutral band)
-const float OUT_BLUR_IN = 4.0;      // a displaced sample this deep inside the edge starts to go blurred, physical px
+const float OUT_BLUR_IN = 4.0;      // keyed lens: a sample this deep inside the edge starts to go blurred, physical px
 const float OUT_BLUR_OUT = 2.0;     // and is fully blurred this far outside it
+const float RIM_SOFT_FROM = 0.3;    // bevel share (0 plateau, 1 edge) where the rim starts to go blurred
 const float RIM_CRISP_PX = 3.0;     // light scheme: width of the crisp edge, physical px
 // A cell nested in a card pane (GLASS_LENS panes with `opaque` 2): fill colour,
 // depth cues and rim. See the branch in `main`.
@@ -1277,6 +1278,14 @@ const float SEAM_L = 0.08;
 const float INK_EDGE_L = 0.45;
 const float SPEC_L = 0.85;
 const vec3 LIFT_L = vec3(0.102, 0.086, 0.063);      // ink #1a1610: a depth step darkens light glass
+
+// The lens bends inward. The backdrop is blurred with its taps clamped to the
+// shape's own box (blur.rs), so past the edge there is no backdrop, only the
+// edge row stretched into streaks and flares. The rim's displacement is held to
+// this share of the bevel: with the `u^2.5` falloff the sampled position then
+// still advances with depth (slope at least 1 - 2.5 * 0.25), so the rim
+// magnifies what is just inside and never folds it into a second, ghost edge.
+const float LENS_REACH = 0.25;
 
 // GLASS_LENS / GLASS_REGULAR / GLASS_FROST name the preset this program was
 // compiled for (liquid-glass step 0: scaffolding, all three are today's look).
@@ -1500,8 +1509,10 @@ void main() {
     // the lens math). In the bevel the surface is a convex height profile
     // h(t) = 1 - (1 - t)^p, so the slope, and with it the bend, is steepest at
     // the rim and eases to zero at the plateau: `strength * (1 - t)^(p - 1)`
-    // (p = 3.5) physical px. The bend points OUT of the shape, so the rim shows
-    // content from beyond the edge, however far the shape's own edge is. The
+    // (p = 3.5) physical px. The bend points INTO the shape and is held to
+    // `LENS_REACH` of the bevel, so it never reads past what was blurred (a
+    // keyed lens, inside its window with real backdrop around it, bends out by
+    // the full strength). The
     // rim reads the lightly blurred half of the packed `tex`, crossfading to
     // the plateau's blur by `u`; each colour channel is bent a little
     // differently (red by 1 - k, blue by 1 + k, `dispersion` = k), so the
@@ -1513,19 +1524,28 @@ void main() {
     if (t < 1.0) {
         float u = 1.0 - max(t, 0.0);
         lens_u = u;
+#ifdef KEYED_LENS
         float bend = strength * u * u * sqrt(u);
         vec2 b = grad * px_uv * bend;
+#else
+        float bend = min(strength, LENS_REACH * band_w) * u * u * sqrt(u);
+        vec2 b = -grad * px_uv * bend;
+#endif
         float k = dispersion;
         if (dual_tex > 0.5) {
             vec3 sh = vec3(sharp_at(v_coords + b * (1.0 - k)).r,
                            sharp_at(v_coords + b).g,
                            sharp_at(v_coords + b * (1.0 + k)).b);
-            // Where the bent sample lands outside the shape (or in the outer
-            // part of the bevel) the lightly blurred half is still readable
-            // text of whatever lies beside the pane: show the plateau's blur
-            // there instead, so the rim keeps its colour and bend but never
-            // legible content. One extra tap, only for those fragments.
+            // Toward the edge the lightly blurred half gives way to the
+            // plateau's blur, so the rim keeps its colour and bend but never a
+            // crisp stripe of one bright line. One extra tap, only there.
+#ifdef KEYED_LENS
+            // A keyed ray reaches past its edge: blur by where it lands.
             float out_w = smoothstep(-OUT_BLUR_IN, OUT_BLUR_OUT, d + bend);
+#else
+            // Faded over the band, not switched, so no step marks where.
+            float out_w = smoothstep(RIM_SOFT_FROM, 1.0, u);
+#endif
             if (out_w > 0.0) {
                 sh = mix(sh, blurred_at(v_coords + b).rgb, out_w);
             }

@@ -2811,16 +2811,19 @@ uniform vec4 clamp_uv2; // a second box (equal to the first: one box)
 // for a fragment inside it or a tie). It follows the fragment, not each tap, so
 // whatever lies in the first box is blurred from the first box alone: a bar's
 // pill is blurred the same with a drawer's panel (the second box) out as
-// without. A fragment outside both is the glass's refraction reach, which
-// shows the backdrop just beyond an edge: it takes the nearer box, so the
-// panel's sides and bottom read the window under the panel, not the pill's
-// wallpaper.
+// without. A fragment outside both (the fillet between them) starts from the
+// nearer box, widened to itself.
 vec4 g_clamp;
 void pick_clamp(vec2 here) {
     // In texels (`halfpixel` is half a texel in uv), not uv: a source is far taller in uv than wide.
     vec2 da = (here - clamp(here, clamp_uv.xy, clamp_uv.zw)) / halfpixel;
     vec2 db = (here - clamp(here, clamp_uv2.xy, clamp_uv2.zw)) / halfpixel;
     g_clamp = dot(db, db) < dot(da, da) ? clamp_uv2 : clamp_uv;
+    // Two boxes (a bar and its drawer) and a fragment outside both: the concave
+    // fillet between them is glass there, so it must blur what really lies
+    // behind it, not a box's edge row stretched to it. Widen the box to it.
+    if (clamp_uv != clamp_uv2)
+        g_clamp = vec4(min(g_clamp.xy, here), max(g_clamp.zw, here));
 }
 
 vec4 tap(vec2 uv) {
@@ -2881,7 +2884,8 @@ uniform vec4 clamp_uv2; // a second box (equal to the first: one box)
 
 // The box this fragment's taps are held to. A fragment inside the first box
 // takes it, one inside only the second takes that, and one outside both takes
-// the nearer (in texels, since a source is far taller in uv than it is wide).
+// the nearer (in texels, since a source is far taller in uv than it is wide),
+// widened to itself.
 // It follows the fragment and not each tap, so what lies in the first box is
 // blurred from the first box alone, whatever the second one is.
 vec4 g_clamp;
@@ -2890,6 +2894,11 @@ void pick_clamp(vec2 here) {
     vec2 da = (here - clamp(here, clamp_uv.xy, clamp_uv.zw)) / halfpixel;
     vec2 db = (here - clamp(here, clamp_uv2.xy, clamp_uv2.zw)) / halfpixel;
     g_clamp = dot(db, db) < dot(da, da) ? clamp_uv2 : clamp_uv;
+    // Two boxes (a bar and its drawer) and a fragment outside both: the concave
+    // fillet between them is glass there, so it must blur what really lies
+    // behind it, not a box's edge row stretched to it. Widen the box to it.
+    if (clamp_uv != clamp_uv2)
+        g_clamp = vec4(min(g_clamp.xy, here), max(g_clamp.zw, here));
 }
 
 vec4 tap(vec2 uv) {

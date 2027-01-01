@@ -191,9 +191,9 @@ impl Default for GlassBlur {
 /// The regular preset (a window's glass frame) uses the top-level ones.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LensGlass {
-    /// Displacement of the backdrop at the rim, logical px (the content there
-    /// is pulled from outside the shape when this exceeds the distance to the
-    /// edge).
+    /// Displacement of the backdrop at the rim, logical px. It bends inward and
+    /// is held to a quarter of the bevel, so nothing outside the shape is read
+    /// (a keyed lens bends outward by the full value).
     pub refraction: f32,
     /// Widest the bevel band may be, logical px; a small shape takes at most
     /// 40% of its shorter side.

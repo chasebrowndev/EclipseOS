@@ -20,6 +20,10 @@ update. The newest release is at the top. Older releases stay below it.
 
 ### Fixed
 
+- **Streaks and flares at glass edges.** The lens now bends inward and is held to a
+  quarter of the bevel, so the rim no longer stretches the edge row of the backdrop
+  outward, and the curve where a bar drawer meets the bar blurs what is really
+  behind it. The refraction looks gentler than before.
 - **Updating a machine that has Adwaita installed.** 0.5.0 stopped with "unresolvable
   package conflicts", and the Update button could not get past it.
   `eclipseos-icon-theme` no longer conflicts with the Adwaita packages. (ADR 0141)

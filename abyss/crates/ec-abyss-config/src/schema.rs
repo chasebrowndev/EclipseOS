@@ -1264,8 +1264,9 @@ pub const TABLE: &[Key] = &[
         Abyss,
         Live,
         "`glass` lens (small controls: shaped layer glass, glass panes): how far \
-       the rim pulls the backdrop, logical px. The content there comes from \
-       outside the shape; the centre is never bent.",
+       the rim pulls the backdrop, logical px. The rim magnifies what lies just \
+       inside the shape, so the bend is held to a quarter of the bevel; the \
+       centre is never bent.",
     ),
     k(
         "decoration.blur.glass.lens.rim",
