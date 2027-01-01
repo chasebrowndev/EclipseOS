@@ -6,7 +6,7 @@
 use std::time::Instant;
 
 use apoth_term::shell::BlockState;
-use apoth_term::{Term, TermConfig, deny};
+use apoth_term::{ModeState, Term, TermConfig, deny};
 
 fn term_with(deny_bits: u32) -> Term {
     Term::new(TermConfig {
@@ -561,4 +561,45 @@ fn shell_integration_can_be_switched_live() {
     t.set_shell_integration(true);
     feed(&mut t, "\x1b]133;A\x07$ \x1b]133;B\x07pwd\r\n");
     assert_eq!(t.blocks().len(), 1);
+}
+
+/// SECURITY-04: a denied `input-modes` turns on none of the kitty keyboard protocol,
+/// modifyOtherKeys or the mouse modes, and answers no kitty query.
+#[test]
+fn denied_input_modes_have_no_effect() {
+    let on = "\x1b[>1u\x1b[=5u\x1b[>4;2m\x1b[?9h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1005h\x1b[?1006h\x1b[?1015h\x1b[?1016h";
+    let mouse = [9, 1000, 1002, 1003, 1005, 1006, 1015, 1016];
+    let mut t = term_with(deny::INPUT_MODES);
+    let mirror = std::sync::Arc::new(apoth_input::InputMirror::default());
+    t.set_input_mirror(mirror.clone());
+    let clean = mirror.load().raw();
+    feed(&mut t, on);
+    feed(&mut t, "\x1b[?u");
+    assert_eq!(mirror.load().raw(), clean);
+    assert_eq!(t.kitty_flags(), 0);
+    for m in mouse {
+        assert_eq!(t.mode_state(false, m), ModeState::Reset, "?{m}");
+    }
+    assert!(t.replies().take_all().is_empty());
+}
+
+/// SECURITY-04: denying the class while a program has these modes on turns them off.
+#[test]
+fn denying_input_modes_revokes_the_ones_in_force() {
+    let mut t = term_with(0);
+    let mirror = std::sync::Arc::new(apoth_input::InputMirror::default());
+    t.set_input_mirror(mirror.clone());
+    let clean = mirror.load().raw();
+    // A stack entry on each screen.
+    feed(
+        &mut t,
+        "\x1b[>1u\x1b[?1049h\x1b[>1u\x1b[>4;2m\x1b[?1002h\x1b[?1006h",
+    );
+    assert_ne!(t.kitty_flags(), 0);
+    t.set_deny(deny::INPUT_MODES);
+    assert_eq!(t.kitty_flags(), 0);
+    feed(&mut t, "\x1b[?1049l");
+    assert_eq!(t.kitty_flags(), 0, "the main screen's stack went too");
+    assert_eq!(mirror.load().raw(), clean);
+    assert_eq!(t.mode_state(false, 1002), ModeState::Reset);
 }

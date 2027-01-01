@@ -42,6 +42,8 @@ pub mod deny {
     /// `graphics-file` is `ask`: the term raises [`crate::EventSlot::graphics_file`] and
     /// waits for [`crate::Term::graphics_file_decision`].
     pub const GRAPHICS_FILE_ASK: u32 = 1 << 12;
+    /// `input-modes`: the kitty keyboard protocol, modifyOtherKeys and the mouse modes.
+    pub const INPUT_MODES: u32 = 1 << 13;
 }
 
 /// Cursor shape and blink (DECSCUSR).

@@ -437,6 +437,17 @@ fn parse_bind_children(
     }
 }
 
+/// The block form of `security.sequence` keyed by class id; an unknown name is left for the
+/// per-entry check to report. A later spelling of a class replaces an earlier one.
+fn canonical_classes(value: &mut Value) {
+    let Value::Map(entries) = value else { return };
+    for (k, v) in std::mem::take(entries) {
+        let k = lang::sequence_class(&k).map_or(k, str::to_owned);
+        entries.retain(|(e, _)| *e != k);
+        entries.push((k, v));
+    }
+}
+
 /// CONFIG-30: the T-18 §3 form `security { sequence "<class>" local="…" remote="…" }`, one node
 /// per class, merged into this file's `security.sequence` map (the map form, a child block of
 /// classes, is still read by `parse_key_value`). An entry that does not parse never loosens its
@@ -446,7 +457,10 @@ fn sequence_entry(cx: &mut Cx, node: &KdlNode, idx: usize, offset: usize, out: &
         .first()
         .and_then(|v| v.as_string())
         .map(str::to_owned);
-    let Some(class) = class.filter(|c| lang::SEQUENCE_CLASSES.contains(&c.as_str())) else {
+    let Some(class) = class
+        .and_then(|c| lang::sequence_class(&c))
+        .map(str::to_owned)
+    else {
         cx.err(
             offset,
             Some("security.sequence"),
@@ -886,18 +900,18 @@ fn parse_security_block(cx: &mut Cx, node: &KdlNode) -> Option<Vec<(String, Stri
     let mut ok = true;
     if let Some(doc) = node.children() {
         for n in doc.nodes() {
-            let class = n.name().value();
-            if !lang::SEQUENCE_CLASSES.contains(&class) {
-                let sug = suggest(class, lang::SEQUENCE_CLASSES);
+            let name = n.name().value();
+            let Some(class) = lang::sequence_class(name) else {
+                let sug = suggest(name, lang::SEQUENCE_CLASSES);
                 cx.err_sug(
                     n.span().offset(),
                     None,
-                    format!("unknown policy class `{class}`"),
+                    format!("unknown policy class `{name}`"),
                     sug,
                 );
                 ok = false;
                 continue;
-            }
+            };
             let Some(d) = single_str_child(cx, n) else {
                 ok = false;
                 continue;
@@ -1225,11 +1239,16 @@ pub(crate) fn walk_node(
             return;
         }
         match parse_key_value(key, node) {
-            Ok(value) => out.settings.push(Setting {
-                idx,
-                value,
-                origin: cx.origin(offset),
-            }),
+            Ok(mut value) => {
+                if path == "security.sequence" {
+                    canonical_classes(&mut value);
+                }
+                out.settings.push(Setting {
+                    idx,
+                    value,
+                    origin: cx.origin(offset),
+                });
+            }
             Err(e) => {
                 out.failed.push(idx);
                 cx.err_sug(

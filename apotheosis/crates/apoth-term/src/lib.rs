@@ -591,8 +591,13 @@ impl Term {
     }
 
     /// Install the denied sequence classes ([`deny`] bits, T-18 §3). Called between feeds.
+    /// Denying `input-modes` also turns off whatever a program had already turned on.
     pub fn set_deny(&mut self, bits: u32) {
+        let denied_now = bits & !self.m.cfg.deny;
         self.m.cfg.deny = bits;
+        if denied_now & deny::INPUT_MODES != 0 {
+            self.m.revoke_input_modes();
+        }
     }
 
     /// The `TERM` the child was started with; XTGETTCAP answers `TN` with it (T-19 §4).

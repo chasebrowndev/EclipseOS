@@ -29,6 +29,7 @@ impl Machine {
             (b'?', []) => self.csi_dec(p, fin),
             (b'>', []) => self.csi_gt(p, fin),
             (b'<', []) => {
+                // A pop only lowers what is on, so it stays open when the class is denied.
                 if fin == b'u' {
                     let n = p.get_or(0, 1);
                     self.kitty.active_mut().pop(n);
@@ -41,7 +42,7 @@ impl Machine {
                         self.reply_str("\x1bP!|00000000\x1b\\".to_string());
                     }
                 }
-                b'u' => {
+                b'u' if !self.input_modes_denied() => {
                     let f = p.get_or(0, 0);
                     let m = p.get_or(1, 1);
                     self.kitty.active_mut().set(f, m);
@@ -289,8 +290,10 @@ impl Machine {
                 _ => {}
             },
             b'u' => {
-                let f = self.kitty.current();
-                self.reply_str(format!("\x1b[?{f}u"));
+                if !self.input_modes_denied() {
+                    let f = self.kitty.current();
+                    self.reply_str(format!("\x1b[?{f}u"));
+                }
             }
             b'S' => self.xtsmgraphics(p),
             _ => {}
@@ -312,13 +315,16 @@ impl Machine {
                     self.reply_str(format!("\x1bP>|Apotheosis {}.{}.{}\x1b\\", v.0, v.1, v.2));
                 }
             }
-            b'u' => {
+            b'u' if !self.input_modes_denied() => {
                 let f = p.get_or(0, 0);
                 self.kitty.active_mut().push(f);
                 self.publish();
             }
             b'm' if p.get(0) == Some(4) => {
                 let lvl = u64::from(p.get_or(1, 0).min(2));
+                if lvl != 0 && self.input_modes_denied() {
+                    return;
+                }
                 self.in_bits = (self.in_bits & !(3 << bit::MOK_SHIFT)) | (lvl << bit::MOK_SHIFT);
                 self.publish();
             }

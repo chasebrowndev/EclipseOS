@@ -176,6 +176,14 @@ impl PaneShared {
     pub(crate) fn set_deny(&self, local: u32, remote: u32) {
         self.deny_remote.store(remote, Ordering::Release);
         self.deny.store(local, Ordering::Release);
+        // Applied at once, not at the next feed: a denied input mode must stop reporting
+        // even while the program is silent.
+        let word = if self.remote.load(Ordering::Acquire) {
+            remote
+        } else {
+            local
+        };
+        self.lock().set_deny(word);
     }
 
     /// The taker's lock (render): announces itself so the io thread yields to it.
