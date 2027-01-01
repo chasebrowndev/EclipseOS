@@ -467,26 +467,23 @@ package_eclipseos-portal() {
 
 # EclipseOS does not ship Adwaita. gtk3 and gtk4 hard-depend on adwaita-icon-theme
 # and adwaita-fonts, and the default cursor package on adwaita-cursors, so this
-# provides those names and conflicts with the real ones: pacman never installs
-# them, and GTK apps (Firefox, Thunar, zenity) get Eclipse's drawn icons under the
-# names they ask for. hicolor stays the fallback for application icons.
+# provides those names: with it installed pacman has no reason to pull the real ones,
+# and GTK apps (Firefox, Thunar, zenity) get Eclipse's drawn icons under the names
+# they ask for. hicolor stays the fallback for application icons.
+# No conflicts= or replaces= on purpose: either one makes `pacman -Syu` fail on a
+# machine that already has Adwaita (ADR 0141, amendment 2027-01-01). So this must
+# not ship a file the real packages own, such as icons/default/index.theme.
 package_eclipseos-icon-theme() {
   pkgdesc="EclipseOS icon and cursor themes; stands in for Adwaita (ADR 0141)"
   arch=(any)
   depends=(hicolor-icon-theme)
   provides=(adwaita-icon-theme adwaita-fonts adwaita-cursors default-cursors)
-  conflicts=(adwaita-icon-theme adwaita-icon-theme-legacy adwaita-fonts adwaita-cursors default-cursors)
   install -d "$pkgdir/usr/share/icons"
   cp -a "$srcdir/icon-theme/." "$pkgdir/usr/share/icons/Eclipse"
   # ec-cursor-theme writes cursors/ as a symlink to a hidden generation dir.
   install -d "$pkgdir/usr/share/icons/Eclipse/cursors"
   cp -a "$srcdir"/cursor-theme/.cursors-*/. "$pkgdir/usr/share/icons/Eclipse/cursors"
   rm -f "$pkgdir/usr/share/icons/Eclipse/cursors/.accent"
-  # What a client with no XCURSOR_THEME gets (the name is owned by default-cursors).
-  install -Dm0644 /dev/stdin "$pkgdir/usr/share/icons/default/index.theme" <<'EOT'
-[Icon Theme]
-Inherits=Eclipse
-EOT
 }
 
 package_eclipseos-meta() {
