@@ -629,6 +629,18 @@ impl App {
         }
     }
 
+    /// A drive operation: a job in the tray. It is not an undoable change, so
+    /// the undo offer stays.
+    fn submit_drive(&mut self, id: &str, op: DriveOp) {
+        let spec = JobSpec::Drive {
+            id: id.to_owned(),
+            op,
+        };
+        if let Some(req) = self.tray.submit(spec) {
+            self.request(req);
+        }
+    }
+
     /// Undo the journal's newest entry: the bar's button and the key.
     fn undo(&mut self) {
         let req = self.tray.undo();
@@ -1053,10 +1065,7 @@ fn drive_open(app: &mut App, id: &str) -> Task<Message> {
         return app.apply_active(fx);
     }
     if app.drives.start(id, DriveOp::Mount, true) {
-        app.request(Request::DriveOp {
-            id: id.to_owned(),
-            op: DriveOp::Mount,
-        });
+        app.submit_drive(id, DriveOp::Mount);
     } else {
         app.notify(Notice::Hint("the drive is busy"));
     }
@@ -1066,10 +1075,7 @@ fn drive_open(app: &mut App, id: &str) -> Task<Message> {
 /// Mount, unmount or eject drive `id`, one operation at a time.
 fn drive_run(app: &mut App, id: &str, op: DriveOp) -> Task<Message> {
     if app.drives.start(id, op, false) {
-        app.request(Request::DriveOp {
-            id: id.to_owned(),
-            op,
-        });
+        app.submit_drive(id, op);
     } else {
         app.notify(Notice::Hint("the drive is busy"));
     }

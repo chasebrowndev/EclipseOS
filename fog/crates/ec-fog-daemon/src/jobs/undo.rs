@@ -11,6 +11,7 @@ use std::path::Path;
 use ec_fog_proto::{JobId, JobStatus};
 use rustix::io::Errno;
 
+use super::gate::{dev_of, Touch};
 use super::run::{at, describe, Op, Runner};
 use super::{Ctl, Inner};
 use crate::journal::{Entry, Item};
@@ -23,6 +24,33 @@ pub(crate) fn device_of(e: &Entry) -> u64 {
         .and_then(|i| target(i).map(|(p, _, _)| ops::path_of(p)))
         .and_then(|p| lstat(&p).ok())
         .map_or(0, |s| s.st_dev)
+}
+
+/// What an undo of `e` touches: every path its items name, by device. A
+/// pending eject on one of those devices refuses the undo.
+pub(crate) fn touch(e: &Entry) -> Touch {
+    let mut paths = Vec::new();
+    for i in &e.items {
+        match i {
+            Item::Moved { from, to, .. } => {
+                paths.push(ops::path_of(from));
+                paths.push(ops::path_of(to));
+            }
+            Item::Copied { path, .. }
+            | Item::Made { path, .. }
+            | Item::Restored { path, .. }
+            | Item::Deleted { path } => paths.push(ops::path_of(path)),
+            Item::Trashed { orig, files, .. } => {
+                paths.push(ops::path_of(orig));
+                paths.push(ops::path_of(files));
+            }
+        }
+    }
+    Touch::new(
+        paths.iter().filter_map(|p| dev_of(p)).collect(),
+        None,
+        false,
+    )
 }
 
 /// The path an item's inverse acts on, and its recorded identity.

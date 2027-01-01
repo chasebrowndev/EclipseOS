@@ -200,6 +200,44 @@ pub struct Plan {
     pub mounted_at: Option<Vec<u8>>,
 }
 
+/// What an operation on a drive touches, in one snapshot: the drive object
+/// it belongs to, and every mount point an eject or unmount must wait on
+/// (FOG §Mounts). A mount touches no mount point yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scope {
+    /// The udisks2 `Drive` object of the filesystem.
+    pub drive: String,
+    pub mounts: Vec<Vec<u8>>,
+}
+
+/// The scope of `op` on `id`, refused for the same reasons as [`plan`] (an
+/// operation that could not run is not queued behind anything).
+pub fn scope(m: &Managed, id: &str, op: DriveOp) -> Result<Scope, DriveFailure> {
+    let c = candidates(m)
+        .find(|c| c.object == id)
+        .ok_or(DriveFailure::NotListed)?;
+    let mounts = match op {
+        DriveOp::Mount => Vec::new(),
+        DriveOp::Unmount if c.mounts.is_empty() => return Err(DriveFailure::NotMounted),
+        DriveOp::Unmount => c.mounts.clone(),
+        DriveOp::Eject => {
+            if !(c.ejectable || c.can_power_off) {
+                return Err(DriveFailure::NotSupported);
+            }
+            // Every partition of the drive, mounted or not: the eject takes
+            // them all off.
+            m.keys()
+                .filter(|o| text(m, o, BLOCK, "Drive") == Some(c.drive) && has(m, o, FILESYSTEM))
+                .flat_map(|o| mounts(m, o))
+                .collect()
+        }
+    };
+    Ok(Scope {
+        drive: c.drive.to_owned(),
+        mounts,
+    })
+}
+
 /// Plan `op` on `id`. `id` must be listed in `m`, else
 /// [`DriveFailure::NotListed`]: the client can only name what the daemon
 /// offered.
@@ -604,6 +642,90 @@ mod tests {
         assert_eq!(
             plan(&fake(), STICK, DriveOp::Eject),
             Err(DriveFailure::NotSupported)
+        );
+    }
+
+    #[test]
+    fn scope_of_an_eject_covers_every_partition() {
+        let part2 = "/org/freedesktop/UDisks2/block_devices/sdb2";
+        let mut m = fake();
+        put(
+            &mut m,
+            USB,
+            DRIVE,
+            &[
+                ("Ejectable", Prop::Bool(true)),
+                ("CanPowerOff", Prop::Bool(true)),
+            ],
+        );
+        put(
+            &mut m,
+            part2,
+            BLOCK,
+            &[("Drive", s(USB)), ("Size", Prop::U64(1 << 30))],
+        );
+        put(
+            &mut m,
+            part2,
+            FILESYSTEM,
+            &[(
+                "MountPoints",
+                Prop::ByteArrays(vec![b"/run/media/u/Two\0".to_vec()]),
+            )],
+        );
+        let got = scope(&m, STICK, DriveOp::Eject).unwrap();
+        assert_eq!(got.drive, USB);
+        assert_eq!(got.mounts.len(), 2);
+        assert!(got.mounts.contains(&b"/run/media/u/Photos".to_vec()));
+        assert!(got.mounts.contains(&b"/run/media/u/Two".to_vec()));
+        // The root disk is never in a drive's scope.
+        assert!(!got.mounts.contains(&b"/".to_vec()));
+    }
+
+    #[test]
+    fn scope_of_an_unmount_and_a_mount() {
+        let m = fake();
+        assert_eq!(
+            scope(&m, STICK, DriveOp::Unmount),
+            Ok(Scope {
+                drive: USB.into(),
+                mounts: vec![b"/run/media/u/Photos".to_vec()],
+            })
+        );
+        assert_eq!(
+            scope(&m, STICK, DriveOp::Mount),
+            Ok(Scope {
+                drive: USB.into(),
+                mounts: Vec::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn scope_refuses_what_plan_refuses() {
+        let m = fake();
+        assert_eq!(
+            scope(&m, DISK, DriveOp::Eject),
+            Err(DriveFailure::NotListed)
+        );
+        assert_eq!(
+            scope(&m, STICK, DriveOp::Eject),
+            Err(DriveFailure::NotSupported)
+        );
+        let mut m = fake();
+        put(
+            &mut m,
+            STICK,
+            FILESYSTEM,
+            &[("MountPoints", Prop::ByteArrays(Vec::new()))],
+        );
+        assert_eq!(
+            scope(&m, STICK, DriveOp::Unmount),
+            Err(DriveFailure::NotMounted)
+        );
+        assert_eq!(
+            scope(&Managed::new(), STICK, DriveOp::Mount),
+            Err(DriveFailure::NotListed)
         );
     }
 

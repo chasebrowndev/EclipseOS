@@ -13,6 +13,7 @@ use std::time::Duration;
 use ec_fog_daemon::preview;
 use ec_fog_daemon::thumb::Store;
 use ec_fog_daemon::udisks::Drives;
+use ec_fog_daemon::DriveBackend;
 use ec_fog_daemon::{bind, serve, sort, Cache, Daemon, Dirs, Jobs, LocalBackend, BATCH};
 use ec_fog_proto::{
     apply_diff, read_frame, write_frame, ConflictPolicy, DriveFailure, DriveOp, Entry, JobSpec,
@@ -998,11 +999,13 @@ async fn drives_without_udisks_are_empty_and_refused() {
     h.send(Request::UnsubscribeDrives).await;
     h.quiet().await;
     let id = "/org/freedesktop/UDisks2/block_devices/sdb1".to_string();
-    h.send(Request::DriveOp {
+    // A drive job is accepted, then fails at once, with nothing queued.
+    h.send(Request::Job(JobSpec::Drive {
         id: id.clone(),
         op: DriveOp::Mount,
-    })
+    }))
     .await;
+    assert!(matches!(h.recv().await, Reply::JobAccepted { .. }));
     assert_eq!(
         h.recv().await,
         Reply::DriveFailed {
@@ -1011,6 +1014,13 @@ async fn drives_without_udisks_are_empty_and_refused() {
             reason: DriveFailure::Unavailable,
         }
     );
+    assert!(matches!(
+        h.recv().await,
+        Reply::JobState {
+            state: JobStatus::Failed { .. },
+            ..
+        }
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1029,10 +1039,10 @@ async fn drives_listing_reads_the_live_bus_read_only() {
     }
     // An id the listing never offered is refused before any call is made.
     let id = "/org/freedesktop/UDisks2/block_devices/not_listed".to_string();
+    // Only the read-only scope is asked: nothing is mounted or ejected.
     for op in [DriveOp::Mount, DriveOp::Unmount, DriveOp::Eject] {
-        let reply = Drives::system().op(&id, op);
-        let Reply::DriveFailed { reason, .. } = reply else {
-            panic!("{op:?} on an unlisted id must fail, got {reply:?}");
+        let Err(reason) = Drives::system().scope(&id, op) else {
+            panic!("{op:?} on an unlisted id must fail");
         };
         // NotListed when udisks2 answered; Unavailable without a bus.
         assert!(

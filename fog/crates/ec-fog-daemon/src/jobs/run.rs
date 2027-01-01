@@ -718,6 +718,8 @@ impl<'a> Runner<'a> {
                 }
                 Ok(())
             }
+            // Drive jobs never reach the file runner (see `drive`).
+            JobSpec::Drive { .. } => Err(Fail::Io(Errno::INVAL.into(), PathBuf::new())),
         }
     }
 

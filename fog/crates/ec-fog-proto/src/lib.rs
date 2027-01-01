@@ -23,7 +23,7 @@ pub struct Version {
 }
 
 /// The version this build speaks.
-pub const VERSION: Version = Version { major: 0, minor: 8 };
+pub const VERSION: Version = Version { major: 0, minor: 9 };
 
 /// Largest payload accepted or produced, in bytes.
 pub const MAX_FRAME: u32 = 64 << 20;
@@ -175,6 +175,11 @@ pub enum JobSpec {
         trash_ids: Vec<Vec<u8>>,
         on_conflict: ConflictPolicy,
     },
+    /// Mount, unmount or eject the drive filesystem `id`, an `id` from the
+    /// latest [`Reply::Drives`]. A drive job is queued like any job but has no
+    /// undo entry (FOG §Mounts). Unmount and eject wait for the jobs on the
+    /// drive first ([`JobStatus::Waiting`]) and refuse new ones until they end.
+    Drive { id: String, op: DriveOp },
 }
 
 /// Answer to a job paused in [`JobStatus::Conflict`].
@@ -208,6 +213,12 @@ pub enum JobStatus {
     Queued,
     Running,
     Paused,
+    /// An unmount or eject waiting for `jobs` jobs that touch its drive to
+    /// end (queued, running, paused or waiting on a conflict). Cancelling the
+    /// drive job leaves them running.
+    Waiting {
+        jobs: u32,
+    },
     /// Waiting on [`JobAction::Resolve`]: `dest` already exists.
     Conflict {
         src: Vec<u8>,
@@ -416,22 +427,16 @@ pub enum Request {
     InstalledApps,
     /// Every removable drive's filesystem (FOG §Filesystem backend, Mounts),
     /// answered with [`Reply::Drives`]. Without udisks2 on the system bus,
-    /// the answer is an empty list, never an error.
+    /// the answer is an empty list, never an error. Mount, unmount and eject
+    /// are [`JobSpec::Drive`] jobs: `Request::Job`, then [`Reply::DriveDone`]
+    /// or [`Reply::DriveFailed`]. The daemon never mounts anything itself:
+    /// udisks2 does, under `/run/media/$USER`.
     Drives,
     /// [`Request::Drives`], then a [`Reply::Drives`] push whenever the list
     /// changes (a drive plugged in or out, mounted or unmounted), until
     /// [`Request::UnsubscribeDrives`] or the client disconnects.
     SubscribeDrives,
     UnsubscribeDrives,
-    /// Mount, unmount or eject the drive filesystem `id`, which must be an
-    /// `id` from the latest [`Reply::Drives`]; anything else is refused with
-    /// [`DriveFailure::NotListed`] before any mount, unmount or eject is called. Answered with
-    /// [`Reply::DriveDone`] or [`Reply::DriveFailed`]. The daemon never
-    /// mounts anything itself: udisks2 does, under `/run/media/$USER`.
-    DriveOp {
-        id: String,
-        op: DriveOp,
-    },
 }
 
 /// `ec-fogd` to client.
@@ -608,15 +613,16 @@ pub enum Reply {
     Drives {
         drives: Vec<Drive>,
     },
-    /// [`Request::DriveOp`] succeeded. `mount_point` is where a mount landed
-    /// (or where an already-mounted filesystem is); `None` after unmount and
-    /// eject.
+    /// A [`JobSpec::Drive`] job succeeded, broadcast before its end state.
+    /// `mount_point` is where a mount landed (or where an already-mounted
+    /// filesystem is); `None` after unmount and eject.
     DriveDone {
         id: String,
         op: DriveOp,
         mount_point: Option<Vec<u8>>,
     },
-    /// [`Request::DriveOp`] was refused or failed.
+    /// A [`JobSpec::Drive`] job was refused, cancelled or failed, broadcast
+    /// before its end state.
     DriveFailed {
         id: String,
         op: DriveOp,
@@ -629,7 +635,7 @@ pub const MAX_DRIVES: usize = 256;
 
 /// A removable drive's filesystem (FOG §Filesystem backend, Mounts), from
 /// udisks2. `id` is the udisks2 object path of the filesystem's block device:
-/// the handle [`Request::DriveOp`] takes. `label` is the volume label, else
+/// the handle [`JobSpec::Drive`] takes. `label` is the volume label, else
 /// the udisks hint name, the drive's model, or the device node's name.
 /// `mount_point` is the first mount, if mounted. `ejectable` means the
 /// drive supports [`DriveOp::Eject`] (by power-off or eject). `size` is in
@@ -643,7 +649,7 @@ pub struct Drive {
     pub ejectable: bool,
 }
 
-/// What [`Request::DriveOp`] does to a drive. `Eject` unmounts every mounted
+/// What [`JobSpec::Drive`] does to a drive. `Eject` unmounts every mounted
 /// partition of the drive, then powers it off where the drive supports that,
 /// else ejects it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -653,7 +659,7 @@ pub enum DriveOp {
     Eject,
 }
 
-/// Why a [`Request::DriveOp`] was refused or failed.
+/// Why a [`JobSpec::Drive`] job was refused, cancelled or failed.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DriveFailure {
     /// `id` is not a removable drive in the current listing (or it vanished).
@@ -670,6 +676,11 @@ pub enum DriveFailure {
     /// Any other udisks2 error, e.g. the device is busy. `msg` is the
     /// udisks2 error text, at most 256 bytes.
     Failed { msg: String },
+    /// An eject or unmount of this drive is pending, so the drive operation
+    /// is refused: the drive is about to be removed.
+    Ejecting,
+    /// Cancelled while waiting for the drive's jobs to end (nothing ran).
+    Cancelled,
 }
 
 /// Largest thumbnail edge a [`ThumbSize`] asks for (freedesktop thumbnail
@@ -1503,14 +1514,6 @@ mod tests {
             Request::Drives,
             Request::SubscribeDrives,
             Request::UnsubscribeDrives,
-            Request::DriveOp {
-                id: "/org/freedesktop/UDisks2/block_devices/sdb1".into(),
-                op: DriveOp::Mount,
-            },
-            Request::DriveOp {
-                id: "/org/freedesktop/UDisks2/block_devices/sdb1".into(),
-                op: DriveOp::Eject,
-            },
         ];
         for r in reqs {
             assert_eq!(decode::<Request>(&encode(&r).unwrap()).unwrap(), r);
@@ -1616,6 +1619,55 @@ mod tests {
         for r in replies {
             assert_eq!(decode::<Reply>(&encode(&r).unwrap()).unwrap(), r);
         }
+    }
+
+    #[test]
+    fn v09_drive_jobs_round_trip() {
+        let id = "/org/freedesktop/UDisks2/block_devices/sdb1";
+        let reqs = [
+            Request::Job(JobSpec::Drive {
+                id: id.into(),
+                op: DriveOp::Mount,
+            }),
+            Request::Job(JobSpec::Drive {
+                id: id.into(),
+                op: DriveOp::Eject,
+            }),
+        ];
+        for r in reqs {
+            assert_eq!(decode::<Request>(&encode(&r).unwrap()).unwrap(), r);
+        }
+        let replies = [
+            Reply::JobState {
+                id: 9,
+                state: JobStatus::Waiting { jobs: 2 },
+            },
+            Reply::DriveFailed {
+                id: id.into(),
+                op: DriveOp::Eject,
+                reason: DriveFailure::Ejecting,
+            },
+            Reply::DriveFailed {
+                id: id.into(),
+                op: DriveOp::Unmount,
+                reason: DriveFailure::Cancelled,
+            },
+        ];
+        for r in replies {
+            assert_eq!(decode::<Reply>(&encode(&r).unwrap()).unwrap(), r);
+        }
+    }
+
+    #[test]
+    fn v08_peers_are_refused() {
+        let frame = encode(&Request::Places).unwrap();
+        let mut old = frame.clone();
+        old[4 + 1] = 8;
+        assert!(matches!(
+            decode::<Request>(&old),
+            Err(FrameError::Version { theirs, ours })
+                if theirs == Version { major: 0, minor: 8 } && ours == VERSION
+        ));
     }
 
     #[test]
