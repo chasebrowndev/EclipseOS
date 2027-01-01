@@ -19,7 +19,8 @@ Kept so the work survives a lost session. The counts and row tables live in
   do what kitty and WezTerm do where they agree; name each pick in the PR body.
 
 ## Open rows
-156 of the audit's 200 unproven rows were open or partial after #566.
+137 open after the 2027-01-01 re-audit and #567. List and caveats: `docs/STATUS.md`, W6.
+All of #567 and #546 is merged.
 
 ## Picks from kitty and WezTerm (owner may overrule; details in PRIOR-ART.md)
 - `catch_all` (CONFIG-05): any exact binding in the table wins, user or default. Then a
@@ -36,3 +37,5 @@ Kept so the work survives a lost session. The counts and row tables live in
 - Wave 2: #572 (chrome), #573 (config, picks); #574 (navigation).
 - Wave 3: #575, #576. #569 to #576 are folded into #567, which now targets main with main merged in.
 - Re-audit of the 200 previously unproven rows: workflow run wf_6e4f38a1-87e on the #546 branch (stack merged in). Record the count in STATUS.md.
+- Wave 3 (`fix/apoth-w3-{a,b}`): the 49 rows no earlier wave covered. Merged in #567.
+- Re-audit run on the #546 tree; next work starts from the table in `docs/STATUS.md`.
