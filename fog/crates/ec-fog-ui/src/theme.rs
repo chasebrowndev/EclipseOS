@@ -273,6 +273,8 @@ pub mod size {
     pub const QUICK_TITLE: f32 = 16.0;
     pub const QUICK_BIG: f32 = 34.0;
     pub const QUICK_MARK: f32 = 22.0;
+    /// The link emblem over a symlink's picture, as a share of its side.
+    pub const LINK_BADGE: f32 = 0.5;
     pub const QUICK_GAP: f32 = 10.0;
     pub const QUICK_RADIUS: f32 = 10.0;
     pub const QUICK_PAD: f32 = 12.0;

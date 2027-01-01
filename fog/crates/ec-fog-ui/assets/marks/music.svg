@@ -1,7 +1,0 @@
-<!-- SPDX-License-Identifier: AGPL-3.0-only -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.3l1.9 2h8.8A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/>
-  <path d="M11.4 16.4v-4.6l3.8-.9v4.6"/>
-  <circle cx="10.2" cy="16.4" r="1.2" fill="currentColor" stroke="none"/>
-  <circle cx="14" cy="15.5" r="1.2" fill="currentColor" stroke="none"/>
-</svg>

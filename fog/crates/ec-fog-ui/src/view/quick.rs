@@ -21,7 +21,8 @@ use iced::widget::{column, container, image, opaque, row, scrollable, stack, tex
 use iced::{alignment, Background, Border, ContentFit, Element, Length, Padding};
 
 use crate::app::{App, Message};
-use crate::marks;
+use crate::filekind;
+use crate::parts;
 use crate::quicklook::{text_id, Failure, Quick, Show};
 use crate::theme::{color, font, look, motion, size};
 use ec_ui::widget::Fade;
@@ -60,12 +61,12 @@ pub fn overlay<'a>(app: &'a App, base: Element<'a, Message>, q: &'a Quick) -> El
 
 /// The mark, the name, and the place in the listing.
 fn header<'a>(q: &'a Quick, k: f32) -> Element<'a, Message> {
-    let pick = marks::entry(q.facts.kind, &q.facts.name, q.facts.mode);
-    let ink = marks::ink(pick, color::glyph_folder(), color::text_secondary());
+    let pick = filekind::entry(q.facts.kind, &q.facts.name, q.facts.mode);
+    let ink = filekind::ink(pick, color::glyph_folder(), color::text_secondary());
     let name = String::from_utf8_lossy(&q.facts.name).into_owned();
     let (at, of) = q.facts.at;
     row![
-        marks::draw(pick, size::QUICK_MARK, fade(ink, k)),
+        parts::mark(pick, size::QUICK_MARK, fade(ink, k)),
         container(
             text(name)
                 .size(size::QUICK_TITLE)

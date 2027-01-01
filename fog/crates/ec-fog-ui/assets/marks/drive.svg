@@ -1,6 +1,0 @@
-<!-- SPDX-License-Identifier: AGPL-3.0-only -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M4 14.2 6.2 6.8h11.6L20 14.2"/>
-  <rect x="4" y="14.2" width="16" height="4.3" rx="1.5"/>
-  <circle cx="16.4" cy="16.3" r="0.7" fill="currentColor" stroke="none"/>
-</svg>

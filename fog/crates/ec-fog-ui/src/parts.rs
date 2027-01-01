@@ -9,20 +9,43 @@
 //! kind of thing.
 
 use ec_ui::icons::{self, Icon};
-use iced::widget::{button, container, mouse_area, row};
+use iced::widget::{button, container, mouse_area, row, stack};
 use iced::{alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::Message;
-use crate::marks::{self, Pick};
+use crate::filekind::{self, Pick};
 use crate::theme::{color, look, size};
 
-/// A file's or a place's mark, drawn at the row's icon size in the ink its
-/// kind takes (folders the warm neutral, the rest the secondary ink). A part
-/// so the list, the sidebar, the trash and the drag ghost agree on it; the art
-/// and its mapping live in [`crate::marks`].
+/// A file's or a place's picture at `side` px, inked in `ink`. A symlink
+/// carries the link emblem over its bottom-right corner.
+///
+/// A widget and not a styled container because the picture is the shared
+/// drawn set (`ec_ui::icons`, a canvas the caller sizes), and the emblem is a
+/// second canvas stacked over it. Pure drawing: the choice of picture is
+/// [`crate::filekind`]'s.
+pub fn mark<'a>(pick: Pick, side: f32, ink: Color) -> Element<'a, Message> {
+    let base = icons::icon(pick.icon, side, ink);
+    if !pick.link {
+        return base;
+    }
+    let badge = container(icons::icon(Icon::Link, side * size::LINK_BADGE, ink))
+        .width(Length::Fixed(side))
+        .height(Length::Fixed(side))
+        .align_x(alignment::Horizontal::Right)
+        .align_y(alignment::Vertical::Bottom);
+    stack![base, badge]
+        .width(Length::Fixed(side))
+        .height(Length::Fixed(side))
+        .into()
+}
+
+/// A file's or a place's picture at the row's icon size, in the ink its kind
+/// takes (folders the warm neutral, the rest the secondary ink). A part so
+/// the list, the sidebar, the trash and the drag ghost agree on it; the
+/// choice of picture lives in [`crate::filekind`].
 pub fn glyph<'a>(pick: Pick) -> Element<'a, Message> {
-    let ink = marks::ink(pick, color::glyph_folder(), color::text_secondary());
-    marks::draw(pick, size::MARK, ink)
+    let ink = filekind::ink(pick, color::glyph_folder(), color::text_secondary());
+    mark(pick, size::MARK, ink)
 }
 
 /// Something clickable that is not a row: a crumb, a column label, a tray
