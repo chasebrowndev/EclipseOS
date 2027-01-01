@@ -74,6 +74,8 @@ impl core::fmt::Debug for Cell {
 const CP_MASK: u64 = (1 << 21) - 1;
 const TAG_SHIFT: u32 = 21;
 const WIDE_SHIFT: u32 = 23;
+/// The wide-class field of a cell word.
+pub(crate) const WIDE_MASK: u64 = 3 << WIDE_SHIFT;
 const PROTECTED: u64 = 1 << 25;
 const LINK: u64 = 1 << 26;
 const SEM_SHIFT: u32 = 27;
@@ -124,6 +126,11 @@ impl Cell {
     /// Bits that make a cell non-plain (overwriting needs no release or repair: style, link, cluster or background payload, wide part).
     pub(crate) const NOT_PLAIN: u64 =
         (0xffff << STYLE_SHIFT) | (3 << WIDE_SHIFT) | LINK | (1 << 22);
+    /// Bits that make a cell need more than a raw word copy to move between pages: anything
+    /// in [`Cell::NOT_PLAIN`] plus the multicell bit (its row flag is set by `put`).
+    pub(crate) const PLAIN_MASK: u64 = Cell::NOT_PLAIN | MULTICELL;
+    /// The tag bits (`Empty` is 0; a plain cell with any tag bit set is a `Scalar`).
+    pub(crate) const TAG_MASK: u64 = 3 << TAG_SHIFT;
 
     /// What the cell holds.
     pub fn tag(self) -> Tag {

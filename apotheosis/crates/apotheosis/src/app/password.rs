@@ -65,6 +65,13 @@ pub(super) struct Passwords {
     cred: std::collections::BTreeMap<PaneKey, bool>,
 }
 
+impl Passwords {
+    /// Pane `id`'s PTY is in the credential state now (ECHO off, ICANON on; T-17 §5).
+    pub(super) fn in_credential(&self, id: PaneKey) -> bool {
+        self.cred.contains_key(&id)
+    }
+}
+
 /// Everything the auto-open decision looks at (pure, so it is tested alone).
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Gate {

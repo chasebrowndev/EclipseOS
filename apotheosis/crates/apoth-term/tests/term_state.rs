@@ -1813,3 +1813,74 @@ fn theme_change_follows_defaults_and_reports_2031() {
     assert_eq!(t.palette(5), (9, 9, 9));
     assert_eq!(t.colors().1, (2, 2, 2));
 }
+
+#[test]
+fn colour_change_forces_full_repaint_of_drawn_cells() {
+    // RENDERING-05/32: cells already drawn keep their old colours unless the renderer is
+    // told the palette moved. OSC 4/10 and their resets must make the next snapshot Full.
+    let now = Instant::now();
+    let mut t = Term::new(TermConfig::default());
+    t.feed(b"\x1b[41mA\x1b[0m B", now);
+    let mut snap = apoth_grid::FrameSnapshot::new();
+    t.grid_mut().snapshot_dirty(&mut snap);
+    assert_eq!(
+        t.grid_mut().snapshot_dirty(&mut snap),
+        apoth_grid::Damage::None,
+        "an idle grid has nothing to redraw"
+    );
+    for seq in [
+        &b"\x1b]4;1;#00ff00\x07"[..],
+        b"\x1b]10;#00ffff\x07",
+        b"\x1b]104;1\x07",
+        b"\x1b]110\x07",
+    ] {
+        t.feed(seq, now);
+        assert_eq!(
+            t.grid_mut().snapshot_dirty(&mut snap),
+            apoth_grid::Damage::Full,
+            "palette change {:?} must repaint the drawn cells",
+            String::from_utf8_lossy(seq)
+        );
+        t.grid_mut().snapshot_dirty(&mut snap);
+    }
+}
+
+#[test]
+fn live_graphics_toggles_reach_a_running_term() {
+    // GRAPHICS-27: graphics.kitty / sixel / iterm2 changed while the pane runs must gate the
+    // next request and show in DA1, without a new pane.
+    let now = Instant::now();
+    let mut t = Term::new(TermConfig::default());
+    t.feed(b"\x1b[c", now);
+    let da1 = t.replies().take_all();
+    assert!(
+        show(&da1).contains(";4"),
+        "sixel on at start: {}",
+        show(&da1)
+    );
+    t.feed(b"\x1b_Gi=31,s=1,v=1,a=q,f=24;AAAA\x1b\\", now);
+    assert!(
+        show(&t.replies().take_all()).contains("OK"),
+        "kitty on at start"
+    );
+
+    t.set_graphics_toggles(false, false, false);
+    t.feed(b"\x1b[c", now);
+    let da1 = t.replies().take_all();
+    assert!(
+        !show(&da1).contains(";4"),
+        "sixel off in DA1: {}",
+        show(&da1)
+    );
+    t.feed(b"\x1b_Gi=31,s=1,v=1,a=q,f=24;AAAA\x1b\\", now);
+    assert!(
+        t.replies().take_all().is_empty(),
+        "kitty off: no reply to a query"
+    );
+    t.set_graphics_toggles(true, true, true);
+    t.feed(b"\x1b_Gi=31,s=1,v=1,a=q,f=24;AAAA\x1b\\", now);
+    assert!(
+        show(&t.replies().take_all()).contains("OK"),
+        "kitty back on"
+    );
+}

@@ -45,6 +45,22 @@ pub(crate) enum TermOp {
     Reset,
     ClearScreen,
     ClearScrollback,
+    /// `panes.remain-on-exit`: the banner a kept pane shows, with how its process ended.
+    Exited(ExitStatus),
+    /// `scrollback.reflow`, live: whether the next column resize re-wraps the primary screen.
+    SetReflow(bool),
+    /// `graphics.delete`: one inline image by id, or every image of the active screen.
+    GraphicsDelete(Option<u32>),
+}
+
+/// The banner a kept pane shows once its process has ended (`panes.remain-on-exit`). It is
+/// generated from the exit status alone: no pane content, no command line.
+pub(crate) fn exit_banner(st: ExitStatus) -> String {
+    let how = match st {
+        ExitStatus::Code(c) => format!("exited with status {c}"),
+        ExitStatus::Signal(n) => format!("killed by signal {n}"),
+    };
+    format!("\r\n[process {how}; press Enter to run it again]\r\n")
 }
 
 impl TermOp {
@@ -54,6 +70,12 @@ impl TermOp {
             TermOp::Reset => t.reset_wake(),
             TermOp::ClearScreen => t.clear_screen(),
             TermOp::ClearScrollback => t.clear_scrollback(),
+            TermOp::GraphicsDelete(id) => t.graphics_delete(id),
+            TermOp::Exited(st) => t.feed(exit_banner(st).as_bytes(), Instant::now()),
+            TermOp::SetReflow(on) => {
+                t.set_reflow(on);
+                apoth_term::Wake::default()
+            }
         }
     }
 }
@@ -68,6 +90,9 @@ pub(crate) struct ResizeReq {
     pub(crate) cols: usize,
     pub(crate) cell: (u32, u32),
 }
+
+/// A selection's first and last viewport cells, `(row, col)`, inclusive.
+pub(crate) type ShownSpan = ((usize, usize), (usize, usize));
 
 /// State shared by main, the io thread and the render thread.
 ///
@@ -89,6 +114,9 @@ pub(crate) struct PaneShared {
     /// The media placements of the frame render last drew, with that frame's top row
     /// (absolute): main hit-tests a press against them at press time (T-08 §4).
     media_shown: Mutex<(usize, Vec<apoth_term::MediaPlacement>)>,
+    /// Render: the selection it just drew, as the first and last viewport cells (row, col),
+    /// inclusive. Read by the accessibility snapshot, which never takes the term lock.
+    shown_selection: Mutex<Option<ShownSpan>>,
     /// Lock-free mode mirror: main encodes keys from this and never locks `term`.
     pub(crate) mirror: Arc<InputMirror>,
     /// Set by io on output; cleared by render when it wakes (edge-triggered wake).
@@ -99,9 +127,16 @@ pub(crate) struct PaneShared {
     pub(crate) focused: AtomicBool,
     /// Nanoseconds (process clock) of the last local key press; 0 = never.
     pub(crate) last_key_ns: AtomicU64,
-    /// The sequence policy's deny word (`apoth_term::deny`), stored by main; io installs it
-    /// before each feed (T-18 §3: a denied class has no effect and no reply).
+    /// The sequence policy's deny word for a local foreground (`apoth_term::deny`), stored by
+    /// main; io installs it before each feed (T-18 §3: a denied class has no effect and no
+    /// reply).
     pub(crate) deny: AtomicU32,
+    /// The deny word for a remote foreground (T-18 §10: the remote column). io picks it per
+    /// feed when its own detection says the pane is remote; main stores both (`set_deny`).
+    pub(crate) deny_remote: AtomicU32,
+    /// io's last detection: the foreground is remote (T-18 §10). Main reads it so that a
+    /// decision never trusts a local answer that io has already contradicted.
+    pub(crate) remote: AtomicBool,
     /// The term is at an OSC 133 prompt (T-18 §4 paste rules (a) and (e)); stored by io.
     pub(crate) at_prompt: AtomicBool,
     /// Mode 2004 is set and a prompt mark followed it (T-18 §4 "in force"); stored by io.
@@ -122,16 +157,25 @@ impl PaneShared {
             media_clicks: Mutex::new(Vec::new()),
             term_ops: Mutex::new(Vec::new()),
             media_shown: Mutex::new((0, Vec::new())),
+            shown_selection: Mutex::new(None),
             mirror,
             dirty: AtomicBool::new(false),
             hold: AtomicBool::new(false),
             focused: AtomicBool::new(false),
             last_key_ns: AtomicU64::new(0),
             deny: AtomicU32::new(0),
+            deny_remote: AtomicU32::new(0),
+            remote: AtomicBool::new(false),
             at_prompt: AtomicBool::new(false),
             bracketed_ok: AtomicBool::new(false),
             running: AtomicBool::new(false),
         }
+    }
+
+    /// Install the sequence policy's two deny words (local foreground, remote foreground).
+    pub(crate) fn set_deny(&self, local: u32, remote: u32) {
+        self.deny_remote.store(remote, Ordering::Release);
+        self.deny.store(local, Ordering::Release);
     }
 
     /// The taker's lock (render): announces itself so the io thread yields to it.
@@ -199,6 +243,14 @@ impl PaneShared {
 
     /// Leave a host-side term operation for the io thread; the caller then writes
     /// [`WAKE_TERM_OP`] to the io wake pipe. Bounded: a runaway sender is a few operations.
+    /// Apply `op` on the caller's thread under the term's lock, for a pane whose io thread has
+    /// already ended (its child's EOF): nothing will read the io wake pipe again. True when
+    /// the renderer must be poked (the dirty flag went clean to dirty).
+    pub(crate) fn apply_now(&self, op: TermOp) -> bool {
+        let _ = op.apply(&mut self.lock_io());
+        !self.dirty.swap(true, Ordering::AcqRel)
+    }
+
     pub(crate) fn post_term_op(&self, op: TermOp) {
         let mut q = self
             .term_ops
@@ -216,6 +268,22 @@ impl PaneShared {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         )
+    }
+
+    /// Render: the selection the frame drew (`None` when there is none).
+    pub(crate) fn set_shown_selection(&self, span: Option<ShownSpan>) {
+        *self
+            .shown_selection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = span;
+    }
+
+    /// The selection last drawn, in viewport cells (see [`PaneShared::set_shown_selection`]).
+    pub(crate) fn shown_selection(&self) -> Option<ShownSpan> {
+        *self
+            .shown_selection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Render: the media placements it just drew, `top` being the frame's first row.
@@ -323,6 +391,9 @@ pub(crate) type PaneKey = u64;
 
 /// Messages to the main loop. Pane messages carry the pane's id: one io thread per pane.
 pub(crate) enum MainMsg {
+    /// The Compose table for generation `u64`, loaded off the main thread (`None`: no file, or
+    /// `keyboard.compose "off"`). A table for an older generation is dropped (INPUT-08).
+    Compose(u64, Option<apoth_input::compose::Table>),
     /// One reply unit for the pane's PTY, in arrival order.
     Reply(PaneKey, Vec<u8>),
     /// A control-socket reply computed on a worker, for client `u64`.
@@ -469,7 +540,26 @@ struct Io<'a> {
     watch: std::cell::RefCell<Vec<(u64, OwnedFd)>>,
     /// The pane's media players.
     media: std::cell::RefCell<crate::mediahost::MediaHost>,
+    /// A local PTY's io: its foreground decides which deny word applies. A session-daemon
+    /// pane's io keeps the word the server sent (its foreground is not visible here).
+    local: bool,
+    /// Remote detection state (T-18 §10), see [`Io::detect_remote`].
+    detect: std::cell::Cell<Detect>,
 }
+
+/// io's remote-detection state: the last foreground group walked and its verdict.
+#[derive(Clone, Copy, Debug, Default)]
+struct Detect {
+    walked: bool,
+    fg: i32,
+    last: Option<Instant>,
+    remote: bool,
+}
+
+/// Output quiet for this long is an output-idle edge (T-18 §10): the next output walks the
+/// foreground again even if its process group did not change (an `ssh` started inside the
+/// shell's own group).
+const REMOTE_IDLE: Duration = Duration::from_millis(250);
 
 fn io_main(a: IoArgs, poke: Arc<OwnedFd>) {
     let IoArgs {
@@ -484,7 +574,10 @@ fn io_main(a: IoArgs, poke: Arc<OwnedFd>) {
         remote,
     } = a;
     let (done_tx, done_rx) = mpsc::channel();
+    let local = remote.is_none();
     let io = Io {
+        local,
+        detect: std::cell::Cell::new(Detect::default()),
         id,
         shared: &shared,
         to_main: &to_main,
@@ -580,11 +673,16 @@ fn io_main(a: IoArgs, poke: Arc<OwnedFd>) {
                 break;
             }
             if let Some(r) = shared.take_resize() {
-                let dims = {
-                    let mut t = shared.lock_io();
-                    t.set_cell_px(r.cell.0, r.cell.1);
-                    t.resize(r.rows, r.cols)
-                };
+                // One step: the new size and cell go in together, so the mode 2048 report
+                // carries the new size, and its bytes reach the child now (REMOTE-24).
+                let mut dims = (0, 0);
+                st = io.step(|t| {
+                    dims = t.resize_with_cell(r.rows, r.cols, r.cell);
+                    apoth_term::Wake {
+                        dirty: true,
+                        ..apoth_term::Wake::default()
+                    }
+                });
                 let _ = to_main.send(MainMsg::Resized(id, dims));
                 if !shared.dirty.swap(true, Ordering::AcqRel) {
                     let _ = to_render.send(RenderMsg::Poke);
@@ -693,6 +791,37 @@ fn io_main(a: IoArgs, poke: Arc<OwnedFd>) {
     let _ = to_main.send(MainMsg::Eof(id));
 }
 
+impl Io<'_> {
+    /// Is the pane's foreground remote (T-18 §10)? The process tree of the foreground group
+    /// is walked when the group changed, when no walk has happened yet, or at an output-idle
+    /// edge. No foreground group at all counts as remote: every test only tightens.
+    fn detect_remote(&self, now: Instant) -> bool {
+        let mut d = self.detect.get();
+        let idle = d
+            .last
+            .is_none_or(|t| now.saturating_duration_since(t) >= REMOTE_IDLE);
+        d.last = Some(now);
+        let remote = match rustix::termios::tcgetpgrp(self.master) {
+            Ok(fg) => {
+                let fg = fg.as_raw_nonzero().get();
+                if !d.walked || fg != d.fg || idle {
+                    d.remote = apoth_pty::is_remote(&apoth_pty::ProcFs, fg, &[]);
+                    d.walked = true;
+                    d.fg = fg;
+                }
+                d.remote
+            }
+            Err(_) => {
+                d.walked = false;
+                true
+            }
+        };
+        d.remote = remote;
+        self.detect.set(d);
+        remote
+    }
+}
+
 /// The second look after output goes idle.
 const CREDENTIAL_RECHECK: Duration = Duration::from_millis(50);
 
@@ -789,7 +918,16 @@ impl Io<'_> {
         let media;
         let (wake, st) = {
             let mut t = shared.lock_io();
-            let deny = shared.deny.load(Ordering::Acquire);
+            // T-18 §10: the remote column applies while io sees a remote foreground.
+            let remote = self.local && self.detect_remote(Instant::now());
+            if self.local {
+                shared.remote.store(remote, Ordering::Release);
+            }
+            let deny = if remote {
+                shared.deny_remote.load(Ordering::Acquire)
+            } else {
+                shared.deny.load(Ordering::Acquire)
+            };
             if t.deny_bits() != deny {
                 t.set_deny(deny);
             }
@@ -1224,6 +1362,21 @@ mod tests {
         assert!(on(&t));
         TermOp::Reset.apply(&mut t);
         assert!(!on(&t));
+    }
+
+    #[test]
+    fn exit_banner_names_the_status_and_shows_on_the_grid() {
+        assert!(exit_banner(ExitStatus::Code(2)).contains("exited with status 2"));
+        assert!(exit_banner(ExitStatus::Signal(9)).contains("killed by signal 9"));
+        let mut t = Term::new(TermConfig {
+            rows: 4,
+            cols: 60,
+            ..TermConfig::default()
+        });
+        assert!(TermOp::Exited(ExitStatus::Code(3)).apply(&mut t).dirty);
+        let text: String = (0..4).map(|y| t.row_text(y)).collect();
+        assert!(text.contains("exited with status 3"), "{text}");
+        assert!(text.contains("press Enter"), "{text}");
     }
 
     #[test]

@@ -5,6 +5,7 @@
 #![allow(clippy::needless_range_loop)]
 
 use super::*;
+use crate::screen::{fast_rows_taken, kept_pages_taken, set_fast_path_off, set_keep_off};
 
 struct Rng(u64);
 
@@ -33,6 +34,8 @@ fn width_of(ch: char) -> u8 {
 struct Mini {
     s: Screen,
     cur: (usize, usize),
+    /// Style of every printed cell.
+    style: Style,
 }
 
 impl Mini {
@@ -40,6 +43,7 @@ impl Mini {
         Mini {
             s: Screen::with_page_cap(rows, cols, ScreenConfig::default(), cap),
             cur: (0, 0),
+            style: Style::DEFAULT,
         }
     }
 
@@ -69,9 +73,15 @@ impl Mini {
             cp: ch as u32,
             width: w,
         }];
-        let n = self
-            .s
-            .print_run(self.cur.0, self.cur.1, &g, &CellAttrs::default());
+        let n = self.s.print_run(
+            self.cur.0,
+            self.cur.1,
+            &g,
+            &CellAttrs {
+                style: self.style,
+                ..CellAttrs::default()
+            },
+        );
         assert_eq!(n, 1);
         self.cur.1 += usize::from(w);
     }
@@ -479,6 +489,50 @@ fn selection_text_survives_reflow() {
 }
 
 #[test]
+fn word_chars_forward_extends_only_to_the_right() {
+    let mut m = Mini::new(3, 10, None);
+    m.line("a/b c");
+    let o = ExtractOpts::default();
+    let wc = WordChars::new("").with_forward("/");
+    let mut t = String::new();
+    // Extending forward from 'a' takes the forward-set '/' and 'b'.
+    let (a, x) = find(&m.s, 'a');
+    let sel =
+        m.s.selection_begin(SelKind::Word, a, x, Side::Left)
+            .unwrap();
+    m.s.selection_text(&sel, &wc, &o, &mut t);
+    assert_eq!(t, "a/b");
+    m.s.selection_clear(sel);
+    // Starting on 'b' stops at '/' on the left, which is not a word character.
+    let (a, x) = find(&m.s, 'b');
+    let sel =
+        m.s.selection_begin(SelKind::Word, a, x, Side::Left)
+            .unwrap();
+    t.clear();
+    m.s.selection_text(&sel, &wc, &o, &mut t);
+    assert_eq!(t, "b");
+    m.s.selection_clear(sel);
+    // A '/' anchor is not a word character, so neither side extends into the word.
+    let (a, x) = find(&m.s, '/');
+    let sel =
+        m.s.selection_begin(SelKind::Word, a, x, Side::Left)
+            .unwrap();
+    t.clear();
+    m.s.selection_text(&sel, &wc, &o, &mut t);
+    assert_eq!(t, "/");
+    m.s.selection_clear(sel);
+    // Without the forward set the same click on 'a' stops at '/'.
+    let (a, x) = find(&m.s, 'a');
+    let sel =
+        m.s.selection_begin(SelKind::Word, a, x, Side::Left)
+            .unwrap();
+    t.clear();
+    m.s.selection_text(&sel, &WordChars::new(""), &o, &mut t);
+    assert_eq!(t, "a");
+    m.s.selection_clear(sel);
+}
+
+#[test]
 fn word_line_block_selection() {
     let mut m = Mini::new(5, 10, Some(8));
     m.line("foo bar_baz");
@@ -747,10 +801,523 @@ fn resize_reflow_100k_lines_measured() {
         ));
     }
     let t = std::time::Instant::now();
-    m.resize(40, 100);
+    let _ = m.s.resize_reflow(40, 100, m.cur, ReflowOpts::default());
     eprintln!(
         "RESIZE eager reflow, {} history rows: {:?}",
         m.s.history_rows(),
         t.elapsed()
     );
+}
+
+#[test]
+#[ignore = "measurement; run on request"]
+fn resize_narrow_100k_lines_measured() {
+    // Worst case for the whole-page keep: every page is wider than the new width, so
+    // every history line goes through the general path.
+    let mut m = Mini::new(40, 100, None);
+    m.s = Screen::with_page_cap(
+        40,
+        100,
+        ScreenConfig {
+            history: true,
+            limits: Limits {
+                bytes: 1 << 30,
+                lines: Some(100_000),
+            },
+        },
+        None,
+    );
+    // 95-column lines: every one wraps at 60 columns, so no line takes the fast path.
+    for i in 0..100_000 {
+        m.line(&format!("{i:0>95}"));
+    }
+    let t = std::time::Instant::now();
+    let _ = m.s.resize_reflow(40, 60, m.cur, ReflowOpts::default());
+    eprintln!(
+        "RESIZE-NARROW eager reflow, {} history rows: {:?}",
+        m.s.history_rows(),
+        t.elapsed()
+    );
+}
+
+// ---- lazy-versus-eager equivalence (T-02 §3 deviation, see reflow.rs) -------------------
+
+/// Everything a reader sees of a screen: every row with its metadata, links, the sizes and
+/// every pin's position. Two screens with equal dumps are indistinguishable to readers.
+fn screen_dump(s: &Screen, pins: &[PinId]) -> Vec<String> {
+    let mut out = vec![format!(
+        "rows {} cols {} hist {}",
+        s.rows(),
+        s.cols(),
+        s.history_rows()
+    )];
+    let mut row = SnapRow::default();
+    for a in 0..s.history_rows() + s.rows() {
+        assert!(s.copy_abs_row(a, &mut row));
+        let links: Vec<Option<String>> = (0..s.cols())
+            .map(|x| s.link_at_abs(a, x).map(|l| l.1))
+            .collect();
+        out.push(format!(
+            "{a} {row:?} flags {:?} links {links:?}",
+            s.row_flags_abs(a)
+        ));
+    }
+    for &p in pins {
+        out.push(format!("pin {:?}", s.pin_pos(p)));
+    }
+    out
+}
+
+/// A seeded script of prints (plain, wide, wrapped, styled, blank, long), tracked pins and a
+/// sequence of resizes. Returns a dump after every step.
+fn reflow_script(seed: u64, fast: bool) -> (Vec<String>, usize) {
+    set_fast_path_off(!fast);
+    let before = fast_rows_taken();
+    let mut r = Rng::new(seed);
+    let mut m = Mini::new(5, 12 + r.below(20), Some(9));
+    let mut pins = Vec::new();
+    let mut dumps = Vec::new();
+    for i in 0..(20 + r.below(40)) {
+        m.style = if r.below(4) == 0 {
+            Style {
+                fg: Color::Rgb(9, 8, 7),
+                ..Style::DEFAULT
+            }
+        } else {
+            Style::DEFAULT
+        };
+        let line = match r.below(6) {
+            0 => String::new(),
+            1 => random_line(&mut r),
+            2 => (0..(30 + r.below(40)))
+                .map(|k| (b'a' + (k % 26) as u8) as char)
+                .collect(),
+            _ => (0..r.below(20))
+                .map(|k| (b'A' + (k % 26) as u8) as char)
+                .collect(),
+        };
+        m.line(&line);
+        if i % 5 == 2 {
+            let (y, x) = (r.below(m.s.rows()), r.below(m.s.cols()));
+            if let Some(id) = m.s.track_active(y, x, PinKind::SelectionStart) {
+                pins.push(id);
+            }
+        }
+    }
+    m.style = Style::DEFAULT;
+    dumps.extend(screen_dump(&m.s, &pins));
+    for _ in 0..8 {
+        let cols = 2 + r.below(60);
+        let rows = 3 + r.below(10);
+        m.resize(rows, cols);
+        dumps.extend(screen_dump(&m.s, &pins));
+    }
+    set_fast_path_off(false);
+    (dumps, fast_rows_taken() - before)
+}
+
+#[test]
+fn reflow_fast_path_equals_general_path() {
+    let mut fast_total = 0;
+    for seed in 1..80u64 {
+        let (fast, taken) = reflow_script(seed, true);
+        let (general, none) = reflow_script(seed, false);
+        assert_eq!(
+            none, 0,
+            "seed {seed}: general run must not use the fast path"
+        );
+        assert_eq!(fast, general, "seed {seed}");
+        fast_total += taken;
+    }
+    assert!(fast_total > 1000, "fast path barely ran: {fast_total}");
+}
+
+#[test]
+fn fast_path_is_exact_for_wrapped_and_protected_rows() {
+    // A plain row that fits, a wrapped run, a protected row and a prompt row, widened and
+    // narrowed: the fast path must give the same rows, flags and cursor as the general path.
+    let build = |fast: bool| {
+        set_fast_path_off(!fast);
+        let mut m = Mini::new(4, 10, Some(8));
+        m.line("short");
+        m.line("0123456789abcdef");
+        m.s.set_row_flag(0, flags::PROMPT_START, true);
+        m.s.set_row_block(0, 5);
+        let mut out = Vec::new();
+        for &(rows, cols) in &[(4, 20), (4, 6), (6, 9), (3, 40)] {
+            m.resize(rows, cols);
+            out.extend(screen_dump(&m.s, &[]));
+        }
+        set_fast_path_off(false);
+        out
+    };
+    assert_eq!(build(true), build(false));
+}
+
+#[test]
+fn snapshot_rows_agree_with_cell_reads() {
+    let mut s = Screen::new(4, 12, ScreenConfig::default());
+    let styled = CellAttrs {
+        style: Style {
+            fg: Color::Rgb(1, 2, 3),
+            ..Style::DEFAULT
+        },
+        ..CellAttrs::default()
+    };
+    let g: Vec<Glyph> = "abcdefgh"
+        .chars()
+        .map(|c| Glyph {
+            cp: c as u32,
+            width: 1,
+        })
+        .collect();
+    s.print_run(0, 0, &g, &styled);
+    s.print_run(1, 0, &g[..3], &CellAttrs::default());
+    s.erase_cells(1, 5, 9, Color::Palette(3), false);
+    assert!(s.print_cluster(2, 1, &[0x65, 0x301, 0x302], 1, &styled));
+    s.print_run(
+        3,
+        0,
+        &[Glyph {
+            cp: 0x4e2d,
+            width: 2,
+        }],
+        &styled,
+    );
+    let mut row = SnapRow::default();
+    let mut text = Vec::new();
+    for y in 0..s.rows() {
+        s.copy_row(y, &mut row);
+        assert_eq!(row.cells.len(), s.cols());
+        for x in 0..s.cols() {
+            let style = s.cell_abs(s.history_rows() + y, x, &mut text).unwrap();
+            let c = row.cells[x];
+            let cell = s.cell(y, x);
+            if cell.tag() == Tag::BgOnly {
+                assert_eq!(c.style.bg, Color::Palette(3), "bg at {y},{x}");
+                continue;
+            }
+            // `cell_abs` reports the default style for empty-tag cells (a wide char's spacer
+            // keeps its stored style in the snapshot), so those are compared elsewhere.
+            if cell.tag() != Tag::Empty {
+                assert_eq!(c.style, style, "style at {y},{x}");
+            }
+            assert_eq!(c.cp, text.first().copied().unwrap_or(0), "cp at {y},{x}");
+            let from = c.cluster_start as usize;
+            let got: Vec<u32> = row.clusters[from..][..usize::from(c.cluster_len)].to_vec();
+            if cell.tag() == Tag::Cluster {
+                assert_eq!(got, text, "cluster at {y},{x}");
+            } else {
+                assert!(got.is_empty());
+            }
+            assert_eq!(c.wide, cell.wide(), "wide at {y},{x}");
+        }
+    }
+    // Reuse of the scratch row keeps the same answers.
+    s.copy_row(2, &mut row);
+    let again = row.cells.clone();
+    s.copy_row(2, &mut row);
+    assert_eq!(row.cells, again);
+}
+
+// ---- whole-page keep versus line-by-line conversion (reflow.rs, page_keepable) ---------
+
+/// What a reader sees of a screen: every row's cells (code point, cluster, style, width,
+/// hyperlink, protection, semantic zone), its wrap, prompt and block marks, its logical line
+/// text, the first `"ab"` match and the pins. Change sequence numbers, the dirty hint and the
+/// `HAS_*` hints are left out: the two conversions may leave them differently, and no reader
+/// of history sees them.
+fn reader_dump(s: &Screen, pins: &[PinId]) -> Vec<String> {
+    let mut out = vec![format!(
+        "rows {} cols {} hist {}",
+        s.rows(),
+        s.cols(),
+        s.history_rows()
+    )];
+    let mut row = SnapRow::default();
+    let mut scratch = LineScratch::default();
+    for a in 0..s.history_rows() + s.rows() {
+        assert!(s.copy_abs_row(a, &mut row));
+        assert_eq!(row.cells.len(), s.cols(), "row {a} is not screen-wide");
+        out.push(format!(
+            "{a} wrap {} prompt {} block {}",
+            row.wrapped, row.prompt_start, row.block
+        ));
+        for (x, c) in row.cells.iter().enumerate() {
+            let text = &row.clusters[c.cluster_start as usize..][..usize::from(c.cluster_len)];
+            let link = s.link_at_abs(a, x).map(|l| l.1);
+            out.push(format!(
+                "  {x} cp {} {text:?} style {:?} wide {:?} link {} {link:?} prot {} sem {:?}",
+                c.cp, c.style, c.wide, c.link, c.protected, c.semantic
+            ));
+        }
+        let _ = s.logical_line(a, false, &mut scratch);
+        out.push(format!("  line {:?}", scratch.text));
+    }
+    let found = s.find_literal("ab", Dir::Forward, None, false, &mut scratch);
+    out.push(format!(
+        "first ab {:?}",
+        found.map(|(a, b)| (pin_cell(s, &a), pin_cell(s, &b)))
+    ));
+    for &p in pins {
+        out.push(format!("pin {:?}", s.pin_pos(p)));
+    }
+    out
+}
+
+/// A seeded script of output (plain, wide, styled, linked, long), prompt and block marks,
+/// tracked pins and resizes, with and without reflow, some protecting a pin. Small pages, so
+/// that history spans many of them. Returns the reader dump after every step and how many
+/// pages moved whole.
+fn keep_script(seed: u64, keep: bool) -> (Vec<String>, usize) {
+    set_keep_off(!keep);
+    let before = kept_pages_taken();
+    let mut r = Rng::new(seed);
+    let mut m = Mini::new(3 + r.below(5), 8 + r.below(30), Some(2 + r.below(5) as u16));
+    let mut pins: Vec<PinId> = Vec::new();
+    let mut dumps = Vec::new();
+    for _ in 0..(30 + r.below(60)) {
+        match r.below(20) {
+            0..=10 => {
+                m.style = if r.below(5) == 0 {
+                    Style {
+                        fg: Color::Rgb(9, 8, 7),
+                        ..Style::DEFAULT
+                    }
+                } else {
+                    Style::DEFAULT
+                };
+                let line = random_line(&mut r);
+                m.line(&line);
+            }
+            11 => {
+                let (y, x) = (r.below(m.s.rows()), r.below(m.s.cols()));
+                let _ = m.s.print_run(
+                    y,
+                    x,
+                    &[Glyph { cp: 0x4c, width: 1 }],
+                    &CellAttrs {
+                        link: Some(("id", "https://example.invalid/x")),
+                        ..CellAttrs::default()
+                    },
+                );
+            }
+            12 | 13 => {
+                let (y, x) = (r.below(m.s.rows()), r.below(m.s.cols()));
+                if let Some(id) = m.s.track_active(y, x, PinKind::SelectionStart) {
+                    pins.push(id);
+                }
+            }
+            14 => {
+                let y = r.below(m.s.rows());
+                m.s.set_row_flag(y, flags::PROMPT_START, true);
+                m.s.set_row_block(y, 1 + r.below(3) as u32);
+            }
+            _ => {
+                let cols = 2 + r.below(50);
+                let rows = 2 + r.below(8);
+                let protect = if r.below(4) == 0 && !pins.is_empty() {
+                    Some(pins[r.below(pins.len())])
+                } else {
+                    None
+                };
+                let opts = ReflowOpts {
+                    reflow: r.below(6) != 0,
+                    protect_from: protect,
+                };
+                let res = m.s.resize_reflow(rows, cols, m.cur, opts);
+                m.cur = res.cursor;
+                wide_ok(&m.s);
+            }
+        }
+        m.s.check_invariants().unwrap();
+        dumps.extend(reader_dump(&m.s, &pins));
+    }
+    set_keep_off(false);
+    (dumps, kept_pages_taken() - before)
+}
+
+#[test]
+fn whole_page_keep_equals_line_by_line_conversion() {
+    let mut kept_total = 0;
+    for seed in 1..=200u64 {
+        let (keep, moved) = keep_script(seed, true);
+        let (eager, none) = keep_script(seed, false);
+        assert_eq!(
+            none, 0,
+            "seed {seed}: the line-by-line run moved a page whole"
+        );
+        assert_eq!(keep, eager, "seed {seed}");
+        kept_total += moved;
+    }
+    assert!(kept_total > 100, "the keep path barely ran: {kept_total}");
+}
+
+#[test]
+fn kept_history_survives_repeated_resizes_and_output() {
+    fn run(keep: bool) -> (Vec<String>, usize) {
+        set_keep_off(!keep);
+        let before = kept_pages_taken();
+        let mut m = Mini::new(6, 40, Some(4));
+        for i in 0..120 {
+            m.line(&format!("row {i} {}", "x".repeat(i % 37)));
+        }
+        let mut dumps = Vec::new();
+        for &(rows, cols) in &[(6, 60), (4, 100), (6, 20), (8, 80), (6, 30), (6, 140)] {
+            m.resize(rows, cols);
+            dumps.extend(reader_dump(&m.s, &[]));
+            for i in 0..15 {
+                m.line(&format!("more {i}"));
+            }
+            m.s.check_invariants().unwrap();
+            dumps.extend(reader_dump(&m.s, &[]));
+        }
+        set_keep_off(false);
+        (dumps, kept_pages_taken() - before)
+    }
+    let (keep, moved) = run(true);
+    let (eager, none) = run(false);
+    assert_eq!(none, 0);
+    assert!(moved > 0, "no page moved whole");
+    assert_eq!(keep, eager);
+}
+
+#[test]
+fn kept_page_reads_are_blank_past_its_width() {
+    let mut m = Mini::new(3, 10, Some(2));
+    for i in 0..12 {
+        m.line(&format!("ab{i}"));
+    }
+    let before = kept_pages_taken();
+    m.resize(3, 24);
+    assert!(kept_pages_taken() > before, "no page was kept");
+    let mut row = SnapRow::default();
+    let mut text = Vec::new();
+    for a in 0..m.s.history_rows() {
+        assert!(m.s.copy_abs_row(a, &mut row));
+        assert_eq!(row.cells.len(), 24);
+        for x in 10..24 {
+            assert_eq!(row.cells[x].cp, 0, "row {a} col {x}");
+            assert!(!row.cells[x].link);
+            assert_eq!(row.cells[x].style, Style::DEFAULT);
+            assert!(m.s.cell_abs(a, x, &mut text).is_some());
+            assert!(text.is_empty(), "row {a} col {x} reads text past the page");
+            assert!(m.s.link_at_abs(a, x).is_none());
+        }
+        assert!(
+            row.cells[..2].iter().all(|c| c.cp != 0),
+            "row {a} lost text"
+        );
+    }
+    // Output after the resize lands on fresh pages at the new width.
+    m.line("0123456789abcdefghijklmn");
+    m.s.check_invariants().unwrap();
+    assert_eq!(m.s.cols(), 24);
+}
+
+#[test]
+fn image_round_trip_keeps_mixed_page_widths() {
+    let mut m = Mini::new(3, 10, Some(2));
+    for i in 0..10 {
+        m.line(&format!("ab{i}"));
+    }
+    m.resize(3, 24);
+    for i in 0..4 {
+        m.line(&format!("x{i}"));
+    }
+    let before = reader_dump(&m.s, &[]);
+    let meta = m.s.image_meta();
+    let pages: Vec<Vec<u8>> = m.s.image_pages().map(|p| p.as_bytes().to_vec()).collect();
+    let t = match Screen::from_image(meta, pages) {
+        Ok(t) => t,
+        Err(e) => panic!("image refused: {e}"),
+    };
+    t.check_invariants().unwrap();
+    assert_eq!(reader_dump(&t, &[]), before);
+}
+
+/// Plain text against the general unit path (the raw path of `screen/reflow.rs`), over many
+/// widths in both directions: prompt marks and block ids on random rows (also mid-line),
+/// tracked pins, a history line limit that evicts whole pages, and the garbage notices.
+/// Every row, flag, block, pin, the cursor, the history count and the eviction count must
+/// agree with the general path after every resize.
+fn plain_raw_script(seed: u64, raw: bool) -> (Vec<String>, usize) {
+    set_fast_path_off(!raw);
+    let before = fast_rows_taken();
+    let mut r = Rng::new(seed);
+    let (rows0, cols0) = (3 + r.below(5), 8 + r.below(40));
+    let limit = 20 + r.below(80);
+    let cap = Some(2 + r.below(7) as u16);
+    let mut m = Mini::new(rows0, cols0, cap);
+    m.s = Screen::with_page_cap(
+        rows0,
+        cols0,
+        ScreenConfig {
+            history: true,
+            limits: Limits {
+                bytes: 1 << 30,
+                lines: Some(limit),
+            },
+        },
+        cap,
+    );
+    let mut pins = Vec::new();
+    let mut dumps = Vec::new();
+    for i in 0..(30 + r.below(60)) {
+        let len = match r.below(5) {
+            0 => 0,
+            1 => r.below(12),
+            _ => r.below(3 * cols0 + 1),
+        };
+        let text: String = (0..len)
+            .map(|k| (b'a' + ((k * 7 + i) % 26) as u8) as char)
+            .collect();
+        m.line(&text);
+        let y = r.below(m.s.rows());
+        match r.below(6) {
+            0 => m.s.set_row_flag(y, flags::PROMPT_START, true),
+            1 => m.s.set_row_block(y, 1 + r.below(4) as u32),
+            _ => {}
+        }
+        if r.below(4) == 0 {
+            let (y, x) = (r.below(m.s.rows()), r.below(m.s.cols()));
+            if let Some(id) = m.s.track_active(y, x, PinKind::SelectionStart) {
+                pins.push(id);
+            }
+        }
+    }
+    dumps.extend(screen_dump(&m.s, &pins));
+    for _ in 0..12 {
+        let cols = 1 + r.below(70);
+        let rows = 2 + r.below(8);
+        m.resize(rows, cols);
+        let mut garbage = Vec::new();
+        m.s.take_garbage(&mut garbage);
+        dumps.push(format!("cur {:?} garbage {garbage:?}", m.cur));
+        dumps.push(format!("evicted {}", m.s.stats().evicted_pages));
+        dumps.extend(screen_dump(&m.s, &pins));
+    }
+    set_fast_path_off(false);
+    (dumps, fast_rows_taken() - before)
+}
+
+#[test]
+fn plain_raw_path_equals_general_path_over_widths() {
+    let mut raw_total = 0;
+    let mut evicted_any = false;
+    for seed in 1..60u64 {
+        let (raw, taken) = plain_raw_script(seed, true);
+        let (general, none) = plain_raw_script(seed, false);
+        assert_eq!(
+            none, 0,
+            "seed {seed}: general run must not take the raw path"
+        );
+        assert_eq!(raw, general, "seed {seed}");
+        raw_total += taken;
+        evicted_any |= raw
+            .iter()
+            .any(|l| l.starts_with("evicted ") && l != "evicted 0");
+    }
+    assert!(raw_total > 1000, "raw path barely ran: {raw_total}");
+    assert!(evicted_any, "no script evicted a history page");
 }

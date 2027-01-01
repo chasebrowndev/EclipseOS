@@ -5,6 +5,7 @@
 use apoth_font::config::{FontConfig, Ligatures, Style};
 use apoth_font::discovery::FontIndex;
 use apoth_font::embedded::embedded_fonts;
+use apoth_font::ranges::CodepointRanges;
 use apoth_font::shape::{GlyphSource, RowCluster, RowShaper, ShapedRow};
 use apoth_font::system::{FontSystem, Rule};
 
@@ -124,4 +125,41 @@ fn onest_is_the_embedded_interface_face_with_tabular_digits() {
     for d in '1'..='9' {
         assert_eq!(adv(d), adv('0'), "digit {d} is not tabular");
     }
+}
+
+/// FONTS-03: a mapped code point takes the mapped family although the style family has it.
+#[test]
+fn font_map_overrides_the_style_family() {
+    let mut cfg = FontConfig::default();
+    cfg.styles[Style::Regular.index()].family = Some("JetBrains Mono".to_owned());
+    cfg.map = vec![(
+        CodepointRanges::from_ranges([(0x61, 0x61)]),
+        apoth_font::embedded::UI_FAMILY.to_owned(),
+    )];
+    let mut fs = system(cfg);
+    let mapped = fs.resolve(Style::Regular, "a");
+    assert_eq!(mapped.rule, Rule::Map(0));
+    assert_eq!(mapped.face.expect("Onest").face().family(), "Onest");
+    let other = fs.resolve(Style::Regular, "b");
+    assert_eq!(other.rule, Rule::StyleFamily);
+}
+
+/// FONTS-18: `font.emoji-family` is tried first for a cluster with emoji presentation, and
+/// only for those; text presentation keeps the normal order.
+#[test]
+fn emoji_family_is_tried_first_for_emoji_presentation() {
+    let cfg = FontConfig {
+        emoji_family: Some(apoth_font::embedded::UI_FAMILY.to_owned()),
+        ..FontConfig::default()
+    };
+    let mut fs = system(cfg);
+    // VS16 makes the cluster emoji presentation; the named family covers its base.
+    let emoji = fs.resolve(Style::Regular, "a\u{FE0F}");
+    assert_eq!(emoji.rule, Rule::Emoji);
+    assert!(emoji.face.is_some());
+    let text = fs.resolve(Style::Regular, "a");
+    assert_ne!(text.rule, Rule::Emoji);
+
+    let mut none = system(FontConfig::default());
+    assert_ne!(none.resolve(Style::Regular, "a\u{FE0F}").rule, Rule::Emoji);
 }

@@ -106,6 +106,7 @@ impl Screen {
             next_serial,
             seq,
             total_rows: 0,
+            head_off: 0,
             bytes_total: 0,
             pins: PinTable::default(),
             pending: None,
@@ -116,7 +117,7 @@ impl Screen {
         let mut serials = std::collections::HashSet::with_capacity(pages.len());
         for buf in pages {
             let p = Page::from_bytes(buf).map_err(|_| ImageError::Page)?;
-            if p.cols() != cols
+            if p.cols() > cols
                 || p.used_rows() == 0
                 || p.serial() >= next_serial
                 || !serials.insert(p.serial())
@@ -129,6 +130,11 @@ impl Screen {
         }
         if s.total_rows < rows || (!history && s.total_rows != rows) {
             return Err(ImageError::Shape);
+        }
+        // Rows hidden at the head of the first page are exported with it; the
+        // scrollback limit hides them again, exactly as the original did.
+        if s.limits.lines.is_some() {
+            s.enforce_limits();
         }
         Ok(s)
     }
@@ -202,6 +208,37 @@ mod tests {
             assert_eq!(t.history_rows(), s.history_rows());
             assert_eq!(t.link_at(2, 0), s.link_at(2, 0));
         }
+    }
+
+    /// Rows hidden by `scrollback.lines` travel with the pages; the restored screen hides
+    /// them again, so its retained history and visible text are the original's.
+    #[test]
+    fn a_limited_screen_round_trips_with_its_hidden_rows() {
+        let cfg = ScreenConfig {
+            history: true,
+            limits: Limits {
+                bytes: usize::MAX,
+                lines: Some(5),
+            },
+        };
+        let mut s = Screen::new(4, 10, cfg);
+        let bold = CellAttrs::default();
+        for i in 0..60u32 {
+            let g = [Glyph {
+                cp: 'a' as u32 + i % 26,
+                width: 1,
+            }];
+            s.print_run(3, (i % 10) as usize, &g, &bold);
+            if i % 10 == 9 {
+                s.scroll_up(Region::full(4, 10), 1, Color::Default);
+            }
+        }
+        assert_eq!(s.history_rows(), 5);
+        let (meta, pages) = image(&s);
+        let t = Screen::from_image(meta, pages).unwrap();
+        t.check_invariants().unwrap();
+        assert_eq!(t.history_rows(), 5);
+        assert_eq!(text(&t), text(&s));
     }
 
     #[test]

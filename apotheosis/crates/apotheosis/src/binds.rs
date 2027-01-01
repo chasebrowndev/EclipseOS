@@ -16,6 +16,7 @@ use apoth_action::key::{Key as ChordKey, KeyChord, KeyEvent as BindEvent, Mode, 
 use apoth_action::{Action, Bind, BindOptions, Call, MacroDef, MacroSet, Mods as BMods, MouseBind};
 use apoth_config::Config;
 use apoth_config::model::{ActionCall, Arg};
+use apoth_input::backend::KeyLookup;
 use apoth_input::{Key, Kp, Mods, Named};
 
 /// The default key table (T-11 §3, T-05 §3, T-13): chord, action, options. Abyss keeps the
@@ -212,6 +213,21 @@ pub(crate) const COPY_MODE_EMACS: &[TableBind] = &[
     ("Escape", &["copy-mode.exit"]),
 ];
 
+/// The table `copy-mode.enter` pushes: the default `copy-mode` (vi) table, unless a copy-mode
+/// table is already active because the user pushed it (`key-table.push copy-mode-emacs`).
+/// Pushing vi over it would let vi meanings answer the chords the emacs table shares with
+/// it (ctrl+b, ctrl+f, ctrl+v), so the pushed table keeps answering. `None` when nothing
+/// needs pushing.
+pub(crate) fn copy_enter_table(km: &Keymap, st: &KeyState) -> Option<usize> {
+    let user = km
+        .table_index("copy-mode-emacs")
+        .is_some_and(|i| st.is_active(i));
+    if user {
+        return None;
+    }
+    km.table_index("copy-mode")
+}
+
 /// Built-in key tables (name, rows).
 pub(crate) const BUILTIN_TABLES: &[(&str, &[TableBind])] = &[
     ("copy-mode", COPY_MODE_VI),
@@ -345,6 +361,9 @@ fn decl_bind(d: &apoth_config::model::BindDecl) -> Option<KeyBind> {
     }
     if d.performable {
         props.push(("performable", "true"));
+    }
+    if d.unconsumed {
+        props.push(("unconsumed", "true"));
     }
     if let Some(m) = &d.mode {
         props.push(("mode", m.as_str()));
@@ -519,6 +538,8 @@ pub(crate) enum Resolved {
         repeat: bool,
         release: bool,
         performable: bool,
+        /// The key also reaches the program (INPUT-28).
+        unconsumed: bool,
     },
 }
 
@@ -527,6 +548,11 @@ pub(crate) enum Resolved {
 pub(crate) struct KeyState {
     stack: Vec<Active>,
     pending: Option<Pending>,
+    /// The presses that started or extended the live sequence (INPUT-27), kept so a sequence
+    /// that breaks on an unbound key can be replayed to the program.
+    buffered: Vec<KeyLookup>,
+    /// The buffered presses of a sequence that broke, until the caller takes them.
+    replay: Vec<KeyLookup>,
 }
 
 impl KeyState {
@@ -534,6 +560,20 @@ impl KeyState {
     pub(crate) fn reset(&mut self) {
         self.stack.clear();
         self.pending = None;
+        self.buffered.clear();
+        self.replay.clear();
+    }
+
+    /// Remember a press the caller just resolved to [`Resolved::Prefix`] (INPUT-27).
+    pub(crate) fn buffer(&mut self, look: KeyLookup) {
+        self.buffered.push(look);
+    }
+
+    /// The presses of a sequence that broke on a key with no binding, in press order. The
+    /// caller encodes them to the program before it handles the key that broke the sequence.
+    /// A sequence that timed out, or completed, leaves nothing to replay.
+    pub(crate) fn take_replay(&mut self) -> Vec<KeyLookup> {
+        std::mem::take(&mut self.replay)
     }
 
     /// `key-table.push`. Unknown names are the caller's to report.
@@ -545,6 +585,7 @@ impl KeyState {
         now: Instant,
     ) {
         self.pending = None;
+        self.buffered.clear();
         self.stack.push(Active {
             table,
             one_shot,
@@ -554,17 +595,24 @@ impl KeyState {
 
     pub(crate) fn pop(&mut self) {
         self.pending = None;
+        self.buffered.clear();
         self.stack.pop();
     }
 
     /// Deactivate every instance of `table` wherever it sits in the stack (copy mode's exit).
     pub(crate) fn remove(&mut self, table: usize) {
         self.pending = None;
+        self.buffered.clear();
         self.stack.retain(|a| a.table != table);
     }
 
     pub(crate) fn clear(&mut self) {
         self.reset();
+    }
+
+    /// Is `table` anywhere in the stack?
+    pub(crate) fn is_active(&self, table: usize) -> bool {
+        self.stack.iter().any(|a| a.table == table)
     }
 
     /// Names of the active tables, bottom first (for the test dump).
@@ -579,6 +627,8 @@ impl KeyState {
         self.stack.retain(|a| a.deadline.is_none_or(|d| now < d));
         if self.pending.is_some_and(|p| now >= p.deadline) {
             self.pending = None;
+            // A timed-out sequence is dropped, not replayed.
+            self.buffered.clear();
         }
     }
 
@@ -619,7 +669,9 @@ impl KeyState {
             if let Some((_, i)) = best {
                 return self.hit(list, i, p.table, p.len + 1, now, km.seq_timeout);
             }
-            // No continuation: the prefix stays consumed and this key is looked up afresh.
+            // No continuation: the prefix stays consumed (its presses are replayed to the program,
+            // INPUT-27) and this key is looked up afresh.
+            self.replay = std::mem::take(&mut self.buffered);
         }
         let one_shot_top = self.stack.last().is_some_and(|a| a.one_shot);
         // Top of the stack first, the root last; indexed so the hot path does not allocate.
@@ -681,11 +733,13 @@ impl KeyState {
             });
             return Resolved::Prefix;
         }
+        self.buffered.clear();
         Resolved::Fire {
             actions: b.actions.clone(),
             repeat: b.opts.repeat,
             release: b.opts.release,
             performable: b.opts.performable,
+            unconsumed: b.opts.unconsumed,
         }
     }
 }
@@ -1066,6 +1120,19 @@ mod tests {
     }
 
     #[test]
+    fn copy_enter_keeps_a_user_pushed_emacs_table_on_top() {
+        let km = Keymap::from_config(&apoth_config::Config::defaults());
+        let vi = km.table_index("copy-mode").expect("copy-mode table");
+        let emacs = km.table_index("copy-mode-emacs").expect("emacs table");
+        let mut st = KeyState::default();
+        assert_eq!(copy_enter_table(&km, &st), Some(vi), "vi by default");
+        st.push(emacs, false, None, Instant::now());
+        assert_eq!(copy_enter_table(&km, &st), None, "emacs already answers");
+        st.remove(emacs);
+        assert_eq!(copy_enter_table(&km, &st), Some(vi));
+    }
+
+    #[test]
     fn builtin_tables_compile_and_resolve_shifted_symbols() {
         for (name, rows) in BUILTIN_TABLES {
             assert_eq!(builtin_table(rows).len(), rows.len(), "table {name}");
@@ -1204,6 +1271,37 @@ mod tests {
     }
 
     #[test]
+    fn unmatched_key_mid_sequence_replays_the_buffered_prefix() {
+        let km = keymap(&[("ctrl+b>n", "tab.new", &[])]);
+        let mut st = KeyState::default();
+        let t0 = Instant::now();
+        let ctrl_b = look(Key::Char('b'), None);
+        let mut b = NameBuf::default();
+        let a = ev(&mut b, Key::Char('b'), None, 48, BMods::CTRL);
+        assert_eq!(st.press(&km, &a, t0, &none), Resolved::Prefix);
+        st.buffer(ctrl_b);
+        // z is bound to nothing: the buffered ctrl+b is replayed and z is looked up afresh.
+        let mut b2 = NameBuf::default();
+        let z = ev(&mut b2, Key::Char('z'), None, 52, BMods::NONE);
+        assert_eq!(st.press(&km, &z, t0, &none), Resolved::None);
+        assert_eq!(st.take_replay(), vec![ctrl_b]);
+        assert!(st.take_replay().is_empty(), "taken once");
+        // A timed-out sequence replays nothing.
+        assert_eq!(st.press(&km, &a, t0, &none), Resolved::Prefix);
+        st.buffer(ctrl_b);
+        let late = t0 + Duration::from_millis(1500);
+        assert_eq!(st.press(&km, &z, late, &none), Resolved::None);
+        assert!(st.take_replay().is_empty());
+        // A completed sequence replays nothing.
+        assert_eq!(st.press(&km, &a, t0, &none), Resolved::Prefix);
+        st.buffer(ctrl_b);
+        let mut b3 = NameBuf::default();
+        let n = ev(&mut b3, Key::Char('n'), None, 49, BMods::NONE);
+        assert_eq!(fired(&st.press(&km, &n, t0, &none)), Some("tab.new"));
+        assert!(st.take_replay().is_empty());
+    }
+
+    #[test]
     fn key_tables_push_pop_one_shot_and_timeout() {
         let mut km = keymap(&[("ctrl+b", "key-table.push resize one-shot=true", &[])]);
         km.tables.push((
@@ -1234,6 +1332,63 @@ mod tests {
         st.push(0, false, None, t0);
         st.pop();
         assert!(st.active(&km).is_empty());
+    }
+
+    #[test]
+    fn catch_all_loses_to_exact_and_ends_a_table_search() {
+        // A user catch_all in root never shadows a default exact bind (CONFIG-05).
+        let mut km = keymap(&[
+            ("ctrl+shift+t", "tab.new", &[]),
+            ("catch_all", "input.send-text MARK", &[]),
+            ("ctrl+catch_all", "palette.toggle", &[]),
+            ("x", "window.new", &[]),
+        ]);
+        let t0 = Instant::now();
+        let mut st = KeyState::default();
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('t'), Some('T'), 20, cs());
+        assert_eq!(fired(&st.press(&km, &e, t0, &none)), Some("tab.new"));
+        // An unbound plain key takes the bare catch_all.
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('q'), Some('Q'), 16, BMods::NONE);
+        assert_eq!(
+            fired(&st.press(&km, &e, t0, &none)),
+            Some("input.send-text")
+        );
+        // A modified unbound key takes the modified catch_all, not the bare one.
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('q'), Some('Q'), 16, BMods::CTRL);
+        assert_eq!(fired(&st.press(&km, &e, t0, &none)), Some("palette.toggle"));
+        // Shift alone is never a catch_all match.
+        let lone = BindEvent {
+            mods: BMods::SHIFT,
+            produced: "",
+            unshifted: "",
+            physical: "ShiftLeft",
+        };
+        assert_eq!(st.press(&km, &lone, t0, &none), Resolved::None);
+        // A key table's catch_all ends the search: the root's `x` is not reached.
+        km.tables.push((
+            "blank".into(),
+            vec![KeyBind {
+                seq: vec![KeyChord::parse("catch_all").unwrap()],
+                actions: vec![Action::parse("input.send-text TABLE").unwrap()],
+                opts: BindOptions::default(),
+            }],
+        ));
+        let mut st = KeyState::default();
+        st.push(0, false, None, t0);
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('x'), None, 45, BMods::NONE);
+        assert_eq!(
+            fired(&st.press(&km, &e, t0, &none)),
+            Some("input.send-text")
+        );
+        // Without the table, the root's exact `x` wins over the root's catch_all.
+        let mut st = KeyState::default();
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('x'), None, 45, BMods::NONE);
+        assert_eq!(fired(&st.press(&km, &e, t0, &none)), Some("window.new"));
     }
 
     #[test]
@@ -1291,6 +1446,38 @@ mod tests {
         assert!(Keymap::from_config(&c).root.is_empty());
     }
 
+    #[test]
+    fn mouse_binds_match_their_phase_and_button() {
+        use apoth_action::key::{MouseButton as B, MouseOn};
+        let c = config(
+            r#"
+            version 1
+            mouse-binds {
+                mouse-bind "alt+right" on="click" { tab.new }
+                mouse-bind "shift+right" on="double" { tab.new }
+                mouse-bind "super+right" on="drag" { tab.new }
+            }
+            "#,
+        );
+        let km = Keymap::from_config(&c);
+        assert_eq!(km.dropped, 0);
+        let alt = BMods::ALT;
+        let found = |m, b, on| mouse_lookup(&km, m, b, on).is_some();
+        assert!(found(alt, B::Right, MouseOn::Click));
+        assert!(!found(alt, B::Right, MouseOn::Press), "click is not press");
+        assert!(
+            !found(alt, B::Left, MouseOn::Click),
+            "the button must match"
+        );
+        assert!(found(BMods::SHIFT, B::Right, MouseOn::Double));
+        assert!(!found(BMods::SHIFT, B::Right, MouseOn::Triple));
+        assert!(found(BMods::SUPER, B::Right, MouseOn::Drag));
+        assert!(
+            !found(BMods::NONE, B::Right, MouseOn::Drag),
+            "exact modifiers"
+        );
+    }
+
     fn config(src: &str) -> Config {
         let fs = apoth_config::fs::MemFs::new().with("/c.kdl", src);
         let input = apoth_config::LoadInput {
@@ -1306,5 +1493,19 @@ mod tests {
             r.diagnostics
         );
         r.config
+    }
+
+    #[test]
+    fn unconsumed_reaches_the_resolved_bind() {
+        // INPUT-28: the flag travels from the bind to the resolved press; the app then
+        // forwards the key as well.
+        let km = keymap(&[("ctrl+k", "scroll.top", &[("unconsumed", "true")])]);
+        let mut st = KeyState::default();
+        let mut b = NameBuf::default();
+        let e = ev(&mut b, Key::Char('k'), Some('K'), 37, BMods::CTRL);
+        match st.press(&km, &e, Instant::now(), &none) {
+            Resolved::Fire { unconsumed, .. } => assert!(unconsumed),
+            r => panic!("{r:?}"),
+        }
     }
 }

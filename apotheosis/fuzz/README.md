@@ -46,6 +46,8 @@ owning crate before fixing. Never paste real user content into a corpus.
 | `template` | apoth-config | template validator: no panic, within budget |
 | `proto_json` | apoth-proto | control-socket line, request and server-message decoders: no panic, line limit holds, requests re-encode to themselves |
 | `mux_wire` | apoth-proto | mux attach record and message decoders: no panic, bounded buffer, messages re-encode to themselves |
+| `askpass` | apoth-proto | askpass-socket request decoder: no panic, a decoded request re-encodes to itself |
+| `compose` | apoth-input | untrusted Compose file and key sequence: no panic, bounded |
 | `av1_obu`, `h264`, `mkv_demux`, `mp4_demux`, `helper_wire` | apoth-media | media parsers and helper wire (T-16 §6) |
 
 `./smoke.sh [SECS] [TARGET...]` runs every target (default 60 s) for CI smoke on the pinned nightly (T-25 §8).

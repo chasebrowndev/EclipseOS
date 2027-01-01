@@ -155,11 +155,30 @@ pub struct AdapterCandidate {
     pub compositor: bool,
 }
 
+/// `render.power-preference`: a tie-break between hardware adapters. It is weighed below the
+/// compositor's adapter and alpha support, so it never picks an adapter that cannot present.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PowerPreference {
+    /// Discrete first, as the class order says (the default).
+    #[default]
+    Auto,
+    /// Integrated first.
+    Low,
+    /// Discrete first, even more firmly.
+    High,
+}
+
 /// Picks an adapter index: the compositor's adapter if usable; otherwise hardware with an
 /// alpha-capable surface; software only when no hardware adapter offers alpha (or none
 /// exists). Returns `None` for an empty list.
 #[must_use]
 pub fn choose_adapter(c: &[AdapterCandidate]) -> Option<usize> {
+    choose_adapter_with(c, PowerPreference::Auto)
+}
+
+/// [`choose_adapter`] with a power preference between hardware adapters of equal standing.
+#[must_use]
+pub fn choose_adapter_with(c: &[AdapterCandidate], power: PowerPreference) -> Option<usize> {
     let hardware = |a: &AdapterCandidate| a.class != AdapterClass::Cpu;
     let any_hw_alpha = c.iter().any(|a| hardware(a) && a.alpha_capable);
     let score = |a: &AdapterCandidate| -> i32 {
@@ -179,6 +198,12 @@ pub fn choose_adapter(c: &[AdapterCandidate]) -> Option<usize> {
             AdapterClass::Discrete => 3,
             AdapterClass::Integrated => 2,
             AdapterClass::Virtual => 1,
+            _ => 0,
+        };
+        // Below the compositor (30) and alpha (50) weights: a preference only.
+        s += match (power, a.class) {
+            (PowerPreference::Low, AdapterClass::Integrated)
+            | (PowerPreference::High, AdapterClass::Discrete) => 10,
             _ => 0,
         };
         s
@@ -204,8 +229,8 @@ pub enum SurfaceFault {
     Timeout,
     /// The device was lost.
     DeviceLost,
-    /// Out of memory or an internal error.
-    Fatal,
+    /// The swapchain could not be configured, or acquiring from it was invalid.
+    ConfigureFailed,
 }
 
 /// What to do about a fault.
@@ -219,8 +244,6 @@ pub enum FaultAction {
     RebuildDevice,
     /// Skip this frame (the next damage or frame callback retries).
     SkipFrame,
-    /// Unrecoverable.
-    Abort,
 }
 
 /// Maps a fault to its action.
@@ -228,10 +251,9 @@ pub enum FaultAction {
 pub fn fault_action(f: SurfaceFault) -> FaultAction {
     match f {
         SurfaceFault::Outdated | SurfaceFault::Suboptimal => FaultAction::Reconfigure,
-        SurfaceFault::Lost => FaultAction::RecreateSurface,
+        SurfaceFault::Lost | SurfaceFault::ConfigureFailed => FaultAction::RecreateSurface,
         SurfaceFault::DeviceLost => FaultAction::RebuildDevice,
         SurfaceFault::Occluded | SurfaceFault::Timeout => FaultAction::SkipFrame,
-        SurfaceFault::Fatal => FaultAction::Abort,
     }
 }
 
@@ -300,6 +322,29 @@ mod tests {
             Some(1),
             "software never wins while hardware offers alpha"
         );
+    }
+
+    #[test]
+    fn power_preference_breaks_ties_below_compositor_and_alpha() {
+        let both = [
+            cand(AdapterClass::Discrete, true, false),
+            cand(AdapterClass::Integrated, true, false),
+        ];
+        assert_eq!(choose_adapter_with(&both, PowerPreference::Auto), Some(0));
+        assert_eq!(choose_adapter_with(&both, PowerPreference::High), Some(0));
+        assert_eq!(choose_adapter_with(&both, PowerPreference::Low), Some(1));
+        // The compositor's adapter wins whatever the preference.
+        let on_igpu = [
+            cand(AdapterClass::Discrete, true, false),
+            cand(AdapterClass::Integrated, true, true),
+        ];
+        assert_eq!(choose_adapter_with(&on_igpu, PowerPreference::Low), Some(1));
+        // Alpha wins too: a low-power adapter without alpha loses to a discrete one with it.
+        let alpha = [
+            cand(AdapterClass::Integrated, false, false),
+            cand(AdapterClass::Discrete, true, false),
+        ];
+        assert_eq!(choose_adapter_with(&alpha, PowerPreference::Low), Some(1));
     }
 
     #[test]

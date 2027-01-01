@@ -957,3 +957,95 @@ fn icat_ext_waits_for_its_window() {
     });
     s.exit_shell();
 }
+
+/// REMOTE-01 and AUTOMATION-09: `launch --match` resolves its target, so a target that selects no
+/// pane refuses the launch instead of being ignored; an action the app refuses (an unbuilt launch
+/// type) is an error over `action.run`, not an `ok`.
+#[test]
+fn launch_target_and_refusals_are_reported() {
+    if !have_apoth("launch_target_and_refusals_are_reported") {
+        return;
+    }
+    let Some(mut s) = Session::start("launchtarget") else {
+        return;
+    };
+    let m0 = s.mux_until("the first pane", |m| m.tabs == 1 && m.panes.len() == 1);
+    let first = m0.panes[0].id;
+    let _ = s.ctl_socket();
+    s.run_in(first, first, "echo UP$((1+1))", "UP2");
+    // A target that selects no pane refuses the launch (exit 1) and opens no tab.
+    s.run_in(
+        first,
+        first,
+        "apoth launch --match 'title:nope*' -- true; echo LM$?",
+        "LM1",
+    );
+    let m = s.mux_until("the mux after the refusal", |_| true);
+    assert_eq!(m.tabs, 1, "a refused launch opened a tab");
+    // A target that selects this pane launches as usual.
+    s.run_in(
+        first,
+        first,
+        "apoth launch --match self -- sh -c 'sleep 30'; echo LF$?",
+        "LF0",
+    );
+    s.mux_until("the matched launch's tab", |m| m.tabs == 2);
+    s.chord("Prior", &["ctrl"]);
+    s.mux_until("tab 1 shown again", |m| m.active == 0 && m.focus == first);
+    // A launch the app refuses is an error over action.run (exit 1), not an ok.
+    s.run_in(
+        first,
+        first,
+        "apoth do 'launch clipboard' 2>/dev/null; echo LR$?",
+        "LR1",
+    );
+    s.exit_shell();
+}
+
+/// NAVIGATION-28 and AUTOMATION-36: a pane's foreground job that changed is reported as
+/// `foreground-changed` when the pane is sampled on a focus change (the spec's sampling edge,
+/// T-14 §3). The first sample is the baseline.
+#[test]
+fn foreground_changes_are_reported_on_a_focus_edge() {
+    if !have_apoth("foreground_changes_are_reported_on_a_focus_edge") {
+        return;
+    }
+    let Some(mut s) = Session::start("fgchange") else {
+        return;
+    };
+    let m0 = s.mux_until("the first pane", |m| m.tabs == 1 && m.panes.len() == 1);
+    let first = m0.panes[0].id;
+    let _ = s.ctl_socket();
+    s.run_in(first, first, "echo UP$((1+1))", "UP2");
+    // A second tab, then back: the first pane is sampled (its baseline).
+    s.run_in(
+        first,
+        first,
+        "apoth launch -- sh -c 'sleep 60'; echo LN$?",
+        "LN0",
+    );
+    s.mux_until("the second tab", |m| m.tabs == 2);
+    s.chord("Prior", &["ctrl"]);
+    s.mux_until("tab 1 shown", |m| m.active == 0 && m.focus == first);
+    // A background subscriber in the first pane.
+    let ev = s.dir.join("fg-events.txt");
+    s.run_in(
+        first,
+        first,
+        &format!(
+            "(apoth subscribe foreground-changed > {} 2>/dev/null &); sleep 1; echo SUB$?",
+            ev.display()
+        ),
+        "SUB0",
+    );
+    // A foreground job starts in the first pane; a focus round trip samples it.
+    s.type_text("sleep 5\n");
+    std::thread::sleep(Duration::from_millis(300));
+    s.chord("Next", &["ctrl"]);
+    s.chord("Prior", &["ctrl"]);
+    let text = s.wait_file(&ev, "the foreground-changed event", |t| {
+        t.contains("foreground-changed")
+    });
+    assert!(text.contains("process=\"sleep\""), "{text}");
+    s.exit_shell();
+}

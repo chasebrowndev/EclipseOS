@@ -1,12 +1,12 @@
 fixture "resize-wide-glyph-cut-by-truncation" {
-  desc "a wide glyph cut at the new edge is repaired"
+  desc "a wide glyph that does not fit the new edge wraps whole to the next row (reflow, T-02 section 3)"
   covers "T03-RESIZE" "T03-WIDE" "VTCORE-08"
-  review "interactive resize truncates (T-02 section 3); once reflow lands (M12) a wide glyph on a non-wrapped row may wrap instead"
   size rows=2 cols=6
   feed #"ABCD日"#
   resize rows=2 cols=5
   grid {
     row "ABCD"
+    row "日"
   }
-  cursor row=0 col=4
+  cursor row=1 col=2
 }

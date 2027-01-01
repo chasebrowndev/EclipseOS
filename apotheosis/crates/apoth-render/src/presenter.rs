@@ -34,7 +34,9 @@
 //! has no tracing dependency.
 
 use crate::chrome::{ChromeList, ChromePass};
-use crate::gpu::{AdapterReport, Gpu, GpuOptions, RenderError, new_instance};
+use crate::gpu::{
+    AdapterReport, Gpu, GpuOptions, RenderError, block_on, new_instance, surface_error,
+};
 use crate::reference::Image;
 use crate::renderer::{DrawStats, FrameInput, Renderer};
 use crate::surface::{
@@ -327,7 +329,7 @@ fn alpha_kind(m: wgpu::CompositeAlphaMode) -> AlphaKind {
 pub struct SurfacePresenter {
     gpu: Gpu,
     target: Arc<dyn WindowTarget>,
-    surface: wgpu::Surface<'static>,
+    surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
     info: PresentInfo,
     size: (u32, u32),
@@ -342,6 +344,12 @@ impl fmt::Debug for SurfacePresenter {
             .field("info", &self.info)
             .finish_non_exhaustive()
     }
+}
+
+/// A failed `create_surface`: no Vulkan adapter at all means the driver is missing (T-09 §7).
+fn surface_failed(instance: &wgpu::Instance, detail: &str) -> RenderError {
+    let none = block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN)).is_empty();
+    surface_error(none, detail)
 }
 
 impl SurfacePresenter {
@@ -361,7 +369,7 @@ impl SurfacePresenter {
         let instance = new_instance();
         let surface = instance
             .create_surface(Arc::clone(&target))
-            .map_err(|e| RenderError::Surface(format!("{e:?}")))?;
+            .map_err(|e| surface_failed(&instance, &format!("{e:?}")))?;
         let gpu = Gpu::from_instance(instance, &opts.gpu, Some(&surface))?;
         Self::build(gpu, target, surface, size, opts)
     }
@@ -381,7 +389,7 @@ impl SurfacePresenter {
         let surface = gpu
             .instance
             .create_surface(Arc::clone(&target))
-            .map_err(|e| RenderError::Surface(format!("{e:?}")))?;
+            .map_err(|e| surface_failed(&gpu.instance, &format!("{e:?}")))?;
         Self::build(gpu.clone(), target, surface, size, opts)
     }
 
@@ -422,7 +430,9 @@ impl SurfacePresenter {
             alpha_mode,
             view_formats: Vec::new(),
         };
-        surface.configure(&gpu.device, &config);
+        if !configure_checked(&gpu.device, &surface, &config) {
+            return Err(RenderError::Surface("configure failed".into()));
+        }
         let info = PresentInfo {
             present_mode: present_kind(present_mode),
             alpha: choice.mode,
@@ -433,7 +443,7 @@ impl SurfacePresenter {
         Ok(Self {
             gpu,
             target,
-            surface,
+            surface: Some(surface),
             config,
             info,
             size,
@@ -455,21 +465,74 @@ impl SurfacePresenter {
         self.pre_present = Some(hook);
     }
 
-    fn configure(&mut self) {
+    /// Configures the swapchain. On failure the surface is left to be configured again and
+    /// must not be acquired from.
+    fn configure(&mut self) -> bool {
         self.config.width = self.size.0.max(1);
         self.config.height = self.size.1.max(1);
-        self.surface.configure(&self.gpu.device, &self.config);
-        self.needs_reconfigure = false;
+        let ok = self
+            .surface
+            .as_ref()
+            .is_some_and(|s| configure_checked(&self.gpu.device, s, &self.config));
+        self.needs_reconfigure = !ok;
+        ok
+    }
+
+    /// Drops the swapchain. A window takes only one, so this comes before any replacement,
+    /// including a whole new [`SurfacePresenter`] on the same target.
+    pub fn release_surface(&mut self) {
+        self.surface = None;
+        self.needs_reconfigure = true;
     }
 
     fn recreate_surface(&mut self) -> bool {
+        self.release_surface();
         match self.gpu.instance.create_surface(Arc::clone(&self.target)) {
             Ok(s) => {
-                self.surface = s;
-                self.configure();
-                true
+                self.surface = Some(s);
+                self.configure()
             }
-            Err(_) => false,
+            Err(e) => {
+                tracing::warn!(error = %e, "surface creation failed");
+                false
+            }
+        }
+    }
+
+    /// A configured surface's next texture, or the fault that stopped it.
+    fn acquire(&mut self) -> Result<wgpu::SurfaceTexture, SurfaceFault> {
+        if self.surface.is_none() && !self.recreate_surface() {
+            return Err(SurfaceFault::ConfigureFailed);
+        }
+        if self.needs_reconfigure && !self.configure() {
+            self.release_surface();
+            return Err(SurfaceFault::ConfigureFailed);
+        }
+        let Some(surface) = &self.surface else {
+            return Err(SurfaceFault::ConfigureFailed);
+        };
+        // RENDERING-68. Outdated and Suboptimal reconfigure, Lost recreates the surface,
+        // Occluded and Timeout skip the frame.
+        match surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) => Ok(t),
+            wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                self.needs_reconfigure = true;
+                Ok(t)
+            }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                self.needs_reconfigure = true;
+                Err(SurfaceFault::Outdated)
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                self.release_surface();
+                Err(SurfaceFault::Lost)
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => Err(SurfaceFault::Occluded),
+            wgpu::CurrentSurfaceTexture::Timeout => Err(SurfaceFault::Timeout),
+            wgpu::CurrentSurfaceTexture::Validation => {
+                self.release_surface();
+                Err(SurfaceFault::ConfigureFailed)
+            }
         }
     }
 
@@ -504,38 +567,14 @@ impl Presenter for SurfacePresenter {
             renderer.invalidate_all();
             return PresentOutcome::DeviceLost;
         }
-        if self.needs_reconfigure {
-            self.configure();
-        }
-        // RENDERING-68. Outdated and Suboptimal reconfigure, Lost recreates the surface,
-        // Occluded and Timeout skip the frame.
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) => t,
-            wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                self.needs_reconfigure = true;
-                t
-            }
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                self.configure();
-                match self.surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(t)
-                    | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-                    _ => return Self::skip(renderer, SurfaceFault::Outdated),
-                }
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                self.recreate_surface();
-                return Self::skip(renderer, SurfaceFault::Lost);
-            }
-            wgpu::CurrentSurfaceTexture::Occluded => {
-                return Self::skip(renderer, SurfaceFault::Occluded);
-            }
-            wgpu::CurrentSurfaceTexture::Timeout => {
-                return Self::skip(renderer, SurfaceFault::Timeout);
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                return Self::skip(renderer, SurfaceFault::Fatal);
-            }
+        let frame = match self.acquire() {
+            Ok(t) => t,
+            // One immediate retry: an outdated swapchain is the usual resize race.
+            Err(SurfaceFault::Outdated) => match self.acquire() {
+                Ok(t) => t,
+                Err(f) => return Self::skip(renderer, f),
+            },
+            Err(f) => return Self::skip(renderer, f),
         };
         let t0 = Instant::now();
         let view = frame
@@ -578,24 +617,8 @@ impl SurfacePresenter {
         if self.gpu.is_lost() {
             return false;
         }
-        if self.needs_reconfigure {
-            self.configure();
-        }
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) => t,
-            wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                self.needs_reconfigure = true;
-                t
-            }
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                self.configure();
-                return false;
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                self.recreate_surface();
-                return false;
-            }
-            _ => return false,
+        let Ok(frame) = self.acquire() else {
+            return false;
         };
         let view = frame
             .texture
@@ -623,6 +646,30 @@ impl SurfacePresenter {
         self.gpu.queue.submit(std::iter::once(enc.finish()));
         self.gpu.queue.present(frame);
         true
+    }
+}
+
+/// `Surface::configure` reports failure through the device's error sink, whose default is a
+/// panic; the release profile aborts on panic, which would take every tab with it.
+fn configure_checked(
+    device: &wgpu::Device,
+    surface: &wgpu::Surface<'_>,
+    config: &wgpu::SurfaceConfiguration,
+) -> bool {
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    surface.configure(device, config);
+    // Scopes pop innermost first.
+    let v = block_on(validation.pop());
+    let i = block_on(internal.pop());
+    let o = block_on(oom.pop());
+    match v.or(i).or(o) {
+        None => true,
+        Some(e) => {
+            tracing::warn!(error = %e, "surface configure failed");
+            false
+        }
     }
 }
 

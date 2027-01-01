@@ -50,7 +50,8 @@ more than once.
 workspace's steps in that order. Per workspace (`abyss`, `shell`, `installer`,
 `portal`, `apotheosis`, …): fmt `--check`, clippy `-D warnings`, build
 `--all-targets`, test, and `cargo deny check advisories bans licenses sources`.
-`apotheosis` also runs `ci/lang-rule.sh`. Repo-wide:
+`apotheosis` also runs `ci/lang-rule.sh`, and CI smoke-runs its fuzz targets
+(`fuzz/smoke.sh`, needs cargo-fuzz). Repo-wide:
 - `abyss/ci/doc-refs.sh`
 - the web-ext lint and `packaging/firefox/check-xpi.sh`
 - `packaging/test/update-rollback.sh`

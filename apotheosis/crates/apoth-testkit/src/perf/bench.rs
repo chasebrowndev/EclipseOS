@@ -61,6 +61,24 @@ pub fn reflow_ms(lines: usize, runs: usize) -> f64 {
     samples[samples.len() / 2]
 }
 
+/// Narrowing reflow in milliseconds: 95-column lines (one row each at 100 columns) re-wrap
+/// to 60 columns through `Term::resize`, the path the terminal takes. Median of `runs`.
+#[must_use]
+pub fn reflow_narrow_ms(lines: usize, runs: usize) -> f64 {
+    let data = corpus::lines(lines, 95);
+    let now = Instant::now();
+    let mut samples = Vec::new();
+    for _ in 0..runs.max(1) {
+        let mut t = new_term(40, 100, lines + 100);
+        feed_all(&mut t, &data, now);
+        let s = Instant::now();
+        let _ = t.resize(40, 60);
+        samples.push(s.elapsed().as_secs_f64() * 1e3);
+    }
+    samples.sort_by(f64::total_cmp);
+    samples[samples.len() / 2]
+}
+
 /// Full-screen snapshot cost in microseconds at `rows` x `cols` (`copy_row` of every row).
 #[must_use]
 pub fn snapshot_us(rows: usize, cols: usize, runs: usize) -> f64 {
@@ -152,6 +170,13 @@ pub fn run_all(scale: f64, runs: usize) -> Vec<Metric> {
     out.push(m(
         "RESIZE".into(),
         reflow_ms(lines.max(100), runs),
+        "ms",
+        Kind::HeadlessThroughput,
+        false,
+    ));
+    out.push(m(
+        "RESIZE-NARROW".into(),
+        reflow_narrow_ms(lines.max(100), runs),
         "ms",
         Kind::HeadlessThroughput,
         false,
