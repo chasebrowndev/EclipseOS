@@ -34,5 +34,5 @@ Kept so the work survives a lost session. The counts and row tables live in
 ## Lookup-and-fix waves
 - Wave 1: #569 (fonts, render), #570 (terminal), #571 (socket). Done, mostly partial rows.
 - Wave 2: #572 (chrome), #573 (config, picks); #574 (navigation).
-- Wave 3 (`fix/apoth-w3-{a,b}`, on #573): the 49 rows no earlier wave covered. In progress.
-- Then: rerun `workflows/apoth-parity-audit.js` on the stack top plus #546, update STATUS.md on #546.
+- Wave 3: #575, #576. #569 to #576 are folded into #567, which now targets main with main merged in.
+- Re-audit of the 200 previously unproven rows: workflow run wf_6e4f38a1-87e on the #546 branch (stack merged in). Record the count in STATUS.md.

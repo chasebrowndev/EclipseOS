@@ -413,6 +413,11 @@ impl Term {
         alt_scroll: bool,
     ) {
         let m = &mut self.m;
+        if m.cfg.widths.method != widths.method {
+            // A new width method ends a program's `?2027` override (UNICODE-04).
+            m.set_mode(false, 2027, false);
+            m.wide_mode = false;
+        }
         m.cfg.widths = widths;
         if m.cfg.backspace_bs != backspace_bs {
             m.cfg.backspace_bs = backspace_bs;
@@ -428,6 +433,16 @@ impl Term {
             m.cfg.alt_scroll = alt_scroll;
             m.set_mode(false, 1007, alt_scroll);
             m.publish();
+        }
+    }
+
+    /// Apply a reloaded `scrollback.snap-on-output`. A changed key sets mode 1010 now; a
+    /// program's own DECSET wins until then or RIS.
+    pub fn set_snap_on_output(&mut self, on: bool) {
+        let m = &mut self.m;
+        if m.cfg.snap_on_output != on {
+            m.cfg.snap_on_output = on;
+            m.set_mode(false, 1010, on);
         }
     }
 
@@ -801,6 +816,39 @@ mod input_config_tests {
         assert!(bs(&mirror), "RIS returns to the configured key");
         t.set_input_config(apoth_unicode::Widths::default(), false, true, true);
         assert!(!bs(&mirror));
+    }
+
+    #[test]
+    fn mode_1010_starts_from_config_and_reloads() {
+        let mut t = Term::new(TermConfig {
+            snap_on_output: true,
+            ..TermConfig::default()
+        });
+        assert_eq!(t.mode_state(false, 1010), ModeState::Set);
+        t.reset();
+        assert_eq!(t.mode_state(false, 1010), ModeState::Set);
+        t.set_snap_on_output(false);
+        assert_eq!(t.mode_state(false, 1010), ModeState::Reset);
+    }
+
+    #[test]
+    fn a_new_width_method_ends_the_2027_override() {
+        let mut widths = apoth_unicode::Widths {
+            method: apoth_unicode::WidthMethod::Wcswidth,
+            ..apoth_unicode::Widths::default()
+        };
+        let mut t = Term::new(TermConfig {
+            widths: widths.clone(),
+            ..TermConfig::default()
+        });
+        t.feed(b"\x1b[?2027h", crate::clock::Instant::now());
+        t.set_input_config(widths.clone(), false, true, true);
+        assert_eq!(t.mode_state(false, 2027), ModeState::Set, "same method");
+        widths.method = apoth_unicode::WidthMethod::Unicode;
+        t.set_input_config(widths.clone(), false, true, true);
+        widths.method = apoth_unicode::WidthMethod::Wcswidth;
+        t.set_input_config(widths, false, true, true);
+        assert_eq!(t.mode_state(false, 2027), ModeState::Reset);
     }
 
     #[test]

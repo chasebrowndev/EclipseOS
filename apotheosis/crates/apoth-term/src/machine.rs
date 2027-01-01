@@ -312,6 +312,9 @@ impl Machine {
             m.set_mode(false, 1007, false);
             m.publish();
         }
+        if m.cfg.snap_on_output {
+            m.set_mode(false, 1010, true);
+        }
         m
     }
 

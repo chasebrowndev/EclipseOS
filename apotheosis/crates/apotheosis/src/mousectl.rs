@@ -363,6 +363,7 @@ mod tests {
             primary: true,
             clear_on_copy: false,
             clear_on_typing: true,
+            snap_on_input: true,
             trim_trailing: true,
             word_extra: String::new(),
             word_forward: String::new(),

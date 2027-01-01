@@ -35,7 +35,7 @@ use apoth_pty::{
     CloseTimings, Enqueue, EnvSpec, ExitStatus, Pty, PtySize, SpawnConfig, build_env, resolve_term,
     terminfo_dirs,
 };
-use apoth_term::Term;
+use apoth_term::{ModeState, Term};
 use apoth_ui::frame::TabPosition;
 use apoth_ui::palette::{Entry, PaletteSpec};
 use apoth_ui::pane::FrameMode;
@@ -3062,7 +3062,15 @@ impl App {
         if self.settings.input.clear_on_typing && self.mouse.selection_gone() {
             self.view(ViewCmd::Clear);
         }
-        if self.scrolled {
+        let snap = |p: &PaneKey| {
+            let term = self.panes[p].shared.lock();
+            term.mode_state(false, 1011) == ModeState::Set
+        };
+        if self.scrolled
+            && self
+                .focused()
+                .is_some_and(|p| self.settings.input.snap_on_input || snap(&p))
+        {
             self.view(ViewCmd::Scroll(ScrollBy::Bottom));
         }
     }
@@ -6013,6 +6021,7 @@ impl App {
                 t.alt_sends_escape,
                 t.alt_scroll,
             );
+            term.set_snap_on_output(t.snap_on_output);
             let g = &t.graphics;
             term.set_graphics_toggles(g.kitty, g.sixel, g.iterm2);
             term.set_scrollback_limits(t.scrollback);
