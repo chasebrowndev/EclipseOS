@@ -228,9 +228,9 @@ it holds to the four §3 limits:
   (COMP-17 §2.2). The DE described here is the only profile, equivalent to
   COMP-17 §2.1's Standard with defaults; the tiling defaults are always on.
   The graphical installer (D-07) is what will choose among profiles.
-- No terminal of our own. `foot` is the default (`eclipseos-meta` depends on
-  it, and the default `Super+Return` bind spawns it) until `cataclysm` exists.
-  This is the D-01 §1.3 substitution, said out loud.
+- The terminal is Apotheosis (`eclipseos-meta` depends on
+  `eclipseos-apotheosis`, and the default `Super+Return` bind spawns it). `foot`
+  is an optional dependency for one release (T-24 §5, ADR 0143).
 - No portal yet. `xdg-desktop-portal*` is not in `eclipseos-meta` and will not
   be: `ecl-desktop-portal` (ADR 0096, D-08) is the planned replacement.
 - No policy editor; that is COMP-10 §3.9, compositor-drawn, milestone 15.

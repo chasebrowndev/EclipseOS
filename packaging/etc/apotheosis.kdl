@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Shipped defaults, /etc/eclipse/apotheosis.kdl. Your changes belong in
+// ~/.config/eclipse/apotheosis.kdl, which is applied after this file.
+version 1
+
+// Apotheosis is the only shipped terminal, so it must start where there is no
+// GPU driver (a VM). A hardware adapter is still always preferred.
+render {
+    allow-software true
+}

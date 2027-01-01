@@ -240,12 +240,12 @@ pub fn default_binds() -> Vec<Bind> {
         Bind {
             mods: sup,
             key: Keysym::q,
-            action: Action::Spawn("foot".into()),
+            action: Action::Spawn("apotheosis".into()),
         },
         Bind {
             mods: sup,
             key: Keysym::Return,
-            action: Action::Spawn("foot".into()),
+            action: Action::Spawn("apotheosis".into()),
         },
         Bind {
             mods: sup,

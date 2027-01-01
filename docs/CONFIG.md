@@ -115,7 +115,7 @@ The compositor draws the wallpaper itself (ADR 0104): one picture per output, de
 | `general.floating-placement` | centered \| pointer \| cascade | `"centered"` | live | Where a new floating window lands when no window rule places it. Under `mode "de"` it defaults to `cascade`, so stacked windows do not all open on the same centre; a value written here wins. `get_config` serves the mode's default as `default` and `source` null until a file writes the key. |
 | `general.focus-follows-mouse` | bool | `#true` | live | Move keyboard focus to the window under the pointer. Under `mode "de"` it defaults to off; a value written here wins. `get_config` serves the mode's default as `default` and `source` null until a file writes the key. |
 | `general.maximize-first-window` | bool | `#true` | live | Under `mode "de"`, a window that opens on an empty workspace opens maximized. Dialogs and windows a rule sizes or places are left alone; `wm` and `hybrid` already fill a lone tile. |
-| `general.maximize-first-window-exempt` | list of strings | `"foot"` | live | app_ids that never open maximized under `general.maximize-first-window`. Matched case-insensitively against the window's app_id (X11 class). |
+| `general.maximize-first-window-exempt` | list of strings | `"foot" "org.eclipseos.Apotheosis"` | live | app_ids that never open maximized under `general.maximize-first-window`. Matched case-insensitively against the window's app_id (X11 class). |
 | `general.focus-follows-mouse-across-outputs` | bool | `#true` | live | Let pointer motion move focus to another output. Off keeps focus on the current output until you click. |
 | `general.cursor-follows-moved-window` | bool | `#true` | live | Move the pointer onto a window when a keybind moves it, instead of leaving the cursor behind. |
 | `general.follow-window-to-workspace` | bool | `#true` | live | Follow a window sent to another workspace or display, instead of staying where you are. |
@@ -432,11 +432,11 @@ Legacy forms still load, and `ec-ctl config migrate` rewrites them: `enabled #fa
 
 ### `bind`
 
-A key binding: `bind ["<modifiers>"] "<keysym>" { <action>; }`, e.g. `bind "SUPER SHIFT" "Return" { spawn "foot"; }`. `Super+Escape`, `Super+Shift+Escape` and `Super+space` are reserved and cannot be bound.
+A key binding: `bind ["<modifiers>"] "<keysym>" { <action>; }`, e.g. `bind "SUPER SHIFT" "Return" { spawn "apotheosis"; }`. `Super+Escape`, `Super+Shift+Escape` and `Super+space` are reserved and cannot be bound.
 
 | action | example | what it does |
 | --- | --- | --- |
-| `spawn <command>` / `exec <command>` | `spawn "foot"` | Run a command. |
+| `spawn <command>` / `exec <command>` | `spawn "apotheosis"` | Run a command. |
 | `close-window` / `killactive` | `close-window` | Ask the focused window to close. |
 | `toggle-floating` | `toggle-floating` | Float or tile the focused window. |
 | `toggle-fullscreen` / `fullscreen` | `toggle-fullscreen` | Fullscreen the focused window, or end its fullscreen. |

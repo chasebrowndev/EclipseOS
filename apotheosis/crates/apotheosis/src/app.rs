@@ -67,6 +67,7 @@ mod input_modes;
 mod launch;
 pub(crate) mod layouts;
 mod media;
+mod migrate;
 mod more;
 mod open;
 mod password;
@@ -493,6 +494,8 @@ pub(crate) struct App {
     by_user: bool,
     // ---- media windows (`apoth icat --ext`, T-16 §1.1)
     media: media::Media,
+    /// The foot import offer (T-24 §5), while it is pending.
+    migrate: migrate::Migrate,
     // ---- "Open with" (T-14 §11)
     open: open::OpenState,
     // ---- kept panes, input modes, named layouts (T-11 §1, T-13 §4-§6)
@@ -672,6 +675,7 @@ pub(crate) fn run(
         by_user: false,
         media: media::Media::default(),
         open: open::OpenState::default(),
+        migrate: migrate::Migrate::default(),
     };
     app.start_ctl();
     app.start_a11y();
@@ -686,6 +690,7 @@ pub(crate) fn run(
     errors.extend(error_positions(&app.recompile_rules()));
     app.seed_consent(automation::load_consent());
     app.set_config_errors(errors);
+    app.start_migration();
     let deadline = Instant::now() + Duration::from_secs(10);
     while !app.started {
         event_loop
@@ -2873,6 +2878,15 @@ impl App {
             }
             return;
         }
+        if self.migration_showing() {
+            // The foot import offer owns the keyboard until answered (T-18 §3): a letter that
+            // answers it is never typed into the shell.
+            if pressed && !repeat {
+                self.consumed.push(Consumed::plain(key));
+                self.answer_migration_key(look.key);
+            }
+            return;
+        }
         if self.palette.is_some() {
             // The palette owns the keyboard while open (T-08 §5); repeats edit the query too.
             if pressed {
@@ -4646,6 +4660,8 @@ impl App {
             self.apply_nav_answer(i);
         } else if self.auto.confirm.is_some() {
             self.answer_rule(Some(i));
+        } else if self.migration_showing() {
+            self.answer_migration(i);
         } else if !self.remote_notice_click(Some(i)) {
             // The error bar and the restart notice have one button: dismiss.
             self.bar_dismissed = true;
@@ -6248,11 +6264,13 @@ impl App {
         } else if let Some(b) = self.reconnect_bar() {
             Some(b)
         } else if self.bar_dismissed {
-            None
+            self.migration_bar()
         } else {
+            // Errors and the restart notice come first; the foot offer waits behind them.
             bars_for(&self.windows(), &self.config_errors, &self.restart_keys)
                 .into_iter()
                 .find_map(|(_, b)| b)
+                .or_else(|| self.migration_bar())
         };
         let had = self.bar.as_ref().is_some_and(Overlay::takes_room);
         self.bar = spec.map(|spec| Overlay {
