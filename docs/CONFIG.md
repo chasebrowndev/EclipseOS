@@ -379,6 +379,54 @@ Legacy forms still load, and `ec-ctl config migrate` rewrites them: `enabled #fa
 | `launcher.bind.open` | string | `"Super+E"` | live | Chord that opens the launcher, like `Super+E`; `none` unbinds it. A `bind` block on the same chord wins. |
 | `launcher.bind.run` | string | `"Super+R"` | live | Second chord that opens the launcher, like `Super+R`; `none` unbinds it. |
 
+### `fog`
+
+| setting | type | default | reload | what it does |
+| --- | --- | --- | --- | --- |
+| `fog.bind.down` | string | `"j down"` | live | Chords for Fog's `down` action, space-separated like `j`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.up` | string | `"k up"` | live | Chords for Fog's `up` action, space-separated like `k`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.open` | string | `"l enter right"` | live | Chords for Fog's `open` action, space-separated like `l`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.parent` | string | `"h left alt+up"` | live | Chords for Fog's `parent` action, space-separated like `h`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.back` | string | `"backspace alt+left"` | live | Chords for Fog's `back` action, space-separated like `backspace`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.forward` | string | `"alt+right"` | live | Chords for Fog's `forward` action, space-separated like `alt+right`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.top` | string | `"g home"` | live | Chords for Fog's `top` action, space-separated like `g`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.bottom` | string | `"G end"` | live | Chords for Fog's `bottom` action, space-separated like `G`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.palette` | string | `"ctrl+p :"` | live | Chords for Fog's `palette` action, space-separated like `ctrl+p`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.quick-look` | string | `"space"` | live | Chords for Fog's `quick-look` action, space-separated like `space`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.visual` | string | `"v"` | live | Chords for Fog's `visual` action, space-separated like `v`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.select-all` | string | `"ctrl+a"` | live | Chords for Fog's `select-all` action, space-separated like `ctrl+a`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.path-edit` | string | `"ctrl+l"` | live | Chords for Fog's `path-edit` action, space-separated like `ctrl+l`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.copy` | string | `"ctrl+c"` | live | Chords for Fog's `copy` action, space-separated like `ctrl+c`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.cut` | string | `"ctrl+x"` | live | Chords for Fog's `cut` action, space-separated like `ctrl+x`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.paste` | string | `"ctrl+v"` | live | Chords for Fog's `paste` action, space-separated like `ctrl+v`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.rename` | string | `"f2"` | live | Chords for Fog's `rename` action, space-separated like `f2`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.trash` | string | `"delete"` | live | Chords for Fog's `trash` action, space-separated like `delete`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.delete` | string | `"shift+delete"` | live | Chords for Fog's `delete` action, space-separated like `shift+delete`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.undo` | string | `"ctrl+z"` | live | Chords for Fog's `undo` action, space-separated like `ctrl+z`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.new-folder` | string | `"ctrl+shift+n"` | live | Chords for Fog's `new-folder` action, space-separated like `ctrl+shift+n`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.new-file` | string | `"ctrl+alt+n"` | live | Chords for Fog's `new-file` action, space-separated like `ctrl+alt+n`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.restore` | string | `"ctrl+r"` | live | Chords for Fog's `restore` action, space-separated like `ctrl+r`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.toggle-hidden` | string | `"ctrl+h"` | live | Chords for Fog's `toggle-hidden` action, space-separated like `ctrl+h`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.new-tab` | string | `"ctrl+t"` | live | Chords for Fog's `new-tab` action, space-separated like `ctrl+t`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.close-tab` | string | `"ctrl+w"` | live | Chords for Fog's `close-tab` action, space-separated like `ctrl+w`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.split-toggle` | string | `"ctrl+backslash"` | live | Chords for Fog's `split-toggle` action, space-separated like `ctrl+backslash`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.next-tab` | string | `"ctrl+tab"` | live | Chords for Fog's `next-tab` action, space-separated like `ctrl+tab`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.prev-tab` | string | `"ctrl+shift+tab"` | live | Chords for Fog's `prev-tab` action, space-separated like `ctrl+shift+tab`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.toggle-sidebar` | string | `"ctrl+b"` | live | Chords for Fog's `toggle-sidebar` action, space-separated like `ctrl+b`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.focus-places` | string | `"tab"` | live | Chords for Fog's `focus-places` action, space-separated like `tab`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.focus-jobs` | string | `"ctrl+j"` | live | Chords for Fog's `focus-jobs` action, space-separated like `ctrl+j`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.sort-name` | string | `"alt+1"` | live | Chords for Fog's `sort-name` action, space-separated like `alt+1`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.sort-size` | string | `"alt+2"` | live | Chords for Fog's `sort-size` action, space-separated like `alt+2`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.sort-modified` | string | `"alt+3"` | live | Chords for Fog's `sort-modified` action, space-separated like `alt+3`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.sort-type` | string | `"alt+4"` | live | Chords for Fog's `sort-type` action, space-separated like `alt+4`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.sort-reverse` | string | `"alt+r"` | live | Chords for Fog's `sort-reverse` action, space-separated like `alt+r`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.sort-dirs-first` | string | `"alt+d"` | live | Chords for Fog's `sort-dirs-first` action, space-separated like `alt+d`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.search` | string | `"ctrl+f"` | live | Chords for Fog's `search` action, space-separated like `ctrl+f`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.reveal` | string | `"ctrl+enter"` | live | Chords for Fog's `reveal` action, space-separated like `ctrl+enter`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.view-list` | string | `"ctrl+1"` | live | Chords for Fog's `view-list` action, space-separated like `ctrl+1`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.view-grid` | string | `"ctrl+2"` | live | Chords for Fog's `view-grid` action, space-separated like `ctrl+2`; `none` unbinds it. Fog reads it live. |
+| `fog.bind.context-menu` | string | `"menu shift+f10"` | live | Chords for Fog's `context-menu` action, space-separated like `menu`; `none` unbinds it. Fog reads it live. |
+
 ### `ui`
 
 | setting | type | default | reload | what it does |

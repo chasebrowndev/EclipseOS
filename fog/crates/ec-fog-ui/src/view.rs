@@ -790,58 +790,64 @@ fn capsule(app: &App) -> Element<'_, Message> {
 }
 
 /// The list and grid switch (FOG §UI and navigation, Views). Two cells; the
-/// shown view's is filled. Its chord is in the tooltip, and it is bound by
-/// `toggle-view`.
+/// shown view's is filled. Each cell's chord is in its tooltip: `view-list`
+/// and `view-grid` bind them.
 fn view_switch(app: &App) -> Element<'_, Message> {
     let current = app.tabs.active().view;
-    let keys = chord_of(app, Target::Action(Action::ToggleView));
-    let cell = |mode: ViewMode, icon: Icon, name: &'static str| -> Element<'_, Message> {
-        let on = current == mode;
-        let r = look().inset_radius;
-        let ink = if on {
-            color::text()
-        } else {
-            color::text_secondary()
-        };
-        let cell = iced::widget::button(ec_ui::icons::icon(icon, size::TOOL_ICON, ink))
-            .width(size::CAPSULE_H)
-            .height(size::CAPSULE_H)
-            .padding(iced::Padding::ZERO)
-            .on_press_maybe((!on).then_some(Message::SetView(mode)))
-            .style(move |_, status| {
-                let fill = match (on, status) {
-                    (true, _) => color::lift_strong(),
-                    (false, iced::widget::button::Status::Hovered) => color::hover(),
-                    (false, iced::widget::button::Status::Pressed) => color::mark(),
-                    _ => Color::TRANSPARENT,
-                };
-                iced::widget::button::Style {
-                    background: Some(Background::Color(fill)),
-                    border: Border {
-                        radius: r.into(),
+    let cell =
+        |mode: ViewMode, action: Action, icon: Icon, name: &'static str| -> Element<'_, Message> {
+            let keys = chord_of(app, Target::Action(action));
+            let on = current == mode;
+            let r = look().inset_radius;
+            let ink = if on {
+                color::text()
+            } else {
+                color::text_secondary()
+            };
+            let cell = iced::widget::button(ec_ui::icons::icon(icon, size::TOOL_ICON, ink))
+                .width(size::CAPSULE_H)
+                .height(size::CAPSULE_H)
+                .padding(iced::Padding::ZERO)
+                .on_press_maybe((!on).then_some(Message::SetView(mode)))
+                .style(move |_, status| {
+                    let fill = match (on, status) {
+                        (true, _) => color::lift_strong(),
+                        (false, iced::widget::button::Status::Hovered) => color::hover(),
+                        (false, iced::widget::button::Status::Pressed) => color::mark(),
+                        _ => Color::TRANSPARENT,
+                    };
+                    iced::widget::button::Style {
+                        background: Some(Background::Color(fill)),
+                        border: Border {
+                            radius: r.into(),
+                            ..Default::default()
+                        },
+                        text_color: ink,
                         ..Default::default()
-                    },
-                    text_color: ink,
-                    ..Default::default()
-                }
-            });
-        let tip = container(
-            row![
-                caption(name, size::TEXT_SMALL, color::text()),
-                label(keys.clone(), size::MONO, color::text_tertiary()),
-            ]
-            .spacing(size::GLYPH_GAP)
-            .align_y(alignment::Vertical::Center),
-        )
-        .padding([size::MENU_PAD, size::PILL_X * 2.0])
-        .style(ec_ui::theme::menu_surface(look().inset_radius));
-        iced::widget::tooltip(cell, tip, TipAt::Bottom)
-            .gap(size::TOOL_GAP)
-            .into()
-    };
+                    }
+                });
+            let tip = container(
+                row![
+                    caption(name, size::TEXT_SMALL, color::text()),
+                    label(keys.clone(), size::MONO, color::text_tertiary()),
+                ]
+                .spacing(size::GLYPH_GAP)
+                .align_y(alignment::Vertical::Center),
+            )
+            .padding([size::MENU_PAD, size::PILL_X * 2.0])
+            .style(ec_ui::theme::menu_surface(look().inset_radius));
+            iced::widget::tooltip(cell, tip, TipAt::Bottom)
+                .gap(size::TOOL_GAP)
+                .into()
+        };
     row![
-        cell(ViewMode::List, Icon::ViewList, "List view"),
-        cell(ViewMode::Grid, Icon::AppGrid, "Grid view"),
+        cell(
+            ViewMode::List,
+            Action::ViewList,
+            Icon::ViewList,
+            "List view"
+        ),
+        cell(ViewMode::Grid, Action::ViewGrid, Icon::AppGrid, "Grid view"),
     ]
     .spacing(0.0)
     .align_y(alignment::Vertical::Center)

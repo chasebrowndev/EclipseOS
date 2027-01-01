@@ -2,40 +2,86 @@
 
 //! `fog.kdl` in ec-fogd (FOG §Configuration): loaded at start, applied, and
 //! hot-reloaded from an inotify watch on the config directory. The watch is
-//! its own, separate from the listing watcher. A rejected file is logged and
-//! broadcast as [`Reply::ConfigError`]; the last valid config stays active.
+//! its own, separate from the listing watcher. The keyboard shortcuts come
+//! from `abyss.kdl`'s `fog` block, so that file is watched too. A rejected
+//! file is logged and broadcast as [`Reply::ConfigError`]; the last valid
+//! config stays active.
 
 use std::ffi::OsString;
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 
-use ec_fog_config::{Config, Error, Live};
+use ec_fog_config::{Config, Error, KeyPairs, Live};
 use ec_fog_proto::{Reply, Sort, SortKey};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 use rustix::io::Errno;
 
 use crate::Daemon;
 
+/// The files Fog's config is read from: `fog.kdl`, and the abyss config
+/// files whose `fog` block sets the shortcuts.
+#[derive(Debug, Clone)]
+pub struct Sources {
+    pub fog: PathBuf,
+    pub abyss: Vec<PathBuf>,
+}
+
+impl Sources {
+    /// This machine's files: `fog` and the abyss files on the search path.
+    pub fn system(fog: PathBuf) -> Sources {
+        Sources {
+            fog,
+            abyss: ec_fog_config::abyss_files(),
+        }
+    }
+
+    /// The shortcuts as `abyss.kdl` states them, refusals logged.
+    fn keys(&self) -> Vec<(String, String)> {
+        let (keys, refused) = ec_fog_config::abyss_keys(&self.abyss);
+        warn_all(&refused);
+        keys
+    }
+}
+
 /// Load `path` (defaults if it is missing or rejected), apply it to `daemon`
 /// and start watching it. Watch failures are logged: Fog runs on without
 /// hot reload rather than not at all.
 pub fn start(daemon: &Arc<Daemon>, path: PathBuf) -> Live {
-    let live = Live::new(match ec_fog_config::load(&path) {
+    start_with(daemon, Sources::system(path))
+}
+
+/// [`start`] over explicit files.
+pub fn start_with(daemon: &Arc<Daemon>, src: Sources) -> Live {
+    let keys = src.keys();
+    let live = Live::new(match ec_fog_config::load(&src.fog, &keys) {
         Ok(c) => c,
         Err(e) => {
             rejected(daemon, &e);
-            ec_fog_config::defaults()
+            fallback(&keys)
         }
     });
+    warn_all(&live.current().warnings);
     apply(daemon, live.current());
-    if let Err(e) = watch(daemon.clone(), path, live.clone()) {
-        tracing::warn!(error = %e, "fog.kdl hot reload unavailable");
+    let fog = src.fog.clone();
+    if let Err(e) = watch(daemon.clone(), src, live.clone()) {
+        tracing::warn!(path = %fog.display(), error = %e, "fog config hot reload unavailable");
     }
     live
+}
+
+/// The defaults, with the shortcuts of `keys`.
+fn fallback(keys: &KeyPairs) -> Config {
+    ec_fog_config::parse_with("", keys).unwrap_or_else(|_| ec_fog_config::defaults())
+}
+
+fn warn_all(warnings: &[String]) {
+    for w in warnings {
+        tracing::warn!("{w}");
+    }
 }
 
 /// Push the config's daemon-side settings into `daemon`.
@@ -64,19 +110,21 @@ pub fn default_sort(v: &ec_fog_config::View) -> Sort {
     }
 }
 
-/// Re-read `path` into `live`; on success apply it and broadcast the text
-/// as [`Reply::ConfigReloaded`], so running UIs restyle and rebind; on error
-/// log and broadcast, leaving `live` as it was.
-pub fn reload(daemon: &Daemon, path: &Path, live: &mut Live) {
-    let res = ec_fog_config::read(path).and_then(|text| {
-        let changed = live.apply(ec_fog_config::parse(&text))?;
+/// Re-read the files into `live`; on a change apply it and broadcast the
+/// text and shortcuts as [`Reply::ConfigReloaded`], so running UIs restyle
+/// and rebind; on error log and broadcast, leaving `live` as it was.
+pub fn reload(daemon: &Daemon, src: &Sources, live: &mut Live) {
+    let keys = src.keys();
+    let res = ec_fog_config::read(&src.fog).and_then(|text| {
+        let changed = live.apply(ec_fog_config::parse_with(&text, &keys))?;
         Ok(changed.then_some(text))
     });
     match res {
         Ok(Some(text)) => {
+            warn_all(&live.current().warnings);
             apply(daemon, live.current());
-            tracing::info!(path = %path.display(), "fog.kdl reloaded");
-            daemon.broadcast(Reply::ConfigReloaded { text });
+            tracing::info!(path = %src.fog.display(), "fog config reloaded");
+            daemon.broadcast(Reply::ConfigReloaded { text, keys });
         }
         Ok(None) => {}
         Err(e) => rejected(daemon, &e),
@@ -84,7 +132,7 @@ pub fn reload(daemon: &Daemon, path: &Path, live: &mut Live) {
 }
 
 fn rejected(daemon: &Daemon, e: &Error) {
-    tracing::warn!(error = %e, "fog.kdl rejected; previous config stays active");
+    tracing::warn!(error = %e, "fog config rejected; previous config stays active");
     daemon.broadcast(Reply::ConfigError {
         line: e.line,
         col: e.col,
@@ -92,18 +140,27 @@ fn rejected(daemon: &Daemon, e: &Error) {
     });
 }
 
-/// Watch `path`'s directory (created if missing) on a dedicated thread and
-/// reload whenever `path` is written, renamed into place or removed.
+/// Watch the directory of `src.fog` (created if missing) on a dedicated
+/// thread and reload whenever `fog.kdl`, or an abyss file in that directory,
+/// is written, renamed into place or removed. An abyss file elsewhere (the
+/// system layers) is read at start only.
 pub fn watch(
     daemon: Arc<Daemon>,
-    path: PathBuf,
+    src: Sources,
     mut live: Live,
 ) -> io::Result<thread::JoinHandle<()>> {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+    let (Some(dir), Some(name)) = (src.fog.parent(), src.fog.file_name()) else {
         return Err(Errno::INVAL.into());
     };
-    let name: OsString = name.to_owned();
-    std::fs::create_dir_all(dir)?;
+    let dir = dir.to_owned();
+    let mut names: Vec<OsString> = vec![name.to_owned()];
+    names.extend(
+        src.abyss
+            .iter()
+            .filter(|p| p.parent() == Some(dir.as_path()))
+            .filter_map(|p| p.file_name().map(OsString::from)),
+    );
+    std::fs::create_dir_all(&dir)?;
     let fd = inotify::init(CreateFlags::CLOEXEC)?;
     inotify::add_watch(
         &fd,
@@ -125,16 +182,16 @@ pub fn watch(
                         ev.events().contains(ReadFlags::QUEUE_OVERFLOW)
                             || ev
                                 .file_name()
-                                .is_some_and(|n| n.to_bytes() == name.as_bytes())
+                                .is_some_and(|n| names.iter().any(|f| n.to_bytes() == f.as_bytes()))
                     }
                     Err(Errno::INTR) => continue,
                     Err(e) => {
-                        tracing::warn!(error = %e, "fog.kdl watch ended");
+                        tracing::warn!(error = %e, "fog config watch ended");
                         return;
                     }
                 };
                 if hit {
-                    reload(&daemon, &path, &mut live);
+                    reload(&daemon, &src, &mut live);
                 }
             }
         })
@@ -156,7 +213,13 @@ mod tests {
         ));
         let mut events = daemon.subscribe();
 
-        let live = start(&daemon, path.clone());
+        // No abyss files: the shortcuts are the defaults, and the test never
+        // reads the machine's own abyss.kdl.
+        let src = Sources {
+            fog: path.clone(),
+            abyss: Vec::new(),
+        };
+        let live = start_with(&daemon, src);
         assert_eq!(live.current(), &ec_fog_config::defaults());
 
         let text = "performance { cache-dirs 3 }\nappearance { reduce-motion #true; }\n";
@@ -170,7 +233,7 @@ mod tests {
         let t0 = std::time::Instant::now();
         let pushed = loop {
             match events.try_recv() {
-                Ok(Reply::ConfigReloaded { text }) => break text,
+                Ok(Reply::ConfigReloaded { text, .. }) => break text,
                 Ok(r) => panic!("unexpected {r:?}"),
                 Err(_) => {
                     assert!(t0.elapsed() < Duration::from_secs(5), "no ConfigReloaded");
@@ -199,5 +262,41 @@ mod tests {
             r => panic!("unexpected {r:?}"),
         }
         assert_eq!(daemon.cache().max_dirs(), 3, "old config stays active");
+    }
+
+    /// A `fog` block in abyss.kdl reloads the shortcuts, with no fog.kdl
+    /// change, and the push carries them.
+    #[test]
+    fn abyss_fog_block_reloads_the_shortcuts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fog = tmp.path().join("eclipse").join("fog.kdl");
+        let abyss = tmp.path().join("eclipse").join("abyss.kdl");
+        std::fs::create_dir_all(abyss.parent().unwrap()).unwrap();
+        let daemon = Arc::new(Daemon::new(
+            Box::new(crate::LocalBackend),
+            crate::Cache::default(),
+        ));
+        let mut events = daemon.subscribe();
+        let _live = start_with(
+            &daemon,
+            Sources {
+                fog,
+                abyss: vec![abyss.clone()],
+            },
+        );
+        std::fs::write(&abyss, "fog { bind { view-list \"ctrl+alt+1\" } }\n").unwrap();
+        let t0 = std::time::Instant::now();
+        let keys = loop {
+            match events.try_recv() {
+                Ok(Reply::ConfigReloaded { keys, .. }) => break keys,
+                Ok(r) => panic!("unexpected {r:?}"),
+                Err(_) => {
+                    assert!(t0.elapsed() < Duration::from_secs(5), "no ConfigReloaded");
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        };
+        assert!(keys.contains(&("view-list".into(), "ctrl+alt+1".into())));
+        assert!(keys.contains(&("view-grid".into(), "ctrl+2".into())));
     }
 }

@@ -107,15 +107,23 @@ fn main() -> iced::Result {
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
 
-    // Read before iced starts: the UI thread never does filesystem I/O.
-    let config = match ec_fog_config::path().map(|p| ec_fog_config::load(&p)) {
+    // Read before iced starts: the UI thread never does filesystem I/O. The
+    // shortcuts come from abyss.kdl's `fog` block, with fog.kdl beside them.
+    let (keys, refused) = ec_fog_config::abyss_keys(&ec_fog_config::abyss_files());
+    for w in &refused {
+        eprintln!("ec-fog-ui: {w}");
+    }
+    let config = match ec_fog_config::path().map(|p| ec_fog_config::load(&p, &keys)) {
         Some(Ok(c)) => c,
         Some(Err(e)) => {
             eprintln!("ec-fog-ui: {e}; using defaults");
-            ec_fog_config::defaults()
+            ec_fog_config::parse_with("", &keys).unwrap_or_else(|_| ec_fog_config::defaults())
         }
-        None => ec_fog_config::defaults(),
+        None => ec_fog_config::parse_with("", &keys).unwrap_or_else(|_| ec_fog_config::defaults()),
     };
+    for w in &config.warnings {
+        eprintln!("ec-fog-ui: {w}");
+    }
     // The modified column's zone and `~`, likewise read up front.
     let tz = jiff::tz::TimeZone::system();
     let home = std::env::var_os("HOME")

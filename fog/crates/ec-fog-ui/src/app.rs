@@ -65,7 +65,8 @@ pub fn sidebar_id() -> Id {
 
 pub struct App {
     pub tabs: Tabs,
-    /// `keys { bind … }` from fog.kdl, loaded before iced starts.
+    /// The shortcuts: `abyss.kdl`'s `fog` block and custom actions' `key=`,
+    /// loaded before iced starts.
     pub keys: BTreeMap<Chord, Target>,
     /// `action "…" { run … }` from fog.kdl.
     pub actions: Vec<CustomAction>,
@@ -424,6 +425,8 @@ fn scripted(tok: &str) -> Option<Scripted> {
         "Right" => (Key::Named(Named::ArrowRight), None),
         "Delete" => (Key::Named(Named::Delete), None),
         "F2" => (Key::Named(Named::F2), None),
+        "F10" => (Key::Named(Named::F10), None),
+        "Menu" => (Key::Named(Named::ContextMenu), None),
         t => (Key::Character(t.into()), Some(t.to_owned())),
     };
     Some(Scripted { key, mods, text })
@@ -597,17 +600,21 @@ impl App {
         self.trash_dir() == Some(self.tabs.active().path.as_slice())
     }
 
-    /// fog.kdl changed under a running window (`ec-fogd` pushed the text it
-    /// accepted): take its bindings, custom actions and `appearance` at
-    /// once. Parsing is CPU only; the file was read by `ec-fogd`.
-    pub fn reconfigure(&mut self, text: &str) {
-        let c = match ec_fog_config::parse(text) {
+    /// fog.kdl or abyss.kdl changed under a running window (`ec-fogd` pushed
+    /// the text it accepted and the shortcuts): take the bindings, custom
+    /// actions and `appearance` at once. Parsing is CPU only; the files were
+    /// read by `ec-fogd`.
+    pub fn reconfigure(&mut self, text: &str, keys: &ec_fog_config::KeyPairs) {
+        let c = match ec_fog_config::parse_with(text, keys) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("ec-fog-ui: reloaded {e}; keeping the current config");
                 return;
             }
         };
+        for w in &c.warnings {
+            eprintln!("ec-fog-ui: {w}");
+        }
         self.keys = c.keys;
         self.actions = c.actions;
         theme::set_appearance(c.appearance);
@@ -1350,8 +1357,8 @@ fn handle(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::Conn(conn::Event::Reply(Reply::ConfigReloaded { text })) => {
-            app.reconfigure(&text);
+        Message::Conn(conn::Event::Reply(Reply::ConfigReloaded { text, keys })) => {
+            app.reconfigure(&text, &keys);
             Task::none()
         }
         Message::Conn(conn::Event::Reply(Reply::TrashList(items))) => {
@@ -2065,9 +2072,7 @@ pub fn on_key(
     let bound = chord(key, modified, m).and_then(|c| app.keys.get(&c).cloned());
 
     // The menu key and Shift+F10 open the selection's menu.
-    if matches!(key, Key::Named(Named::ContextMenu))
-        || (matches!(key, Key::Named(Named::F10)) && m.shift())
-    {
+    if matches!(bound, Some(Target::Action(Action::ContextMenu))) {
         return open_key_menu(app);
     }
 
@@ -2419,17 +2424,16 @@ pub fn run_action(app: &mut App, a: Action) -> Task<Message> {
     if a == Action::QuickLook {
         return quick_open(app);
     }
-    if a == Action::ToggleView {
-        let next = match app.tabs.active().view {
-            ViewMode::Grid => ViewMode::List,
-            _ => ViewMode::Grid,
-        };
-        return app.set_view(next);
+    match a {
+        Action::ViewList => return app.set_view(ViewMode::List),
+        Action::ViewGrid => return app.set_view(ViewMode::Grid),
+        Action::ContextMenu => return open_key_menu(app),
+        _ => {}
     }
     let (grid, cols) = (app.tabs.active().view == ViewMode::Grid, app.grid_cols);
     let b = app.tabs.active_mut();
     let fx = match a {
-        Action::ToggleView => Effect::None,
+        Action::ViewList | Action::ViewGrid | Action::ContextMenu => Effect::None,
         Action::Down if grid => b.grid_step(0, 1, cols),
         Action::Up if grid => b.grid_step(0, -1, cols),
         Action::Down => b.step(1),
@@ -3177,6 +3181,7 @@ pub fn chord(key: &Key, modified: &Key, m: Modifiers) -> Option<Chord> {
             Named::F10 => K::F(10),
             Named::F11 => K::F(11),
             Named::F12 => K::F(12),
+            Named::ContextMenu => K::Menu,
             _ => return None,
         },
         _ => return None,
@@ -3424,7 +3429,8 @@ mod tests {
         reply(
             &mut a,
             Reply::ConfigReloaded {
-                text: "keys {\n    bind \"ctrl+y\" \"down\"\n}\n".into(),
+                text: String::new(),
+                keys: vec![("down".into(), "ctrl+y".into())],
             },
         );
         press(&mut a, "ctrl+y");
@@ -3434,10 +3440,60 @@ mod tests {
             &mut a,
             Reply::ConfigReloaded {
                 text: "bogus\n".into(),
+                keys: Vec::new(),
             },
         );
         press(&mut a, "ctrl+y");
         assert_eq!(a.tabs.active().selected, 2);
+    }
+
+    /// `view-list` and `view-grid` are ctrl+1 and ctrl+2; the old toggle key
+    /// (ctrl+g) is gone.
+    #[test]
+    fn ctrl_1_and_ctrl_2_choose_the_view() {
+        let mut a = app();
+        listed(&mut a, &["a", "b", "c"]);
+        press(&mut a, "ctrl+2");
+        assert_eq!(a.tabs.active().view, ViewMode::Grid);
+        press(&mut a, "ctrl+2");
+        assert_eq!(
+            a.tabs.active().view,
+            ViewMode::Grid,
+            "grid again is a no-op"
+        );
+        press(&mut a, "ctrl+1");
+        assert_eq!(a.tabs.active().view, ViewMode::List);
+        press(&mut a, "ctrl+g");
+        assert_eq!(a.tabs.active().view, ViewMode::List, "toggle-view is gone");
+    }
+
+    /// The context menu is the `context-menu` action: the menu key and
+    /// Shift+F10 by default, and the defaults bind both.
+    #[test]
+    fn the_menu_key_and_shift_f10_open_the_selection_menu() {
+        let keys = ec_fog_config::defaults().keys;
+        let menu = keys.get(
+            &chord(
+                &Key::Named(Named::ContextMenu),
+                &Key::Named(Named::ContextMenu),
+                Modifiers::empty(),
+            )
+            .unwrap(),
+        );
+        assert_eq!(menu, Some(&Target::Action(Action::ContextMenu)));
+        let mut a = app();
+        listed(&mut a, &["a"]);
+        press(&mut a, "Menu");
+        assert!(
+            matches!(a.overlay, Overlay::Context(_)),
+            "the menu key opens the menu"
+        );
+        a.overlay = Overlay::None;
+        press(&mut a, "shift+F10");
+        assert!(
+            matches!(a.overlay, Overlay::Context(_)),
+            "shift+F10 opens the menu"
+        );
     }
 
     #[test]

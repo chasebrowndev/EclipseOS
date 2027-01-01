@@ -296,6 +296,8 @@ Usable by mouse and keyboard alike, modelled on Finder and File Explorer: every 
 | --- | --- |
 | List | The default. Sortable columns (name, size, modified, type) |
 | Grid | Media folders. Thumbnails, adjustable size. Folders that are mostly images or videos open in grid the first time |
+
+The view switch's two cells are bound to `view-list` (`Ctrl+1`) and `view-grid` (`Ctrl+2`), and each cell's tooltip shows its chord.
 | Columns (Miller) | Later, after v1. Deep hierarchies, as in Finder's column view. Each column is a virtualized list |
 
 **Keyboard model**
@@ -304,7 +306,7 @@ Usable by mouse and keyboard alike, modelled on Finder and File Explorer: every 
 - Type-to-filter: typing puts the text in the toolbar's search field and filters the current folder live (fuzzy). `Esc` clears.
 - Command palette (`Ctrl+P` / `:`): every action by name, including custom actions.
 - Selection: `Space` toggles Quick Look, `v` enters visual/range select, `Ctrl+A` selects all.
-- All bindings are defined in config. The only hard-coded key is `Esc`.
+- Every built-in action's chords are in `abyss.kdl`'s `fog` block (`fog.bind.<action>`, §Configuration). Hard-coded, and not bindable: `Esc`; the text keys of the name and search fields; the keys of open menus, dialogs and the preview (arrows, Enter, Tab, PageUp and PageDown, and the `y` that confirms an overwrite); typing `/` or `~` to start a path in the filter; the grid's sideways keys (`h`, `l` and the arrows step a cell in the grid, as `parent` and `open` do in the list); and the jobs tray's `p`, `c` and `x` while the tray has focus. Each of these is text, a dialog or overlay control, or a key whose meaning depends on the mode it is in, and one chord maps to one action.
 
 **Search**: the search field is always visible in the toolbar (`Ctrl+F` focuses it). It is a live filter in the current folder, with a one-click "Search everything below" that runs a recursive search; results show each item's folder. The same recursive search is also on `/` in the palette, and walks with `ignore`-style rules and streams results. With the search index on, the same search also returns matches from the index at once, across every indexed folder.
 
@@ -416,7 +418,7 @@ At a glance, Fog shows which files agents are working on right now and where the
 
 - A glass segmented control at the top center: **User** first, then one pill per agent that has a task in retention, ordered by most recent activity. Hidden entirely when there are no agent tasks.
 - Each agent pill shows only its colour dot and name, and breathes while that agent has live events.
-- `Ctrl+1…9` selects a lens. Switching is a 180 ms glass cross-fade that keeps the sidebar, path bar and selection in place.
+- `Ctrl+Shift+1…9` selects a lens. Switching is a 180 ms glass cross-fade that keeps the sidebar, path bar and selection in place. (`Ctrl+1` and `Ctrl+2` are the list and grid views, §UI and navigation, so lenses take the shifted chords.) The chord grammar does not yet bind Shift with a digit (`shift+1` is refused as a config error, since Shift turns the digit into `!`); the lens binding needs that before it ships.
 - **User lens** is the normal explorer, with an optional thin colour bar on rows an agent is touching live (can be turned off).
 - **Agent lens** adds a second segmented control, **Map · Files · Graph · Detail** (Map is the default), plus a task picker (the live task or any past task in retention) and the replay scrubber.
 
@@ -453,7 +455,11 @@ At a glance, Fog shows which files agents are working on right now and where the
 
 One KDL file, `$XDG_CONFIG_HOME/eclipse/fog.kdl`, hot-reloaded by `ec-fogd`. Every option is listed with its default in the shipped `fog.default.kdl`.
 
+Keyboard shortcuts are not in `fog.kdl`. They are in EclipseOS's one config, `$XDG_CONFIG_HOME/eclipse/abyss.kdl`, in a `fog` block, with the other EclipseOS shortcuts. `ec-fogd` watches that file too and pushes the shortcuts to running windows, so an edit applies live. Every built-in action is a `fog.bind.<action>` key (`ec-ctl config describe fog.bind.view-list`; `docs/CONFIG.md` lists them all). Its value is one or more chords separated by spaces, and `none` unbinds it. The chord grammar is the one the keys below use, shared by both files.
+
 - Parsed with the `kdl` crate into typed structs. Unknown keys are errors reported with line and column, and the previous valid config stays active.
+- A chord held by two actions, or a chord that does not parse, is a reported config error. The setting falls back to its default (a clashing custom binding is dropped), and everything else still applies.
+- A `keys` block left in `fog.kdl` from before the move is ignored, with a warning that the shortcuts moved to `abyss.kdl`. The rest of `fog.kdl` still applies.
 - `fog config check` validates. `fog config defaults` prints the full default file.
 - Theme tokens are inherited from the global EclipseOS theme file. `fog.kdl` only overrides.
 - Per-folder view state (sort, view mode) lives in `$XDG_STATE_HOME/fog/views`, not in config.
@@ -477,10 +483,20 @@ performance {
     thumbnail-workers "auto"
 }
 
-keys {
-    bind "ctrl+p" "palette"
-    bind "space" "quick-look"
-}
+// Shortcuts are in abyss.kdl, not here. In abyss.kdl:
+//
+//     fog {
+//         bind {
+//             palette ": ctrl+p"
+//             quick-look "none"
+//             view-list "ctrl+1"
+//             view-grid "ctrl+2"
+//             custom "ctrl+t" "Open in Cataclysm"
+//         }
+//     }
+//
+// `custom "<chords>" "<name>"` binds an `action` defined below. Its own
+// `key=` also still works.
 
 // Agent job policy. Can only tighten the built-in floor.
 agents {
