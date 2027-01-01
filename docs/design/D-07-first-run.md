@@ -54,7 +54,7 @@ chooses; §5 enforces what may cross.
 ### 2.2 What the installer lays down
 
 The installer installs `eclipseos-base`: the compositor, `policyd`, the greeter
-set, the D-Bus services D-01 §1 names, `foot`, **every D-05 component** and
+set, the D-Bus services D-01 §1 names, Apotheosis, **every D-05 component** and
 `ec-setup`. This is the setup floor: it is what D-03 §2.1 already says,
 "what you booted is what you install". Today `build-iso.sh` bakes the signed
 `[eclipseos]` packages into the medium (`/opt/eclipseos-repo`) and
@@ -129,7 +129,7 @@ bluetooth-ui) are a slot of their own that any number may fill. *(ADR 0062)*
 | bar | `hyperion`, `waybar`, `quickshell`, `none` |
 | launcher | `ec-launcher`, `fuzzel`, `none` |
 | notifications | `ec-toasts`, `mako`, `none` |
-| terminal | `foot`, `kitty`, `alacritty` (`cataclysm` when P-04 exists) |
+| terminal | `apotheosis` (default), `foot`, `kitty`, `alacritty` |
 | browser | `firefox`, `chromium`, `none` |
 | office | `libreoffice-fresh`, `none` |
 | image editor | `gimp`, `krita`, `none` |

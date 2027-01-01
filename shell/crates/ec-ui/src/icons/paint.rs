@@ -680,6 +680,12 @@ fn draw(p: &mut Pen, icon: Icon) {
             p.line(&[(4.0, 17.5), (20.0, 17.5)]);
         }
 
+        // A chain of two links, each a stroked bar at 45 degrees, end to end.
+        Icon::Link => {
+            bar(p, (8.6, 15.4), (4.9, 2.6), -45.0);
+            bar(p, (15.4, 8.6), (4.9, 2.6), -45.0);
+        }
+
         // ---- file types
         Icon::Folder => folder(p),
         Icon::File => page(p),
@@ -722,6 +728,26 @@ fn draw(p: &mut Pen, icon: Icon) {
             p.boxed(6.5, 11.8, 5.5, 5.0, 1.0);
             p.line(&[(14.5, 12.5), (17.5, 12.5)]);
             p.line(&[(14.5, 16.0), (17.5, 16.0)]);
+        }
+
+        Icon::FileCode => {
+            page(p);
+            p.bend(&[(10.0, 10.5), (7.5, 13.0), (10.0, 15.5)], 0.5);
+            p.bend(&[(14.0, 10.5), (16.5, 13.0), (14.0, 15.5)], 0.5);
+        }
+        Icon::FileSpreadsheet => {
+            p.boxed(3.0, 4.5, 18.0, 15.0, r);
+            p.line(&[(3.0, 9.5), (21.0, 9.5)]);
+            p.line(&[(3.0, 14.5), (21.0, 14.5)]);
+            p.line(&[(10.0, 4.5), (10.0, 19.5)]);
+        }
+        Icon::FilePresentation => {
+            p.boxed(3.0, 3.5, 18.0, 12.5, r);
+            p.line(&[(12.0, 16.0), (12.0, 20.5)]);
+            p.line(&[(8.0, 20.5), (16.0, 20.5)]);
+            p.line(&[(7.5, 12.0), (7.5, 10.0)]);
+            p.line(&[(12.0, 12.0), (12.0, 7.5)]);
+            p.line(&[(16.5, 12.0), (16.5, 9.0)]);
         }
 
         // ---- toolkit controls (the names GTK asks of an icon theme)
@@ -1186,6 +1212,16 @@ fn meet(a: (f32, f32, f32), b: (f32, f32, f32)) -> (f32, f32) {
     } else {
         p2
     }
+}
+
+/// A rounded bar centred on `c`, `half` = (half length, half width) in grid
+/// units, turned `deg` degrees clockwise. Its corners are as round as its
+/// width allows, so a short bar reads as a capsule.
+fn bar(p: &mut Pen, c: (f32, f32), half: (f32, f32), deg: f32) {
+    let (s, k) = deg.to_radians().sin_cos();
+    let at = |x: f32, y: f32| (c.0 + x * k - y * s, c.1 + x * s + y * k);
+    let (hl, hw) = half;
+    p.shape(&[at(-hl, -hw), at(hl, -hw), at(hl, hw), at(-hl, hw)], hw * 0.9);
 }
 
 /// A folder: a tab at the left and a body.

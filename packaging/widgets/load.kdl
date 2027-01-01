@@ -8,6 +8,6 @@ bar {
     widget "load" {
         exec "cut" "--delimiter= " "--fields=1-3" "/proc/loadavg"
         interval-ms "5s"
-        on-click "foot" "top"
+        on-click "apotheosis" "-e" "top"
     }
 }

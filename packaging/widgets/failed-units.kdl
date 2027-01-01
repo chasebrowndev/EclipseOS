@@ -8,6 +8,6 @@ bar {
     widget "failed-units" {
         exec "systemctl" "--user" "show" "--property=NFailedUnits" "--value"
         interval-ms "30s"
-        on-click "foot" "--hold" "systemctl" "--user" "--failed"
+        on-click "apotheosis" "--hold" "-e" "systemctl" "--user" "--failed"
     }
 }

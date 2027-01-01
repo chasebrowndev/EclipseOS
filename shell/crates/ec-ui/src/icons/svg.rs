@@ -31,7 +31,7 @@ pub fn context(icon: Icon) -> &'static str {
         "emblems"
     } else if starts(&["folder", "user-home", "user-trash"]) && n != "folder-new" {
         "places"
-    } else if n.ends_with("-x-generic") || starts(&["application-x-", "package-x-"]) {
+    } else if n.ends_with("-x-generic") || starts(&["application-x-", "package-x-", "text-x-", "x-office-"]) {
         "mimetypes"
     } else if starts(&[
         "audio-speakers",

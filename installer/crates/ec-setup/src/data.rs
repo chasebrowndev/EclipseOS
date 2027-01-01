@@ -590,7 +590,7 @@ pub const STANDARD_SEEDS: [(&str, &str); 7] = [
     ("components.bar", "ec-hyperion-bar"),
     ("components.launcher", "ec-launcher"),
     ("components.notifications", "ec-toasts"),
-    ("terminal", "foot"),
+    ("terminal", "apotheosis"),
     ("agent stack", "off"),
     ("policy starting point", "locked down"),
 ];
@@ -738,7 +738,7 @@ mod tests {
         assert_eq!(disk_name(&disk("weird", "", 1)), "Disk");
     }
 
-    /// The helper's catalog holds exactly these ids. `foot` is a floor package
+    /// The helper's catalog holds exactly these ids. `apotheosis` is a floor package
     /// and a seed key, not a candidate, and `none` is the absence of one:
     /// sending either is refused. Every choice the wizard can make, on every
     /// profile, has to come out of this set.
@@ -782,7 +782,7 @@ mod tests {
             assert!(!Choices::for_profile(p)
                 .candidates()
                 .iter()
-                .any(|i| i == "none" || i == "foot"));
+                .any(|i| i == "none" || i == "apotheosis"));
         }
         assert_eq!(
             Choices::for_profile(Profile::Minimal).candidates(),

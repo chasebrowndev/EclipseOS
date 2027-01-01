@@ -103,6 +103,7 @@ icons! {
     Update => ["software-update-available"],
     Gauge => ["power-profile-performance"],
     Sync => ["emblem-synchronizing", "view-refresh"],
+    Link => ["insert-link"],
     // Window verbs.
     Minimize => ["window-minimize"],
     Restore => ["window-restore"],
@@ -142,6 +143,9 @@ icons! {
     FileVideo => ["video-x-generic"],
     FileArchive => ["package-x-generic"],
     Executable => ["application-x-executable"],
+    FileCode => ["text-x-script"],
+    FileSpreadsheet => ["x-office-spreadsheet"],
+    FilePresentation => ["x-office-presentation"],
     // Toolkit controls: the names GTK and its apps ask an icon theme for.
     PanUp => ["pan-up"],
     PanDown => ["pan-down"],

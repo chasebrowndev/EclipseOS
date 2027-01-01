@@ -195,7 +195,7 @@ impl Default for General {
             focus_follows_mouse_across_outputs: true,
             unfocus_on_empty_workspace: true,
             maximize_first_window: true,
-            maximize_first_window_exempt: vec!["foot".into()],
+            maximize_first_window_exempt: vec!["foot".into(), "org.eclipseos.Apotheosis".into()],
             refocus_on_scene_change: true,
             cursor_follows_moved_window: true,
             follow_window_to_workspace: true,

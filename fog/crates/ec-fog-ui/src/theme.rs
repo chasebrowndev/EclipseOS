@@ -144,7 +144,23 @@ pub mod color {
 /// tokens `font`: Onest for everything, names and data alike. The statics
 /// carry tabular digits, which keeps sizes, dates and chords aligned.
 pub mod font {
+    use iced::font::Family;
+    use iced::Font;
+
     pub use ec_ui::tokens::font::{DATA, UI, UI_MEDIUM, UI_SEMIBOLD};
+
+    /// The terminal's monospace face, JetBrains Mono (the file `apoth-font`
+    /// embeds). Only a text preview's body asks for it, so indentation lines
+    /// up; the rest of Fog stays Onest. Regular weight only.
+    pub const MONO: Font = Font {
+        family: Family::Name("JetBrains Mono"),
+        ..Font::DEFAULT
+    };
+
+    /// The bytes of [`MONO`], for `iced::Application::font`. Loaded by the
+    /// application, as Onest is (`ec_ui::FONTS`), so no system package is needed.
+    pub const MONO_BYTES: &[u8] =
+        include_bytes!("../../../../assets/fonts/JetBrainsMono-Regular.ttf");
 }
 
 /// The default font: interface text, names included, is Onest; data (sizes,
@@ -273,6 +289,8 @@ pub mod size {
     pub const QUICK_TITLE: f32 = 16.0;
     pub const QUICK_BIG: f32 = 34.0;
     pub const QUICK_MARK: f32 = 22.0;
+    /// The link emblem over a symlink's picture, as a share of its side.
+    pub const LINK_BADGE: f32 = 0.5;
     pub const QUICK_GAP: f32 = 10.0;
     pub const QUICK_RADIUS: f32 = 10.0;
     pub const QUICK_PAD: f32 = 12.0;

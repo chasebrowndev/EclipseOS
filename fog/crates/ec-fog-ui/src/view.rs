@@ -46,7 +46,7 @@ use crate::app::{
 use crate::clip::ClipOp;
 use crate::context::{self, AppsSheet, ContextMenu};
 use crate::edit::LineEdit;
-use crate::marks::{self, Pick};
+use crate::filekind::{self, Pick};
 use crate::ops::{resolution_label, Confirm, Conflict, Job, JobKind, NameEntry, NameFor};
 use crate::palette::{Item, Palette};
 use crate::parts::{self, Pointer, Wash};
@@ -526,7 +526,7 @@ fn sidebar(app: &App, k: f32) -> Element<'_, Message> {
                     hover: app.place_hover == Some(i) && app.drag.is_none(),
                     hot: drop == Some(DropAt::Place(i)),
                 };
-                let mark = Pick::plain(marks::place(p.kind, &p.path));
+                let mark = Pick::plain(filekind::place(p.kind));
                 let place = mouse_area(place_row(&p.label, mark, state))
                     .on_press(Message::Go(p.path.clone()))
                     .on_enter(Message::PlaceHover(i))
@@ -640,7 +640,7 @@ fn drive_row(
             .color(detail_ink),
     ];
     let body = row![
-        parts::glyph(Pick::plain(marks::Mark::Drive)),
+        parts::glyph(Pick::plain(Icon::DriveHarddisk)),
         container(names)
             .width(Length::Fill)
             .align_y(alignment::Vertical::Center),
@@ -666,11 +666,7 @@ fn drive_row(
 /// The eject (or unmount) cell at a drive row's right: a small button with
 /// the eject mark, under the pointer's wash.
 fn eject_cell(id: &str, op: DriveOp) -> Element<'static, Message> {
-    let glyph = marks::draw(
-        Pick::plain(marks::Mark::Eject),
-        size::DRIVE_ICON,
-        color::text_secondary(),
-    );
+    let glyph = ec_ui::icons::icon(Icon::Eject, size::DRIVE_ICON, color::text_secondary());
     let cell = container(glyph)
         .width(size::DRIVE_BTN)
         .height(size::DRIVE_BTN)
@@ -1319,7 +1315,10 @@ fn list(app: &App) -> Element<'_, Message> {
     };
     let ghost = app.drag.as_ref().map(|d| {
         let kind = if d.dir { Kind::Dir } else { Kind::File };
-        (marks::entry(kind, d.name.as_bytes(), None), d.name.clone())
+        (
+            filekind::entry(kind, d.name.as_bytes(), None),
+            d.name.clone(),
+        )
     });
     let len = b.len();
     // The metadata columns, right of the name, are the band's ground: a
@@ -1446,7 +1445,7 @@ fn list_row(
         Some(t) => basename(&t.original_path),
         None => entry.display().into_owned(),
     };
-    let glyph = parts::glyph(marks::entry(entry.kind, &entry.name, entry.mode));
+    let glyph = parts::glyph(filekind::entry(entry.kind, &entry.name, entry.mode));
     let name: Element<'static, Message> = match extra.edit {
         // The caret is the gold while a name is typed; the row idles.
         Some(line) => line_edit(line, color::accent(), String::new(), 1.0),

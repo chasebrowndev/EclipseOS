@@ -115,7 +115,7 @@ package_eclipseos-hyperion() {
   # eclipseos-desktop carries ec-secret-prompt, spawned for wifi passphrases.
   depends=(eclipseos-abyss eclipseos-desktop wayland libxkbcommon mesa networkmanager bluez bluez-utils upower power-profiles-daemon)
   optdepends=('curl: Now Playing album art from https URLs (ADR 0065)'
-              'foot: click actions of the premade widgets (ADR 0067)')
+              'eclipseos-apotheosis: click actions of the premade widgets (ADR 0067)')
 
   _bin ec-hyperion-bar
   _unit ec-hyperion-bar.service
@@ -496,12 +496,14 @@ package_eclipseos-meta() {
   depends=(eclipseos-abyss eclipseos-toasts eclipseos-wallpaper
            eclipseos-launcher eclipseos-desktop eclipseos-fog eclipseos-greeter eclipseos-apotheosis
            networkmanager bluez bluez-utils upower pipewire pipewire-pulse wireplumber
-           foot xdg-user-dirs brightnessctl playerctl
+           xdg-user-dirs brightnessctl playerctl
+           vulkan-swrast  # Apotheosis on machines with no GPU driver (VMs)
            eclipseos-icon-theme
            paru)  # AUR helper, ready out of the box (ADR 0138)
   # Add-ons (ADR 0066): suggested, not required. The session starts without
   # them; Super+E/R reach the launcher through built-in binds.
-  optdepends=('eclipseos-hyperion: the taskbar add-on (workspaces, window chips, widgets, tray)'
+  optdepends=('foot: a second, CPU-only terminal (the shipped theme still applies)'
+              'eclipseos-hyperion: the taskbar add-on (workspaces, window chips, widgets, tray)'
               'eclipseos-agents: the agent stack add-on (ADR 0069)'
               'eclipseos-firefox-glass: Glass for Firefox theme add-on (ADR 0079)'
               'eclipseos-remote-shell: a phone terminal over Tailscale (ADR 0133)')
@@ -509,6 +511,7 @@ package_eclipseos-meta() {
   # pacman overwrites rather than leaving .pacnew, and the later atomic scheme
   # is a no-op migration.
   install -Dm0644 "$srcdir/$_src/packaging/etc/abyss.kdl"  "$pkgdir/etc/eclipse/abyss.kdl"
+  install -Dm0644 "$srcdir/$_src/packaging/etc/apotheosis.kdl" "$pkgdir/etc/eclipse/apotheosis.kdl"
   # The default wallpaper in both inks and both sizes (made by `ec-assetgen wallpapers`).
   for ink in dark light; do
     install -Dm0644 "$srcdir/$_src/packaging/backgrounds/eclipse-$ink-3840x2160.png" \

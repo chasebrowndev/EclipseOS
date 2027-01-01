@@ -32,7 +32,7 @@ rule "human-workspace" prompt {
 
 rule "untrusted-origin-into-shell" defer {
     capability "seat.text" "seat.key"
-    target_app_id "foot" "alacritty" "kitty"
+    target_app_id "foot" "alacritty" "kitty" "org.eclipseos.Apotheosis*"
     provenance_contains trust="untrusted"
 }
 

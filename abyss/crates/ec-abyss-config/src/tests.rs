@@ -462,7 +462,6 @@ fn default_bind_spawns_name_shipped_binaries() {
     // Third-party binaries: (argv0, providing package). `base` is the
     // Arch base every image has.
     const EXTERNAL: &[(&str, &str)] = &[
-        ("foot", "foot"),
         ("wpctl", "wireplumber"),
         ("brightnessctl", "brightnessctl"),
         ("playerctl", "playerctl"),

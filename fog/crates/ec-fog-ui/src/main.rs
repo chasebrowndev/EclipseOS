@@ -14,8 +14,8 @@ mod clip;
 mod conn;
 mod context;
 mod edit;
+mod filekind;
 mod grid;
-mod marks;
 mod motion;
 mod ops;
 mod palette;
@@ -158,6 +158,7 @@ fn main() -> iced::Result {
     let result = ec_ui::FONTS
         .iter()
         .fold(app, |app, face| app.font(*face))
+        .font(theme::font::MONO_BYTES)
         .title(|app: &app::App| match &app.pick {
             Some(req) => picker::title(req),
             None => "Fog".to_owned(),

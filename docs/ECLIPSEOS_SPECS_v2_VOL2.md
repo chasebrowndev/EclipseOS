@@ -954,7 +954,7 @@ Default rules shipped with the distribution:
 
 ```kdl
 rule "untrusted-into-shell" defer {
-  capability "seat.text" "seat.key" target_app_id "foot" "alacritty" "kitty"
+  capability "seat.text" "seat.key" target_app_id "foot" "alacritty" "kitty" "org.eclipseos.Apotheosis*"
   provenance_contains trust:"untrusted"
 }
 rule "untrusted-into-irreversible" prompt {

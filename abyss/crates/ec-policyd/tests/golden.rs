@@ -206,3 +206,31 @@ fn a_check_takes_under_fifty_microseconds_at_p99() {
     let p99 = samples[samples.len() * 99 / 100];
     assert!(p99 < std::time::Duration::from_micros(50), "p99 {p99:?}");
 }
+
+/// The shell guard names every shipped terminal, custom `--app-id` suffixes included.
+#[test]
+fn untrusted_input_into_a_terminal_is_deferred() {
+    let t = default_table();
+    for app in [
+        "foot",
+        "org.eclipseos.Apotheosis",
+        "org.eclipseos.Apotheosis.scratch",
+    ] {
+        for cap in ["seat.text", "seat.key"] {
+            let c = Case {
+                key: String::new(),
+                cap,
+                class: Class::Normal,
+                app: Some(app),
+                irreversible: None,
+                prov: (false, true, false),
+                vision: false,
+            };
+            assert_eq!(
+                decide(&t, &c),
+                "Defer\tuntrusted-origin-into-shell",
+                "{app} {cap}"
+            );
+        }
+    }
+}

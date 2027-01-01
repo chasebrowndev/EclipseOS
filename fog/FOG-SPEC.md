@@ -259,7 +259,7 @@ Fog never blocks a frame and always has something to draw: cached state first, t
 6. **Virtualized views.** Only visible rows or tiles (plus one screen of overscan) exist as widgets. If the pinned iced version has no suitable virtual list, Fog ships its own in `ec-fog-widgets`.
 7. **Sorting.** Natural sort (`file2` before `file10`), computed in `ec-fogd` off the UI thread. Results arrive as index permutations.
 8. **Motion hides latency.** Transitions (spring-based, 120–200 ms) start on input, not when the data arrives.
-9. **Quick Look.** Space previews the selection in a floating glass overlay; arrow keys move through the selection while it is open, and Space or `Esc` closes it. A toolbar button turns on the preview pane, which shows the same preview beside the list. `ec-fogd` renders previews (images, text with syntax highlighting, first page of a PDF, poster frame for audio and video) and caches them.
+9. **Quick Look.** Space previews the selection in a floating glass overlay; arrow keys move through the selection while it is open, and Space or `Esc` closes it. A toolbar button turns on the preview pane, which shows the same preview beside the list. `ec-fogd` renders previews (images, text with syntax highlighting, first page of a PDF, poster frame for audio and video) and caches them. A text preview's body is set in JetBrains Mono, the terminal's monospace face, so indentation lines up; the rest of Fog, the preview's name and its metadata included, stays Onest.
 
 **Benchmarks in CI**: a `ec-fog-bench` suite measures cold and warm listing of 1k, 10k and 100k-entry directories, and frame times while scrolling. A regression over 10% fails the build.
 
@@ -351,7 +351,7 @@ Glass is the compositor's, and Fog draws none of its own. The window is one lens
 - Corner radius, blur on or off, and the compositor's reduce-motion come from the desktop, read over the control socket (`ec_ui::ipc`). Fog's `appearance` keys (`reduce-motion`, `reduce-transparency`) sit over them: either one snaps the springs, and `reduce-transparency` turns the material off.
 - Dark by default. A light variant follows the live theme.
 
-**Icons**: follows the freedesktop icon theme spec, so the system icon set applies. An EclipseOS icon theme ships as the default.
+**Icons**: Fog's own pictures (file types, folders, places, the toolbar, the eject cell and the symlink badge) are the shared drawn set, `ec_ui::icons` (docs/ICONS.md), tinted from the theme tokens. Fog does not look them up in the freedesktop icon theme. Application icons (an app's own `Icon=` in "Open with") are the app's and follow the freedesktop theme. Image files show a thumbnail where one exists.
 
 ## File picker
 
