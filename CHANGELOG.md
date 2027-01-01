@@ -64,6 +64,11 @@ tree and arrives with the next ISO.
 - Prompts no longer tile for a moment when they open, or render squashed.
 - A failed terminal drawing surface recovers instead of taking every tab down.
 - A large set of Apotheosis parity, security and input defects.
+- **Updating a machine that has Adwaita installed.** 0.5.0 stopped with "unresolvable
+  package conflicts", and the Update button could not get past it.
+  `eclipseos-icon-theme` no longer conflicts with the Adwaita packages. (ADR 0141)
+- **The pointer in apps opened from the bar or launcher.** They now get the session's
+  pointer theme and size, as apps started by the compositor already did.
 - No text-login fallback while the machine is shutting down.
 - Updated `zbus` and `zvariant` for RUSTSEC-2026-0740, 0741 and 0752.
 
@@ -71,6 +76,8 @@ tree and arrives with the next ISO.
 
 - **From 0.5.0, run `sudo pacman -Syu` by hand once.** The 0.5.0 update check
   needed `pacman-contrib`; this release replaces it.
+- **Adwaita stays if you had it.** Nothing needs it any more. To remove it:
+  `sudo pacman -R adwaita-icon-theme adwaita-icon-theme-legacy adwaita-fonts adwaita-cursors default-cursors`.
 - **Next login.** The compositor changes, the new `fog` config node and the glass
   prompts apply at your next login. `ec-update` does not restart `ec-abyss`.
 - **Fog keys.** A `keys` block in `fog.kdl` is ignored. Ctrl+1 is list and Ctrl+2
