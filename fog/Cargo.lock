@@ -920,7 +920,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "ec-abyss-config"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "blake3",
  "ec-config-schema",
@@ -935,11 +935,11 @@ dependencies = [
 
 [[package]]
 name = "ec-config-schema"
-version = "0.5.0"
+version = "0.5.1"
 
 [[package]]
 name = "ec-fog-bench"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "ec-fog-daemon",
@@ -950,7 +950,7 @@ dependencies = [
 
 [[package]]
 name = "ec-fog-config"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "ec-abyss-config",
  "kdl",
@@ -959,7 +959,7 @@ dependencies = [
 
 [[package]]
 name = "ec-fog-daemon"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "ec-fog-config",
@@ -981,7 +981,7 @@ dependencies = [
 
 [[package]]
 name = "ec-fog-proto"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "postcard",
  "serde",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "ec-fog-ui"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "ec-fog-config",
  "ec-fog-proto",
@@ -1005,14 +1005,14 @@ dependencies = [
 
 [[package]]
 name = "ec-fog-widgets"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "iced",
 ]
 
 [[package]]
 name = "ec-ipc"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "ec-style-tokens",
  "ec-theme",
@@ -1022,7 +1022,7 @@ dependencies = [
 
 [[package]]
 name = "ec-protocols"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "wayland-backend",
  "wayland-client",
@@ -1032,18 +1032,18 @@ dependencies = [
 
 [[package]]
 name = "ec-style-tokens"
-version = "0.5.0"
+version = "0.5.1"
 
 [[package]]
 name = "ec-theme"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "ec-style-tokens",
 ]
 
 [[package]]
 name = "ec-ui"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "ec-ipc",
  "ec-protocols",

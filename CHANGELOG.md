@@ -16,20 +16,86 @@ update. The newest release is at the top. Older releases stay below it.
 
 ---
 
-## Unreleased
+## Xanthic v0.5.1
+
+**Status:** to be released as v0.5.1. Date: 2027-01-01.
+
+### Headline
+
+Apotheosis is now the default terminal, Fog grows into a usable file manager,
+and most of the desktop can be driven from `ec-ctl`. Secure Boot support is in the
+tree and arrives with the next ISO.
+
+### New
+
+- **Apotheosis is the default terminal.** Super+Q and Super+Return open it. `foot`
+  leaves the base set and is optional. On first run it offers once to import your
+  `foot.ini`. It gains `--hold`, `--layout`, notifications, Compose keys, more
+  actions and reflow of wrapped lines on resize. (ADR 0143, T-24 §5)
+- **Fog.** Search, a sidebar with removable drives, list and grid views with
+  thumbnails, quick preview on Space, right-click menus and Open with, mouse box
+  selection, visible Undo, and the shared icon set on the compositor's glass.
+  Mounting and ejecting are jobs, so an eject waits for copies to that drive.
+- **Fog shortcuts live in `abyss.kdl`** (`fog.bind.<action>`), with a Fog page in
+  Settings.
+- **Secure Boot (next ISO).** An ISO built from this release, and the system it
+  installs, boot with Secure Boot on, with one MokManager screen on first start.
+  (ADR 0144)
+- **Update reminders** for releases, security fixes and pending updates, set under
+  System > General.
+- **Night light** with warm and dim controls.
+- **`ec-ctl` and `ec-settingsctl`** cover the Settings app's settings and actions.
+- **Animations.** `rise`, `drop`, `swipe-down` and `swipe-up`, with their own
+  events for prompts.
+
+### Changed
+
+- A folded taskbar slides fully off screen and gives its space to windows
+  (`bar.fold-style strip` brings back the line).
+- Prompts and portal dialogs are shorter and glassier. Sudo prompt facts are
+  behind "Details". Sharing a lone screen skips the chooser.
+- One Wallpaper page covers desktop, lock and login pictures.
+- The installer carries the live session's accent to the desktop and boot menu,
+  and surfaces outside `ec-ui` follow your accent.
 
 ### Fixed
 
+- The pointer animates, and is no longer scaled twice on a scaled display.
+- Prompts no longer tile for a moment when they open, or render squashed.
+- A failed terminal drawing surface recovers instead of taking every tab down.
+- A large set of Apotheosis parity, security and input defects.
 - **Updating a machine that has Adwaita installed.** 0.5.0 stopped with "unresolvable
   package conflicts", and the Update button could not get past it.
   `eclipseos-icon-theme` no longer conflicts with the Adwaita packages. (ADR 0141)
 - **The pointer in apps opened from the bar or launcher.** They now get the session's
   pointer theme and size, as apps started by the compositor already did.
+- No text-login fallback while the machine is shutting down.
+- Updated `zbus` and `zvariant` for RUSTSEC-2026-0740, 0741 and 0752.
 
 ### Upgrade notes
 
+- **From 0.5.0, run `sudo pacman -Syu` by hand once.** The 0.5.0 update check
+  needed `pacman-contrib`; this release replaces it.
 - **Adwaita stays if you had it.** Nothing needs it any more. To remove it:
   `sudo pacman -R adwaita-icon-theme adwaita-icon-theme-legacy adwaita-fonts adwaita-cursors default-cursors`.
+- **Next login.** The compositor changes, the new `fog` config node and the glass
+  prompts apply at your next login. `ec-update` does not restart `ec-abyss`.
+- **Fog keys.** A `keys` block in `fog.kdl` is ignored. Ctrl+1 is list and Ctrl+2
+  is grid; Ctrl+G is gone.
+- **Existing installs are not set up for Secure Boot.** There is no setup tool for
+  them yet.
+- A config of yours that names `foot` keeps using it.
+
+### Known issues
+
+- **Apotheosis parity is not finished.** Rows remain open
+  (`docs/internal/apotheosis/PARITY-NOTES.md`), and the screen-reader checklist
+  has not been run. The default switch waived these. (ADR 0143)
+- **Secure Boot is untested on real firmware**, as are a real key enrollment and
+  an NVIDIA module build under it. (ADR 0144)
+- **Removable drives in Fog** have not been tried on a real device.
+- **No ISO was built for this release.** The 0.5.0 ISO installs 0.5.0, then
+  updates to this.
 
 ---
 

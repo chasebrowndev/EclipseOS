@@ -38,9 +38,9 @@
   <sub>What a screen share sees: the password manager is covered at the source.</sub>
 </p>
 
-### Latest release: Xanthic (v0.5.0)
+### Latest release: Xanthic (v0.5.1)
 
-Xanthic means yellowish. The new default wallpapers are a black and gold solar eclipse, and the gold accent now sits on a picture that matches it. EclipseOS also has its own icon theme and its own pointer now, and no longer ships Adwaita. The installer can encrypt the disk. The taskbar is rebuilt in liquid glass, with drawers joined to the bar and live window thumbnails. Bluetooth, power profiles, progress estimates and reopening your apps after a crash work without being asked. If the graphical login can't start, a text login takes over. Read the full patch notes in the [CHANGELOG](CHANGELOG.md).
+Xanthic means yellowish. The new default wallpapers are a black and gold solar eclipse, and the gold accent now sits on a picture that matches it. EclipseOS also has its own icon theme and its own pointer now, and no longer ships Adwaita. The installer can encrypt the disk. The taskbar is rebuilt in liquid glass, with drawers joined to the bar and live window thumbnails. Bluetooth, power profiles, progress estimates and reopening your apps after a crash work without being asked. If the graphical login can't start, a text login takes over. Version 0.5.1 makes Apotheosis the default terminal, grows Fog into a usable file manager and opens most of Settings to `ec-ctl`. Read the full patch notes in the [CHANGELOG](CHANGELOG.md).
 
 <table>
   <tr>
@@ -131,7 +131,7 @@ The agent stack ships separately, as the optional `eclipseos-agents` add-on, and
 
 ## Status
 
-**v0.5.0, early.** The author uses it as their everyday desktop, but expect rough edges. [STATUS.md](docs/STATUS.md) records what is built and verified, and [KNOWNBUGS.md](docs/KNOWNBUGS.md) lists what isn't working yet.
+**v0.5.1, early.** The author uses it as their everyday desktop, but expect rough edges. [STATUS.md](docs/STATUS.md) records what is built and verified, and [KNOWNBUGS.md](docs/KNOWNBUGS.md) lists what isn't working yet.
 
 **Hardware.** The author daily-drives it on three machines: an AMD laptop (Framework 13), a desktop with an NVIDIA-only GPU (games included), and a hybrid Intel + NVIDIA laptop. The remaining rough spots are around hybrid setups with several or rotated displays (GPU-03 to GPU-05 in KNOWNBUGS). Other hardware is likely to work but hasn't been seen.
 
@@ -143,7 +143,7 @@ Early users should treat the agent and policy layer as experimental.
 
 ## Install
 
-**You will need:** a 64-bit UEFI PC, a USB stick (the ISO is a few GB), and an internet connection during install. Secure Boot can stay on: the USB stick boots with it, and the first start of the installed system shows a one-time key enrollment screen (the installer tells you the code to type). The installer erases the disk you pick, so back up first.
+**You will need:** a 64-bit UEFI PC, a USB stick (the ISO is a few GB), and an internet connection during install. The 0.5.0 ISO needs Secure Boot off. From the next ISO it can stay on: the USB stick boots with it, and the first start of the installed system shows a one-time key enrollment screen (the installer tells you the code to type). The installer erases the disk you pick, so back up first.
 
 1. **Get the ISO.** Download `eclipseos-YYYY.MM.DD-x86_64.iso` and `SHA256SUMS` from the [latest release](https://github.com/chasebrowndev/EclipseOS/releases/latest) (under *Assets*; the ISO is about 2 GB). Check it before you write it:
    ```
