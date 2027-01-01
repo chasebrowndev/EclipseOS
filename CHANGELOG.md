@@ -20,6 +20,10 @@ update. The newest release is at the top. Older releases stay below it.
 
 ### Fixed
 
+- **Glass for Firefox mismatches.** No more black fringe around the address bar results.
+  Home page menus and buttons, tooltips, permission prompts, dialogs, the find bar and
+  Firefox's own pages now use the warm theme and your accent. Restart Firefox twice
+  after updating. (ADR 0080)
 - **Updating a machine that has Adwaita installed.** 0.5.0 stopped with "unresolvable
   package conflicts", and the Update button could not get past it.
   `eclipseos-icon-theme` no longer conflicts with the Adwaita packages. (ADR 0141)

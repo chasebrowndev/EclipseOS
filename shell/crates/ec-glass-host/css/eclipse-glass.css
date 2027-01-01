@@ -3,25 +3,32 @@
 
    Every rule is scoped to `:root[lwtheme]` and takes its colours from the
    theme's own variables, so with the Glass theme gone (or any other theme),
-   nothing here changes anything beyond a flat rim and no focus glow. The
+   nothing here changes anything beyond a flat rim and no focus glow (the
+   dialog rule at the end of the popup block is the one exception). The
    fills are the theme's key colours, so abyss keys them translucent; rims and
    shadows are not key colours and stay opaque. */
 
-/* URL bar and its suggestion dropdown: no coloured glow or thick focus ring,
-   a soft translucent shadow and a crisp 1px rim instead. */
+/* URL bar and its suggestion dropdown: no coloured glow, no thick focus ring
+   and no shadow, only a crisp 1px rim. The dropdown is drawn inside the window,
+   so a shadow falls on key-coloured pixels, takes them off the key and shows as
+   an opaque black fringe around the glass. */
 :root[lwtheme] {
   --urlbar-background-outline-focused: none;
-  --urlbar-background-box-shadow-open: 0 6px 20px rgba(0, 0, 0, 0.25);
+  --urlbar-background-box-shadow-open: none;
+  --urlbar-box-shadow: none;
+  --urlbar-box-shadow-focus: none;
   --glass-rim: color-mix(in srgb, var(--toolbar-color, currentColor) 42%, var(--toolbar-field-background-color, transparent));
+}
+:root[lwtheme] #urlbar,
+:root[lwtheme] .urlbar,
+:root[lwtheme] .urlbar-background,
+:root[lwtheme] .urlbarView,
+:root[lwtheme] .urlbarView-background {
+  box-shadow: none !important;
 }
 :root[lwtheme] .urlbar-background,
 :root[lwtheme] .urlbarView-background {
-  box-shadow: none !important;
   outline: none !important;
-}
-:root[lwtheme] #urlbar[open] > .urlbar-background,
-:root[lwtheme] #urlbar[open] .urlbarView-background {
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25) !important;
 }
 :root[lwtheme] #urlbar[focused] > .urlbar-background {
   border-color: var(--glass-rim) !important;
@@ -29,6 +36,94 @@
 :root[lwtheme] #urlbar[focused] #urlbar-input-container {
   outline: 1px solid var(--glass-rim) !important;
   outline-offset: -1px !important;
+}
+
+/* Context menus and tooltips are painted in the system colours, which no theme
+   key reaches. Menus get the popup key: the theme's focused-field colour is
+   exactly that key, so a custom tint is followed too. */
+:root[lwtheme] menupopup {
+  --panel-background-color: var(--toolbar-field-background-color-focus) !important;
+  --panel-text-color: var(--sidebar-text-color) !important;
+}
+/* Tooltips are not drawn as separate popups by abyss, so a lens key would leave
+   a hole with no fill in one. They take the flat card key (the sidebar colour). */
+:root[lwtheme] tooltip {
+  appearance: none !important;
+  --panel-background-color: var(--sidebar-background-color) !important;
+  background-color: var(--sidebar-background-color) !important;
+  color: var(--sidebar-text-color) !important;
+  border: 1px solid color-mix(in srgb, var(--sidebar-text-color) 22%, var(--sidebar-background-color)) !important;
+  box-shadow: none !important;
+}
+
+/* The desktop accent instead of Firefox's own (the host appends `--ec-accent`).
+   Focus is a neutral rim. A primary button is a tinted inset with an accent
+   label and rim, never a solid accent ground. */
+:root[lwtheme] {
+  --color-accent-primary: var(--ec-accent, var(--toolbar-color)) !important;
+  --color-accent-primary-hover: var(--ec-accent, var(--toolbar-color)) !important;
+  --color-accent-primary-active: var(--ec-accent, var(--toolbar-color)) !important;
+  --link-color: var(--color-accent-primary) !important;
+  --focus-outline-color: var(--glass-rim) !important;
+  --button-border-color: color-mix(in srgb, var(--toolbar-color) 24%, var(--toolbar-field-background-color-focus)) !important;
+  --button-background-color-primary: color-mix(in srgb, var(--color-accent-primary) 14%, var(--toolbar-field-background-color-focus)) !important;
+  --button-background-color-primary-hover: color-mix(in srgb, var(--color-accent-primary) 22%, var(--toolbar-field-background-color-focus)) !important;
+  --button-background-color-primary-active: color-mix(in srgb, var(--color-accent-primary) 30%, var(--toolbar-field-background-color-focus)) !important;
+  --button-text-color-primary: var(--color-accent-primary) !important;
+  --button-text-color-primary-hover: var(--color-accent-primary) !important;
+  --button-text-color-primary-active: var(--color-accent-primary) !important;
+  --button-border-color-primary: color-mix(in srgb, var(--color-accent-primary) 40%, var(--toolbar-field-background-color-focus)) !important;
+}
+
+/* Find bar: the field is glass with a crisp rim, like the URL field. */
+:root[lwtheme] .findbar-textbox {
+  background-color: var(--toolbar-field-background-color) !important;
+  color: var(--toolbar-color) !important;
+  border: 1px solid color-mix(in srgb, var(--toolbar-color) 16%, var(--toolbar-field-background-color)) !important;
+  outline: none !important;
+  box-shadow: none !important;
+}
+:root[lwtheme] .findbar-textbox:hover,
+:root[lwtheme] .findbar-textbox:focus {
+  border-color: var(--glass-rim) !important;
+}
+
+/* Dialog boxes drawn over the page (confirm, alert, prompt). */
+:root[lwtheme] .dialogBox {
+  background-color: var(--toolbar-field-background-color-focus) !important;
+  color: var(--toolbar-color) !important;
+}
+:root[lwtheme] .dialogTitleBar {
+  background: var(--toolbar-field-background-color-focus) !important;
+  color: var(--toolbar-color) !important;
+}
+
+/* The dialog's own document has no theme variables; this is the default popup
+   key (shared/glass.js keyColors), as in policies.json `ui.menu`. */
+@media (prefers-color-scheme: dark) {
+  @-moz-document url-prefix("chrome://global/content/commonDialog.xhtml"), url-prefix("chrome://global/content/selectDialog.xhtml") {
+    :root,
+    body,
+    dialog {
+      background-color: #272521 !important;
+      appearance: none !important;
+    }
+    :root {
+      --color-accent-primary: var(--ec-accent, #ffffff) !important;
+      --focus-outline-color: color-mix(in srgb, #ffffff 55%, #272521) !important;
+      --button-border-color: color-mix(in srgb, #ffffff 24%, #272521) !important;
+      --button-background-color-primary: color-mix(in srgb, var(--color-accent-primary) 14%, #272521) !important;
+      --button-background-color-primary-hover: color-mix(in srgb, var(--color-accent-primary) 22%, #272521) !important;
+      --button-background-color-primary-active: color-mix(in srgb, var(--color-accent-primary) 30%, #272521) !important;
+      --button-text-color-primary: var(--color-accent-primary) !important;
+      --button-text-color-primary-hover: var(--color-accent-primary) !important;
+      --button-text-color-primary-active: var(--color-accent-primary) !important;
+      --button-border-color-primary: color-mix(in srgb, var(--color-accent-primary) 40%, #272521) !important;
+    }
+    .titleIcon {
+      background-color: transparent !important;
+    }
+  }
 }
 
 /* Selected tab: a brighter glass fill (the theme's selected-tab key) and a

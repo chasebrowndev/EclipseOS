@@ -43,3 +43,90 @@
 :root[lwt-newtab] .personalize-button > div > img {
   color: var(--newtab-text-primary-color);
 }
+
+/* Home: the accent, and the in-page menus (widget and shortcut "..." menus).
+   Their fill is the card key, so they are glass like the cards. */
+:root[lwt-newtab] {
+  --color-accent-primary: var(--ec-accent, var(--newtab-text-primary-color)) !important;
+  --color-accent-primary-hover: var(--ec-accent, var(--newtab-text-primary-color)) !important;
+  --color-accent-primary-active: var(--ec-accent, var(--newtab-text-primary-color)) !important;
+  --button-background-color-primary: color-mix(in srgb, var(--color-accent-primary) 14%, var(--glass-fill)) !important;
+  --button-background-color-primary-hover: color-mix(in srgb, var(--color-accent-primary) 22%, var(--glass-fill)) !important;
+  --button-background-color-primary-active: color-mix(in srgb, var(--color-accent-primary) 30%, var(--glass-fill)) !important;
+  --button-text-color-primary: var(--color-accent-primary) !important;
+  --button-text-color-primary-hover: var(--color-accent-primary) !important;
+  --button-text-color-primary-active: var(--color-accent-primary) !important;
+  --button-border-color-primary: color-mix(in srgb, var(--color-accent-primary) 40%, var(--glass-fill)) !important;
+}
+/* Every other button (the "..." on cards and widgets among them) hovers as a
+   neutral brighter fill, not Firefox's violet. */
+:root[lwt-newtab] {
+  --button-background-color-hover: color-mix(in srgb, var(--newtab-text-primary-color) 16%, var(--glass-fill)) !important;
+  --button-background-color-active: color-mix(in srgb, var(--newtab-text-primary-color) 24%, var(--glass-fill)) !important;
+  --button-background-color-ghost-hover: var(--button-background-color-hover) !important;
+  --button-background-color-ghost-active: var(--button-background-color-active) !important;
+  --newtab-button-hover-background: var(--button-background-color-hover) !important;
+  --newtab-button-active-background: var(--button-background-color-active) !important;
+  --newtab-button-focus-background: var(--button-background-color-hover) !important;
+}
+/* No card shadows: a shadow over key-coloured pixels composites as an opaque
+   black ring. Hover is a crisp rim instead. */
+:root[lwt-newtab] {
+  --card-box-shadow: none !important;
+  --card-box-shadow-hover: 0 0 0 1px var(--glass-rim) !important;
+  --newtab-section-card-box-shadow-color: transparent !important;
+}
+:root[lwt-newtab] .top-site-outer .tile {
+  box-shadow: none !important;
+}
+:root[lwt-newtab] .top-site-outer:is(.active, :hover, :focus-within) .tile {
+  box-shadow: 0 0 0 1px var(--glass-rim) !important;
+}
+:root[lwt-newtab] panel-list {
+  --panel-list-background-color: var(--glass-fill) !important;
+  --panel-list-border-color: var(--glass-rim) !important;
+  --panel-background-color: var(--glass-fill) !important;
+  --panel-border-color: var(--glass-rim) !important;
+  box-shadow: none !important;
+}
+:root[lwt-newtab] .context-menu {
+  background: var(--glass-fill) !important;
+  border: 1px solid var(--glass-rim) !important;
+  box-shadow: none !important;
+}
+
+/* Firefox's own pages (Settings, Add-ons, about:config, ...). They get no theme
+   variables, so the colours are the default keys (shared/glass.js keyColors):
+   the page is the popup key, which abyss keys on every tab, and cards are a
+   flat warm inset. A custom tint leaves these pages warm and opaque-looking.
+   about:blank is deliberately not matched: websites use it for their frames. */
+@media (prefers-color-scheme: dark) {
+  @-moz-document regexp("about:(preferences|settings|addons|config|logins|protections|support|profiles|processes|policies|downloads|about|compat|networking|memory|neterror|certerror|blocked|httpsonlyerror)([?#].*)?") {
+    :root {
+      --ec-page: #272521;
+      --ec-card: #1e1b17;
+      --ec-ink: #ffffff;
+      --background-color-canvas: var(--ec-page) !important;
+      --background-color-box: var(--ec-card) !important;
+      --card-background-color: var(--ec-card) !important;
+      --color-accent-primary: var(--ec-accent, var(--ec-ink)) !important;
+      --color-accent-primary-hover: var(--ec-accent, var(--ec-ink)) !important;
+      --color-accent-primary-active: var(--ec-accent, var(--ec-ink)) !important;
+      --link-color: var(--color-accent-primary) !important;
+      --link-color-hover: var(--color-accent-primary) !important;
+      --link-color-visited: var(--color-accent-primary) !important;
+      --focus-outline-color: color-mix(in srgb, var(--ec-ink) 55%, var(--ec-card)) !important;
+      --button-background-color-primary: color-mix(in srgb, var(--color-accent-primary) 14%, var(--ec-card)) !important;
+      --button-background-color-primary-hover: color-mix(in srgb, var(--color-accent-primary) 22%, var(--ec-card)) !important;
+      --button-background-color-primary-active: color-mix(in srgb, var(--color-accent-primary) 30%, var(--ec-card)) !important;
+      --button-text-color-primary: var(--color-accent-primary) !important;
+      --button-text-color-primary-hover: var(--color-accent-primary) !important;
+      --button-text-color-primary-active: var(--color-accent-primary) !important;
+      --button-border-color-primary: color-mix(in srgb, var(--color-accent-primary) 40%, var(--ec-card)) !important;
+      --button-border-color: color-mix(in srgb, var(--ec-ink) 24%, var(--ec-card)) !important;
+      --page-nav-button-background-color-selected: color-mix(in srgb, var(--ec-ink) 12%, var(--ec-card)) !important;
+      --page-nav-button-text-color-selected: var(--color-accent-primary) !important;
+      background-color: var(--ec-page) !important;
+    }
+  }
+}

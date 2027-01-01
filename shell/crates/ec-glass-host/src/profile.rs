@@ -127,13 +127,27 @@ fn keep_import(chrome: &Path, user_file: &str, file: &str) -> io::Result<()> {
     }
 }
 
+/// `css` with the desktop accent (`0xrrggbb`) as `--ec-accent`. A static user
+/// sheet cannot ask for it, so it is written in. Without one the sheets fall
+/// back to the text colour.
+fn with_accent(css: &str, accent: Option<u32>) -> String {
+    match accent {
+        Some(rgb) => format!(
+            "{css}\n:root {{\n  --ec-accent: #{:06x};\n}}\n",
+            rgb & 0x00ff_ffff
+        ),
+        None => css.to_owned(),
+    }
+}
+
 /// Write the two sheets (only when they differ) and keep the import lines.
-/// Firefox reads these at startup, so a first install needs one restart.
-pub fn install(profile: &Path) -> io::Result<()> {
+/// Firefox reads these at startup, so a first install, or a new accent, needs
+/// one restart.
+pub fn install(profile: &Path, accent: Option<u32>) -> io::Result<()> {
     let chrome = profile.join("chrome");
     fs::create_dir_all(&chrome)?;
-    write_if_changed(&chrome.join(CHROME_FILE), CHROME_CSS)?;
-    write_if_changed(&chrome.join(CONTENT_FILE), CONTENT_CSS)?;
+    write_if_changed(&chrome.join(CHROME_FILE), &with_accent(CHROME_CSS, accent))?;
+    write_if_changed(&chrome.join(CONTENT_FILE), &with_accent(CONTENT_CSS, accent))?;
     keep_import(&chrome, "userChrome.css", CHROME_FILE)?;
     keep_import(&chrome, "userContent.css", CONTENT_FILE)
 }
@@ -232,7 +246,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("chrome")).unwrap();
         fs::write(dir.join("chrome/userChrome.css"), "mine { x: y }\n").unwrap();
-        install(&dir).unwrap();
+        install(&dir, None).unwrap();
         let chrome = fs::read_to_string(dir.join("chrome/userChrome.css")).unwrap();
         assert!(chrome.starts_with("@import") && chrome.ends_with("mine { x: y }\n"));
         let content = fs::read_to_string(dir.join("chrome/userContent.css")).unwrap();
@@ -245,7 +259,7 @@ mod tests {
             .unwrap()
             .modified()
             .unwrap();
-        install(&dir).unwrap();
+        install(&dir, None).unwrap();
         assert_eq!(
             fs::metadata(dir.join("chrome/eclipse-glass.css"))
                 .unwrap()
@@ -260,5 +274,24 @@ mod tests {
         );
         assert!(!dir.join("chrome/eclipse-glass.css").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn accent_is_appended_only_when_known() {
+        assert_eq!(with_accent("a {}", None), "a {}");
+        assert_eq!(
+            with_accent("a {}", Some(0x12ab0f)),
+            "a {}\n:root {\n  --ec-accent: #12ab0f;\n}\n"
+        );
+    }
+
+    #[test]
+    fn hard_coded_popup_key_is_the_policys_menu_colour() {
+        let policy = include_str!("../../../../packaging/firefox/policies.json");
+        let policy: serde_json::Value = serde_json::from_str(policy).unwrap();
+        let menu = policy["policies"]["Preferences"]["ui.menu"]["Value"]
+            .as_str()
+            .unwrap();
+        assert!(CHROME_CSS.contains(menu) && CONTENT_CSS.contains(menu));
     }
 }

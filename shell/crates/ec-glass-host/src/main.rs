@@ -27,7 +27,7 @@ fn main() {
     // Best effort: the relay works without the CSS.
     match ec_glass_host::profile::find_profile(std::os::unix::process::parent_id()) {
         Some(p) => {
-            if let Err(e) = ec_glass_host::profile::install(&p) {
+            if let Err(e) = ec_glass_host::profile::install(&p, ec_ipc::accent::accent().map(|a| a.fill)) {
                 eprintln!("ec-glass-host: profile css: {e}");
             }
         }
