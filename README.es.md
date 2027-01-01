@@ -38,9 +38,9 @@
   <sub>Lo que ve una pantalla compartida: el administrador de contraseñas queda cubierto en el origen.</sub>
 </p>
 
-### Última versión: Xanthic (v0.5.0)
+### Última versión: Xanthic (v0.5.1)
 
-Xanthic significa amarillento. Los nuevos fondos de pantalla por defecto son un eclipse solar total en negro y oro, y el acento dorado ahora descansa sobre una imagen a su altura. EclipseOS tiene además sus propios iconos y su propio puntero, y ya no incluye Adwaita. El instalador puede cifrar el disco (opcional, LUKS2). La barra de tareas se rehízo en cristal líquido, con cajones unidos a la barra y miniaturas de ventanas en vivo. Bluetooth, los perfiles de energía, las estimaciones de progreso y la reapertura de tus aplicaciones tras un fallo funcionan solos. Si el inicio de sesión gráfico no puede arrancar, entra un inicio de sesión de texto. Las notas completas están en el [CHANGELOG](CHANGELOG.md) (en inglés).
+Xanthic significa amarillento. Los nuevos fondos de pantalla por defecto son un eclipse solar total en negro y oro, y el acento dorado ahora descansa sobre una imagen a su altura. EclipseOS tiene además sus propios iconos y su propio puntero, y ya no incluye Adwaita. El instalador puede cifrar el disco (opcional, LUKS2). La barra de tareas se rehízo en cristal líquido, con cajones unidos a la barra y miniaturas de ventanas en vivo. Bluetooth, los perfiles de energía, las estimaciones de progreso y la reapertura de tus aplicaciones tras un fallo funcionan solos. Si el inicio de sesión gráfico no puede arrancar, entra un inicio de sesión de texto. La versión 0.5.1 convierte Apotheosis en la terminal por defecto, hace de Fog un gestor de archivos utilizable y abre casi todos los Ajustes a `ec-ctl`. Las notas completas están en el [CHANGELOG](CHANGELOG.md) (en inglés).
 
 <table>
   <tr>
@@ -124,11 +124,11 @@ La pila de agentes se distribuye por separado, como el paquete opcional `eclipse
 
 ## Estado
 
-**v0.5.0, temprano.** El autor lo usa como su escritorio de todos los días, pero espera asperezas. [STATUS.md](docs/STATUS.md) registra lo que está construido y verificado, y [KNOWNBUGS.md](docs/KNOWNBUGS.md) lista lo que aún no funciona.
+**v0.5.1, temprano.** El autor lo usa como su escritorio de todos los días, pero espera asperezas. [STATUS.md](docs/STATUS.md) registra lo que está construido y verificado, y [KNOWNBUGS.md](docs/KNOWNBUGS.md) lista lo que aún no funciona.
 
 ## Instalación
 
-**Necesitarás:** una PC UEFI de 64 bits, una memoria USB (la ISO pesa unos pocos GB) y una conexión a internet durante la instalación. Secure Boot puede quedarse activado: la memoria USB arranca con él, y el primer arranque del sistema instalado muestra una sola vez una pantalla para registrar la clave (el instalador te dice el código que debes escribir). El instalador borra el disco que elijas, así que haz una copia de seguridad antes.
+**Necesitarás:** una PC UEFI de 64 bits, una memoria USB (la ISO pesa unos pocos GB) y una conexión a internet durante la instalación. La ISO 0.5.0 necesita Secure Boot desactivado. A partir de la próxima ISO puede quedarse activado: la memoria USB arranca con él, y el primer arranque del sistema instalado muestra una sola vez una pantalla para registrar la clave (el instalador te dice el código que debes escribir). El instalador borra el disco que elijas, así que haz una copia de seguridad antes.
 
 1. **Obtén la ISO.** Descarga `eclipseos-YYYY.MM.DD-x86_64.iso` y `SHA256SUMS` de la [última release](https://github.com/chasebrowndev/EclipseOS/releases/latest) (en *Assets*; la ISO pesa unos 2 GB). Verifícala antes de escribirla:
    ```
