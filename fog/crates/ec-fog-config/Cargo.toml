@@ -9,5 +9,7 @@ description = "Fog's KDL configuration: typed parsing, merged over the shipped d
 publish = false
 
 [dependencies]
+# The chord grammar and the `fog` block of abyss.kdl live there (pure Rust).
+ec-abyss-config = { path = "../../../abyss/crates/ec-abyss-config" }
 kdl.workspace = true
 thiserror.workspace = true

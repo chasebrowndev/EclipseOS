@@ -37,6 +37,7 @@ pub enum Section {
     Accounts,
     Addons,
     OracleEyes,
+    Fog,
     Terminal,
 }
 
@@ -96,6 +97,8 @@ pub enum Page {
     // Oracle Eyes
     OeGeneral,
     OeColours,
+    // Fog (file manager)
+    FogKeybinds,
     // Terminal (Apotheosis)
     TermFont,
     TermColors,
@@ -196,6 +199,7 @@ impl Section {
         Section::Terminal,
         Section::Addons,
         Section::OracleEyes,
+        Section::Fog,
     ];
 
     pub fn title(self) -> &'static str {
@@ -216,6 +220,7 @@ impl Section {
             Section::Accounts => "Accounts",
             Section::Addons => "Add-ons",
             Section::OracleEyes => "Oracle Eyes",
+            Section::Fog => "Fog",
             Section::Terminal => "Terminal",
         }
     }
@@ -271,6 +276,7 @@ impl Section {
             Section::Accounts => &[Page::Accounts],
             Section::Addons => &[Page::Addons],
             Section::OracleEyes => &[Page::OeGeneral, Page::OeColours],
+            Section::Fog => &[Page::FogKeybinds],
             Section::Terminal => Page::TERMINAL,
         }
     }
@@ -285,7 +291,7 @@ impl Section {
             Section::Display | Section::Input | Section::Network | Section::Bluetooth => Some(Group::Devices),
             Section::Session | Section::System => Some(Group::System),
             Section::Privacy | Section::Accounts => Some(Group::Privacy),
-            Section::Terminal | Section::Addons | Section::OracleEyes => Some(Group::Apps),
+            Section::Terminal | Section::Addons | Section::OracleEyes | Section::Fog => Some(Group::Apps),
         }
     }
 
@@ -312,6 +318,7 @@ impl Section {
             Section::Accounts => Glyph::Person,
             Section::Addons => Glyph::Cube,
             Section::OracleEyes => Glyph::Eye,
+            Section::Fog => Glyph::Keyboard,
             Section::Terminal => Glyph::Prompt,
         }
     }
@@ -336,6 +343,7 @@ impl Section {
             Section::Terminal => "Font, colours, keys and profiles",
             Section::Addons => "Optional packages and their hooks",
             Section::OracleEyes => "What the add-on sees and asks",
+            Section::Fog => "Keys for the file manager",
         }
     }
 
@@ -396,6 +404,7 @@ impl Page {
             Page::Accounts => Section::Accounts,
             Page::Addons => Section::Addons,
             Page::OeGeneral | Page::OeColours => Section::OracleEyes,
+            Page::FogKeybinds => Section::Fog,
             Page::TermFont
             | Page::TermColors
             | Page::TermWindow
@@ -449,6 +458,7 @@ impl Page {
             Page::General => "General",
             Page::OeGeneral => "Model & capture",
             Page::OeColours => "Colours",
+            Page::FogKeybinds => "Keybinds",
             Page::TermFont => "Font & text",
             Page::TermColors => "Colors & cursor",
             Page::TermWindow => "Window & tabs",
@@ -495,6 +505,7 @@ impl Page {
             Page::LauncherMenu => "The launcher that drops from the bar.",
             Page::LauncherSearch => "What the launcher finds as you type.",
             Page::LauncherKeybinds => "The keys that open the launcher. \"none\" leaves one unbound.",
+            Page::FogKeybinds => "The keys Fog answers to, by action. \"none\" leaves one unbound.",
             Page::Display => "Outputs, modes and overscan calibration.",
             Page::Network => "The wifi link, and the networks this computer remembers.",
             Page::Bluetooth => "Devices it pairs with, what is connected now, and what is nearby.",
@@ -855,7 +866,7 @@ mod tests {
             assert_eq!(owners, 1, "{page:?}");
             assert!(page.section().pages().contains(&page));
         }
-        assert_eq!(Page::all().count(), 54);
+        assert_eq!(Page::all().count(), 55);
     }
 
     #[test]

@@ -23,7 +23,10 @@ pub struct Version {
 }
 
 /// The version this build speaks.
-pub const VERSION: Version = Version { major: 0, minor: 9 };
+pub const VERSION: Version = Version {
+    major: 0,
+    minor: 10,
+};
 
 /// Largest payload accepted or produced, in bytes.
 pub const MAX_FRAME: u32 = 64 << 20;
@@ -532,12 +535,15 @@ pub enum Reply {
         free: u64,
         total: u64,
     },
-    /// `fog.kdl` was reloaded and is now active (FOG §Configuration),
-    /// broadcast to every client. `text` is the file as `ec-fogd` accepted it,
-    /// empty when it is missing (the defaults); a client lays it over the
-    /// defaults with `ec_fog_config::parse` to restyle and rebind live.
+    /// `fog.kdl` or `abyss.kdl`'s `fog` block was reloaded and is now active
+    /// (FOG §Configuration), broadcast to every client. `text` is `fog.kdl` as
+    /// `ec-fogd` accepted it, empty when it is missing (the defaults). `keys`
+    /// is the shortcuts as `(target, chords)`: a built-in action's name or a
+    /// custom action's name, and its chords as `abyss.kdl` spells them. A
+    /// client lays both over the defaults with `ec_fog_config::parse_with`.
     ConfigReloaded {
         text: String,
+        keys: Vec<(String, String)>,
     },
     /// Applications for [`Request::OpenApps`]: those that can open every path,
     /// the default for the selection first, then the others. Empty when no
@@ -1388,9 +1394,11 @@ mod tests {
             },
             Reply::ConfigReloaded {
                 text: "appearance {\n    reduce-motion #true\n}\n".into(),
+                keys: vec![("view-list".into(), "ctrl+shift+1".into())],
             },
             Reply::ConfigReloaded {
                 text: String::new(),
+                keys: Vec::new(),
             },
             Reply::SearchBatch {
                 id: u64::MAX,

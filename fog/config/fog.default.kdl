@@ -30,67 +30,11 @@ performance {
     thumbnail-workers "auto"
 }
 
-// Chords are modifiers (ctrl, alt, shift, super) and one key joined by "+".
-// A key is one character ("G" is shift+g) or a name: enter, backspace, tab,
-// space, delete, insert, home, end, pageup, pagedown, up, down, left, right,
-// f1-f12, backslash, plus. Esc is the one hard-coded key.
-keys {
-    bind "j" "down"
-    bind "down" "down"
-    bind "k" "up"
-    bind "up" "up"
-    bind "l" "open"
-    bind "enter" "open"
-    bind "right" "open"
-    bind "h" "parent"
-    bind "left" "parent"
-    bind "alt+up" "parent"
-    bind "backspace" "back"
-    bind "alt+left" "back"
-    bind "alt+right" "forward"
-    bind "g" "top"
-    bind "home" "top"
-    bind "G" "bottom"
-    bind "end" "bottom"
-
-    bind "ctrl+p" "palette"
-    bind ":" "palette"
-    bind "space" "quick-look"
-    bind "v" "visual"
-    bind "ctrl+a" "select-all"
-    bind "ctrl+l" "path-edit"
-
-    bind "ctrl+c" "copy"
-    bind "ctrl+x" "cut"
-    bind "ctrl+v" "paste"
-    bind "f2" "rename"
-    bind "delete" "trash"
-    bind "shift+delete" "delete"
-    bind "ctrl+z" "undo"
-    bind "ctrl+shift+n" "new-folder"
-    bind "ctrl+alt+n" "new-file"
-    bind "ctrl+r" "restore"
-
-    bind "ctrl+h" "toggle-hidden"
-    bind "ctrl+t" "new-tab"
-    bind "ctrl+w" "close-tab"
-    bind "ctrl+backslash" "split-toggle"
-    bind "ctrl+tab" "next-tab"
-    bind "ctrl+shift+tab" "prev-tab"
-    bind "ctrl+b" "toggle-sidebar"
-    bind "tab" "focus-places"
-    bind "ctrl+j" "focus-jobs"
-
-    bind "alt+1" "sort-name"
-    bind "alt+2" "sort-size"
-    bind "alt+3" "sort-modified"
-    bind "alt+4" "sort-type"
-    bind "alt+r" "sort-reverse"
-    bind "alt+d" "sort-dirs-first"
-    bind "ctrl+f" "search"
-    bind "ctrl+enter" "reveal"
-    bind "ctrl+g" "toggle-view"
-}
+// Keyboard shortcuts are not here. They are in abyss.kdl's `fog` block, with
+// the same chord grammar as the rest of EclipseOS: `fog { bind { view-list
+// "ctrl+1" } }`, one line per action ("j down" for two chords, "none" to
+// unbind), and `fog { bind { custom "ctrl+t" "Name" } }` for a custom action.
+// A `keys` block here is ignored with a warning.
 
 // Agent job policy. Operations named here need a confirmation click when an
 // agent asks for them: "replace", "trash", "move", "copy", "rename". It can

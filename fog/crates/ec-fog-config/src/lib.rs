@@ -5,6 +5,11 @@
 //! over the shipped `fog.default.kdl`, which is embedded here so the defaults
 //! have one source of truth.
 //!
+//! The keyboard shortcuts are not in `fog.kdl`. They are `abyss.kdl`'s `fog`
+//! block, read by `ec_abyss_config::fog_keys`, and handed in as
+//! `(target, chords)` pairs to [`parse_with`] / [`load`]. The chord grammar is
+//! that crate's too, so both files accept the same chords.
+//!
 //! Unknown nodes, keys and values are errors carrying a 1-based line and
 //! column. [`Live`] keeps the last valid config when a reload fails.
 
@@ -16,20 +21,29 @@ use std::path::{Path, PathBuf};
 
 use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
 
-pub use keys::{Action, Chord, Key, Mods, Target};
+pub use ec_abyss_config::fog_keys::{default_chords, parse_chords, Chord, Key, Mods, ACTIONS};
+pub use keys::{Action, Target};
 
 /// The shipped defaults, every option listed.
 pub const DEFAULT_KDL: &str = include_str!("../../../config/fog.default.kdl");
+
+/// The keyboard shortcuts as `(target, chords)` pairs: every built-in
+/// action, then nothing. What `abyss.kdl` sets goes over these.
+pub type KeyPairs = [(String, String)];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub view: View,
     pub appearance: Appearance,
     pub performance: Performance,
-    /// Chord to what it runs; a user `bind` replaces the default per chord.
+    /// Chord to what it runs, from `abyss.kdl`'s `fog` block and each custom
+    /// action's own `key=`.
     pub keys: BTreeMap<Chord, Target>,
     pub agents: Agents,
     pub actions: Vec<CustomAction>,
+    /// Things that were accepted but need saying: a `keys` block left in
+    /// `fog.kdl`, a clashing or bad chord in `abyss.kdl`. One line each.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,21 +134,61 @@ pub struct Error {
     pub msg: String,
 }
 
-/// The shipped defaults.
-pub fn defaults() -> Config {
+/// The base every config is laid over: `fog.default.kdl`, no shortcuts.
+fn base() -> Config {
     Config::blank()
         .overlay(DEFAULT_KDL)
         .expect("fog.default.kdl parses (tested)")
 }
 
-/// `text` laid over the defaults.
-pub fn parse(text: &str) -> Result<Config, Error> {
-    defaults().overlay(text)
+/// The built-in default chords, as [`KeyPairs`].
+pub fn default_pairs() -> Vec<(String, String)> {
+    ACTIONS
+        .iter()
+        .map(|(n, c)| ((*n).to_owned(), (*c).to_owned()))
+        .collect()
 }
 
-/// Load `path` over the defaults. A missing file is the defaults.
-pub fn load(path: &Path) -> Result<Config, Error> {
-    parse(&read(path)?)
+/// The shipped defaults.
+pub fn defaults() -> Config {
+    let mut cfg = base();
+    cfg.bind(&default_pairs());
+    cfg
+}
+
+/// `text` laid over the defaults, with `binds` as the shortcuts.
+pub fn parse_with(text: &str, binds: &KeyPairs) -> Result<Config, Error> {
+    let mut cfg = base().overlay(text)?;
+    cfg.bind(binds);
+    Ok(cfg)
+}
+
+/// `text` laid over the defaults, with the default shortcuts.
+pub fn parse(text: &str) -> Result<Config, Error> {
+    parse_with(text, &default_pairs())
+}
+
+/// Load `path` over the defaults, with `binds` as the shortcuts. A missing
+/// file is the defaults.
+pub fn load(path: &Path, binds: &KeyPairs) -> Result<Config, Error> {
+    parse_with(&read(path)?, binds)
+}
+
+/// The abyss config files the shortcuts are read from, in load order.
+pub fn abyss_files() -> Vec<PathBuf> {
+    ec_abyss_config::fog_keys::files()
+}
+
+/// Fog's shortcuts from the abyss config `files` (`fog { bind { … } }`), as
+/// [`KeyPairs`], and the refusals found in them, one line each. Reads the
+/// files: call it on a worker thread or before the UI starts.
+pub fn abyss_keys(files: &[PathBuf]) -> (Vec<(String, String)>, Vec<String>) {
+    let (keys, errors) = ec_abyss_config::fog_keys::load(files);
+    let warnings = errors
+        .iter()
+        .map(|e| format!("{}:{}:{}: {}", e.file.display(), e.line, e.col, e.message))
+        .collect();
+    (keys.pairs(), warnings)
 }
 
 /// The text of `path`, or `""` (the defaults) if it is missing.
@@ -187,9 +241,9 @@ impl Live {
         Ok(changed)
     }
 
-    /// Re-read `path`; see [`Live::apply`].
-    pub fn reload(&mut self, path: &Path) -> Result<bool, Error> {
-        self.apply(load(path))
+    /// Re-read `path` with `binds`; see [`Live::apply`].
+    pub fn reload(&mut self, path: &Path, binds: &KeyPairs) -> Result<bool, Error> {
+        self.apply(load(path, binds))
     }
 }
 
@@ -219,6 +273,7 @@ impl Config {
                 confirm: BTreeSet::from([AgentOp::Replace]),
             },
             actions: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -256,12 +311,17 @@ impl Config {
                 "agents" => self.agents(node, cx)?,
                 "activity" => activity(node, cx)?,
                 "action" => self.action(node, cx)?,
-                "keys" => {}
+                // Shortcuts moved to abyss.kdl: refused as a warning, so the
+                // rest of this file still applies.
+                "keys" => self.warnings.push(
+                    cx.node(
+                        node,
+                        "shortcuts moved to abyss.kdl: bind them in its `fog { bind { … } }` block; this `keys` block is ignored",
+                    )
+                    .to_string(),
+                ),
                 other => return Err(cx.node(node, format!("unknown node `{other}`"))),
             }
-        }
-        for node in doc.nodes().iter().filter(|n| n.name().value() == "keys") {
-            self.keys(node, cx)?;
         }
         Ok(())
     }
@@ -410,9 +470,6 @@ impl Config {
             return Err(cx.node(node, "`action` needs a `run` command"));
         };
         self.actions.retain(|a| a.name != name);
-        if let Some(k) = key {
-            self.keys.insert(k, Target::Custom(name.to_string()));
-        }
         self.actions.push(CustomAction {
             name: name.to_string(),
             key,
@@ -421,30 +478,102 @@ impl Config {
         Ok(())
     }
 
-    fn keys(&mut self, node: &KdlNode, cx: &Cx) -> Result<(), Error> {
-        for n in section(node, cx)? {
-            if n.name().value() != "bind" {
-                return Err(cx.node(n, format!("unknown key `{}` in `keys`", n.name().value())));
+    /// Lay the shortcuts over the actions. `pairs` is `(target, chords)`: a
+    /// target is a built-in action's name or a custom action's. Clashes and
+    /// bad chords are warnings: the chord is left unbound, or a bad built-in
+    /// keeps its default, so the rest of the config still works.
+    fn bind(&mut self, pairs: &KeyPairs) {
+        let mut warnings = Vec::new();
+        let mut text: BTreeMap<&str, &str> = ACTIONS.iter().copied().collect();
+        let mut custom: Vec<(&str, &str)> = Vec::new();
+        for (target, chords) in pairs {
+            if Action::from_name(target).is_some() {
+                text.insert(target.as_str(), chords.as_str());
+            } else {
+                custom.push((target.as_str(), chords.as_str()));
             }
-            let (pos, props) = split(n);
-            if let Some((_, e)) = props.first() {
-                return Err(cx.entry(e, "unexpected property"));
-            }
-            let [c, a] = pos[..] else {
-                return Err(cx.node(n, "`bind` needs a chord and an action"));
-            };
-            let chord = chord(c, cx)?;
-            let name = string(a, cx)?;
-            let target = match Action::from_name(name) {
-                Some(act) => Target::Action(act),
-                None if self.actions.iter().any(|x| x.name == name) => {
-                    Target::Custom(name.to_string())
-                }
-                None => return Err(cx.entry(a, format!("unknown action `{name}`"))),
-            };
-            self.keys.insert(chord, target);
         }
-        Ok(())
+        let mut map: BTreeMap<Chord, Target> = BTreeMap::new();
+        for a in Action::ALL {
+            let name = a.name();
+            let given = text.get(name).copied().unwrap_or_default();
+            let chords = match parse_chords(given) {
+                Ok(v) => v,
+                Err(e) => {
+                    warnings.push(format!("fog bind {name}: {e}; keeping the default"));
+                    parse_chords(default_chords(name).unwrap_or_default()).unwrap_or_default()
+                }
+            };
+            for c in chords {
+                place(
+                    &mut map,
+                    &mut warnings,
+                    c,
+                    Target::Action(a),
+                    &format!("fog bind {name}"),
+                );
+            }
+        }
+        // A custom action's own `key=` first, then the `fog` block's binds.
+        for a in &self.actions {
+            if let Some(k) = a.key {
+                let t = Target::Custom(a.name.clone());
+                place(
+                    &mut map,
+                    &mut warnings,
+                    k,
+                    t,
+                    &format!("action \"{}\" key", a.name),
+                );
+            }
+        }
+        for (name, chords) in custom {
+            if !self.actions.iter().any(|a| a.name == name) {
+                warnings.push(format!(
+                    "fog bind custom \"{chords}\" \"{name}\": no action named `{name}` in fog.kdl"
+                ));
+                continue;
+            }
+            match parse_chords(chords) {
+                Ok(v) => {
+                    for c in v {
+                        let t = Target::Custom(name.to_owned());
+                        place(
+                            &mut map,
+                            &mut warnings,
+                            c,
+                            t,
+                            &format!("fog bind custom \"{name}\""),
+                        );
+                    }
+                }
+                Err(e) => warnings.push(format!("fog bind custom \"{name}\": {e}")),
+            }
+        }
+        self.keys = map;
+        self.warnings.extend(warnings);
+    }
+}
+
+/// Bind `c` to `t` unless another action already holds it.
+fn place(
+    map: &mut BTreeMap<Chord, Target>,
+    warnings: &mut Vec<String>,
+    c: Chord,
+    t: Target,
+    who: &str,
+) {
+    match map.get(&c) {
+        Some(other) => {
+            let other = match other {
+                Target::Action(a) => a.name().to_owned(),
+                Target::Custom(n) => n.clone(),
+            };
+            warnings.push(format!("{who}: {c} is already bound to {other}; not bound"));
+        }
+        None => {
+            map.insert(c, t);
+        }
     }
 }
 
@@ -589,6 +718,7 @@ mod tests {
         assert_eq!(d.performance.cache_bytes(), 64 << 20);
         assert_eq!(d.agents.confirm, BTreeSet::from([AgentOp::Replace]));
         assert!(d.actions.is_empty());
+        assert!(d.warnings.is_empty());
         for a in Action::ALL {
             assert!(
                 d.keys.values().any(|t| *t == Target::Action(a)),
@@ -596,6 +726,11 @@ mod tests {
                 a.name()
             );
         }
+        let chords: usize = ACTIONS
+            .iter()
+            .map(|(_, c)| c.split_whitespace().count())
+            .sum();
+        assert_eq!(d.keys.len(), chords);
         for (c, a) in [
             ("ctrl+p", Action::Palette),
             (":", Action::Palette),
@@ -610,9 +745,15 @@ mod tests {
             ("h", Action::Parent),
             ("G", Action::Bottom),
             ("f2", Action::Rename),
+            ("ctrl+f", Action::Search),
+            ("ctrl+enter", Action::Reveal),
+            ("ctrl+1", Action::ViewList),
+            ("ctrl+2", Action::ViewGrid),
         ] {
             assert_eq!(d.keys.get(&bind(c)), Some(&Target::Action(a)), "{c}");
         }
+        // The old toggle is gone: ctrl+g binds nothing.
+        assert_eq!(d.keys.get(&bind("ctrl+g")), None);
     }
 
     #[test]
@@ -657,10 +798,6 @@ mod tests {
             "performance { cache-dirs 0 }",
             "performance { thumbnail-workers \"many\" }",
             "agents { confirm \"everything\" }",
-            "keys { bind \"ctrl+p\" \"launch-missiles\" }",
-            "keys { bind \"hyper+p\" \"palette\" }",
-            "keys { bind \"esc\" \"palette\" }",
-            "keys { unbind \"ctrl+p\" }",
             "action \"trash\" { run \"rm\" }",
             "action \"x\" key=\"ctrl+y\"",
             "activity { lens-colour \"red\" }",
@@ -675,7 +812,6 @@ mod tests {
         let c = parse(
             "view { show-hidden #true }\n\
              performance { cache-dirs 32; thumbnail-workers 3 }\n\
-             keys {\n  bind \"ctrl+p\" \"undo\"\n  bind \"x\" \"term\"\n}\n\
              agents { confirm \"trash\" }\n\
              action \"term\" key=\"ctrl+alt+t\" { run \"cataclysm\" \"--cwd\" \"{cwd}\" }\n",
         )
@@ -687,29 +823,147 @@ mod tests {
         assert_eq!(c.performance.cache_dirs, 32);
         assert_eq!(c.performance.cache_mib, 64);
         assert_eq!(c.performance.thumbnail_workers, Workers::Count(3));
-        // `bind` overrides per chord; the rest of the defaults stay.
-        assert_eq!(
-            c.keys.get(&bind("ctrl+p")),
-            Some(&Target::Action(Action::Undo))
-        );
+        // A custom action's own key= binds it; the defaults stay.
         assert_eq!(
             c.keys.get(&bind(":")),
             Some(&Target::Action(Action::Palette))
         );
-        assert_eq!(c.keys.len(), d.keys.len() + 2);
-        // A binding may name a custom action defined later in the file.
-        assert_eq!(c.keys.get(&bind("x")), Some(&Target::Custom("term".into())));
+        assert_eq!(c.keys.len(), d.keys.len() + 1);
+        assert_eq!(c.actions[0].run, ["cataclysm", "--cwd", "{cwd}"]);
         assert_eq!(
             c.keys.get(&bind("ctrl+alt+t")),
             Some(&Target::Custom("term".into()))
         );
-        assert_eq!(c.actions[0].run, ["cataclysm", "--cwd", "{cwd}"]);
         // Tightening keeps the floor.
         assert_eq!(
             c.agents.confirm,
             BTreeSet::from([AgentOp::Replace, AgentOp::Trash])
         );
         assert_eq!(parse("").unwrap(), d);
+    }
+
+    #[test]
+    fn shortcuts_come_from_abyss_and_rebind_or_unbind() {
+        let pairs = |over: &[(&str, &str)]| {
+            let mut v = default_pairs();
+            for (t, c) in over {
+                let slot = v.iter_mut().find(|(n, _)| n == t).unwrap();
+                slot.1 = (*c).to_owned();
+            }
+            v
+        };
+        let c = parse_with(
+            "",
+            &pairs(&[("view-list", "ctrl+alt+1"), ("quick-look", "none")]),
+        )
+        .unwrap();
+        assert_eq!(
+            c.keys.get(&bind("ctrl+alt+1")),
+            Some(&Target::Action(Action::ViewList))
+        );
+        assert_eq!(c.keys.get(&bind("ctrl+1")), None, "the old chord is gone");
+        assert_eq!(c.keys.get(&bind("space")), None, "none unbinds");
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        // Several chords for one action.
+        let c = parse_with("", &pairs(&[("down", "j down ctrl+n")])).unwrap();
+        assert_eq!(
+            c.keys.get(&bind("ctrl+n")),
+            Some(&Target::Action(Action::Down))
+        );
+        assert_eq!(
+            c.keys.get(&bind("down")),
+            Some(&Target::Action(Action::Down))
+        );
+    }
+
+    #[test]
+    fn bad_or_clashing_chords_warn_and_keep_going() {
+        let mut v = default_pairs();
+        v.iter_mut().find(|(n, _)| n == "view-list").unwrap().1 = "hyper+1".into();
+        v.iter_mut().find(|(n, _)| n == "search").unwrap().1 = "ctrl+2".into();
+        let c = parse_with("", &v).unwrap();
+        assert!(
+            c.warnings
+                .iter()
+                .any(|w| w.contains("view-list") && w.contains("default")),
+            "{:?}",
+            c.warnings
+        );
+        // search (earlier in Action::ALL) takes ctrl+2 first, so view-grid's
+        // default clashes and is not bound.
+        assert!(
+            c.warnings.iter().any(|w| w.contains("view-grid")),
+            "{:?}",
+            c.warnings
+        );
+        // A bad built-in keeps its default chord.
+        assert_eq!(
+            c.keys.get(&bind("ctrl+1")),
+            Some(&Target::Action(Action::ViewList))
+        );
+        // The rest of the defaults still bind.
+        assert_eq!(
+            c.keys.get(&bind("ctrl+p")),
+            Some(&Target::Action(Action::Palette))
+        );
+    }
+
+    #[test]
+    fn custom_actions_bind_from_abyss_and_refuse_clashes() {
+        let fog_kdl = "action \"Term\" key=\"ctrl+alt+t\" { run \"foot\" }\n\
+                       action \"Dup\" key=\"ctrl+p\" { run \"x\" }\n";
+        let mut v = default_pairs();
+        v.push(("Term".into(), "alt+t".into()));
+        v.push(("Ghost".into(), "alt+g".into()));
+        v.push(("Dup".into(), "ctrl+c".into()));
+        let c = parse_with(fog_kdl, &v).unwrap();
+        assert_eq!(
+            c.keys.get(&bind("alt+t")),
+            Some(&Target::Custom("Term".into()))
+        );
+        assert_eq!(
+            c.keys.get(&bind("ctrl+alt+t")),
+            Some(&Target::Custom("Term".into()))
+        );
+        assert_eq!(c.keys.get(&bind("alt+g")), None, "no such action");
+        assert_eq!(
+            c.keys.get(&bind("ctrl+c")),
+            Some(&Target::Action(Action::Copy))
+        );
+        // `Dup` loses its key= to palette's built-in chord.
+        assert_eq!(
+            c.keys.get(&bind("ctrl+p")),
+            Some(&Target::Action(Action::Palette))
+        );
+        assert!(
+            c.warnings.iter().any(|w| w.contains("Ghost")),
+            "{:?}",
+            c.warnings
+        );
+        assert!(
+            c.warnings
+                .iter()
+                .any(|w| w.contains("Dup") && w.contains("palette")),
+            "{:?}",
+            c.warnings
+        );
+        assert!(
+            c.warnings.iter().any(|w| w.contains("copy")),
+            "{:?}",
+            c.warnings
+        );
+    }
+
+    #[test]
+    fn a_keys_block_is_a_warning_and_the_rest_applies() {
+        let c =
+            parse("keys {\n  bind \"ctrl+y\" \"down\"\n}\nview { show-hidden #true }\n").unwrap();
+        assert!(c.view.show_hidden, "the rest of the file still applies");
+        assert_eq!(c.keys, defaults().keys, "no shortcut from fog.kdl");
+        assert_eq!(c.warnings.len(), 1, "{:?}", c.warnings);
+        let w = &c.warnings[0];
+        assert!(w.contains("moved to abyss.kdl"), "{w}");
+        assert!(w.starts_with("fog.kdl:1:1:"), "{w}");
     }
 
     #[test]
@@ -720,17 +974,17 @@ mod tests {
 
         let mut live = Live::new(defaults());
         assert_eq!(
-            live.reload(&path),
+            live.reload(&path, &default_pairs()),
             Ok(false),
             "missing file is the defaults"
         );
 
         std::fs::write(&path, "view { show-hidden #true }").unwrap();
-        assert_eq!(live.reload(&path), Ok(true));
+        assert_eq!(live.reload(&path, &default_pairs()), Ok(true));
         assert!(live.current().view.show_hidden);
 
         std::fs::write(&path, "view { show-hidden #true }\nnope 1\n").unwrap();
-        let e = live.reload(&path).unwrap_err();
+        let e = live.reload(&path, &default_pairs()).unwrap_err();
         assert_eq!((e.line, e.col), (2, 1));
         assert!(live.current().view.show_hidden, "old config stays active");
 

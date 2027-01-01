@@ -116,9 +116,10 @@ mod tests {
 
     #[test]
     fn minus_is_the_rows_only_in_the_first_range() {
-        let runs = |a: Range<usize>, b: Range<usize>| minus_runs(&[a], &[b]);
+        let runs =
+            |a: Range<usize>, b: Range<usize>| -> Vec<Range<usize>> { minus_runs(&[a], &[b]) };
         // Grows at the bottom.
-        assert_eq!(runs(2..5, 2..8), vec![]);
+        assert_eq!(runs(2..5, 2..8), Vec::<Range<usize>>::new());
         assert_eq!(runs(2..8, 2..5), vec![5..8]);
         // Shrinks at the top.
         assert_eq!(runs(2..8, 4..8), vec![2..4]);
@@ -127,9 +128,9 @@ mod tests {
         // Disjoint, and against nothing.
         assert_eq!(runs(0..3, 10..12), vec![0..3]);
         assert_eq!(runs(0..3, 0..0), vec![0..3]);
-        assert_eq!(runs(0..0, 3..5), vec![]);
+        assert_eq!(runs(0..0, 3..5), Vec::<Range<usize>>::new());
         // Identical.
-        assert_eq!(runs(4..9, 4..9), vec![]);
+        assert_eq!(runs(4..9, 4..9), Vec::<Range<usize>>::new());
     }
 
     #[test]
@@ -139,7 +140,7 @@ mod tests {
         let b = [2..4, 11..12, 20..30];
         assert_eq!(minus_runs(&a, &b), vec![0..2, 4..6, 9..11, 12..15]);
         assert_eq!(minus_runs(&a, &[]), vec![0..6, 9..15]);
-        assert_eq!(minus_runs(&[], &b), vec![]);
+        assert_eq!(minus_runs(&[], &b), Vec::<Range<usize>>::new());
         // A run of `b` spanning two runs of `a` cuts both, and an empty run
         // in `a` is nothing.
         assert_eq!(minus_runs(&[0..3, 5..8, 9..9], &[1..6]), vec![0..1, 6..8]);

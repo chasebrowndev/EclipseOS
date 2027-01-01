@@ -29,6 +29,7 @@ pub mod animations;
 pub mod approvals;
 pub mod catalog;
 pub mod edit;
+pub mod fog_keys;
 pub mod gfx;
 pub mod input;
 pub mod meta;
@@ -104,6 +105,7 @@ pub fn parse_single_for_tests(text: &str) -> Config {
     cfg.apply(&doc, &mut Vec::new());
     cfg.resolve_mode_defaults();
     cfg.finish_themes();
+    cfg.finish_fog();
     cfg
 }
 
@@ -138,6 +140,8 @@ pub struct Config {
     pub misc: Misc,
     pub setup: Setup,
     pub launcher: Launcher,
+    /// Fog's keyboard shortcuts (`fog { bind { … } }`).
+    pub fog: fog_keys::FogKeys,
     pub ui: Ui,
     pub settings: SettingsApp,
     pub power: Power,
@@ -262,6 +266,7 @@ impl Default for Config {
             misc: Misc::default(),
             setup: Setup::default(),
             launcher: Launcher::default(),
+            fog: fog_keys::FogKeys::default(),
             ui: Ui::default(),
             settings: SettingsApp::default(),
             power: Power::default(),
@@ -416,6 +421,7 @@ impl Config {
         cfg.resolve_mode_defaults();
         cfg.resolve_gfx_defaults();
         cfg.finish_themes();
+        cfg.finish_fog();
         if !any {
             tracing::info!("no config found, using built-in defaults");
         } else {
@@ -497,6 +503,7 @@ impl Config {
         };
         cfg.apply(&doc, &mut Vec::new());
         cfg.finish_themes();
+        cfg.finish_fog();
         cfg.errors
     }
 
@@ -581,6 +588,17 @@ impl Config {
     }
 
     fn reject_at(&mut self, offset: usize, len: usize, message: impl Into<String>) {
+        let e = self.located_at(offset, len, message);
+        tracing::error!(path = %e.file.display(), line = e.line, col = e.col, message = %e.message, "invalid config");
+        self.errors.push(e);
+    }
+
+    /// A refusal at `node`'s name, built but not recorded.
+    fn located(&self, node: &KdlNode, message: impl Into<String>) -> ConfigError {
+        self.located_at(node.span().offset(), node.name().value().len(), message)
+    }
+
+    fn located_at(&self, offset: usize, len: usize, message: impl Into<String>) -> ConfigError {
         let message = message.into();
         let (file, line, col, snippet, span_len, policy) = match &self.cur {
             Some((f, text)) => {
@@ -596,8 +614,7 @@ impl Config {
             }
             None => (PathBuf::new(), 0, 0, None, 0, false),
         };
-        tracing::error!(path = %file.display(), line, col, %message, "invalid config");
-        self.errors.push(ConfigError {
+        ConfigError {
             file,
             line,
             col,
@@ -608,7 +625,7 @@ impl Config {
             // to a default at startup.
             startup_fatal: policy,
             fail_safe: None,
-        });
+        }
     }
 
     /// Mark the refusal just recorded as a protection that did not take.
@@ -746,6 +763,7 @@ impl Config {
                 "render" => self.apply_render(node),
                 "bar" => self.apply_bar(node, launcher_style_set),
                 "launcher" => self.apply_launcher(node),
+                "fog" => self.apply_fog(node),
                 "ui" => self.apply_ui(node),
                 "settings" => self.apply_settings(node),
                 "power" => self.apply_power(node),
@@ -910,7 +928,7 @@ pub fn user_config_base() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
 }
 
-fn search_path() -> Vec<Source> {
+pub(crate) fn search_path() -> Vec<Source> {
     let abyss = |p: PathBuf| Source {
         path: p,
         owner: schema::Owner::Abyss,
