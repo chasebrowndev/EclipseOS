@@ -342,7 +342,7 @@ Glass is the compositor's, and Fog draws none of its own. The window is one lens
 - Corner radius, blur on or off, and the compositor's reduce-motion come from the desktop, read over the control socket (`ec_ui::ipc`). Fog's `appearance` keys (`reduce-motion`, `reduce-transparency`) sit over them: either one snaps the springs, and `reduce-transparency` turns the material off.
 - Dark by default. A light variant follows the live theme.
 
-**Icons**: follows the freedesktop icon theme spec, so the system icon set applies. An EclipseOS icon theme ships as the default.
+**Icons**: Fog's own pictures (file types, folders, places, the toolbar, the eject cell and the symlink badge) are the shared drawn set, `ec_ui::icons` (docs/ICONS.md), tinted from the theme tokens. Fog does not look them up in the freedesktop icon theme. Application icons (an app's own `Icon=` in "Open with") are the app's and follow the freedesktop theme. Image files show a thumbnail where one exists.
 
 ## File picker
 

@@ -24,7 +24,7 @@ use iced::{alignment, Color, ContentFit, Element, Length, Size};
 
 use crate::app::{list_id, App, CtxTarget, DropAt, Message, Overlay};
 use crate::edit::LineEdit;
-use crate::marks::{self, Pick};
+use crate::filekind::{self, Pick};
 use crate::ops::{NameEntry, NameFor};
 use crate::parts;
 use crate::state::{join, Browser};
@@ -111,7 +111,10 @@ pub fn grid(app: &App) -> Element<'_, Message> {
         },
         ghost: app.drag.as_ref().map(|d| {
             let kind = if d.dir { Kind::Dir } else { Kind::File };
-            (marks::entry(kind, d.name.as_bytes(), None), d.name.clone())
+            (
+                filekind::entry(kind, d.name.as_bytes(), None),
+                d.name.clone(),
+            )
         }),
     };
     let len = b.len();
@@ -158,17 +161,17 @@ fn tile<'a>(app: &'a App, f: &Frame<'a>, i: usize) -> Element<'a, Message> {
         .map_or(0.0, |(_, k)| k);
     let hot = f.hot == Some(i);
 
-    let pick = marks::entry(entry.kind, &entry.name, entry.mode);
+    let pick = filekind::entry(entry.kind, &entry.name, entry.mode);
     let thumb: Element<'a, Message> = match app.thumbs.handle(&path) {
         Some(h) => image(h.clone())
             .width(Length::Fill)
             .height(Length::Fill)
             .content_fit(ContentFit::Contain)
             .into(),
-        None => marks::draw(
+        None => parts::mark(
             pick,
             size::GRID_MARK,
-            marks::ink(pick, color::glyph_folder(), color::text_secondary()),
+            filekind::ink(pick, color::glyph_folder(), color::text_secondary()),
         ),
     };
     let label: Element<'a, Message> = match edit {

@@ -56,6 +56,9 @@ Settings' taskbar preview draws the bar's marks at the bar's size.
 | audio-volume-high, network-wireless-signal-excellent, bluetooth-active, preferences-system-notifications | the bar's four resting marks, resolved once | settings `icons.rs` `Glyphs` (taskbar page preview) | bar size |
 | emblem-synchronizing, weather-few-clouds, weather-clear | preview fixtures (tray / quick-action examples), debug builds only | bar `radio.rs:281`, `preview.rs:324`; settings `editor.rs:489` | 13/14 |
 | dialog-information, dialog-error, dialog-question | **new**: standard names apps send in notifications | toasts `art.rs` (see below) | 32 avatar |
+| text-x-script (**new**, `FileCode`), x-office-spreadsheet (**new**, `FileSpreadsheet`), x-office-presentation (**new**, `FilePresentation`) | Fog's code, spreadsheet and slide files (no existing picture fit them) | fog `filekind.rs` | 15 list, 22 preview, 44 grid |
+| insert-link (**new**, `Link`) | Fog's symlink badge, over the corner of the file's picture | fog `parts::mark` | 7.5 (half the picture side) |
+| folder, user-home, user-trash, drive-harddisk, media-eject, application-x-executable, text-x-generic, image/audio/video-x-generic, application-x-generic, package-x-generic | Fog's file and place pictures: folders, user dirs, bookmarks and recent files are `Folder`; home `UserHome`; trash `Trash`; mounts `DriveHarddisk`; eject cell `Eject`; PDF, Word, Markdown and text are `FileText` | fog `filekind.rs`, `view.rs`, `parts.rs` | 15 list and sidebar, 22 preview, 44 grid |
 
 Unique names counted: 68 icon variants drawn (see `Icon::ALL`); 78 freedesktop
 names map onto them (some names share a picture).
@@ -169,7 +172,7 @@ use a light ink, so on a light GTK theme the symbolic names are the usable ones.
 Re-extracted the `-symbolic` strings of libgtk-3, libgtk-4 and libadwaita: 99
 strings, of which 5 are not icon names (`force`, `use`, `is`, `traditional`,
 `icon-redraw`: enum and property nicks, CSS property name). All 94 real names now
-resolve. Totals: 136 drawn icons, 364 SVG files. Drawn this round (33, same
+resolve. Totals: 140 drawn icons, 372 SVG files. Drawn this round (33, same
 grid, stroke and ghost rules): caps-lock, changes-allow, edit-select-all,
 media-eject, media-playlist-repeat, network-server, find-location, switch-on,
 switch-off, adw-external-link, adw-mail-send, adw-avatar-default,
