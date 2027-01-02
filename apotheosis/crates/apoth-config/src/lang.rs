@@ -288,6 +288,20 @@ pub const SEQUENCE_CLASSES: &[&str] = &[
     "input-modes",
 ];
 
+/// The id of the sequence class `name`, which may be the code's id or the spelling in the
+/// T-18 §3 table (CONFIG-30). Every reader of a class name goes through here, so the two
+/// spellings are one class.
+pub fn sequence_class(name: &str) -> Option<&'static str> {
+    let id = match name {
+        "colour" => "color",
+        "notification" => "notifications",
+        "user-var" => "user-vars",
+        "hyperlink" => "hyperlinks",
+        other => other,
+    };
+    SEQUENCE_CLASSES.iter().find(|c| **c == id).copied()
+}
+
 /// `allow`, `ask`, `deny`.
 pub const DECISIONS: &[&str] = &["allow", "ask", "deny"];
 

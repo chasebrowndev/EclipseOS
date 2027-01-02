@@ -419,6 +419,42 @@ fn an_unparsed_sequence_entry_denies_rather_than_allows() {
     );
 }
 
+/// CONFIG-30: the T-18 §3 table spellings name the same classes as the ids, in every form a
+/// class is written in.
+#[test]
+fn sequence_classes_take_the_spec_spellings() {
+    let pairs = [
+        ("colour", "color"),
+        ("notification", "notifications"),
+        ("user-var", "user-vars"),
+        ("hyperlink", "hyperlinks"),
+    ];
+    for (spec, id) in pairs {
+        for kdl in [
+            format!("security {{\n  sequence \"{spec}\" local=\"deny\"\n}}\n"),
+            format!("security {{\n  sequence {{\n    {spec} \"deny\"\n  }}\n}}\n"),
+        ] {
+            let r = user(&kdl);
+            assert!(r.is_valid(), "{kdl}{}", r.render());
+            let e = sequence_entries(&r);
+            assert_eq!(e, [(id.to_owned(), vec!["deny".to_owned()])], "{kdl}");
+        }
+        let r = user(&format!(
+            "profile \"p\" {{\n  security {{\n    {spec} \"deny\"\n  }}\n}}\n"
+        ));
+        assert!(r.is_valid(), "{spec}: {}", r.render());
+        assert!(format!("{:?}", r.config.profiles).contains(id), "{spec}");
+    }
+    // Both spellings of one class are one entry, the later one.
+    let r = user(
+        "security {\n  sequence \"color\" local=\"allow\"\n  sequence \"colour\" local=\"deny\"\n}\n",
+    );
+    assert_eq!(
+        sequence_entries(&r),
+        [("color".to_owned(), vec!["deny".to_owned()])]
+    );
+}
+
 #[test]
 fn copy_on_select_takes_all_four_values_and_legacy_bools() {
     // INPUT-39: the four-way enum, default primary.

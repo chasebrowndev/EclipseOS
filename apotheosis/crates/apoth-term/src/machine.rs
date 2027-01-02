@@ -56,6 +56,9 @@ impl Charset {
     }
 }
 
+/// The mouse tracking and encoding modes (`input-modes`, T-18 §3).
+const MOUSE_MODES: [u16; 9] = [9, 1000, 1001, 1002, 1003, 1005, 1006, 1015, 1016];
+
 #[derive(Clone, Debug)]
 pub(crate) struct Saved {
     pub y: usize,
@@ -984,6 +987,21 @@ impl Machine {
         }
     }
 
+    pub(crate) fn input_modes_denied(&self) -> bool {
+        self.cfg.deny & crate::deny::INPUT_MODES != 0
+    }
+
+    /// Turn off every mode the `input-modes` class covers, on both screens.
+    pub(crate) fn revoke_input_modes(&mut self) {
+        for num in MOUSE_MODES {
+            self.set_mode(false, num, false);
+        }
+        let (_, _, on_alt) = self.kitty.parts();
+        self.kitty = KittyState::from_parts(Default::default(), Default::default(), on_alt);
+        self.in_bits &= !(3 << bit::MOK_SHIFT);
+        self.publish();
+    }
+
     pub(crate) fn mode_on(&self, ansi: bool, num: u16) -> bool {
         modes::index(ansi, num).is_some_and(|i| self.modes >> i & 1 == 1)
     }
@@ -997,6 +1015,9 @@ impl Machine {
             return;
         }
         if !ansi && num == 2027 && self.cfg.widths.method == WidthMethod::Unicode {
+            return;
+        }
+        if on && !ansi && MOUSE_MODES.contains(&num) && self.input_modes_denied() {
             return;
         }
         if on {

@@ -114,6 +114,7 @@ impl Class {
     }
 
     fn parse(s: &str) -> Option<Class> {
+        let s = apoth_config::lang::sequence_class(s)?;
         TABLE.iter().find(|r| r.1 == s).map(|r| r.0)
     }
 }
@@ -236,6 +237,9 @@ impl Policy {
         }
         if ask_or_deny(Class::UserVars) {
             w |= deny::USER_VAR;
+        }
+        if ask_or_deny(Class::InputModes) {
+            w |= deny::INPUT_MODES;
         }
         // Clipboard writes are not asked (a write is not a question the user can judge per
         // sequence); `ask` therefore means deny for the term.
@@ -534,6 +538,26 @@ mod tests {
             p.deny_word(true),
             deny::CLIPBOARD_READ | deny::PRIMARY | deny::GRAPHICS_FILE
         );
+    }
+
+    /// CONFIG-30 and SECURITY-04: the spec's spellings and `input-modes` reach the term.
+    #[test]
+    fn spec_spellings_and_input_modes_reach_the_deny_word() {
+        let d = vec!["deny".to_string()];
+        for (name, bit) in [
+            ("colour", deny::COLOUR),
+            ("notification", deny::NOTIFICATION),
+            ("user-var", deny::USER_VAR),
+            ("hyperlink", deny::HYPERLINK),
+            ("input-modes", deny::INPUT_MODES),
+        ] {
+            let p = Policy::from_entries([(name, d.as_slice())]);
+            assert_ne!(p.deny_word(false) & bit, 0, "{name}");
+            assert_ne!(p.deny_word(true) & bit, 0, "{name}");
+            let entry = [(name.to_string(), "deny".to_string())];
+            let q = Policy::default().overridden_by(&entry);
+            assert_ne!(q.deny_word(false) & bit, 0, "profile {name}");
+        }
     }
 
     #[test]

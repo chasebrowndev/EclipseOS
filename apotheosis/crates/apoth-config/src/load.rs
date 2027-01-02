@@ -830,7 +830,7 @@ pub(crate) fn map_filters() -> [(&'static str, MapFilter); 4] {
             Ok(())
         }),
         ("security.sequence", |k, v, _| {
-            if !lang::SEQUENCE_CLASSES.contains(&k) {
+            if lang::sequence_class(k).is_none() {
                 return Err(format!("unknown sequence class `{k}`"));
             }
             if v.is_empty()
