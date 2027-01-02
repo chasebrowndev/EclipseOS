@@ -121,12 +121,11 @@ timeline snapshots.
   - Opening it lands on Settings → Updates with the space buttons first, the
     amount still needed on top, and the rest of the page below them.
   - Ordinary updates keep the quiet wording and normal notification.
-- **Proposed, awaiting owner approval: "Install this security fix without a
-  restore point".** A one-time button on that same page, shown only when the
+- **"Install this security fix without a restore point"** (owner, 2027-01-02:
+  "Add it"). A one-time button on that same page, shown only when the
   waiting update includes a security fix and space cannot be freed. It runs that
   one update with the snapshot skipped, says plainly that this update cannot be
-  undone, and leaves restore points on for every later update. Not part of the
-  decision until the owner says yes.
+  undone, and leaves restore points on for every later update.
 - **Ways past the wait.** Turning restore points off in Settings lets updates run
   without one, as for anyone who opted out. A hand-typed update can skip the
   snapshot once with an environment override, as ADR 0101's
@@ -226,7 +225,7 @@ one-click fallback when only the compositor broke.
   like trash and cache").
 - A held-back security fix gets a loud, persistent, clearly labelled
   notification: owner, 2027-01-02.
-- Still open: the one-time "install this security fix without a restore point"
-  button.
+- The one-time "install this security fix without a restore point" button:
+  owner, 2027-01-02.
 - Counts (3 + 1) and the 700 MiB ESP cap: accepted on the advisory
   recommendation, owner, 2027-01-02.
