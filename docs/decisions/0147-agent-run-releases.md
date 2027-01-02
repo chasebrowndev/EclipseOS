@@ -78,14 +78,18 @@ stop needing `SUDO_USER`; it keeps its root check, which the container meets.
 An ISO is built for **every** release, so the newest ISO never installs an old
 version.
 
-### What the owner still does
-- **Decide to release.** An agent can do every step, but shipping to other
-  people's machines stays the owner's call: one yes on the release PR, or a
-  standing rule that lets an agent merge a green release PR.
-- **TCB review** only if a release carries TCB code, as for any PR (F-07 §4).
-  A release PR by itself touches none.
-- Nothing on his machine needs sudo for a release. Updating his own desktop
-  afterwards is a normal update (ADR 0085), not part of releasing.
+### Who decides, and when
+- **Agents merge release PRs.** An agent cuts the release, and once the release
+  PR's gate is green an agent merges it; the tag, packages, ISO and release page
+  follow by themselves. No step waits on the owner (owner, 2027-01-02: "I want
+  it pretty much completely agentic").
+- **No fixed schedule.** A release is cut when the owner asks, or when an agent
+  sees user-facing changes merged on main since the last tag and main is green.
+- **TCB review is unchanged by this ADR.** A release PR itself touches no TCB
+  file. Whether TCB changes keep the owner's line-by-line review (F-07 §4), and
+  what guards unattended merges, is being decided separately.
+- Nothing on the owner's machine needs sudo for a release. Updating his own
+  desktop afterwards is a normal update (ADR 0085), not part of releasing.
 
 ## Consequences
 - Releases stop depending on the owner's machine being on, its disk having room,
@@ -109,9 +113,12 @@ version.
   self-hosted runner, or find the single mount it lacks.
 - The ISO passes 2 GiB.
 - Someone other than the owner needs to cut releases.
+- An agent-merged release breaks installed machines: add the missing check to
+  the release gate before the next one.
 
 ## Owner decisions
 - Rolling channel dropped; releases and ISOs fully agent-run with no sudo:
   owner, 2027-01-02.
-- Still open: whether an agent may merge a green release PR on its own (a
-  standing rule) or waits for one yes per release; how often to release.
+- Agents may merge a green release PR on their own: owner, 2027-01-02.
+- No fixed release schedule: owner, 2027-01-02.
+- Still open: guardrails for unattended merges, and the TCB review rule.

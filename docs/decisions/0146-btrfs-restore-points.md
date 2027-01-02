@@ -91,10 +91,25 @@ timeline snapshots.
   The oldest unpinned one is deleted when a fourth would be taken.
 - **Free-space floor:** before taking a restore point, delete the oldest
   unpinned ones until free space is at least 10 % of the filesystem or 5 GiB,
-  whichever is smaller. If the floor still is not met, **skip** the restore point,
-  let the update run, and show "This update has no restore point: the disk is
-  nearly full" in Settings. An update is not blocked by a full disk; a security
-  fix matters more than a restore point.
+  whichever is smaller. If the floor still is not met, **the update waits**: the
+  hook aborts the transaction before pacman changes a file, as ADR 0101's keep
+  hook does. An update never runs without a restore point while restore points
+  are on (owner, 2027-01-02).
+- **Making room in one tap.** When an update waits for space, Settings → Updates
+  (and the update notification) says how much is needed and offers one button
+  per item, each showing what it frees:
+  - **Empty the Trash** (the user's own, no root).
+  - **Clear app caches** (`~/.cache`, no root).
+  - **Remove old downloaded updates**: pacman's cache, keeping the installed
+    version of each package (root, through the `ec-update-apply` verb below).
+  - **Shrink old system logs** to a fixed size (root, same verb).
+  - **Delete older restore points**, leaving only last-known-good.
+  After any of them the update retries by itself if the floor is met. None of
+  them touches `/home` beyond the Trash and `~/.cache`.
+- **Ways past the wait.** Turning restore points off in Settings lets updates run
+  without one, as for anyone who opted out. A hand-typed update can skip the
+  snapshot once with an environment override, as ADR 0101's
+  `EC_ABYSS_KEEP=skip` does; the Settings path has no override.
 - No age limit: an idle machine keeps its last three, which cost nothing until
   updates change the files under them.
 - Expected cost: about the size of the updates applied since the oldest kept
@@ -135,6 +150,9 @@ Two routes, one result.
   becomes `@`, its kernel set is put in place and sealed, and the machine
   restarts. `@broken-<date>` is kept until the next update, then deleted by the
   normal count rule, so the failure can still be looked at.
+- The same verb does the two root cleanups offered when an update waits for
+  space (old downloaded updates, old logs), each with a fixed action and no
+  path or size argument from the caller.
 
 ### Opt-out
 - **Installer:** the Disk step has "Keep a restore point before each update",
@@ -155,6 +173,9 @@ one-click fallback when only the compositor broke.
 - M7's one-step rollback becomes real for new installs: kernel, drivers and every
   package go back together. Existing installs, including the owner's machines,
   need a reinstall to get it.
+- A disk too full for a restore point now holds back every update, security
+  fixes included, until space is freed or restore points are turned off. The
+  one-tap buttons and the notification exist so that this is a minute's fix.
 - `/home`, logs and the package cache are never rolled back. A restored system
   reads config written by a newer build; ADR 0064 already makes an old build
   drop nodes it does not know.
@@ -179,5 +200,8 @@ one-click fallback when only the compositor broke.
 
 ## Owner decisions
 - Opt-out, on by default: owner, 2027-01-02 ("make sure people can opt out").
-- Still open: skip the restore point on a nearly full disk (this ADR) versus
-  block the update; the counts (3 + 1) and the 700 MiB ESP cap.
+- Nearly full disk: block the update and offer one-tap cleanup buttons. Owner,
+  2027-01-02 ("Block the update, but also offer some easy buttons to clear stuff
+  like trash and cache").
+- Counts (3 + 1) and the 700 MiB ESP cap: accepted on the advisory
+  recommendation, owner, 2027-01-02.
