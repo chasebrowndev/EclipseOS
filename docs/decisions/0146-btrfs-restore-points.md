@@ -106,6 +106,27 @@ timeline snapshots.
   - **Delete older restore points**, leaving only last-known-good.
   After any of them the update retries by itself if the floor is met. None of
   them touches `/home` beyond the Trash and `~/.cache`.
+- **When the waiting update is a security fix, say so loudly** (owner,
+  2027-01-02: "if its a security fix we should be more uh, expressive, about
+  it"). Before it waits, the update check marks which pending packages fix a
+  published vulnerability: Arch packages against Arch's security tracker (the
+  data `arch-audit` reads, fetched directly, no new package), EclipseOS packages
+  by a flag in the release's own metadata. If any does:
+  - The notification is a distinct, higher-urgency kind: titled as a security
+    fix, naming the affected package and what the flaw allows in one plain
+    sentence taken from the advisory (for example "lets a website run code on
+    this computer"), and saying it cannot install until space is freed.
+  - It does not time out or auto-dismiss. It stays in the notification list and
+    as a badge on the bar's power/update button until the fix installs.
+  - Opening it lands on Settings → Updates with the space buttons first, the
+    amount still needed on top, and the rest of the page below them.
+  - Ordinary updates keep the quiet wording and normal notification.
+- **Proposed, awaiting owner approval: "Install this security fix without a
+  restore point".** A one-time button on that same page, shown only when the
+  waiting update includes a security fix and space cannot be freed. It runs that
+  one update with the snapshot skipped, says plainly that this update cannot be
+  undone, and leaves restore points on for every later update. Not part of the
+  decision until the owner says yes.
 - **Ways past the wait.** Turning restore points off in Settings lets updates run
   without one, as for anyone who opted out. A hand-typed update can skip the
   snapshot once with an environment override, as ADR 0101's
@@ -203,5 +224,9 @@ one-click fallback when only the compositor broke.
 - Nearly full disk: block the update and offer one-tap cleanup buttons. Owner,
   2027-01-02 ("Block the update, but also offer some easy buttons to clear stuff
   like trash and cache").
+- A held-back security fix gets a loud, persistent, clearly labelled
+  notification: owner, 2027-01-02.
+- Still open: the one-time "install this security fix without a restore point"
+  button.
 - Counts (3 + 1) and the 700 MiB ESP cap: accepted on the advisory
   recommendation, owner, 2027-01-02.
