@@ -146,6 +146,8 @@ writing a new ADR that says so.
 | 0140 | [Cancellable update download: the helper's second verb, `staged`](0140-cancellable-update-download.md) | proposed |
 | 0141 | [EclipseOS ships no Adwaita](0141-no-adwaita.md) | proposed |
 | 0142 | [Night light: a gamma-control daemon, manual switch and fixed schedule](0142-night-light.md) | proposed |
+| 0146 | [Restore points: a btrfs snapshot before every update, on by default, opt-out](0146-btrfs-restore-points.md) | proposed |
+| 0147 | [Releases and ISOs run end to end in CI, with no sudo on the owner's machine](0147-agent-run-releases.md) | proposed |
 
 Numbers 0001–0015 are the seeded list from F-08 §"Seeded ADRs"; the ones marked
 "not yet written up" are decided in the spec and reserved here so numbering
